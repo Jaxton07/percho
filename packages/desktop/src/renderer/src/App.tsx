@@ -3,6 +3,8 @@ import { LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useCallback, useEffect } from "react";
 import { getPi } from "./api";
 import { ChannelView } from "./components/channels/ChannelView";
+import { ChatColumn } from "./components/chat/ChatColumn";
+import { ChatColumnResizeHandles } from "./components/chat/ChatColumnResizeHandles";
 import { CornerStack } from "./components/chat/CornerStack";
 import { EmptyState } from "./components/chat/EmptyState";
 import { MessageList } from "./components/chat/MessageList";
@@ -183,17 +185,14 @@ export default function App() {
 								</div>
 							) : (
 								<>
-									<div
-										className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-										data-session-page=""
-										data-session-id={activeSessionId ?? ""}
-									>
+									<ChatColumn sessionId={activeSessionId}>
 										{/* 会话轨道当前暂停展示，组件内由统一可用性标记控制，代码与旧偏好保留。
 						    挂载点仍在 main + DockSlot 的父容器，恢复后不受输入框高度影响。 */}
 										<SessionRail />
 										{/* 右侧 DiffSidebar 是独立浮层，不参与中间聊天列宽度与布局动画。 */}
 										<main className="relative min-h-0 flex-1">
 											{showSessionIntro ? <EmptyState /> : <MessageList scheduledRun={scheduledRun} />}
+											<ChatColumnResizeHandles empty={showSessionIntro} />
 											<CornerStack key={activeSessionId} />
 											{/* 返回父会话入口与左上贡献共用定位容器。 */}
 											<RegionHost
@@ -211,7 +210,7 @@ export default function App() {
 										</main>
 										{proposalBar}
 										<DockSlot sessionId={activeSessionId} hideComposer={showSessionIntro} />
-									</div>
+									</ChatColumn>
 									{(!scheduledDestination || scheduledDestination.page === "chat") && <DiffSidebar />}
 								</>
 							)
