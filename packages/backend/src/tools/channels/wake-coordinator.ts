@@ -86,6 +86,10 @@ export class ChannelWakeCoordinator {
 		this.releaseEmpty(id, state);
 	}
 
+	clearAll(): void {
+		for (const id of this.sessions.keys()) this.clear(id);
+	}
+
 	check(id: string): void {
 		const state = this.sessions.get(id);
 		if (state) this.schedule(id, state, 0);

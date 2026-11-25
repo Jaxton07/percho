@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
@@ -78,6 +78,7 @@ async function withFixture(
 		sessions: Map<string, Session>;
 		restart: () => Promise<InstanceType<typeof PiBackend>>;
 	}) => Promise<void>,
+	options: { nestedCwd?: boolean } = {},
 ) {
 	const base = resolve("../../.local/tmp/channel-wakeup");
 	mkdirSync(base, { recursive: true });
@@ -86,6 +87,8 @@ async function withFixture(
 	fixture.agent = join(dir, "agent");
 	mkdirSync(fixture.root);
 	mkdirSync(fixture.agent);
+	const cwd = options.nestedCwd ? join(fixture.root, "child") : fixture.root;
+	mkdirSync(cwd, { recursive: true });
 	const home = process.env.HOME,
 		agent = process.env.PI_CODING_AGENT_DIR;
 	process.env.HOME = dir;
@@ -124,7 +127,7 @@ async function withFixture(
 	};
 	let backend = new PiBackend({ permissionGates: false });
 	try {
-		const receiver = (await backend.createSession({ cwd: fixture.root })).sessionId;
+		const receiver = (await backend.createSession({ cwd })).sessionId;
 		const sender = (await backend.createSession({ cwd: fixture.root })).sessionId;
 		await backend.prompt(receiver, "initialize history");
 		await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(1));
@@ -168,6 +171,85 @@ async function withFixture(
 	}
 }
 
+test("disabling channels cancels a dispatch already waiting on membership", async () => {
+	await withFixture(async ({ backend, receiver, sender, service, requests }) => {
+		const entered = deferred(),
+			release = deferred();
+		const original = service.notificationMembership.bind(service);
+		const spy = vi.spyOn(service, "notificationMembership").mockImplementationOnce(async (id) => {
+			const members = await original(id);
+			entered.release();
+			await release.promise;
+			return members;
+		});
+		try {
+			await service.post({ sessionId: sender }, "work", "pending when disabled", "disable-pending");
+			await entered.promise;
+			backend.setChannelWatchEnabled(false);
+			release.release();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(
+				backend
+					.getSessionBaseline(receiver)
+					.transcript.messages.some((message) => message.kind === "system" && message.channelWake),
+			).toBe(false);
+			expect(requests.filter((request) => request.id === receiver)).toHaveLength(0);
+		} finally {
+			release.release();
+			spy.mockRestore();
+		}
+	});
+});
+
+test("a handled extension command does not resume stopped channel collaboration", async () => {
+	await withFixture(async ({ backend, receiver, sessions, requests }) => {
+		await backend.abort(receiver);
+		let handled = false;
+		const extension = sessions.get(receiver)!.resourceLoader.getExtensions().extensions[0];
+		if (!extension) throw new Error("missing extension fixture");
+		extension.commands.set("fixture-handled", {
+			name: "fixture-handled",
+			handler: async () => {
+				handled = true;
+			},
+		});
+		await backend.prompt(receiver, "/fixture-handled");
+		expect(handled).toBe(true);
+		expect(backend.getSessionBaseline(receiver).channelWakePause?.reason).toBe("stopped");
+		expect(requests).toHaveLength(0);
+	});
+});
+
+test("invalid permission input cannot invalidate an in-flight valid choice", async () => {
+	await withFixture(async ({ backend, receiver, file }) => {
+		const entered = deferred(),
+			release = deferred();
+		const original = SessionControlStore.prototype.setPermission;
+		const spy = vi
+			.spyOn(SessionControlStore.prototype, "setPermission")
+			.mockImplementationOnce(async function (id, source, mode) {
+				entered.release();
+				await release.promise;
+				return original.call(this, id, source, mode);
+			});
+		try {
+			const upgrade = backend.setSessionPermissionMode(receiver, "fullAccess");
+			await entered.promise;
+			const invalid = backend
+				.setSessionPermissionMode(receiver, "invalid" as "default")
+				.catch((error) => error);
+			release.release();
+			await upgrade;
+			expect(await invalid).toBeInstanceOf(Error);
+			expect(backend.getSessionPermissionMode(receiver)).toBe("fullAccess");
+			expect(await new SessionControlStore(fixture.agent).permission(receiver, file)).toBe("fullAccess");
+		} finally {
+			release.release();
+			spy.mockRestore();
+		}
+	});
+});
+
 test("permission tightening is immediate and a stale upgrade cannot overtake it", async () => {
 	await withFixture(async ({ backend, receiver, file }) => {
 		await backend.setSessionPermissionMode(receiver, "fullAccess");
@@ -193,6 +275,51 @@ test("permission tightening is immediate and a stale upgrade cannot overtake it"
 			expect(await new SessionControlStore(fixture.agent).permission(receiver, file)).toBe("default");
 		} finally {
 			release.release();
+			spy.mockRestore();
+		}
+	});
+});
+
+test("a rejected concurrent input while resuming cannot clear post-resume updates", async () => {
+	await withFixture(async ({ backend, receiver, sender, service, gates, requests }) => {
+		await backend.abort(receiver);
+		const entered = deferred(),
+			controlRelease = deferred(),
+			modelRelease = deferred();
+		const original = SessionControlStore.prototype.setPause;
+		const spy = vi
+			.spyOn(SessionControlStore.prototype, "setPause")
+			.mockImplementation(async function (id, source, pause) {
+				if (pause === null) {
+					entered.release();
+					await controlRelease.promise;
+				}
+				return original.call(this, id, source, pause);
+			});
+		const admissions: Promise<void>[] = [];
+		gates.set(receiver, modelRelease.promise);
+		try {
+			admissions.push(backend.prompt(receiver, "first manual resume"));
+			await entered.promise;
+			await vi.waitFor(() => expect(requests.filter((request) => request.id === receiver)).toHaveLength(1));
+			await service.post({ sessionId: sender }, "work", "new after resume acceptance", "after-first-resume");
+			await expect(backend.prompt(receiver, "concurrent input")).rejects.toThrow(
+				"Another input is still being accepted",
+			);
+			controlRelease.release();
+			await Promise.all(admissions);
+			await backend.clearQueue(receiver);
+			gates.delete(receiver);
+			modelRelease.release();
+			await vi.waitFor(() => expect(requests.filter((request) => request.id === receiver)).toHaveLength(2));
+			expect(JSON.stringify(requests.filter((request) => request.id === receiver)[1]?.context)).toContain(
+				"频道 work",
+			);
+		} finally {
+			gates.delete(receiver);
+			modelRelease.release();
+			controlRelease.release();
+			await Promise.allSettled(admissions);
 			spy.mockRestore();
 		}
 	});
@@ -457,6 +584,197 @@ test("manual model failure does not pause, but final automatic model failure doe
 		await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(4));
 	});
 }, 30000);
+
+test("cold wake honors the normal default trust policy without an explicit saved decision", async () => {
+	await withFixture(async ({ backend, receiver, sender, service, requests }) => {
+		new ProjectTrustStore(fixture.agent).set(fixture.root, null);
+		const settingsFile = join(fixture.agent, "settings.json");
+		const settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+		writeFileSync(settingsFile, JSON.stringify({ ...settings, defaultProjectTrust: "always" }));
+		await backend.closeSession(receiver);
+		await service.post({ sessionId: sender }, "work", "default trust permits this", "cold-default-trust");
+		await vi.waitFor(() => expect(requests.filter((request) => request.id === receiver)).toHaveLength(1));
+		expect(backend.getSessionBaseline(receiver).channelWakePause).toBeNull();
+	});
+});
+
+test("control cleanup failure leaves history intact and deletion can be retried", async () => {
+	await withFixture(async ({ backend, receiver, file }) => {
+		await backend.setSessionPermissionMode(receiver, "fullAccess");
+		const spy = vi
+			.spyOn(SessionControlStore.prototype, "remove")
+			.mockRejectedValueOnce(new Error("control cleanup unavailable"));
+		try {
+			await expect(backend.deleteSession(receiver, file)).rejects.toThrow("control cleanup unavailable");
+			expect(existsSync(file)).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+		await backend.deleteSession(receiver, file);
+		expect(existsSync(file)).toBe(false);
+		expect((await new SessionControlStore(fixture.agent).read(receiver)).permissionMode).toBe("default");
+	});
+});
+
+test("delete recovery clears controls before completing its durable channel fence", async () => {
+	await withFixture(async ({ backend, receiver, file, service, restart }) => {
+		await backend.setSessionPermissionMode(receiver, "fullAccess");
+		await backend.closeSession(receiver);
+		await service.prepareMaintenance(receiver, "interrupted-delete", "delete", file);
+		rmSync(file);
+		const next = await restart();
+		await (
+			next as unknown as { channelService(cwd: string, root: string): Promise<ChannelService> }
+		).channelService(fixture.root, fixture.root);
+		expect((await new SessionControlStore(fixture.agent).read(receiver)).permissionMode).toBe("default");
+	});
+});
+
+test("a previous background instance cannot strand the replacement cleanup", async () => {
+	await withFixture(async ({ backend, receiver, sender, service, requests }) => {
+		await backend.closeSession(receiver);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			await service.post({ sessionId: sender }, "work", "first incarnation", "background-first");
+			await vi.waitFor(() => expect(requests.filter((request) => request.id === receiver)).toHaveLength(1));
+			await vi.waitFor(() =>
+				expect(backend.getLoadedSessions().find((item) => item.meta.sessionId === receiver)?.streaming).toBe(
+					false,
+				),
+			);
+			await service.notificationMembership(receiver);
+			await backend.closeSession(receiver);
+			await service.post({ sessionId: sender }, "work", "replacement incarnation", "background-second");
+			await vi.waitFor(() => expect(requests.filter((request) => request.id === receiver)).toHaveLength(2));
+			await vi.waitFor(() =>
+				expect(backend.getLoadedSessions().find((item) => item.meta.sessionId === receiver)?.streaming).toBe(
+					false,
+				),
+			);
+			await service.notificationMembership(receiver);
+			await vi.advanceTimersByTimeAsync(30_000);
+			await vi.waitFor(() =>
+				expect(backend.getLoadedSessions().some((item) => item.meta.sessionId === receiver)).toBe(false),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+}, 30_000);
+
+test("background cleanup retries a temporary close failure", async () => {
+	await withFixture(async ({ backend, receiver, sender, service, requests }) => {
+		await backend.closeSession(receiver);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			await service.post({ sessionId: sender }, "work", "temporary cleanup failure", "background-retry");
+			await vi.waitFor(() => expect(requests.filter((request) => request.id === receiver)).toHaveLength(1));
+			await vi.waitFor(() =>
+				expect(backend.getLoadedSessions().find((item) => item.meta.sessionId === receiver)?.streaming).toBe(
+					false,
+				),
+			);
+			await service.notificationMembership(receiver);
+			vi.spyOn(backend, "closeSession").mockRejectedValueOnce(new Error("temporary close failure"));
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(backend.getLoadedSessions().some((item) => item.meta.sessionId === receiver)).toBe(true);
+			await vi.advanceTimersByTimeAsync(30_000);
+			await vi.waitFor(() =>
+				expect(backend.getLoadedSessions().some((item) => item.meta.sessionId === receiver)).toBe(false),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+}, 30_000);
+
+test.each([false, true])("missing project stops automatic execution (cold=%s)", async (cold) => {
+	await withFixture(async ({ backend, receiver, sender, service, requests, file }) => {
+		if (cold) await backend.closeSession(receiver);
+		rmSync(fixture.root, { recursive: true, force: true });
+		await service.post({ sessionId: sender }, "work", "project disappeared", `missing-project-${cold}`);
+		await vi.waitFor(async () =>
+			expect((await new SessionControlStore(fixture.agent).read(receiver, file)).pause?.reason).toBe(
+				"unavailable",
+			),
+		);
+		expect(requests.filter((request) => request.id === receiver)).toHaveLength(0);
+		expect(existsSync(fixture.root)).toBe(false);
+	});
+});
+
+test.each([false, true])(
+	"trusted channel root cannot override a denied session cwd (cold=%s)",
+	async (cold) => {
+		await withFixture(
+			async ({ backend, receiver, sender, service, file, requests }) => {
+				const cwd = backend.getSessionBaseline(receiver).meta.cwd;
+				new ProjectTrustStore(fixture.agent).set(cwd, false);
+				expect(new ProjectTrustStore(fixture.agent).get(fixture.root)).toBe(true);
+				if (cold) await backend.closeSession(receiver);
+				await service.post(
+					{ sessionId: sender },
+					"work",
+					"denied actual working directory",
+					`denied-cwd-${cold}`,
+				);
+				await vi.waitFor(async () =>
+					expect((await new SessionControlStore(fixture.agent).read(receiver, file)).pause?.reason).toBe(
+						"unavailable",
+					),
+				);
+				expect(requests.filter((request) => request.id === receiver)).toHaveLength(0);
+			},
+			{ nestedCwd: true },
+		);
+	},
+);
+
+test.each([
+	[false, false],
+	[false, true],
+	[true, false],
+	[true, true],
+])(
+	"directory changes during eligibility cannot reach SDK execution (cold=%s replace=%s)",
+	async (cold, replace) => {
+		await withFixture(async ({ backend, receiver, sender, service, requests, file }) => {
+			if (cold) await backend.closeSession(receiver);
+			const entered = deferred(),
+				release = deferred();
+			const original = service.notificationMembership.bind(service);
+			const spy = vi.spyOn(service, "notificationMembership").mockImplementationOnce(async (id) => {
+				const members = await original(id);
+				entered.release();
+				await release.promise;
+				return members;
+			});
+			try {
+				await service.post(
+					{ sessionId: sender },
+					"work",
+					"directory changes while checking eligibility",
+					`directory-race-${cold}-${replace}`,
+				);
+				await entered.promise;
+				renameSync(fixture.root, `${fixture.root}-previous`);
+				if (replace) mkdirSync(fixture.root);
+				release.release();
+				await vi.waitFor(async () =>
+					expect((await new SessionControlStore(fixture.agent).read(receiver, file)).pause?.reason).toBe(
+						"unavailable",
+					),
+				);
+				expect(requests.filter((request) => request.id === receiver)).toHaveLength(0);
+				if (cold)
+					expect(backend.getLoadedSessions().some((item) => item.meta.sessionId === receiver)).toBe(false);
+			} finally {
+				release.release();
+				spy.mockRestore();
+			}
+		});
+	},
+);
 
 test("default cold session is found by SDK without a control file", async () => {
 	await withFixture(async ({ backend, service, receiver, sender, requests, file }) => {

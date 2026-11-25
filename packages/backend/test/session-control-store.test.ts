@@ -32,8 +32,19 @@ describe("session controls", () => {
 		expect(await a.read("id", "/one")).toEqual({ file: "/one", permissionMode: "fullAccess", pause });
 		await expect(b.setPause("id", "/other", null)).rejects.toThrow("identity mismatch");
 		await expect(b.remove("id", "/other")).rejects.toThrow("identity mismatch");
+		expect(await a.read("id", "/one")).toEqual({ file: "/one", permissionMode: "fullAccess", pause });
 		await b.remove("id", "/one");
 		expect(await a.read("id")).toEqual({ permissionMode: "default", pause: null });
+	});
+
+	it("removes an unbound unavailable pause with an authorized file", async () => {
+		const store = new SessionControlStore(dir);
+		const unavailable = { reason: "unavailable", timestamp: 123 } as const;
+		await store.setPause("id", undefined, unavailable);
+		expect(await store.read("id")).toEqual({ permissionMode: "default", pause: unavailable });
+		await store.remove("id", "/one");
+		expect(await new SessionControlStore(dir).read("id")).toEqual({ permissionMode: "default", pause: null });
+		expect(JSON.parse(readFileSync(join(dir, "session-controls.json"), "utf8")).sessions).toEqual({});
 	});
 
 	it("allows only unavailable pauses without an identity and binds later", async () => {
@@ -41,7 +52,6 @@ describe("session controls", () => {
 		const unavailable = { reason: "unavailable", timestamp: 123 } as const;
 		await expect(store.setPause("id", undefined, pause)).rejects.toThrow();
 		await store.setPause("id", undefined, unavailable);
-		await expect(store.remove("id", "/one")).rejects.toThrow();
 		expect(await store.permission("id", "/one")).toBe("default");
 		await store.setPermission("id", "/one", "fullAccess");
 		expect(await store.read("id", "/one")).toEqual({

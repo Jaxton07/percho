@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { lstat, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -91,7 +91,7 @@ import {
 import { PermissionGate } from "./permissions/gate";
 import { validateProjectDirectory, validateProjectReference } from "./project/directory";
 import { walkProjectFiles } from "./project/files";
-import { TrustGate } from "./project/trust";
+import { resolveProjectTrust, TrustGate } from "./project/trust";
 import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
 import { RUNTIME_MESSAGE_BYTES } from "./runtime/frames";
@@ -261,6 +261,8 @@ export interface PiBackendOptions {
  * - emitter.ts            泛型订阅/分发原语（9 套事件管线共用）
  * - settings/quota.ts     opencode-go 套餐额度（TTL 缓存 + 官方 API）
  */
+type WakeDirectory = { cwd: string; dev: bigint; ino: bigint };
+
 type AutomaticChannelRun = {
 	state?: TaskRunState;
 	outcome?: "completed" | "failed";
@@ -329,7 +331,7 @@ export class PiBackend {
 		if (this.stopping) return;
 		this.stopping = true;
 		this.channelWake.dispose();
-		for (const timer of this.backgroundCleanup.values()) clearTimeout(timer);
+		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
 		this.backgroundCleanup.clear();
 		void this.stopChannels();
 		const attempt = (work: () => void) => {
@@ -392,7 +394,10 @@ export class PiBackend {
 	private readonly permissionWrites = new WeakMap<RegisteredSession, Promise<void>>();
 	private readonly permissionRevisions = new WeakMap<RegisteredSession, symbol>();
 	private readonly foregroundSessions = new WeakSet<RegisteredSession>();
-	private readonly backgroundCleanup = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly backgroundCleanup = new Map<
+		string,
+		{ entry: RegisteredSession; timer: ReturnType<typeof setTimeout> }
+	>();
 	private readonly channelWake = new ChannelWakeCoordinator(
 		(id, root, valid) => this.attemptChannelWake(id, root, valid),
 		(id, error) => log.warn("channel wake unavailable", id, error),
@@ -455,8 +460,11 @@ export class PiBackend {
 			await this.fileOperations.run([fence.source], "delete", async () => {
 				if ((await sourceExists(fence.source)) || this.registry.has(fence.sessionId)) return;
 				await this.media.deleteOwner(fence.sessionId);
+				await this.sessionControls.remove(fence.sessionId, fence.source);
 				await service.completeMaintenance(fence.sessionId, fence.opId, "deleted");
 				this.channelSubs.delete(fence.sessionId);
+				this.channelWake.clear(fence.sessionId);
+				this.wakePauses.delete(fence.sessionId);
 			});
 		}
 	}
@@ -563,12 +571,35 @@ export class PiBackend {
 		});
 	}
 
+	private checkWakeDirectory(cwd: string, expected?: WakeDirectory): WakeDirectory {
+		const current = statSync(cwd, { bigint: true });
+		if (
+			!current.isDirectory() ||
+			(expected && (expected.cwd !== cwd || expected.dev !== current.dev || expected.ino !== current.ino))
+		)
+			throw new Error("Channel project directory identity changed");
+		return { cwd, dev: current.dev, ino: current.ino };
+	}
+
+	private async verifyWakeProject(
+		cwd: string,
+		root: string,
+		boundRoot?: string,
+		expected?: WakeDirectory,
+	): Promise<WakeDirectory> {
+		const directory = this.checkWakeDirectory(cwd, expected);
+		if ((await resolveChannelProject(cwd, boundRoot)) !== root)
+			throw new Error("Channel project identity changed");
+		return this.checkWakeDirectory(cwd, directory);
+	}
+
 	private async attemptChannelWake(
 		id: string,
 		root: string,
 		valid: () => boolean,
 	): Promise<"done" | "busy" | "paused"> {
 		if (this.stopping || !valid()) return "done";
+		if (!readChannelWatchEnabled(getAgentDir())) return "paused";
 		if (this.pendingControls.has(id)) return "busy";
 		if (this.wakePauses.has(id)) return "paused";
 		let entry = this.registry.get(id);
@@ -578,6 +609,7 @@ export class PiBackend {
 		let file = entry?.session.sessionFile;
 		let cold = false;
 		let started = false;
+		let directory: WakeDirectory | undefined;
 		try {
 			if (!entry) {
 				const control = await this.sessionControls.read(id);
@@ -593,8 +625,22 @@ export class PiBackend {
 				if (verified?.status !== "present" || verified.meta?.cwd !== binding.cwd)
 					throw new Error("Channel session history is unavailable or archived");
 				await (await this.archives()).assertOpen(file);
-				if (this.options.projectTrust !== false && this.trustStore.get(root) !== true)
-					throw new Error("Channel project requires trust before automatic execution");
+				directory = await this.verifyWakeProject(binding.cwd, root, binding.root);
+				for (const cwd of new Set([root, binding.cwd])) {
+					const decision = this.trustStore.get(cwd);
+					const trusted =
+						decision !== false &&
+						(decision === true ||
+							this.options.projectTrust === false ||
+							(await resolveProjectTrust({
+								cwd,
+								trustStore: this.trustStore,
+								defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+									projectTrusted: false,
+								}).getDefaultProjectTrust(),
+							})));
+					if (!trusted) throw new Error("Channel project requires trust before automatic execution");
+				}
 			}
 			if (!entry) {
 				const candidates = this.channelWake.pending(id);
@@ -604,7 +650,9 @@ export class PiBackend {
 
 				if (!file || !existsSync(file) || (await readSessionHeaderId(file)) !== id)
 					throw new Error("Channel session history identity changed");
-				const meta = await this.openSession(file, true);
+				if (!directory) throw new Error("Channel project identity is unavailable");
+				this.checkWakeDirectory(directory.cwd, directory);
+				const meta = await this.openSession(file, true, directory);
 				if (meta.sessionId !== id) throw new Error("Channel session identity changed");
 				entry = this.registry.get(id);
 				cold = true;
@@ -613,8 +661,12 @@ export class PiBackend {
 			if (this.wakePauses.has(id)) return "paused";
 			if (this.pendingControls.has(id) || this.sessionDisposals.has(entry) || this.archiveFrozen.has(entry))
 				return "busy";
-			if ((await resolveChannelProject(entry.cwd, this.channelRoots.get(entry.modeRef))) !== root)
-				throw new Error("Channel project identity changed");
+			directory = await this.verifyWakeProject(
+				entry.cwd,
+				root,
+				this.channelRoots.get(entry.modeRef),
+				directory,
+			);
 			const candidates = this.channelWake.pending(id);
 			const members = await this.channelServiceAtRoot(root).notificationMembership(id);
 			this.channelWake.prune(id, candidates, members);
@@ -632,7 +684,11 @@ export class PiBackend {
 			)
 				return "paused";
 			if (this.pendingControls.has(id) || (file && this.fileOperations.has(file))) return "busy";
-			if (this.trustStore.get(root) === false) throw new Error("Channel project trust was revoked");
+			if (!readChannelWatchEnabled(getAgentDir())) return "paused";
+			if (this.trustStore.get(root) === false || this.trustStore.get(entry.cwd) === false)
+				throw new Error("Channel project trust was revoked");
+			// Membership checks are asynchronous; fence directory removal/replacement at the actual SDK entry.
+			this.checkWakeDirectory(entry.cwd, directory);
 			// No await between releasing this lease and SDK's synchronous message admission.
 			const lease = entry.session.tryAcquireIdleLease({ cancelCacheWarming: true });
 			if (!lease) return "busy";
@@ -692,8 +748,12 @@ export class PiBackend {
 
 	private scheduleBackgroundCleanup(entry: RegisteredSession): void {
 		const id = entry.session.sessionId;
-		if (this.stopping || this.backgroundCleanup.has(id)) return;
+		if (this.stopping || this.registry.get(id) !== entry || this.foregroundSessions.has(entry)) return;
+		const existing = this.backgroundCleanup.get(id);
+		if (existing?.entry === entry) return;
+		if (existing) clearTimeout(existing.timer);
 		const timer = setTimeout(() => {
+			if (this.backgroundCleanup.get(id)?.timer !== timer) return;
 			this.backgroundCleanup.delete(id);
 			if (this.registry.get(id) !== entry || this.foregroundSessions.has(entry)) return;
 			if (this.channelWake.pending(id).length) return this.scheduleBackgroundCleanup(entry);
@@ -701,11 +761,14 @@ export class PiBackend {
 				({ closed }) => {
 					if (!closed) this.scheduleBackgroundCleanup(entry);
 				},
-				(error) => log.warn("background session cleanup failed", id, error),
+				(error) => {
+					log.warn("background session cleanup failed", id, error);
+					this.scheduleBackgroundCleanup(entry);
+				},
 			);
 		}, 30_000);
 		timer.unref();
-		this.backgroundCleanup.set(id, timer);
+		this.backgroundCleanup.set(id, { entry, timer });
 	}
 
 	private async channelServiceForFile(
@@ -1804,13 +1867,13 @@ export class PiBackend {
 	 *   （短路在资源加载/扩展构造之前，重复 open 不再重复 subscribe/trace）；
 	 * - 失败（含构造失败）必清 in-flight key → 可重试。
 	 */
-	async openSession(filePath: string, background = false): Promise<SessionMeta> {
+	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
 		const key = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
 		const meta = await this.trackCreation(() =>
 			this.openFlights.run(this.fileOperations.key(key), () =>
 				this.fileOperations.run([key], "open", async () => {
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key, background);
+					return this.openSessionOnce(key, background, directory);
 				}),
 			),
 		).catch(async (error: unknown) => {
@@ -1824,14 +1887,18 @@ export class PiBackend {
 		const entry = this.registry.get(meta.sessionId);
 		if (!background && entry) {
 			this.foregroundSessions.add(entry);
-			const timer = this.backgroundCleanup.get(meta.sessionId);
-			if (timer) clearTimeout(timer);
+			const cleanup = this.backgroundCleanup.get(meta.sessionId);
+			if (cleanup) clearTimeout(cleanup.timer);
 			this.backgroundCleanup.delete(meta.sessionId);
 		}
 		return meta;
 	}
 
-	private async openSessionOnce(filePath: string, background = false): Promise<SessionMeta> {
+	private async openSessionOnce(
+		filePath: string,
+		background = false,
+		directory?: WakeDirectory,
+	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
 		const targetFile = this.fileOperations.key(filePath);
 		const registered = this.registry.list().find((entry) => {
@@ -1850,7 +1917,7 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath, background);
+				return this.openSessionOnce(filePath, background, directory);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
@@ -1915,7 +1982,7 @@ export class PiBackend {
 				});
 			},
 			channelRoot,
-			{ id: sessionManager.getSessionId(), file: filePath, background },
+			{ id: sessionManager.getSessionId(), file: filePath, background, directory },
 		);
 		if (channelRoot) {
 			try {
@@ -2029,9 +2096,16 @@ export class PiBackend {
 			load: () => Promise<{ settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader }>;
 		}) => Promise<CreateAgentSessionResult>,
 		channelRoot?: string,
-		identity?: { id: string; file: string; background?: boolean },
+		identity?: { id: string; file: string; background?: boolean; directory?: WakeDirectory },
 	): Promise<AgentSession> {
 		this.assertRunning();
+		const directory = identity?.background ? this.checkWakeDirectory(cwd, identity.directory) : undefined;
+		const checkBackgroundProject = () => {
+			if (!directory) return;
+			this.checkWakeDirectory(cwd, directory);
+			if (this.trustStore.get(cwd) === false || this.trustStore.get(channelRoot ?? cwd) === false)
+				throw new Error("Channel project trust was revoked");
+		};
 		const control = identity ? await this.sessionControls.read(identity.id, identity.file) : undefined;
 		const initialPermission = control?.permissionMode ?? "default";
 		if (identity) {
@@ -2060,12 +2134,14 @@ export class PiBackend {
 			const load = async () => {
 				this.assertRunning();
 				const endResources = measureSessionSwitch("resourceLoad");
+				checkBackgroundProject();
 				loaded ??= await this.projectLoader.load(cwd, {
 					askTrust: identity?.background ? false : undefined,
 					confirm: confirmBridge,
 					modeRef,
 					mcpObserver: mcpOwner.observer,
 				});
+				checkBackgroundProject();
 				endResources();
 				this.assertRunning();
 				return loaded;
@@ -2082,6 +2158,7 @@ export class PiBackend {
 			});
 			endCreate();
 			candidate = session;
+			checkBackgroundProject();
 			this.installChannelContextObserver(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
@@ -2099,6 +2176,7 @@ export class PiBackend {
 			}
 			gate.bindSession(session.sessionId);
 			const endBind = measureSessionSwitch("bindExtensions");
+			checkBackgroundProject();
 			const dialogs = await this.bindSessionExtensions(session, session.sessionId, cwd);
 			endBind();
 			candidateDialogs = dialogs;
@@ -2527,7 +2605,6 @@ export class PiBackend {
 			);
 			// Archive records acquire their own file lease; never re-enter it while holding delete's lease.
 			await (await this.archives()).removeRecord(sessionId, removedFile);
-			await this.sessionControls.remove(sessionId, removedFile);
 			this.channelWake.clear(sessionId);
 			this.wakePauses.delete(sessionId);
 			await this.sessionCatalog
@@ -2691,6 +2768,11 @@ export class PiBackend {
 			(!currentFingerprint || JSON.stringify(finalFingerprint) !== JSON.stringify(currentFingerprint))
 		)
 			throw new Error("Session file identity changed; delete can be retried");
+		// Delete authorization is durable and the source is verified; fail before unlink if controls cannot be cleared.
+		await this.sessionControls.remove(sessionId, file);
+		const deletionFingerprint = await fingerprint();
+		if (deletionFingerprint && JSON.stringify(deletionFingerprint) !== JSON.stringify(finalFingerprint))
+			throw new Error("Session file identity changed; delete can be retried");
 		await unlink(file).catch((error: NodeJS.ErrnoException) => {
 			if (error.code !== "ENOENT") throw error;
 		});
@@ -2746,7 +2828,10 @@ export class PiBackend {
 						})),
 						preflightResult: (disposition) => {
 							switch (disposition) {
-								case "handled": // 扩展命令已就地处理，本轮不会再有模型响应
+								case "handled": // 命令完成，不是恢复自动协作的新任务
+									accepted = true;
+									resolve();
+									break;
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
 									accepted = true;
@@ -3679,6 +3764,7 @@ export class PiBackend {
 
 	/** 先持久保存，再更新运行态；失败时不报告授权变更成功。 */
 	async setSessionPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
+		if (mode !== "default" && mode !== "fullAccess") throw new Error("Invalid permission mode");
 		const entry = this.registry.get(sessionId);
 		if (!entry || entry.readOnly) throw new Error(`Session not found: ${sessionId}`);
 		const file = entry.session.sessionManager.getSessionFile();
@@ -3739,6 +3825,7 @@ export class PiBackend {
 			log.error("settings.json 写入失败（channel-watch 开关未保存）", err);
 			throw err; // ipcMain.handle，reject 传回 renderer
 		}
+		if (!enabled) this.channelWake.clearAll();
 		log.info("channel watch enabled", enabled);
 	}
 
@@ -3749,7 +3836,7 @@ export class PiBackend {
 	dispose(): void {
 		this.stopping = true;
 		this.channelWake.dispose();
-		for (const timer of this.backgroundCleanup.values()) clearTimeout(timer);
+		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
 		this.backgroundCleanup.clear();
 		void this.stopChannels().then((results) => {
 			for (const result of results)

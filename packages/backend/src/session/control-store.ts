@@ -122,10 +122,10 @@ export class SessionControlStore {
 			});
 		});
 	}
+	// Caller must authorize deletion using existing durable deletion credentials and source identity.
 	async remove(id: string, file: string): Promise<void> {
 		await this.store.update((state) => {
-			const existing = entryFor(state, id, file);
-			if (existing && !existing.file) throw new Error("Session control identity mismatch");
+			entryFor(state, id, file);
 			delete state.sessions[id];
 		});
 	}
