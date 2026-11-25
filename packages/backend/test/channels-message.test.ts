@@ -22,6 +22,16 @@ afterEach(() => {
 });
 
 describe("channel messages", () => {
+	it("retains full 64-bit message identifiers in notification snapshots", () => {
+		const db = store.open(true);
+		if (!db) throw new Error("Expected database");
+		db.prepare(
+			"INSERT OR REPLACE INTO sqlite_sequence(name,seq) VALUES ('messages', CAST(? AS INTEGER))",
+		).run("9007199254740992");
+		const sent = store.post(alice, "t", "large", "large");
+		expect(sent.id).toBe("9007199254740993");
+		expect(store.notificationSnapshot("bob")).toEqual([{ topic: "t", unread: 1, epoch: 1, upper: sent.id }]);
+	});
 	it("rejects cursors forged using the public database identity", () => {
 		for (let i = 0; i < 3; i++) store.post(alice, "t", `${i}`, `p${i}`);
 		const page = store.read(bob, { topic: "t", limit: 1 }, "first");

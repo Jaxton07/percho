@@ -1,3 +1,4 @@
+import { channelWakeDetails } from "../channel-wakeup";
 import { readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
 import { modelGenerationStats } from "../model-generation";
@@ -245,6 +246,7 @@ export const REDUCED_EVENT_TYPES = [
 	"compaction_start",
 	"compaction_end",
 	"compaction_pause",
+	"channel_wake_pause",
 	"summarization_retry_scheduled",
 	"summarization_retry_attempt_start",
 	"summarization_retry_finished",
@@ -319,6 +321,15 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			};
 		}
 		case "message_start": {
+			const wake = channelWakeDetails(event.message);
+			if (wake)
+				return appendMessage(state, {
+					kind: "system",
+					id: newMessageId(),
+					text: "",
+					timestamp: event.message.timestamp ?? Date.now(),
+					channelWake: wake,
+				});
 			// 防御：assistant 消息开始但容器不存在时（如 turn_start 缺失）补建
 			if (event.message.role === "assistant" && !state.streaming) {
 				state = {
@@ -641,6 +652,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "queue_update":
 			// SDK 整组下发（steering 桌面端不用）；投递/清空都由 SDK 侧触发后推新数组
 			return { ...state, followUpQueue: [...event.followUp] };
+		case "channel_wake_pause":
+			return { ...state, channelWakePause: event.pause };
 		case "compaction_pause":
 			return event.pause
 				? {

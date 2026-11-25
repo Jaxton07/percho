@@ -5,10 +5,13 @@ import { Worker } from "node:worker_threads";
 import type { ProjectChannelFence } from "./database";
 import type {
 	ChannelActor,
+	ChannelCommittedPost,
 	ChannelFence,
 	ChannelManageParams,
 	ChannelManageResult,
 	ChannelMessage,
+	ChannelNotificationMember,
+	ChannelNotificationSnapshotEntry,
 	ChannelReadParams,
 	ChannelReadResult,
 	ChannelSnapshotEntry,
@@ -26,6 +29,13 @@ export interface ChannelServiceOptions extends ChannelDatabaseServiceOptions {
 /** One worker for all projects belonging to a backend. */
 export class ChannelDatabaseService {
 	private worker?: Worker;
+	private readonly postListeners = new Set<(post: ChannelCommittedPost) => void>();
+	subscribePosts(listener: (post: ChannelCommittedPost) => void): () => void {
+		this.postListeners.add(listener);
+		return () => {
+			this.postListeners.delete(listener);
+		};
+	}
 	private sequence = 0;
 	private disposed = false;
 	private closing?: Promise<void>;
@@ -51,17 +61,29 @@ export class ChannelDatabaseService {
 				: [],
 		});
 		this.worker = worker;
-		worker.on("message", (message: { id: number; result?: unknown; error?: string }) => {
-			const pending = this.pending.get(message.id);
-			if (!pending) return;
-			this.pending.delete(message.id);
-			if (message.error !== undefined) pending.reject(new Error(message.error));
-			else pending.resolve(message.result);
-			if (!this.pending.size) {
-				worker.unref();
-				this.scheduleIdle(worker);
-			}
-		});
+		worker.on(
+			"message",
+			(message: { id: number; result?: unknown; error?: string; committed?: ChannelCommittedPost }) => {
+				const pending = this.pending.get(message.id);
+				if (!pending) return;
+				this.pending.delete(message.id);
+				if (message.committed) {
+					for (const listener of this.postListeners) {
+						try {
+							listener(message.committed);
+						} catch (error) {
+							console.error("Channel post listener failed:", error);
+						}
+					}
+				}
+				if (message.error !== undefined) pending.reject(new Error(message.error));
+				else pending.resolve(message.result);
+				if (!this.pending.size) {
+					worker.unref();
+					this.scheduleIdle(worker);
+				}
+			},
+		);
 		const fail = (error: Error) => {
 			if (this.worker !== worker) return;
 			this.worker = undefined;
@@ -192,6 +214,12 @@ export class ChannelService {
 	}
 	snapshot(sessionId: string): Promise<ChannelSnapshotEntry[]> {
 		return this.call("snapshot", [sessionId]);
+	}
+	notificationMembership(sessionId: string): Promise<ChannelNotificationMember[]> {
+		return this.call("notificationMembership", [sessionId]);
+	}
+	notificationSnapshot(sessionId: string): Promise<ChannelNotificationSnapshotEntry[]> {
+		return this.call("notificationSnapshot", [sessionId]);
 	}
 	post(actor: ChannelActor, topic: string, message: string, callId: string): Promise<ChannelMessage> {
 		return this.call("post", [actor, topic, message, callId]);

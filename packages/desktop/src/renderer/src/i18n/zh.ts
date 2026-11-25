@@ -407,6 +407,14 @@ export const zh = {
 		xhigh: "特高",
 		max: "最大",
 	},
+	channelWake: { continued: "因频道 {topics} 新消息自动继续" },
+	channelWakePause: {
+		stopped: "频道自动继续已暂停：任务已停止。",
+		protection: "频道自动继续已暂停：需要处理保护状态。",
+		failed: "频道自动继续已暂停：自动任务失败。",
+		unavailable: "频道自动继续已暂停：会话无法安全运行。",
+		resumeHint: "发送消息或明确重试后，可恢复后续自动协作。",
+	},
 	compaction: {
 		retrying: "正在重试摘要 {attempt}/{maxAttempts}",
 		paused: {
@@ -1190,6 +1198,7 @@ export const zh = {
 		overflowCollapsed: "还有 {count} 条通知被折叠 · 同源重复已合并",
 		sessionCreateFailed: "创建会话失败",
 		sessionOpenFailed: "打开会话失败",
+		channelWakeOpenFailed: "打开失败，频道自动唤醒已暂停",
 		forkFailed: "分叉会话失败",
 		recallFailed: "撤回消息失败",
 		retryFailed: "重试未受理",

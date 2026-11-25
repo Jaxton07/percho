@@ -31,6 +31,19 @@ export interface ChannelSnapshotEntry {
 	topic: string;
 	unread: number;
 }
+export interface ChannelNotificationSnapshotEntry extends ChannelSnapshotEntry {
+	epoch: number;
+	upper: string;
+}
+export interface ChannelNotificationMember {
+	topic: string;
+	epoch: number;
+}
+export interface ChannelCommittedPost {
+	projectRoot: string;
+	message: Pick<ChannelMessage, "id" | "topic" | "sender">;
+	recipients: { sessionId: string; epoch: number }[];
+}
 export interface ChannelMessage {
 	id: string;
 	topic: string;

@@ -12,6 +12,8 @@ const projects = new Map<string, ChannelStore>();
 const projectMethods = new Set([
 	"manage",
 	"snapshot",
+	"notificationSnapshot",
+	"notificationMembership",
 	"post",
 	"read",
 	"prepareMaintenance",
@@ -59,6 +61,11 @@ port.on(
 				target = database;
 			} else {
 				throw new Error("Unknown channel method or missing project scope");
+			}
+			if (method === "post" && target instanceof ChannelStore) {
+				const { message, committed } = target.postWithNotification(...(args as [never, never, never, never]));
+				port.postMessage({ id, result: message, committed });
+				return;
 			}
 			const fn = (target as unknown as Record<string, (...args: unknown[]) => unknown>)[method];
 			if (!fn) throw new Error(`Channel method unavailable: ${method}`);

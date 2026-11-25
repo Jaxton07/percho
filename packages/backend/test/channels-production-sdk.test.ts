@@ -49,6 +49,67 @@ function response(tool: boolean): AssistantMessage {
 	};
 }
 
+test("session permission survives closing and backend restart", async () => {
+	const base = resolve("../../.local/tmp/channel-permission");
+	mkdirSync(base, { recursive: true });
+	const dir = mkdtempSync(join(base, "case-"));
+	fixture.root = join(dir, "project");
+	fixture.agent = join(dir, "agent");
+	mkdirSync(fixture.root);
+	mkdirSync(fixture.agent);
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	const previousHome = process.env.HOME;
+	process.env.HOME = dir;
+	process.env.PI_CODING_AGENT_DIR = fixture.agent;
+	new ProjectTrustStore(fixture.agent).set(fixture.root, true);
+	let backend = new PiBackend({ permissionGates: false });
+	try {
+		const meta = await backend.createSession({ cwd: fixture.root });
+		const registry = (backend as unknown as { registry: import("../src/session/registry").SessionRegistry })
+			.registry;
+		const session = registry.get(meta.sessionId)?.session;
+		if (!session) throw new Error("Missing actual session");
+		session.agent.state.model = model;
+		const runtime = (session as unknown as { _modelRuntime: { checkAuth: () => Promise<unknown> } })
+			._modelRuntime;
+		vi.spyOn(runtime, "checkAuth").mockResolvedValue({ type: "api_key", key: "fixture" });
+		session.agent.streamFunction = async () => {
+			const message = response(false);
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "done", reason: "stop", message });
+			return stream;
+		};
+		await session.prompt("persist history");
+		const file = session.sessionManager.getSessionFile();
+		if (!file) throw new Error("Missing history");
+		await backend.setSessionPermissionMode(meta.sessionId, "fullAccess");
+		await backend.closeSession(meta.sessionId);
+		await backend.openSession(file);
+		expect(backend.getSessionPermissionMode(meta.sessionId)).toBe("fullAccess");
+		await backend.shutdown();
+		backend = new PiBackend({ permissionGates: false });
+		await backend.openSession(file);
+		expect(backend.getSessionPermissionMode(meta.sessionId)).toBe("fullAccess");
+		await backend.setSessionPermissionMode(meta.sessionId, "default");
+		await backend.closeSession(meta.sessionId);
+		await backend.openSession(file);
+		expect(backend.getSessionPermissionMode(meta.sessionId)).toBe("default");
+		writeFileSync(join(fixture.agent, "session-controls.json"), "{broken");
+		await expect(backend.setSessionPermissionMode(meta.sessionId, "fullAccess")).rejects.toThrow();
+		expect(backend.getSessionPermissionMode(meta.sessionId)).toBe("default");
+		await backend.closeSession(meta.sessionId);
+		await expect(backend.openSession(file)).rejects.toThrow();
+	} finally {
+		vi.restoreAllMocks();
+		await backend.shutdown();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 30000);
+
 test("production backend carries unread projection through real SDK tool continuation without read-only writes", async () => {
 	const base = resolve("../../.local/tmp/channels-production-sdk");
 	mkdirSync(base, { recursive: true });
@@ -78,6 +139,8 @@ test("production backend carries unread projection through real SDK tool continu
 			backend as unknown as { channelService(cwd: string, root: string): Promise<ChannelService> }
 		).channelService(fixture.root, fixture.root);
 		await service.manage({ sessionId: meta.sessionId }, { action: "create", topic: "work" });
+		// Prepare unread fixtures without starting an automatic task; the manual prompt below resumes.
+		await backend.abort(meta.sessionId);
 		await service.manage({ sessionId: "other" }, { action: "subscribe", topic: "work" });
 		for (let i = 0; i < 5; i++)
 			await service.post({ sessionId: "other" }, "work", `message-${i}`, `post-${i}`);

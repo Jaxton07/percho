@@ -55,7 +55,8 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 			annotations: { readOnlyHint: false, destructiveHint: false },
 			promptSnippet: "channel_manage({action, topic}) — manage channel membership",
 			label: "Manage channels",
-			description: "Create, subscribe, unsubscribe or list project channels.",
+			description:
+				"Create, subscribe, unsubscribe or list project channels. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions.",
 			parameters: Type.Object(
 				{
 					action,
@@ -78,7 +79,8 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 			annotations: { readOnlyHint: false, destructiveHint: false },
 			promptSnippet: "channel_post({topic, message}) — post a channel message",
 			label: "Post channel message",
-			description: "Post a message to a subscribed channel without waking other sessions.",
+			description:
+				"Post useful new collaboration information to a subscribed channel; new messages can automatically run subscribers with their existing permissions and incur model costs. Do not send acknowledgements, pleasantries, or repetitive replies; if no action is needed, end without posting.",
 			parameters: Type.Object({ topic: Type.String(), message: Type.String() }, strict),
 			async execute(id, params) {
 				return run(async () => {

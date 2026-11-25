@@ -796,6 +796,7 @@ it("stopping also cancels a dialog opened while a session is still being constru
 		dispose = vi.fn();
 	const session = {
 		sessionId: "constructing",
+		agent: {},
 		setCompactionPolicy: vi.fn(),
 		bindExtensions: async ({ uiContext }: { uiContext: { input: (title: string) => Promise<unknown> } }) => {
 			entered();

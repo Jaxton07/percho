@@ -699,13 +699,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			// 自动卸载的选择竞态（spec D5）：策略判定「可卸」时它还不是 active，
 			// 但 close 在我们这个 await 里真的关掉了它 —— 此时用户刚好选中了它。
 			// 那样就把用户刚点的会话换成空白/消失 —— 所以重新打开后端会话，而不是把 UI 抹掉。
-			// 只重建 backend（loadBundle:false）：**不**重载磁盘历史，idle transcript 原样保留。
+			// 重建后安装新实例基线，权限和暂停状态均以后端为准。
 			if (intent === "gc" && get().activeSessionId === sessionId) {
 				const file = get().sessions.find((s) => s.sessionId === sessionId)?.sessionFile;
 				// 重建的后端事件序号从 1 重新计数；旧边界会把它们当成过期事件全部丢弃（界面停在「思考中」）。
 				forgetSessionBoundary(sessionId);
 				if (file && (await ensureOpenSession(file, { loadBundle: false }))) {
-					await restorePermissionMode(sessionId);
+					await loadSessionBundle(sessionId);
 					return { closed: false };
 				}
 				// 恢复失败（或没有会话文件）：下面的常规清理照走；提示已由共享 open 链报过一次
@@ -988,17 +988,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	/**
 	 * 切换会话权限模式：乐观更新 + IPC 同步，失败回滚 + toast（范式同 setChannelWatchEnabled）。
 	 * 新会话页的档位不走这里（它存在 `newSessionDraft.permissionMode`，promotion 后由 store 应用）。
-	 * 后端为内存态即时生效（每次 tool_call 实时读），无需重升会话。
+	 * 权限持久化由后端负责，界面不保存会话权限偏好。
 	 */
 	setSessionPermissionMode: async (sessionId, mode) => {
 		const previous = get().permissionModes[sessionId] ?? "default";
 		set((state) => ({ permissionModes: withPermissionMode(state.permissionModes, sessionId, mode) }));
 		try {
 			await getExecutionApi(sessionId).setPermissionMode({ sessionId, mode });
-			// D7：IPC 成功才记（失败回滚不记）；传 default 则会删键
-			if (environmentEntityRef(sessionId).environment.kind === "local") {
-				useUiPreferencesStore.getState().rememberPermissionMode(sessionId, mode);
-			}
 		} catch (error) {
 			set((state) => ({ permissionModes: withPermissionMode(state.permissionModes, sessionId, previous) }));
 			console.error("切换权限模式失败", error);
@@ -1016,11 +1012,10 @@ const sessionLoader = createSessionLoader({
 			sessions: [...state.sessions.filter((s) => s.sessionId !== meta.sessionId), meta],
 			lastUsedAt: { ...state.lastUsedAt, [meta.sessionId]: Date.now() },
 		})),
-	readPermissionMode: (sessionId) => useSessionsStore.getState().permissionModes[sessionId],
 	writePermissionMode: applyBackendPermissionMode,
 });
 // Bind the coordinator methods directly; no private forwarding facade.
-const { loadSessionBundle, restorePermissionMode, ensureOpenSession } = sessionLoader;
+const { loadSessionBundle, ensureOpenSession } = sessionLoader;
 
 const remoteRecovery = new Map<string, number>();
 export function invalidateEnvironmentSessions(environment: EnvironmentRef): number {
@@ -1112,6 +1107,7 @@ export async function synchronizeEnvironmentSessions(
 							agentActive: summary.streaming,
 							compacting: summary.compacting,
 							compactionPause: summary.compactionPause ?? null,
+							channelWakePause: summary.channelWakePause ?? null,
 							summarizationRetry: null,
 							phase: previous?.pendingPermissions.length
 								? "awaiting_permission"

@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { makeChannelsExtension } from "../src/tools/channels/extension";
+import { resolveChannelProject } from "../src/tools/channels/project";
 import type { ChannelService } from "../src/tools/channels/service";
 
 test("unread projection is ephemeral, fails softly and never wakes sessions", async () => {
@@ -50,6 +51,38 @@ test("unread projection is ephemeral, fails softly and never wakes sessions", as
 	expect(modes).toEqual([true, true, true, false, true]);
 	await handlers.get("session_shutdown")!({}, ctx);
 	expect(await handlers.get("context_with_system")!(event, ctx)).toBeUndefined();
+});
+
+test("confirms only a constructed unread context snapshot", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	const confirmations: unknown[] = [];
+	const ctx = { sessionManager: { getSessionId: () => "s" } } as unknown as ExtensionContext;
+	const extension = makeChannelsExtension({
+		cwd: process.cwd(),
+		agentDir: process.cwd(),
+		isEnabled: () => true,
+		authorizeRoot: async () => true,
+		service: async () =>
+			({
+				snapshot: async () => [{ topic: "x", unread: 1 }],
+				notificationSnapshot: async () => [{ topic: "x", unread: 1, epoch: 1, upper: "42" }],
+			}) as unknown as ChannelService,
+		onContextSnapshot: (id, root, entries) => confirmations.push({ id, root, entries }),
+	});
+	await extension.factory({
+		on: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler),
+		registerTool: () => {},
+	} as unknown as ExtensionAPI);
+	await handlers.get("session_start")!({}, ctx);
+	expect(confirmations).toEqual([]);
+	await handlers.get("context_with_system")!({ messages: [] }, ctx);
+	expect(confirmations).toEqual([
+		{
+			id: "s",
+			root: await resolveChannelProject(process.cwd()),
+			entries: [{ topic: "x", unread: 1, epoch: 1, upper: "42" }],
+		},
+	]);
 });
 
 test("disabled at load exposes no tools and remains disabled until reload", async () => {

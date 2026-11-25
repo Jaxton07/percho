@@ -146,7 +146,6 @@ import {
 	useSessionsStore,
 } from "./stores/sessions";
 import { useTranscriptStore } from "./stores/transcript";
-import { useUiPreferencesStore } from "./stores/ui-preferences";
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "remote-data" };
 const disposers: Array<() => void> = [];
@@ -504,7 +503,6 @@ beforeEach(() => {
 	useTranscriptStore.setState({ bySession: {} });
 	useDraftStore.setState({ bySession: {}, failedBySession: {}, pendingBySession: {}, errorsBySession: {} });
 	useSessionWorkspaceStore.setState({ members: [], activeFile: null, epoch: 0 });
-	useUiPreferencesStore.setState({ sessionPermissionModes: {} });
 });
 afterEach(() => {
 	for (const dispose of disposers.splice(0).reverse()) dispose();
@@ -586,7 +584,6 @@ describe("session ownership through the actual renderer execution boundary", () 
 
 	it("never restores a persisted remote fullAccess preference when reopening a session", async () => {
 		const sessionId = environmentEntityKey(remote, "same-id");
-		useUiPreferencesStore.setState({ sessionPermissionModes: { [sessionId]: "fullAccess" } });
 		const result = await useSessionsStore
 			.getState()
 			.openFromHistory(environmentEntityKey(remote, "/same/history.jsonl"));

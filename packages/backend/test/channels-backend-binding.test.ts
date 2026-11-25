@@ -150,37 +150,39 @@ it("scopes deletion fingerprints by project even for the same operation", async 
 	}
 });
 
-it("refreshes writable peers in the same project and tolerates snapshot errors", async () => {
+it("refreshes only committed-message subscribers and isolates snapshot errors", async () => {
 	mkdirSync(".local/tmp", { recursive: true });
 	const root = mkdtempSync(join(process.cwd(), ".local/tmp/channel-peers-"));
-	const other = join(root, "other");
-	mkdirSync(other);
+	const agent = join(root, "agent");
+	mkdirSync(agent);
+	vi.stubEnv("PI_CODING_AGENT_DIR", agent);
 	const backend = new PiBackend();
 	const internal = backend as unknown as {
-		registry: { list: () => unknown[]; get: (id: string) => unknown };
-		refreshChannelPeers: (id: string, cwd: string, mode: undefined) => Promise<void>;
+		registry: { has: (id: string) => boolean };
+		channelWake: { dispose: () => void };
+		channelServiceAtRoot: (root: string) => ChannelService;
 	};
-	const entries = [
-		{ session: { sessionId: "sender" }, cwd: root, modeRef: {} },
-		{ session: { sessionId: "peer" }, cwd: root, modeRef: {} },
-		{ session: { sessionId: "readonly" }, cwd: root, modeRef: {}, readOnly: true },
-		{ session: { sessionId: "other" }, cwd: other, modeRef: {} },
-	];
-	vi.spyOn(internal.registry, "list").mockReturnValue(entries);
-	vi.spyOn(internal.registry, "get").mockImplementation((id) =>
-		entries.find((entry) => entry.session.sessionId === id),
-	);
+	// This test exercises committed-post UI refresh, not model execution.
+	internal.channelWake.dispose();
+	vi.spyOn(internal.registry, "has").mockImplementation((id) => id === "peer" || id === "other");
 	const refresh = vi
 		.spyOn(backend, "getChannelSubscriptions")
 		.mockRejectedValue(new Error("storage unavailable"));
 	try {
-		await internal.refreshChannelPeers("sender", root, undefined);
-		expect(refresh).toHaveBeenCalledTimes(2);
-		expect(refresh).toHaveBeenCalledWith("peer");
-		expect(refresh).toHaveBeenCalledWith("other");
+		const service = internal.channelServiceAtRoot(root);
+		await service.manage({ sessionId: "sender" }, { action: "create", topic: "work" });
+		await service.manage({ sessionId: "peer" }, { action: "subscribe", topic: "work" });
+		await service.manage({ sessionId: "other" }, { action: "create", topic: "unrelated" });
+		await expect(service.post({ sessionId: "sender" }, "work", "hello", "once")).resolves.toMatchObject({
+			body: "hello",
+		});
+		expect(refresh).toHaveBeenCalledExactlyOnceWith("peer");
+		await service.post({ sessionId: "sender" }, "work", "hello", "once");
+		expect(refresh).toHaveBeenCalledTimes(1);
 	} finally {
 		vi.restoreAllMocks();
 		await backend.shutdown();
+		vi.unstubAllEnvs();
 		rmSync(root, { recursive: true, force: true });
 	}
 });

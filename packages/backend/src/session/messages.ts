@@ -1,5 +1,6 @@
 import { parseSessionEntries, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+	channelWakeDetails,
 	composerDocumentText,
 	displayImagesFromDetails,
 	extractSubagentRuns,
@@ -261,6 +262,16 @@ export function toSessionMessages(
 	for (const raw of rawMessages as RawMessage[]) {
 		const start = out.length;
 		try {
+			const wake = channelWakeDetails(raw);
+			if (wake) {
+				out.push({
+					role: "channel-wakeup",
+					text: "",
+					topics: wake.topics,
+					timestamp: raw.timestamp ?? Date.now(),
+				});
+				continue;
+			}
 			if (raw.role === "compaction") {
 				// 历史回放的压缩分割线（实时路径由 compaction_start/end 事件产生）
 				out.push({

@@ -30,6 +30,42 @@ const compactionEntry = (id: string, parentId: string, timestamp: number) =>
 		fromHook: false,
 	});
 
+describe("频道自动继续回放", () => {
+	it("保留自定义消息的频道来源及历史位置，不显示后台正文", () => {
+		const content = [
+			header("wake"),
+			userEntry("m1", null, "hello", 1),
+			line({
+				type: "message",
+				id: "w1",
+				parentId: "m1",
+				timestamp: new Date(2).toISOString(),
+				message: {
+					role: "custom",
+					customType: "channel-wakeup",
+					content: "后台中文",
+					details: { topics: ["work", "team"] },
+					timestamp: 2,
+				},
+			}),
+		].join("\n");
+		expect(readSessionMessagesFromContent(content)).toEqual([
+			expect.objectContaining({ role: "user", text: "hello" }),
+			{
+				role: "channel-wakeup",
+				text: "",
+				topics: ["work", "team"],
+				timestamp: 2,
+				entryId: "w1",
+				historyId: "entry:w1:0",
+			},
+		]);
+		expect(
+			toSessionMessages([{ role: "custom", customType: "other", details: { topics: ["work"] } }]),
+		).toEqual([]);
+	});
+});
+
 describe("模型生成统计回放", () => {
 	it("从历史文件保留普通回复、工具回复和空内容回复的统计，拆分片段不重复计量", () => {
 		const messages = [

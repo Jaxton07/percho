@@ -8,6 +8,13 @@ export function SystemMessage({ message }: { message: Extract<UIMessage, { kind:
 	const [expanded, setExpanded] = useState(false);
 	const compact = message.compact;
 	if (!compact) {
+		if (message.channelWake) {
+			return (
+				<CompactionDivider>
+					{t("channelWake.continued", { topics: message.channelWake.topics.join(", ") })}
+				</CompactionDivider>
+			);
+		}
 		const mutex = message.mutex;
 		if (mutex) {
 			const fileName = mutex.extensionPath.split(/[\\/]/).pop() ?? mutex.extensionPath;

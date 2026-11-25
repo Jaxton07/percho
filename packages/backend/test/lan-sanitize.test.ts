@@ -273,7 +273,12 @@ describe("FORWARDABLE 派生自 REDUCED_EVENT_TYPES（单一事实源）", () =>
 		// 经 sanitizeSessionEvent 行为探测（白名单不导出，行为即契约）：
 		// reducer 处理且未被排除的类型必须通过；被排除与非 reducer 类型必须被丢弃
 		const reduced = [...REDUCED_EVENT_TYPES];
-		const excluded = new Set(["auto_retry_start", "auto_retry_end", "stream_guard_tripped"]);
+		const excluded = new Set([
+			"auto_retry_start",
+			"auto_retry_end",
+			"stream_guard_tripped",
+			"channel_wake_pause",
+		]);
 		for (const type of reduced) {
 			// 最小合成事件：载荷字段可能缺失（sanitize 内部访问会抛 TypeError）——
 			// 抛错 = 白名单放行后进入转换逻辑 = 分支存在，与「被丢弃返回 null」区分

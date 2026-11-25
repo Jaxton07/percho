@@ -4,11 +4,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { ChannelDatabase } from "./database";
 import type {
 	ChannelActor,
+	ChannelCommittedPost,
 	ChannelEntry,
 	ChannelFence,
 	ChannelManageParams,
 	ChannelManageResult,
 	ChannelMessage,
+	ChannelNotificationMember,
+	ChannelNotificationSnapshotEntry,
 	ChannelReadParams,
 	ChannelReadResult,
 	ChannelSnapshotEntry,
@@ -251,6 +254,15 @@ export class ChannelStore {
 	}
 
 	post(actor: ChannelActor, topic: string, message: string, callId: string): ChannelMessage {
+		return this.postWithNotification(actor, topic, message, callId).message;
+	}
+
+	postWithNotification(
+		actor: ChannelActor,
+		topic: string,
+		message: string,
+		callId: string,
+	): { message: ChannelMessage; committed?: ChannelCommittedPost } {
 		if (
 			typeof topic !== "string" ||
 			typeof message !== "string" ||
@@ -269,25 +281,35 @@ export class ChannelStore {
 		return this.transaction((db) => {
 			this.member(db, actor, topic);
 			const prior = this.receipt(db, actor.sessionId, "post", callId, params);
-			if (prior) return JSON.parse(prior) as ChannelMessage;
+			if (prior) return { message: JSON.parse(prior) as ChannelMessage };
 			const name = Array.from(actor.sessionName?.trim() || actor.sessionId)
 				.slice(0, 128)
 				.join("");
 			const at = new Date().toISOString();
-			db.prepare("INSERT INTO messages(project,topic,sender,name,at,body) VALUES (?,?,?,?,?,?)").run(
-				this.projectRoot,
-				topic,
-				actor.sessionId,
-				name,
-				at,
-				body,
+			const insert = db.prepare(
+				"INSERT INTO messages(project,topic,sender,name,at,body) VALUES (?,?,?,?,?,?)",
 			);
+			insert.setReadBigInts(true);
+			insert.run(this.projectRoot, topic, actor.sessionId, name, at, body);
 			const id = String(db.prepare("SELECT CAST(last_insert_rowid() AS TEXT) AS id").get()?.id);
 			const result = { id, topic, sender: actor.sessionId, name, at, body };
 			db.prepare(
 				"INSERT INTO receipts(project,session,kind,call_id,params,epoch,result) VALUES (?,?,?,?,?,?,?)",
 			).run(this.projectRoot, actor.sessionId, "post", callId, params, null, JSON.stringify(result));
-			return result;
+			const recipients = db
+				.prepare(`SELECT m.session, m.epoch FROM members m
+				WHERE m.project=? AND m.topic=? AND m.active=1 AND m.session<>?
+				AND NOT EXISTS (SELECT 1 FROM fences f WHERE f.project=m.project AND f.session=m.session)`)
+				.all(this.projectRoot, topic, actor.sessionId)
+				.map((row) => ({ sessionId: String(row.session), epoch: Number(row.epoch) }));
+			return {
+				message: result,
+				committed: {
+					projectRoot: this.projectRoot,
+					message: { id, topic, sender: actor.sessionId },
+					recipients,
+				},
+			};
 		});
 	}
 
@@ -577,6 +599,41 @@ export class ChannelStore {
 			)
 			.all(this.projectRoot, sessionId)
 			.map((r) => ({ topic: String(r.topic), subscribed: true, unread: Number(r.unread) }));
+	}
+	/** Eligibility never counts unread messages or reads their bodies. */
+	notificationMembership(sessionId: string): ChannelNotificationMember[] {
+		if (!this.open(false)) return [];
+		return this.transaction((db) => {
+			this.assertActive(sessionId, db);
+			return db
+				.prepare("SELECT topic,epoch FROM members WHERE project=? AND session=? AND active=1")
+				.all(this.projectRoot, sessionId)
+				.map((row) => ({
+					topic: String(row.topic),
+					epoch: Number(row.epoch),
+				}));
+		}, false);
+	}
+	notificationSnapshot(sessionId: string): ChannelNotificationSnapshotEntry[] {
+		if (!this.open(false)) {
+			this.assertActive(sessionId);
+			return [];
+		}
+		return this.transaction((db) => {
+			this.assertActive(sessionId, db);
+			return db
+				.prepare(`SELECT m.topic, m.epoch,
+				(SELECT COUNT(*) FROM messages x WHERE x.project=m.project AND x.topic=m.topic AND x.id>m.position AND x.sender<>m.session) AS unread,
+				CAST((SELECT COALESCE(MAX(x.id),0) FROM messages x WHERE x.project=m.project AND x.topic=m.topic) AS TEXT) AS upper
+				FROM members m WHERE m.project=? AND m.session=? AND m.active=1 ORDER BY m.topic COLLATE BINARY`)
+				.all(this.projectRoot, sessionId)
+				.map((row) => ({
+					topic: String(row.topic),
+					unread: Number(row.unread),
+					epoch: Number(row.epoch),
+					upper: String(row.upper),
+				}));
+		}, false);
 	}
 	snapshot(sessionId: string): ChannelSnapshotEntry[] {
 		this.assertActive(sessionId);

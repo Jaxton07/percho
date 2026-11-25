@@ -1,3 +1,4 @@
+import type { ChannelWakePause } from "../channel-wakeup";
 import type { ComposerDocument } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
@@ -82,6 +83,7 @@ export type UIMessage =
 			text: string;
 			timestamp: number;
 			compact?: CompactionUiState;
+			channelWake?: { topics: string[] };
 			/** subagent 互斥接管通知（结构化字段，渲染层 i18n；dedup 以 extensionPath 为准） */
 			mutex?: { extensionPath: string; tools: string[] };
 	  }
@@ -180,6 +182,7 @@ export interface StreamingState {
 export type SessionPhase = "idle" | "streaming" | "awaiting_permission";
 
 export interface SessionTranscriptState {
+	channelWakePause?: ChannelWakePause | null;
 	/** 缺省为完整历史；分页元数据仅由同源baseline/历史页推进。 */
 	history?: SessionHistoryWindow;
 	/** 存活会话的压缩暂停原因；不是持久历史，也不等同于模型回答失败。 */

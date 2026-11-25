@@ -4,7 +4,7 @@ import { readChannelWatchEnabled } from "../channel-watch/config";
 import { resolveChannelProject } from "./project";
 import { ChannelService } from "./service";
 import { makeChannelTools } from "./tools";
-import type { ChannelSnapshotEntry } from "./types";
+import type { ChannelNotificationSnapshotEntry, ChannelSnapshotEntry } from "./types";
 
 export interface ChannelsExtensionOptions {
 	agentDir: string;
@@ -14,6 +14,12 @@ export interface ChannelsExtensionOptions {
 	isEnabled?: () => boolean;
 	authorizeRoot?: (root: string, ctx: ExtensionContext) => Promise<boolean>;
 	onSnapshot?: (sessionId: string, entries: ChannelSnapshotEntry[]) => void;
+	onContextSnapshot?: (
+		sessionId: string,
+		projectRoot: string,
+		entries: ChannelNotificationSnapshotEntry[],
+		snapshotId: string,
+	) => void;
 	onSessionCleanup?: (cleanup: () => void) => void;
 	isSessionAlive?: (sessionId: string) => boolean;
 }
@@ -24,6 +30,7 @@ export function makeChannelsExtension(options: ChannelsExtensionOptions): Inline
 			let context: ExtensionContext | undefined;
 			let sessionId: string | undefined;
 			let generation = 0;
+			let snapshotSequence = 0;
 			let ownService: Promise<ChannelService> | undefined;
 			const enabled = (options.isEnabled ?? (() => readChannelWatchEnabled(options.agentDir)))();
 			if (!enabled) return;
@@ -100,18 +107,40 @@ export function makeChannelsExtension(options: ChannelsExtensionOptions): Inline
 					const id = sessionId,
 						epoch = generation;
 					await authorize();
-					const entries = await (await service(true)).snapshot(id);
+					const channelService = await service(true);
+					const internal = options.onContextSnapshot
+						? await channelService.notificationSnapshot(id)
+						: undefined;
+					const entries = internal
+						? internal.map(({ topic, unread }) => ({ topic, unread }))
+						: await channelService.snapshot(id);
 					if (epoch !== generation || !live()) return;
 					options.onSnapshot?.(id, entries);
 					const unread = entries.filter((entry) => entry.unread > 0);
 					if (!unread.length) return;
+					const projectRoot = internal ? await root() : undefined;
+					if (epoch !== generation || !live()) return;
+					const snapshotId = `${generation}:${++snapshotSequence}`;
+					if (internal && projectRoot) {
+						try {
+							options.onContextSnapshot?.(
+								id,
+								projectRoot,
+								internal.filter((entry) => entry.unread > 0),
+								snapshotId,
+							);
+						} catch (error) {
+							console.error("Channel context listener failed:", error);
+						}
+					}
 					return {
 						messages: [
 							...event.messages,
 							{
 								role: "custom" as const,
 								customType: "channels-unread",
-								content: `未读频道消息：${JSON.stringify(unread)}。可自行决定是否读取（channel_read）。`,
+								details: { snapshotId },
+								content: `未读频道消息：${JSON.stringify(unread)}。可自行决定是否读取（channel_read）；无需行动时直接结束，不要发送无意义确认或客套。`,
 								display: false,
 								timestamp: Date.now(),
 							},

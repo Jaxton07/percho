@@ -225,7 +225,6 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 			// 置顶列表清理：会话没了就没人能取消置顶，留着会变成永久残留 id
 			useUiPreferencesStore.getState().unpin(session.sessionId);
 			// D7：权限模式记录同理（与置顶并列；卸载/关会话**不**清，那是「记住」的意义）
-			useUiPreferencesStore.getState().forgetPermissionMode(session.sessionId);
 			// 工作区成员同理清理（**只有删除**会顺带移出；关会话/卸载不自动移出，见 spec）
 			useSessionWorkspaceStore.getState().removeMember(session.sessionId);
 			// spec D4：会话被删则与它相关的关系失效 —— 作为父（子会话的返回箭头）与作为子（自己的箭头）都清。
@@ -251,7 +250,6 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 			for (const id of deleted) {
 				invalidateImageOwner(id);
 				useUiPreferencesStore.getState().unpin(id);
-				useUiPreferencesStore.getState().forgetPermissionMode(id);
 				useSessionWorkspaceStore.getState().removeMember(id);
 				useSubagentReturnStore.getState().forgetChildrenOf(id);
 				useSubagentReturnStore.getState().forgetChild(id);

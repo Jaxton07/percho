@@ -426,6 +426,14 @@ export const en: Messages = {
 		xhigh: "XHigh",
 		max: "Max",
 	},
+	channelWake: { continued: "Automatically continued due to new messages in channel {topics}" },
+	channelWakePause: {
+		stopped: "Channel auto-continue paused: the task was stopped.",
+		protection: "Channel auto-continue paused: a protection needs attention.",
+		failed: "Channel auto-continue paused: the automatic task failed.",
+		unavailable: "Channel auto-continue paused: the session cannot run safely.",
+		resumeHint: "To resume future automatic collaboration, send a message or explicitly retry.",
+	},
 	compaction: {
 		retrying: "Retrying summary {attempt}/{maxAttempts}",
 		paused: {
@@ -1239,6 +1247,7 @@ export const en: Messages = {
 		overflowCollapsed: "{count} more collapsed · duplicates merged",
 		sessionCreateFailed: "Failed to create session",
 		sessionOpenFailed: "Failed to open session",
+		channelWakeOpenFailed: "Unable to open; automatic channel processing is paused",
 		forkFailed: "Failed to fork session",
 		recallFailed: "Failed to recall message",
 		retryFailed: "Retry was not accepted",

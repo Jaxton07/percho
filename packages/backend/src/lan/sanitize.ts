@@ -20,8 +20,14 @@ const PLACEHOLDER_IMAGE = { data: LAN_IMAGE_PLACEHOLDER, mimeType: "image/x-lan-
  * LAN 事件白名单 = shared reducer 处理集（REDUCED_EVENT_TYPES 单一事实源）减去 LAN 不需要的：
  * - auto_retry_*：GUI 重试提示是桌面增值信息，LAN 视图不消费
  * - stream_guard_tripped：GUI-only 合成事件（LAN 端 agent_end 已表达「回复终止」）
+ * - channel_wake_pause：桌面控制诊断，可能包含本机加载失败路径，不向 LAN 转发
  */
-const LAN_EXCLUDED_EVENT_TYPES = new Set(["auto_retry_start", "auto_retry_end", "stream_guard_tripped"]);
+const LAN_EXCLUDED_EVENT_TYPES = new Set([
+	"auto_retry_start",
+	"auto_retry_end",
+	"stream_guard_tripped",
+	"channel_wake_pause",
+]);
 const FORWARDABLE_EVENTS = new Set<string>(
 	REDUCED_EVENT_TYPES.filter((type) => !LAN_EXCLUDED_EVENT_TYPES.has(type)),
 );
@@ -107,6 +113,7 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 		const { sourceText: _st, ...rest } = message;
 		return { ...rest, images: placeholderImages(message.images) };
 	}
+	if (message.role === "channel-wakeup") return message;
 	if (message.role === "compaction") {
 		// 压缩分割线回放：摘要本是模型产出文本（实时事件也原样转发），无本地路径/图片可剥
 		return message;

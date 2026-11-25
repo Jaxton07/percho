@@ -66,7 +66,7 @@ import {
 	isHistoryReady,
 	retrySessionHistory,
 } from "./session-history";
-import { useSessionWorkspaceStore } from "./session-workspace";
+import { resolveWorkspaceSessions, useSessionWorkspaceStore } from "./session-workspace";
 import {
 	invalidateEnvironmentSessions,
 	partitionSessionsByPin,
@@ -76,6 +76,44 @@ import {
 import { useToastsStore } from "./toasts";
 import { useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
+
+describe("后台会话事件", () => {
+	it("未知后台会话的运行事件不改变焦点、工作区或胶囊", () => {
+		const foreground = realMeta("wake-foreground", "/fixture");
+		const members = [{ file: foreground.sessionFile as string, sessionId: foreground.sessionId }];
+		useSessionsStore.setState({ sessions: [foreground], activeSessionId: foreground.sessionId });
+		useSessionWorkspaceStore.setState({ members, activeFile: foreground.sessionFile });
+		const events = [
+			{ type: "agent_start" },
+			{
+				type: "message_start",
+				message: {
+					role: "custom",
+					customType: "channel-wakeup",
+					details: { topics: ["work"] },
+					timestamp: 1,
+				},
+			},
+			{ type: "agent_end", messages: [] },
+		] as SessionEvent[];
+		for (const [index, event] of events.entries())
+			acceptSessionEvent("wake-background", index + 1, event, () =>
+				useTranscriptStore.getState().applyEvent("wake-background", event),
+			);
+		expect(useSessionsStore.getState().activeSessionId).toBe(foreground.sessionId);
+		expect(useSessionWorkspaceStore.getState().members).toEqual(members);
+		expect(
+			resolveWorkspaceSessions(
+				useSessionWorkspaceStore.getState().members,
+				useSessionsStore.getState().sessions,
+				[],
+			),
+		).toEqual([foreground]);
+		expect(useTranscriptStore.getState().bySession["wake-background"]?.messages).toEqual([
+			expect.objectContaining({ kind: "system", channelWake: { topics: ["work"] } }),
+		]);
+	});
+});
 
 describe("子代理详细事件跟随当前页面", () => {
 	const parent = realMeta("observation-parent", "/fixture");
@@ -235,10 +273,8 @@ describe("环境失效接入图片生命周期", () => {
 });
 
 describe("引用历史撤回恢复真实多附件", () => {
-	it("旧基线已安装但权限恢复未结束时，撤回必须另取新分支而非复用旧bundle", async () => {
+	it("已安装基线后撤回必须另取新分支", async () => {
 		const meta = realMeta("recall-pending-bundle", "/fixture");
-		const permission = deferred<void>();
-		piMock.setPermissionMode.mockImplementationOnce(() => permission.promise);
 		piMock.getSessionMessages
 			.mockResolvedValueOnce([
 				{
@@ -267,18 +303,15 @@ describe("引用历史撤回恢复真实多附件", () => {
 			activeSessionId: meta.sessionId,
 			permissionModes: { [meta.sessionId]: "fullAccess" },
 		});
-		useUiPreferencesStore.setState({ sessionPermissionModes: { [meta.sessionId]: "fullAccess" } });
 		piMock.openSession.mockResolvedValue(meta);
 		const opening = useSessionsStore.getState().openFromHistory(meta.sessionFile!);
 		vi.stubGlobal("window", { dispatchEvent: vi.fn() });
 		try {
-			await vi.waitFor(() => expect(piMock.setPermissionMode).toHaveBeenCalledTimes(1));
+			await opening;
 			piMock.recallMessage.mockResolvedValueOnce({ text: "recalled", images: [] });
 			const recalling = useSessionsStore.getState().recallMessage({ entryId: "old" });
 			await vi.waitFor(() => expect(piMock.getSessionBaseline).toHaveBeenCalledTimes(2));
 			await recalling;
-			permission.resolve();
-			await opening;
 			await Promise.resolve();
 			expect(useTranscriptStore.getState().bySession[meta.sessionId]?.messages).toEqual(
 				messagesToUIMessages([
@@ -294,7 +327,6 @@ describe("引用历史撤回恢复真实多附件", () => {
 				]),
 			);
 		} finally {
-			permission.resolve();
 			await opening;
 			vi.unstubAllGlobals();
 		}
@@ -588,23 +620,21 @@ describe("openFromHistory", () => {
 		expect(useSessionsStore.getState().activeSessionId).toBe("sub-1");
 	});
 
-	it("打开会话时用本机记住的档位盖过后端默认值（D7）", async () => {
+	it("打开会话时以后端默认权限为准", async () => {
 		piMock.openSession.mockResolvedValue(realMeta("hist-2", "/proj"));
 		piMock.getSessionMessages.mockResolvedValue([]);
 		piMock.getPermissionMode.mockResolvedValue("default");
-		useUiPreferencesStore.setState({ sessionPermissionModes: { "hist-2": "fullAccess" } });
 
 		await useSessionsStore.getState().openFromHistory("/tmp/hist-2.jsonl");
 
-		expect(piMock.setPermissionMode).toHaveBeenCalledWith({ sessionId: "hist-2", mode: "fullAccess" });
-		expect(useSessionsStore.getState().permissionModes["hist-2"]).toBe("fullAccess");
+		expect(piMock.setPermissionMode).not.toHaveBeenCalled();
+		expect(useSessionsStore.getState().permissionModes["hist-2"]).toBeUndefined();
 	});
 
 	it("没有记录时保持后端默认值（新会话/fork 不受影响）", async () => {
 		piMock.openSession.mockResolvedValue(realMeta("hist-3", "/proj"));
 		piMock.getSessionMessages.mockResolvedValue([]);
 		piMock.getPermissionMode.mockResolvedValue("default");
-		useUiPreferencesStore.setState({ sessionPermissionModes: {} });
 
 		await useSessionsStore.getState().openFromHistory("/tmp/hist-3.jsonl");
 
@@ -857,20 +887,11 @@ describe("permissionModes「缺 key = default」语义", () => {
 		expect(piMock.setPermissionMode).toHaveBeenCalledWith({ sessionId: "s1", mode: "default" });
 	});
 
-	it("成功置非 default → 记忆落盘（D7：按会话持久化）", async () => {
+	it("成功修改权限只交给后端保存", async () => {
 		useSessionsStore.setState({ sessions: [realMeta("s1", "/p")], activeSessionId: "s1" });
 		await useSessionsStore.getState().setSessionPermissionMode("s1", "fullAccess");
-		expect(piMock.saveUiState).toHaveBeenLastCalledWith({
-			state: { sessionPermissionModes: { s1: "fullAccess" } },
-		});
-	});
-
-	it("失败回滚时不记（D7：只记成功的档位）", async () => {
-		useSessionsStore.setState({ sessions: [realMeta("s1", "/p")], activeSessionId: "s1" });
-		useUiPreferencesStore.setState({ sessionPermissionModes: {} });
-		piMock.setPermissionMode.mockRejectedValueOnce(new Error("boom"));
-		await useSessionsStore.getState().setSessionPermissionMode("s1", "fullAccess");
-		expect(useUiPreferencesStore.getState().sessionPermissionModes).toEqual({});
+		expect(piMock.setPermissionMode).toHaveBeenCalledWith({ sessionId: "s1", mode: "fullAccess" });
+		expect(piMock.saveUiState).not.toHaveBeenCalled();
 	});
 });
 
@@ -1186,13 +1207,13 @@ describe("incident: events after GC close and immediate selection", () => {
 describe("GC close 在途的选择竞态（spec D5）", () => {
 	beforeEach(() => useToastsStore.setState({ toasts: [] }));
 
-	it("close 在途期间用户切到该会话：关闭成功后自动 reopen，保留 transcript/active，返回 closed:false", async () => {
+	it("close 在途期间选中会话：重开并安装后端基线，保持当前会话", async () => {
 		useSessionsStore.setState({
 			sessions: [realMeta("a", "/p"), realMeta("b", "/p")],
 			activeSessionId: "a",
 			cwd: "/p",
 		});
-		// transcript 侧标记：reopen 恢复不能 reset 已有数据
+		// 重开后以新实例基线为准。
 		useTranscriptStore.getState().setFollowUpQueue("b", ["kept"]);
 		const closing = deferred<{ closed: boolean }>();
 		piMock.closeSession.mockImplementationOnce(() => closing.promise);
@@ -1215,7 +1236,7 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		const state = useSessionsStore.getState();
 		expect(state.activeSessionId).toBe("b");
 		expect(state.sessions.map((s) => s.sessionId)).toEqual(["a", "b"]);
-		expect(useTranscriptStore.getState().bySession.b?.followUpQueue).toEqual(["kept"]);
+		expect(useTranscriptStore.getState().bySession.b?.followUpQueue).toEqual([]);
 		// Characteristic: this path reloads backend/meta only, and currently does not repair
 		// a manually inconsistent cwd mirror. Ticket 10 must decide the projection/commit behavior.
 		expect(state.sessions.find((s) => s.sessionId === state.activeSessionId)?.cwd).toBe("/p");
@@ -1241,7 +1262,7 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		expect(useSessionsStore.getState().sessions.map((s) => s.sessionId)).toEqual(["a"]);
 	});
 
-	it("reopen 成功后把 renderer 持有的权限档位拉回新 backend 会话（重开一律 default 起步）", async () => {
+	it("reopen 后以新后端基线为准，不恢复旧界面权限", async () => {
 		useSessionsStore.setState({
 			sessions: [realMeta("a", "/p"), realMeta("b", "/p")],
 			activeSessionId: "a",
@@ -1260,11 +1281,11 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		const result = await unloading;
 
 		expect(result).toEqual({ closed: false });
-		expect(piMock.setPermissionMode).toHaveBeenCalledWith({ sessionId: "b", mode: "fullAccess" });
-		expect(useSessionsStore.getState().permissionModes.b).toBe("fullAccess");
+		expect(piMock.setPermissionMode).not.toHaveBeenCalled();
+		expect(useSessionsStore.getState().permissionModes.b).toBeUndefined();
 	});
 
-	it("reopen 成功后权限档位恢复失败：返回 closed:false，但 renderer 回落 default（不能显示后端没执行的档位）", async () => {
+	it("reopen 后不进行额外权限写入或显示过时权限", async () => {
 		useSessionsStore.setState({
 			sessions: [realMeta("a", "/p"), realMeta("b", "/p")],
 			activeSessionId: "a",
@@ -1274,7 +1295,6 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		const closing = deferred<{ closed: boolean }>();
 		piMock.closeSession.mockImplementationOnce(() => closing.promise);
 		piMock.openSession.mockResolvedValueOnce(realMeta("b", "/p"));
-		piMock.setPermissionMode.mockRejectedValueOnce(new Error("mode boom"));
 		useTranscriptStore.getState().setFollowUpQueue("b", ["kept"]);
 
 		const unloading = useSessionsStore.getState().unloadSession("b");
@@ -1285,7 +1305,7 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		// 后端会话已重建成功 → GC 仍视为没卸成；但不能因此把后端真值（default）藏在 UI 后面
 		expect(result).toEqual({ closed: false });
 		expect(useSessionsStore.getState().permissionModes.b).toBeUndefined();
-		expect(toastKeys()).toContain("toast.permissionModeFailed");
+		expect(piMock.setPermissionMode).not.toHaveBeenCalled();
 		expect(useSessionsStore.getState().sessions.map((s) => s.sessionId)).toEqual(["a", "b"]);
 	});
 
