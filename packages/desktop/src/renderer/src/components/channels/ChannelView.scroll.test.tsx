@@ -4,9 +4,14 @@ import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ messages: [{ id: "1" }], page: {} as object | null, loadOlder: vi.fn() }));
+const state = vi.hoisted(() => ({
+	messages: [{ id: "1" }],
+	page: {} as object | null,
+	loading: false,
+	loadOlder: vi.fn(),
+}));
 vi.mock("./use-channel-history", () => ({
-	useChannelHistory: () => ({ ...state, connected: true, enabled: true, hasOlder: true, loading: false }),
+	useChannelHistory: () => ({ ...state, connected: true, enabled: true, hasOlder: true }),
 }));
 vi.mock("./ChannelMessageList", () => ({
 	ChannelMessageList: () => (
@@ -17,10 +22,99 @@ vi.mock("./ChannelMessageList", () => ({
 		</div>
 	),
 }));
-vi.mock("./ChannelComposer", () => ({ ChannelComposer: () => null }));
+vi.mock("./ChannelComposer", () => ({
+	ChannelComposer: () => <textarea aria-label="channel composer" />,
+}));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 
 import { ChannelView } from "./ChannelView";
+
+it("lets the user queue older history while live updates are loading", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	);
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	state.messages = [{ id: "2" }];
+	state.page = {};
+	state.loading = true;
+	state.loadOlder.mockClear();
+	const target = {
+		environment: LOCAL_ENVIRONMENT,
+		databaseId: "live-older-button",
+		projectRoot: "/p",
+		topic: "a",
+	};
+	await act(() => root.render(<ChannelView target={target} />));
+	try {
+		const button = host.querySelector("button")!;
+		expect(button.disabled).toBe(false);
+		await act(() => button.click());
+		expect(state.loadOlder).toHaveBeenCalledTimes(1);
+	} finally {
+		await act(() => root.unmount());
+		host.remove();
+		state.loading = false;
+		vi.unstubAllGlobals();
+	}
+});
+
+it("keeps enough measured clearance when the floating composer changes height", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const callbacks = new Map<Element, ResizeObserverCallback>();
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			constructor(private callback: ResizeObserverCallback) {}
+			observe(element: Element) {
+				callbacks.set(element, this.callback);
+			}
+			disconnect() {}
+		},
+	);
+	const host = document.createElement("div");
+	document.body.append(host);
+	let height = 120;
+	const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+		this: HTMLElement,
+	) {
+		return this === host.querySelector("textarea")?.parentElement
+			? new DOMRect(0, 0, 300, height)
+			: new DOMRect();
+	});
+	const root = createRoot(host);
+	state.messages = [{ id: "1" }];
+	state.page = {};
+	const target = {
+		environment: LOCAL_ENVIRONMENT,
+		databaseId: "floating-dock",
+		projectRoot: "/p",
+		topic: "a",
+	};
+	await act(() => root.render(<ChannelView target={target} />));
+	const reserve = () =>
+		Number.parseFloat(host.querySelector<HTMLElement>('main [aria-hidden="true"]')!.style.height);
+	const initial = reserve();
+	expect(initial).toBeGreaterThanOrEqual(height);
+	const dock = host.querySelector("textarea")!.parentElement!;
+	expect(callbacks.has(dock)).toBe(true);
+	height = 220;
+	await act(() => callbacks.get(dock)?.([], {} as ResizeObserver));
+	expect(reserve()).toBe(initial + 100);
+	height = 90;
+	await act(() => callbacks.get(dock)?.([], {} as ResizeObserver));
+	expect(reserve()).toBe(initial - 30);
+	await act(() => root.unmount());
+	rect.mockRestore();
+	host.remove();
+	vi.unstubAllGlobals();
+});
 
 it("restores the visible message offset after remount with different measurements", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -43,13 +137,13 @@ it("restores the visible message offset after remount with different measurement
 	const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
 		this: HTMLElement,
 	) {
-		if (unreadable) return { top: 0, bottom: 0 } as DOMRect;
-		if (this.tagName === "MAIN") return { top: 0, bottom: 200 } as DOMRect;
+		if (unreadable) return new DOMRect();
+		if (this.tagName === "MAIN") return new DOMRect(0, 0, 0, 200);
 		if (this.dataset.channelMessageId) {
 			const top = messageTop - (this.closest("main")?.scrollTop ?? 0);
-			return { top, bottom: top + 100 } as DOMRect;
+			return new DOMRect(0, top, 0, 100);
 		}
-		return { top: 0, bottom: 0 } as DOMRect;
+		return new DOMRect();
 	});
 	state.messages = [{ id: "1" }];
 	state.page = {};
@@ -150,7 +244,7 @@ it("preserves the saved message offset through StrictMode remount and later meas
 			const top = messageTop - (this.closest("main")?.scrollTop ?? 0);
 			return { top, bottom: top + 100 } as DOMRect;
 		}
-		return { top: 0, bottom: 0 } as DOMRect;
+		return new DOMRect();
 	});
 	state.messages = [{ id: "1" }];
 	state.page = {};

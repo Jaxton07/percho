@@ -2,7 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 // @ts-expect-error Node source workers require the extension.
 import { ChannelDatabase } from "./database.ts";
 // @ts-expect-error Node source workers require the extension.
-import { directory, history } from "./observation.ts";
+import { directory, history, subscriberCountSql } from "./observation.ts";
 // @ts-expect-error Node source workers require the extension.
 import { ChannelPostRejectedError } from "./post-rejected.ts";
 // @ts-expect-error Node source workers require the extension.
@@ -36,8 +36,7 @@ function directoryState(projectRoot: string): string {
 	return JSON.stringify(
 		db
 			.prepare(`SELECT t.topic,
-		(SELECT COUNT(*) FROM members m WHERE m.project=t.project AND m.topic=t.topic AND m.active=1
-		 AND NOT EXISTS (SELECT 1 FROM fences f WHERE f.project=m.project AND f.session=m.session)) AS count
+		${subscriberCountSql} AS count
 		FROM topics t WHERE t.project=? ORDER BY t.topic COLLATE BINARY`)
 			.all(projectRoot),
 	);
@@ -88,7 +87,7 @@ port.on(
 						posted = project.postHumanWithNotification(args[0] as never);
 					} catch (error) {
 						if (!(error instanceof ChannelPostRejectedError)) throw error;
-						port.postMessage({ id, error: error.message, rejected: true });
+						port.postMessage({ id, error: error.message, rejectionCode: error.code });
 						return;
 					}
 					const { result, committed } = posted;

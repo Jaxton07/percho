@@ -28,6 +28,7 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 	let chainSequence: number | undefined;
 	let configDirty = 1;
 	let older = false;
+	let lastWasOlder = false;
 	let unsubscribe: (() => void) | undefined;
 	const update = (patch: Partial<ViewState>) => {
 		state = { ...state, ...patch };
@@ -37,7 +38,8 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 		if (busy || !subscribers.size || document.hidden || !isSourceCurrent()) return;
 		busy = true;
 		const capturedEpoch = epoch;
-		const isCurrent = () => epoch === capturedEpoch && subscribers.size > 0 && isSourceCurrent();
+		const isCurrent = () =>
+			epoch === capturedEpoch && subscribers.size > 0 && !document.hidden && isSourceCurrent();
 		update({ loading: true });
 		try {
 			while (isCurrent() && !document.hidden && (configDirty || dirty || older)) {
@@ -51,7 +53,15 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 				}
 				if (!state.enabled) break;
 				const current = getChannelHistorySnapshot(target);
-				if (dirty) {
+				if (older && current.olderCursor && (!dirty || !lastWasOlder)) {
+					lastWasOlder = true;
+					const page = await api.getChannelHistory({ ...queryTarget, cursor: current.olderCursor });
+					if (!isCurrent()) return;
+					older = false;
+					mergeChannelHistoryPage(target, page);
+					update({ error: undefined });
+				} else if (dirty) {
+					lastWasOlder = false;
 					const sequence = chainSequence ?? dirty;
 					const initial = current.frontier === undefined && !current.newerCursor;
 					const request = current.newerCursor
@@ -62,6 +72,7 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 					const page = await api.getChannelHistory(request);
 					if (!isCurrent()) return;
 					mergeChannelHistoryPage(target, page);
+					update({ error: undefined });
 					if (page.direction === "newer" && page.hasMore && page.nextCursor) {
 						chainSequence = sequence;
 					} else {
@@ -70,13 +81,8 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 					}
 					const latest = getChannelHistorySnapshot(target);
 					if (initial && latest.messages.some((m) => BigInt(m.id) > BigInt(latest.frontier ?? "0"))) dirty++;
-				} else if (older) {
+				} else {
 					older = false;
-					if (current.olderCursor) {
-						const page = await api.getChannelHistory({ ...queryTarget, cursor: current.olderCursor });
-						if (!isCurrent()) return;
-						mergeChannelHistoryPage(target, page);
-					}
 				}
 			}
 		} catch (error) {
@@ -131,7 +137,10 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 				}
 			};
 		},
-		refresh,
+		refresh() {
+			if (state.error && !state.enabled) configDirty++;
+			refresh();
+		},
 		loadOlder() {
 			older = true;
 			void run();

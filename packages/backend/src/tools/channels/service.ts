@@ -10,6 +10,7 @@ import type {
 	ChannelHistoryRequest,
 	ChannelHumanPostConfirmation,
 	ChannelHumanPostLookup,
+	ChannelHumanPostRejectionCode,
 	ChannelHumanPostRequest,
 	ChannelHumanPostResult,
 } from "@percho/shared";
@@ -87,7 +88,7 @@ export class ChannelDatabaseService {
 				id: number;
 				result?: unknown;
 				error?: string;
-				rejected?: boolean;
+				rejectionCode?: ChannelHumanPostRejectionCode;
 				committed?: ChannelCommittedPost;
 				changed?: ChannelDataChange;
 			}) => {
@@ -114,7 +115,9 @@ export class ChannelDatabaseService {
 				}
 				if (message.error !== undefined)
 					pending.reject(
-						message.rejected ? new ChannelPostRejectedError(message.error) : new Error(message.error),
+						message.rejectionCode
+							? new ChannelPostRejectedError(message.rejectionCode, message.error)
+							: new Error(message.error),
 					);
 				else pending.resolve(message.result);
 				if (!this.pending.size) {

@@ -24,12 +24,13 @@ export function SidebarPanels({
 		const oldPanel = previous === "sessions" ? sessionsRef.current : channelsRef.current;
 		const newPanel = mode === "sessions" ? sessionsRef.current : channelsRef.current;
 		if (oldPanel?.contains(document.activeElement)) {
-			newPanel?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+			// The incoming panel is still translated offscreen; focus must not scroll its clipped ancestors.
+			newPanel?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
 		}
 	}, [mode, collapsed]);
 
 	const panelClass =
-		"absolute inset-0 flex min-h-0 flex-col transition-[transform,opacity] duration-[240ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none";
+		"absolute inset-0 flex min-h-0 flex-col transition-[transform,opacity] duration-[var(--session-slide-time)] ease-[var(--session-slide-ease)] motion-reduce:transition-none";
 	return (
 		<div className="relative min-h-0 flex-1 overflow-hidden">
 			<div

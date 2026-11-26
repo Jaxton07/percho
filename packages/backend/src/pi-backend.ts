@@ -2394,9 +2394,9 @@ export class PiBackend {
 			)
 				throw initialError;
 			if (initial && !initial.isDirectory())
-				throw new ChannelPostRejectedError("Channel project path is not a directory");
+				throw new ChannelPostRejectedError("not_directory", "Channel project path is not a directory");
 			if (!readChannelWatchEnabled(getAgentDir()))
-				throw new ChannelPostRejectedError("Channel watch is disabled");
+				throw new ChannelPostRejectedError("watch_disabled", "Channel watch is disabled");
 			const checkDirectory = async () => {
 				try {
 					const path = await validateProjectDirectory(request.projectRoot);
@@ -2407,7 +2407,10 @@ export class PiBackend {
 						"code" in error &&
 						["ENOENT", "ENOTDIR", "EACCES"].includes(String(error.code))
 					)
-						throw new ChannelPostRejectedError("Channel project directory unavailable");
+						throw new ChannelPostRejectedError(
+							"directory_unavailable",
+							"Channel project directory unavailable",
+						);
 					throw error;
 				}
 			};
@@ -2419,13 +2422,13 @@ export class PiBackend {
 				initial.dev !== before.info.dev ||
 				initial.ino !== before.info.ino
 			)
-				throw new ChannelPostRejectedError("Channel project directory changed");
+				throw new ChannelPostRejectedError("directory_changed", "Channel project directory changed");
 			if (!(await this.projectLoader.ensureTrust(cwd)))
-				throw new ChannelPostRejectedError("Channel project requires trust");
+				throw new ChannelPostRejectedError("trust_required", "Channel project requires trust");
 			this.assertRunning();
 			const current = await checkDirectory();
 			if (current.path !== cwd || current.info.dev !== initial.dev || current.info.ino !== initial.ino)
-				throw new ChannelPostRejectedError("Channel project directory changed");
+				throw new ChannelPostRejectedError("directory_changed", "Channel project directory changed");
 			const trusted = await resolveProjectTrust({
 				cwd,
 				trustStore: this.trustStore,
@@ -2435,14 +2438,14 @@ export class PiBackend {
 			});
 			this.assertRunning();
 			if (!trusted || this.trustStore.get(cwd) === false)
-				throw new ChannelPostRejectedError("Channel project trust was revoked");
+				throw new ChannelPostRejectedError("trust_revoked", "Channel project trust was revoked");
 			if (!readChannelWatchEnabled(getAgentDir()))
-				throw new ChannelPostRejectedError("Channel watch is disabled");
+				throw new ChannelPostRejectedError("watch_disabled", "Channel watch is disabled");
 			return await database.postHuman(request);
 		} catch (error) {
 			if (!(error instanceof ChannelPostRejectedError)) throw error;
 			const { databaseId, projectRoot, topic, requestId } = request;
-			return { databaseId, projectRoot, topic, requestId, rejected: true, reason: error.message };
+			return { databaseId, projectRoot, topic, requestId, rejected: true, reason: error.code };
 		}
 	}
 

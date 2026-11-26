@@ -21,16 +21,16 @@ export function SidebarHeader() {
 	};
 
 	return (
-		<div className="flex shrink-0 flex-col gap-1 px-2.5 pt-2.5 pb-2">
+		<div className="flex shrink-0 flex-col gap-1 px-2 pt-2.5 pb-2">
 			<button
 				type="button"
-				className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-ui-14 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+				className="flex h-9 w-full items-center gap-2 rounded-lg px-1.5 text-ui-14 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
 				onClick={openNewSession}
 			>
-				<EditIcon size={17} className="shrink-0" />
+				<EditIcon size={16} className="shrink-0" />
 				<span>{t("sidebar.newSession")}</span>
 			</button>
-			<div className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg bg-hover px-2">
+			<div className="mx-0.5 flex h-8 min-w-0 items-center gap-1.5 rounded-lg bg-hover px-2">
 				<SearchIcon size={13} className="shrink-0 text-ink-faint" />
 				<input
 					type="search"

@@ -2,6 +2,7 @@ import { type ChannelObservedMessage, environmentKey } from "@percho/shared";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { ChannelViewTarget } from "../../stores/channel-navigation";
+import { Markdown } from "../chat/Markdown";
 import { ChannelAvatar } from "./ChannelAvatar";
 
 const ESTIMATE = 100;
@@ -157,15 +158,15 @@ export function ChannelMessageList({ target, messages, scrollElement }: Props) {
 							<ChannelAvatar environment={environmentKey(target.environment)} sender={message.sender} />
 							<div className="min-w-0 flex-1">
 								<div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-									<span className="text-ui-13 font-medium text-ink-2">{message.name}</span>
+									<span className="text-ui-13 font-medium text-ink-2">
+										{message.name && message.name !== message.sender ? message.name : t("projects.untitled")}
+									</span>
 									{message.handle && <span className="text-ui-11 text-ink-faint">{message.handle}</span>}
 									<time dateTime={message.at} className="text-ui-11 text-ink-faint">
 										{new Date(message.at).toLocaleString()}
 									</time>
 								</div>
-								<p className="select-text whitespace-pre-wrap break-words text-ui-13 text-ink-2">
-									{message.body}
-								</p>
+								<Markdown text={message.body} isolated />
 							</div>
 						</article>
 					)}

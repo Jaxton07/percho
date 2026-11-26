@@ -23,6 +23,7 @@ export type DirectoryGroup = {
 type Source = {
 	stop: () => void;
 	more: () => void;
+	retry: () => void;
 	filter: () => void;
 	visibility: () => void;
 	identity: string;
@@ -75,6 +76,7 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 				);
 			};
 			const stopObservation = () => {
+				// Availability is also needed while hidden; visibility must not cancel that read.
 				observing = false;
 				offEvent?.();
 				offEvent = undefined;
@@ -153,6 +155,12 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 					offSettings();
 				},
 				more: () => controller?.more(),
+				retry: () => {
+					if (visible()) {
+						if (observing) void config();
+						else observe();
+					}
+				},
 				filter: () => {
 					controller?.dispose();
 					controller = undefined;
@@ -226,5 +234,6 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 			group.filter === filter ? group : { ...group, entries: [], cursor: undefined, loaded: false },
 		),
 		more: (group: DirectoryGroup) => sources.current.get(environmentKey(group.environment))?.more(),
+		retry: (group: DirectoryGroup) => sources.current.get(environmentKey(group.environment))?.retry(),
 	};
 }

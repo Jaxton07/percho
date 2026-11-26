@@ -29,9 +29,10 @@ import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
-import { ArrowUpIcon, PencilIcon, PlusIcon, StopIcon } from "../icons";
+import { PencilIcon, PlusIcon, StopIcon } from "../icons";
 import { AtMenu } from "./AtMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
 import "./composer-editor.css";
 import { ImageTray } from "./ImageTray";
@@ -452,12 +453,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 					onPreview={setPreviewImage}
 					onRemove={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
 				/>
-				{/* biome-ignore lint/a11y/noStaticElementInteractions: 点留白 = 聚焦正文（与直接点正文等价，纯便利）；
-				    不给盒子加 role/ tabIndex，那会让读屏多出一个空的可聚焦区域 */}
-				<div
-					onMouseDown={handleComposerMouseDown}
-					className="rounded-[20px] border-[0.5px] border-border bg-surface shadow-soft"
-				>
+				<ComposerSurface onMouseDown={handleComposerMouseDown}>
 					{/* 引用胶囊区：独占顶部一行贴边（专为选中引用留的位置，不占正文宽度） */}
 					{quotes.length > 0 && (
 						<div className="flex flex-wrap items-center gap-1.5 px-3 pt-2">
@@ -541,18 +537,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 								<StopIcon />
 							</button>
 						) : (
-							<button
-								type="button"
-								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-30"
+							<ComposerSendButton
 								disabled={readOnly || !hasContent || sending}
 								onClick={() => void sendWhenReady()}
-								aria-label={t("composer.send")}
-							>
-								<ArrowUpIcon size={20} />
-							</button>
+								label={t("composer.send")}
+							/>
 						)}
 					</div>
-				</div>
+				</ComposerSurface>
 			</div>
 			{previewImage && <ImagePreviewOverlay image={previewImage} onClose={() => setPreviewImage(null)} />}
 		</div>

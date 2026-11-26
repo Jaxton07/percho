@@ -4,12 +4,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
+const fixture = vi.hoisted(() => ({ error: "", retry: vi.fn() }));
 vi.mock("./use-channel-directory", () => ({
 	useChannelDirectory: () => ({
 		groups: [
 			{
 				environment: LOCAL_ENVIRONMENT,
-				enabled: true,
+				enabled: !fixture.error,
+				error: fixture.error || undefined,
 				loaded: true,
 				entries: [
 					{
@@ -24,6 +26,7 @@ vi.mock("./use-channel-directory", () => ({
 			},
 		],
 		more: () => {},
+		retry: fixture.retry,
 	}),
 }));
 
@@ -37,6 +40,8 @@ afterEach(async () => {
 	unmount = undefined;
 	useChannelNavigation.setState({ sidebarMode: "sessions" });
 	vi.unstubAllGlobals();
+	fixture.error = "";
+	fixture.retry.mockClear();
 });
 async function mount() {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -56,8 +61,43 @@ it("exposes a readable last activity time alongside the channel name", async () 
 	const host = await mount();
 	const time = host.querySelector("time");
 	expect(time?.getAttribute("datetime")).toBe("2026-11-26T08:01:00.000Z");
+	expect(time?.hasAttribute("title")).toBe(false);
+	expect(time?.querySelector(".sr-only")?.textContent).toBe(
+		new Date("2026-11-26T08:01:00.000Z").toLocaleString(),
+	);
 	expect(time?.textContent?.trim()).not.toBe("");
 	expect(host.textContent).toContain("updates");
+});
+it("offers a local retry when initial configuration fails", async () => {
+	fixture.error = "config failed";
+	const host = await mount();
+	const button = [...host.querySelectorAll("button")].find((element) =>
+		[...(element.parentElement?.childNodes ?? [])].some(
+			(node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes("config failed"),
+		),
+	);
+	if (!button) throw new Error("Missing retry button");
+	await act(() => button.click());
+	expect(fixture.retry).toHaveBeenCalledOnce();
+});
+it("uses the shared right-facing chevron for the filter", async () => {
+	const host = await mount();
+	const button = host.querySelector('[aria-haspopup="listbox"]');
+	expect(button?.querySelector("svg path")?.getAttribute("d")).toBe("m9 6 6 6-6 6");
+	expect(button?.textContent).not.toContain("⌄");
+});
+it("keeps channel details outside the scroll area and closes them with the sidebar", async () => {
+	const host = await mount();
+	expect(host.querySelector('[role="tooltip"]')).toBeNull();
+	const row = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("updates"));
+	if (!row) throw new Error("Missing channel row");
+	await act(() => row.focus());
+	const tooltip = document.querySelector('[role="tooltip"]');
+	expect(tooltip?.textContent).toContain("#updates");
+	expect(tooltip?.textContent).toContain("/project");
+	expect(host.contains(tooltip)).toBe(false);
+	await act(() => useChannelNavigation.getState().setSidebarMode("sessions"));
+	expect(document.querySelector('[role="tooltip"]')).toBeNull();
 });
 it("closes the portalled filter when its sidebar panel becomes hidden", async () => {
 	const host = await mount();

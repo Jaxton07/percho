@@ -63,6 +63,7 @@ test("observes the latest channel messages without advancing subscriber read sta
 		expect(await backend.postChannelMessage({ ...request, requestId: "denied" })).toMatchObject({
 			rejected: true,
 			requestId: "denied",
+			reason: "trust_required",
 		});
 		expect(await backend.postChannelMessage(request)).toEqual(posted);
 		backend.setChannelWatchEnabled(false);
@@ -71,6 +72,7 @@ test("observes the latest channel messages without advancing subscriber read sta
 		expect(await backend.postChannelMessage({ ...request, requestId: "human-2" })).toMatchObject({
 			rejected: true,
 			requestId: "human-2",
+			reason: "watch_disabled",
 		});
 		rmSync(root, { recursive: true });
 		expect(await backend.postChannelMessage(request)).toEqual(posted);
@@ -135,6 +137,7 @@ test("human post rejects cancelled trust and directory replacement while asking"
 		expect(await backend.postChannelMessage(request)).toMatchObject({
 			rejected: true,
 			requestId: request.requestId,
+			reason: "trust_required",
 		});
 		cancel();
 		const replace = backend.onTrustRequest(({ id }) => {
@@ -145,6 +148,7 @@ test("human post rejects cancelled trust and directory replacement while asking"
 		expect(await backend.postChannelMessage({ ...request, requestId: "replaced" })).toMatchObject({
 			rejected: true,
 			requestId: "replaced",
+			reason: "directory_changed",
 		});
 		replace();
 		expect((await backend.getChannelHistory(request)).messages).toEqual([]);

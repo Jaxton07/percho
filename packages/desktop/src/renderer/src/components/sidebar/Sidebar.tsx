@@ -122,10 +122,11 @@ export function Sidebar() {
 							{channelsAvailable && (
 								<button
 									type="button"
-									className="mx-2.5 flex items-center gap-2 rounded-lg px-2 py-2 text-left text-ui-13 text-ink-2 hover:bg-hover"
+									className="mx-2 flex h-9 items-center gap-2 rounded-lg px-1.5 text-left text-ui-14 font-medium text-ink-2 hover:bg-hover"
 									onClick={() => setSidebarMode("channels")}
 								>
-									<ChannelBell /> {t("channels.entry")}
+									<ChannelBell />
+									<span>{t("channels.entry")}</span>
 								</button>
 							)}
 							{/* 左栏唯一的外层滚动容器：验收脚本用 `data-sidebar-scroll-root` 定位它（纯属性，无视觉影响） */}

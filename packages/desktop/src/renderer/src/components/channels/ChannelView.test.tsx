@@ -14,6 +14,7 @@ vi.mock("../../api", () => ({
 	getPi: () => ({ cancelComposerEditMenu: async () => {}, showComposerEditMenu: async () => {} }),
 }));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
+vi.mock("../chat/Markdown", () => ({ Markdown: ({ text }: { text: string }) => <div>{text}</div> }));
 vi.mock("../../stores/remote-connection", () => {
 	const state = { status: { state: "disconnected" } };
 	return { useRemoteConnectionStore: (select: (s: typeof state) => unknown) => select(state) };

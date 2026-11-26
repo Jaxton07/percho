@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { ChannelMessageList } from "./ChannelMessageList";
 
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
+vi.mock("../chat/Markdown", () => ({ Markdown: ({ text }: { text: string }) => <div>{text}</div> }));
 
 it("measures variable rows and retains heights when temporarily hidden", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

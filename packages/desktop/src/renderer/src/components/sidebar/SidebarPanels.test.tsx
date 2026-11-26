@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -14,7 +16,7 @@ function Fixture() {
 			<button type="button" onClick={() => setMode("channels")}>
 				outside
 			</button>
-			<button type="button" onClick={() => setCollapsed(true)}>
+			<button type="button" onClick={() => setCollapsed((value) => !value)}>
 				collapse
 			</button>
 			<SidebarPanels
@@ -71,7 +73,16 @@ it("立即切换可访问面板并保留两个面板及阅读列宽度", async (
 	expect(document.activeElement).toBe(button("back"));
 	expect(host.querySelector("main")?.style.width).toBe("300px");
 	expect(channels.className).toContain("motion-reduce:transition-none");
-	expect(channels.className).toContain("duration-[240ms]");
+	expect(channels.className).toContain("duration-[var(--session-slide-time)]");
+	expect(channels.className).toContain("ease-[var(--session-slide-ease)]");
+});
+it("转交焦点时不让浏览器把仍在入场的面板滚入视野", async () => {
+	const focus = vi.spyOn(button("back"), "focus");
+	button("open").focus();
+	await act(() => button("open").click());
+	expect(document.activeElement).toBe(button("back"));
+	expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+	focus.mockRestore();
 });
 it("外部切换不抢焦点，快速反向及收起后不延迟抢焦点", async () => {
 	button("outside").focus();
@@ -87,4 +98,23 @@ it("外部切换不抢焦点，快速反向及收起后不延迟抢焦点", asyn
 		await new Promise((resolve) => setTimeout(resolve, 300));
 	});
 	expect(document.activeElement).toBe(button("collapse"));
+	await act(() => button("collapse").click());
+	expect(pane("channels").hasAttribute("inert")).toBe(false);
+	expect(pane("sessions").hasAttribute("inert")).toBe(true);
+	expect(document.activeElement).toBe(button("collapse"));
+});
+
+it("侧栏与子代理页面共享时长和缓动，频道入口沿用主要入口字号字重", () => {
+	const css = readFileSync(new NodeURL("../../styles/globals.css", import.meta.url), "utf8");
+	expect(css).toContain("--session-slide-time: 800ms;");
+	expect(css).toContain("--session-slide-ease: cubic-bezier(0.16, 1, 0.3, 1);");
+	for (const frame of ["out-left", "in-right", "out-right", "in-left"]) {
+		expect(css).toContain(`session-page-${frame} var(--session-slide-time) var(--session-slide-ease) both`);
+	}
+	const sidebar = readFileSync(new NodeURL("./Sidebar.tsx", import.meta.url), "utf8");
+	const header = readFileSync(new NodeURL("./SidebarHeader.tsx", import.meta.url), "utf8");
+	expect(sidebar).toMatch(
+		/text-ui-14 font-medium text-ink-2 hover:bg-hover"\s+onClick=\{\(\) => setSidebarMode\("channels"\)\}/,
+	);
+	expect(header).toContain("text-ui-14 font-medium text-ink-2");
 });

@@ -14,5 +14,5 @@ export function ChannelAvatar({ environment, sender }: { environment: string; se
 		"<svg ",
 		'<svg xmlns="http://www.w3.org/2000/svg" ',
 	);
-	return <img alt="" className="h-9 w-9 shrink-0" src={`data:image/svg+xml,${encodeURIComponent(svg)}`} />;
+	return <img alt="" className="h-6 w-6 shrink-0" src={`data:image/svg+xml,${encodeURIComponent(svg)}`} />;
 }

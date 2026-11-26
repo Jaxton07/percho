@@ -171,6 +171,59 @@ it("retains changes while draining a partial newer range", async () => {
 	expect(mocks.api.getChannelHistory.mock.calls[3]?.[0].after).toBe("102");
 });
 
+it("serves an older request amid repeated invalidations without losing the newer chain", async () => {
+	const t = { ...target, databaseId: "fair-pages" };
+	const pending = deferred<ChannelHistoryPage>();
+	mocks.api.getChannelHistory.mockResolvedValueOnce(page({ ...t, nextCursor: "older", hasMore: true }));
+	mocks.api.getChannelHistory.mockReturnValueOnce(pending.promise);
+	await act(async () => root.render(<View index={0} value={t} />));
+	await act(async () => views[0]?.refresh());
+	const onChange = mocks.api.onChannelDataChanged.mock.calls[0]?.[0];
+	await act(async () => {
+		views[0]?.loadOlder();
+		onChange({ databaseId: t.databaseId, kind: "messages" });
+		// Stop generating invalidations after a finite number of requests.
+		let count = 0;
+		mocks.api.getChannelHistory.mockImplementation((request: { cursor?: string }) => {
+			if (count++ < 3) onChange({ databaseId: t.databaseId, kind: "messages" });
+			return Promise.resolve(
+				request.cursor === "older"
+					? page({ ...t, coveredThrough: "50" })
+					: page({ ...t, direction: "newer", coveredThrough: "102" }),
+			);
+		});
+		pending.resolve(
+			page({ ...t, direction: "newer", coveredThrough: "101", hasMore: true, nextCursor: "newer" }),
+		);
+	});
+	const requests = mocks.api.getChannelHistory.mock.calls.map(([request]) => request);
+	expect(requests[2]?.cursor).toBe("older");
+	expect(requests[3]?.cursor).toBe("newer");
+	expect(requests.filter((request) => request.cursor === "older")).toHaveLength(1);
+	expect(requests.at(-1)?.after).toBe("102");
+	expect(views[0]?.loading).toBe(false);
+});
+
+it("recovers from config and history errors through public refresh and invalidation", async () => {
+	const t = { ...target, databaseId: "recover-errors" };
+	mocks.api.getChannelWatchConfig
+		.mockRejectedValueOnce(new Error("config failed"))
+		.mockResolvedValue({ enabled: true });
+	mocks.api.getChannelHistory
+		.mockRejectedValueOnce(new Error("history failed"))
+		.mockResolvedValue(page({ ...t }));
+	await act(async () => root.render(<View index={0} value={t} />));
+	expect(views[0]?.error).toContain("config failed");
+	await act(async () => views[0]?.refresh());
+	expect(views[0]?.enabled).toBe(true);
+	expect(views[0]?.error).toContain("history failed");
+	await act(async () =>
+		mocks.api.onChannelDataChanged.mock.calls[0]?.[0]({ databaseId: t.databaseId, kind: "messages" }),
+	);
+	expect(views[0]?.error).toBeUndefined();
+	expect(mocks.api.getChannelWatchConfig).toHaveBeenCalledTimes(2);
+});
+
 it("serializes a quick A to B to A switch and discards the abandoned page", async () => {
 	const a = { ...target, databaseId: "switch-a" };
 	const b = { ...target, databaseId: "switch-b" };

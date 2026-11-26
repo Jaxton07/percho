@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../../i18n";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
+import { ChevronRightIcon } from "../icons";
 import { SelectionMenu } from "../ui/SelectionMenu";
 import { Tooltip } from "../ui/Tooltip";
 import { ChannelBell } from "./ChannelBell";
@@ -22,14 +23,18 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 	const openChannel = useChannelNavigation((s) => s.openChannel);
 	const selected = useChannelNavigation((s) => (s.content === "channel" ? s.target : null));
 	const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null);
+	const [hintKey, setHintKey] = useState<string | null>(null);
 	const sidebarMode = useChannelNavigation((s) => s.sidebarMode);
 	const collapsed = useUiPreferencesStore((s) => s.sidebarCollapsed);
 	useEffect(() => {
-		if (sidebarMode !== "channels" || collapsed) setFilterAnchor(null);
+		if (sidebarMode !== "channels" || collapsed) {
+			setFilterAnchor(null);
+			setHintKey(null);
+		}
 	}, [sidebarMode, collapsed]);
 	const setSidebarMode = useChannelNavigation((s) => s.setSidebarMode);
 	const [filter, setFilter] = useState<DirectoryFilter>("active");
-	const { groups, more } = useChannelDirectory(filter);
+	const { groups, more, retry } = useChannelDirectory(filter);
 	useEffect(
 		() => onAvailability(groups.some((group) => !group.offline && (group.enabled || !!group.error))),
 		[groups, onAvailability],
@@ -50,10 +55,11 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 					aria-label={t("channels.filter")}
 					aria-haspopup="listbox"
 					aria-expanded={!!filterAnchor}
-					className="rounded-md px-2 py-1 text-ui-12 text-ink-2 hover:bg-hover"
+					className="flex items-center gap-1 rounded-md px-2 py-1 text-ui-12 text-ink-2 hover:bg-hover"
 					onClick={(event) => setFilterAnchor(filterAnchor ? null : event.currentTarget)}
 				>
-					{t(`channels.${filter}`)} <span aria-hidden="true">⌄</span>
+					{t(`channels.${filter}`)}
+					<ChevronRightIcon size={12} className="shrink-0" />
 				</button>
 				{filterAnchor && (
 					<SelectionMenu
@@ -69,16 +75,21 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 					/>
 				)}
 			</div>
-			<div className="min-h-0 flex-1 overflow-y-auto pb-4">
+			<div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
 				{groups.map((group) => (
 					<section key={environmentKey(group.environment)} className="mb-3">
 						<div className="px-2 py-1 text-ui-11 text-ink-faint">
 							{group.environment.kind === "local" ? t("channels.local") : environmentKey(group.environment)}
 						</div>
 						{group.error && (
-							<p className="px-2 text-ui-12 text-ink-faint">
-								{t("channels.error")}: {group.error}
-							</p>
+							<div className="px-2 text-ui-12 text-ink-faint">
+								{t("channels.error")}: {group.error}{" "}
+								{!group.offline && (
+									<button type="button" className="rounded hover:bg-hover" onClick={() => retry(group)}>
+										{t("remote.ux.retry")}
+									</button>
+								)}
+							</div>
 						)}
 						{!group.enabled && !group.error && (
 							<p className="px-2 text-ui-12 text-ink-faint">{t("channels.disabled")}</p>
@@ -102,10 +113,17 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 									.replace(/[\\/]+$/, "")
 									.split(/[\\/]/)
 									.pop() || entry.projectRoot;
+							const key = JSON.stringify([
+								environmentKey(group.environment),
+								entry.databaseId,
+								entry.projectRoot,
+								entry.topic,
+							]);
 							return (
 								<Tooltip
-									key={JSON.stringify([entry.databaseId, entry.projectRoot, entry.topic])}
-									label={`${entry.projectRoot} · ${environmentKey(group.environment)}`}
+									key={key}
+									open={hintKey === key}
+									label={`#${entry.topic} · ${entry.projectRoot} · ${environmentKey(group.environment)}${entry.lastMessageAt ? `\n${new Date(entry.lastMessageAt).toLocaleString()}` : ""}`}
 									align="start"
 									multiline
 									className="w-full min-w-0"
@@ -113,6 +131,10 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 									<button
 										type="button"
 										aria-current={active ? "true" : undefined}
+										onMouseEnter={() => setHintKey(key)}
+										onMouseLeave={() => setHintKey(null)}
+										onFocus={() => setHintKey(key)}
+										onBlur={() => setHintKey(null)}
 										className={`w-full rounded-lg px-2 py-2 text-left hover:bg-hover ${active ? "bg-hover" : ""}`}
 										onClick={() =>
 											openChannel({
@@ -127,12 +149,9 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 											<ChannelBell />
 											<span className="min-w-0 flex-1 truncate">{entry.topic}</span>
 											{entry.lastMessageAt && (
-												<time
-													dateTime={entry.lastMessageAt}
-													title={new Date(entry.lastMessageAt).toLocaleString()}
-													className="shrink-0 text-ui-11 text-ink-faint"
-												>
-													{activityTime(entry.lastMessageAt)}
+												<time dateTime={entry.lastMessageAt} className="shrink-0 text-ui-11 text-ink-faint">
+													<span aria-hidden="true">{activityTime(entry.lastMessageAt)}</span>
+													<span className="sr-only">{new Date(entry.lastMessageAt).toLocaleString()}</span>
 												</time>
 											)}
 										</div>

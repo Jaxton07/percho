@@ -12,11 +12,21 @@ export interface ChannelHumanPostResult extends ChannelTarget {
 	message: ChannelObservedMessage;
 }
 
+export type ChannelHumanPostRejectionCode =
+	| "directory_unavailable"
+	| "directory_changed"
+	| "not_directory"
+	| "watch_disabled"
+	| "trust_required"
+	| "trust_revoked"
+	| "no_subscribers"
+	| "invalid_message";
+
 export type ChannelHumanPostOutcome =
 	| ChannelHumanPostResult
 	| (ChannelHumanPostLookup & {
 			rejected: true;
-			reason: string;
+			reason: ChannelHumanPostRejectionCode;
 	  });
 
 /** A missing receipt does not rule out an in-flight post. */

@@ -5,7 +5,100 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ChannelMessageList } from "./ChannelMessageList";
 
-vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
+vi.mock("../../i18n", () => ({
+	useT: () => (key: string) => key,
+	translate: (_language: string, key: string) => key,
+	useI18nStore: { getState: () => ({ language: "en" }), subscribe: () => () => {} },
+}));
+const openPath = vi.hoisted(() => vi.fn());
+const openExternal = vi.hoisted(() => vi.fn());
+vi.mock("../../api", () => ({ getPi: () => ({ platform: "darwin", openPath, openExternal }) }));
+
+it("renders agent markdown safely while keeping human text literal", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	const target = { environment: LOCAL_ENVIRONMENT, databaseId: "db", projectRoot: "/p", topic: "t" };
+	const base = { topic: "t", sender: "s", name: "Alice", handle: null, at: "2026-01-01" };
+	const messages: ChannelObservedMessage[] = [
+		{
+			...base,
+			id: "1",
+			authorKind: "session",
+			body: '**bold** ![remote](https://example.com/a.png) <img src="https://example.com/b.png" onerror="alert(1)"> [file](./secret)',
+		},
+		{ ...base, id: "2", authorKind: "human", body: "**literal**" },
+	];
+	await act(() =>
+		root.render(<ChannelMessageList target={target} messages={messages} scrollElement={null} />),
+	);
+	expect(host.querySelector("strong")?.textContent).toBe("bold");
+	expect(host.querySelector(".bg-user-bubble")?.textContent).toBe("**literal**");
+	expect(host.querySelectorAll('img:not([src^="data:"])')).toHaveLength(0);
+	expect(host.querySelector("[onerror]")).toBeNull();
+	expect(host.querySelector("img")?.className).toContain("h-6");
+	const link = host.querySelector('a[href="./secret"]');
+	expect(link).not.toBeNull();
+	await act(() => link!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+	expect(openPath).not.toHaveBeenCalled();
+	expect(openExternal).not.toHaveBeenCalled();
+	await act(() => root.unmount());
+	host.remove();
+	vi.unstubAllGlobals();
+});
+
+it("shows saved session titles and a neutral fallback for unnamed sessions", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	const target = { environment: LOCAL_ENVIRONMENT, databaseId: "db", projectRoot: "/p", topic: "t" };
+	const messages: ChannelObservedMessage[] = [
+		{
+			id: "1",
+			topic: "t",
+			sender: "unnamed-id",
+			name: "unnamed-id",
+			handle: "S01",
+			authorKind: "session",
+			at: "2026-01-01",
+			body: "one",
+		},
+		{
+			id: "2",
+			topic: "t",
+			sender: "empty-id",
+			name: "",
+			handle: "S02",
+			authorKind: "session",
+			at: "2026-01-01",
+			body: "two",
+		},
+		{
+			id: "3",
+			topic: "t",
+			sender: "named-id",
+			name: "核对本周的安排",
+			handle: "S03",
+			authorKind: "session",
+			at: "2026-01-01",
+			body: "three",
+		},
+	];
+	await act(() =>
+		root.render(<ChannelMessageList target={target} messages={messages} scrollElement={null} />),
+	);
+	expect(host.querySelector('[data-channel-message-id="1"]')?.textContent).toContain("projects.untitled");
+	expect(host.querySelector('[data-channel-message-id="2"]')?.textContent).toContain("projects.untitled");
+	expect(host.textContent).toContain("核对本周的安排");
+	expect(host.textContent).toContain("S01");
+	expect(host.textContent).not.toContain("unnamed-id");
+	expect(messages[0]!.name).toBe("unnamed-id");
+	await act(() => root.unmount());
+	host.remove();
+	vi.unstubAllGlobals();
+});
 
 it("windows a long history in both directions and retains selected text", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

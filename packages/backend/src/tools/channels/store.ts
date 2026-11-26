@@ -349,10 +349,10 @@ export class ChannelStore {
 		committed?: ChannelCommittedPost;
 	} {
 		if (!input || typeof input.body !== "string" || /[\uD800-\uDFFF]/u.test(input.body))
-			throw new ChannelPostRejectedError("Invalid post parameters");
+			throw new ChannelPostRejectedError("invalid_message", "Invalid post parameters");
 		const body = input.body.trim();
 		if (!body || Array.from(body).length > 1000)
-			throw new ChannelPostRejectedError("Message must contain 1–1000 characters");
+			throw new ChannelPostRejectedError("invalid_message", "Message must contain 1–1000 characters");
 		if (!this.open(false)) throw new Error("Channel database missing");
 		return this.transaction((db) => {
 			this.humanTarget(db, input);
@@ -370,7 +370,7 @@ export class ChannelStore {
 				AND NOT EXISTS (SELECT 1 FROM fences f WHERE f.project=m.project AND f.session=m.session) LIMIT 1`)
 					.get(this.projectRoot, input.topic)
 			)
-				throw new ChannelPostRejectedError("Channel has no active subscribers");
+				throw new ChannelPostRejectedError("no_subscribers", "Channel has no active subscribers");
 			const posted = this.commitPost(db, {
 				topic: input.topic,
 				body,

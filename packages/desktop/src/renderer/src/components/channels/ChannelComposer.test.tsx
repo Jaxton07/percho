@@ -10,7 +10,18 @@ vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
 vi.mock("../../api", () => ({
 	getPi: () => ({ cancelComposerEditMenu: async () => {}, showComposerEditMenu: async () => {} }),
 }));
-vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
+const locale = vi.hoisted(() => ({ language: "keys" as "keys" | "zh" | "en" }));
+vi.mock("../../i18n", async () => {
+	const { zh } = await import("../../i18n/zh");
+	const { en } = await import("../../i18n/en");
+	return {
+		useT: () => (key: string) => {
+			if (locale.language === "keys") return key;
+			const name = key.replace("channels.", "") as keyof typeof zh.channels;
+			return (locale.language === "zh" ? zh : en).channels[name] ?? key;
+		},
+	};
+});
 
 import { channelDraftKey, useChannelDrafts } from "../../stores/channel-drafts";
 import { useChannelPosts } from "../../stores/channel-post";
@@ -45,6 +56,13 @@ it("does not send IME confirmation and preserves edits made while a frozen reque
 		}),
 	);
 	const input = host.querySelector("[contenteditable]")!;
+	expect(input.getAttribute("aria-placeholder")).toBe("channels.composePlaceholder");
+	expect(input.getAttribute("aria-label")).toContain("#news");
+	expect(host.querySelector("[title]")).toBeNull();
+	expect(host.querySelector('button[aria-label^="channels.postSend"] svg')).not.toBeNull();
+	expect(host.querySelector('button[aria-label^="channels.postSend"]')?.getAttribute("aria-label")).toContain(
+		"#news · /project · local",
+	);
 	await act(async () => {
 		input.dispatchEvent(
 			new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }),
@@ -91,6 +109,43 @@ it("does not send IME confirmation and preserves edits made while a frozen reque
 	expect(getChannelHistorySnapshot(target).frontier).toBeUndefined();
 	await act(async () => root.unmount());
 	host.remove();
+	vi.unstubAllGlobals();
+});
+
+it.each([
+	["zh", "频道没有活跃订阅者", "发送被拒绝"],
+	["en", "Channel has no active subscribers", "Message rejected"],
+] as const)("localizes known and unknown rejection codes in %s", async (language, known, generic) => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	locale.language = language;
+	const target = {
+		environment: LOCAL_ENVIRONMENT,
+		databaseId: `locale-${language}`,
+		projectRoot: "/project",
+		topic: "news",
+	};
+	const key = channelDraftKey(target);
+	useChannelDrafts.getState().setText(key, "hello");
+	api.postChannelMessage
+		.mockReset()
+		.mockImplementation(async (request) => ({ ...request, rejected: true, reason: "no_subscribers" }));
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
+	await act(async () => useChannelPosts.getState().send(target, () => {}));
+	expect(host.textContent).toContain(known);
+	api.postChannelMessage.mockImplementation(async (request) => ({
+		...request,
+		rejected: true,
+		reason: "secret backend text",
+	}));
+	await act(async () => useChannelPosts.getState().send(target, () => {}));
+	expect(host.textContent).toContain(generic);
+	expect(host.textContent).not.toContain("secret backend text");
+	await act(async () => root.unmount());
+	host.remove();
+	locale.language = "keys";
 	vi.unstubAllGlobals();
 });
 
@@ -171,13 +226,10 @@ it("shows a rejection without resending and permits confirmation when sending is
 	const root = createRoot(host);
 	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
 	await act(async () => {
-		(
-			Array.from(host.querySelectorAll("button")).find(
-				(button) => button.textContent === "channels.postSend",
-			) as HTMLButtonElement
-		).click();
+		host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]')!.click();
 	});
-	expect(host.textContent).toContain("denied");
+	expect(host.textContent).toContain("channels.postRejected");
+	expect(host.textContent).not.toContain("denied");
 	await act(async () => root.render(<ChannelComposer target={target} disabled={true} refresh={() => {}} />));
 	const confirm = Array.from(host.querySelectorAll("button")).find(
 		(button) => button.textContent === "channels.postConfirm",
@@ -193,9 +245,7 @@ it("shows a rejection without resending and permits confirmation when sending is
 			$getRoot().selectEnd().insertText(" revised");
 		}),
 	);
-	const send = Array.from(host.querySelectorAll("button")).find(
-		(button) => button.textContent === "channels.postSend",
-	)!;
+	const send = host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]')!;
 	expect(send.disabled).toBe(false);
 	await act(async () => send.click());
 	expect(api.postChannelMessage).toHaveBeenCalledTimes(2);
@@ -229,9 +279,7 @@ it("retries an unchanged business rejection using the original request", async (
 	document.body.append(host);
 	const root = createRoot(host);
 	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
-	const send = Array.from(host.querySelectorAll("button")).find(
-		(button) => button.textContent === "channels.postSend",
-	);
+	const send = host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]');
 	if (!send) throw new Error("Send button missing");
 	await act(async () => send.click());
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
@@ -492,11 +540,7 @@ it("keeps a late response scoped to its original target after switching", async 
 	const root = createRoot(host);
 	await act(async () => root.render(<ChannelComposer target={first} disabled={false} refresh={refresh} />));
 	await act(async () => {
-		(
-			Array.from(host.querySelectorAll("button")).find(
-				(button) => button.textContent === "channels.postSend",
-			) as HTMLButtonElement
-		).click();
+		host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]')!.click();
 	});
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
 	await act(async () => root.render(<ChannelComposer target={second} disabled={false} refresh={refresh} />));

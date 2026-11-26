@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test, vi } from "vitest";
 import { PiBackend } from "../src/pi-backend";
@@ -40,6 +40,7 @@ test("public confirmation is read-only and post rejections are explicit, without
 		expect(await backend.postChannelMessage({ ...target, body: "hello" })).toMatchObject({
 			...target,
 			rejected: true,
+			reason: "watch_disabled",
 		});
 		expect((await backend.confirmChannelPost(target)).message).toBeNull();
 		expect(events).toHaveLength(0);
@@ -51,7 +52,11 @@ test("public confirmation is read-only and post rejections are explicit, without
 		await service.manage({ sessionId: "subscriber" }, { action: "unsubscribe", topic: "work" });
 		expect(
 			await backend.postChannelMessage({ ...target, requestId: "no-active", body: "hello" }),
-		).toMatchObject({ rejected: true, requestId: "no-active" });
+		).toMatchObject({ rejected: true, requestId: "no-active", reason: "no_subscribers" });
+		expect(await backend.postChannelMessage({ ...target, requestId: "invalid", body: "   " })).toMatchObject({
+			rejected: true,
+			reason: "invalid_message",
+		});
 		expect((await backend.confirmChannelPost({ ...target, requestId: "no-active" })).message).toBeNull();
 		expect(events).toHaveLength(1);
 		const failure = vi.spyOn(db, "postHuman").mockRejectedValueOnce(new Error("worker lost"));
@@ -59,8 +64,20 @@ test("public confirmation is read-only and post rejections are explicit, without
 			backend.postChannelMessage({ ...target, requestId: "unknown", body: "hello" }),
 		).rejects.toThrow("worker lost");
 		failure.mockRestore();
+		renameSync(root, `${root}-old`);
+		expect(
+			await backend.postChannelMessage({ ...target, requestId: "missing", body: "hello" }),
+		).toMatchObject({
+			rejected: true,
+			reason: "directory_unavailable",
+		});
+		writeFileSync(root, "not a directory");
+		expect(await backend.postChannelMessage({ ...target, requestId: "file", body: "hello" })).toMatchObject({
+			rejected: true,
+			reason: "not_directory",
+		});
+		rmSync(root);
 		backend.setChannelWatchEnabled(false);
-		rmSync(root, { recursive: true });
 		expect(await backend.confirmChannelPost(target)).toEqual(result);
 		expect(await backend.postChannelMessage({ ...target, body: "hello" })).toEqual(result);
 		await expect(backend.confirmChannelPost({ ...target, databaseId: "wrong" })).rejects.toThrow();

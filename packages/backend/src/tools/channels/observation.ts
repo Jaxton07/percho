@@ -96,7 +96,8 @@ function parse(database: ChannelDatabase, token: string): Cursor {
 	throw new Error("Invalid channel cursor");
 }
 
-const countSql = `(SELECT COUNT(*) FROM members m WHERE m.project=t.project AND m.topic=t.topic AND m.active=1
+// Directory changes and displayed counts must apply the same maintenance fences.
+export const subscriberCountSql = `(SELECT COUNT(*) FROM members m WHERE m.project=t.project AND m.topic=t.topic AND m.active=1
 	AND NOT EXISTS (SELECT 1 FROM fences f WHERE f.project=m.project AND f.session=m.session))`;
 
 export function directory(database: ChannelDatabase, query: ChannelDirectoryQuery): ChannelDirectoryPage {
@@ -121,11 +122,11 @@ export function directory(database: ChannelDatabase, query: ChannelDirectoryQuer
 			cursor?.upper ??
 			String(db.prepare("SELECT CAST(COALESCE(MAX(id),0) AS TEXT) AS id FROM topics").get()?.id);
 		const rows = db
-			.prepare(`SELECT t.project,t.topic, ${countSql} AS count,
+			.prepare(`SELECT t.project,t.topic, ${subscriberCountSql} AS count,
 			(SELECT at FROM messages WHERE project=t.project AND topic=t.topic ORDER BY id DESC LIMIT 1) AS last_at
 			FROM topics t JOIN projects p ON p.project=t.project
 			WHERE t.id<=CAST(? AS INTEGER) AND (?='' OR t.project COLLATE BINARY > ? COLLATE BINARY OR (t.project=? AND t.topic COLLATE BINARY > ? COLLATE BINARY))
-			AND (?='all' OR (?='active' AND ${countSql}>0) OR (?='archived' AND ${countSql}=0))
+			AND (?='all' OR (?='active' AND ${subscriberCountSql}>0) OR (?='archived' AND ${subscriberCountSql}=0))
 			ORDER BY t.project COLLATE BINARY,t.topic COLLATE BINARY LIMIT ?`)
 			.all(
 				upper,
@@ -183,7 +184,7 @@ export function history(database: ChannelDatabase, request: ChannelHistoryReques
 		)
 			throw new Error("Channel project not registered");
 		const topic = db
-			.prepare(`SELECT ${countSql} AS count FROM topics t WHERE t.project=? AND t.topic=?`)
+			.prepare(`SELECT ${subscriberCountSql} AS count FROM topics t WHERE t.project=? AND t.topic=?`)
 			.get(request.projectRoot, request.topic);
 		if (!topic) throw new Error("Channel topic not found");
 		let cursor: HistoryCursor | undefined;

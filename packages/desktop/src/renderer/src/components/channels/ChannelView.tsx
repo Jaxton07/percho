@@ -74,6 +74,8 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 		setScrollElement(element);
 	}, []);
 	const content = useRef<HTMLDivElement | null>(null);
+	const dock = useRef<HTMLDivElement>(null);
+	const [dockHeight, setDockHeight] = useState(0);
 	const anchor = useRef<ScrollAnchor | null>(null);
 	const frame = useRef<number | null>(null);
 	const snapshotFrame = useRef<number | null>(null);
@@ -84,6 +86,16 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 	const previousTop = useRef(0);
 	const messages = useRef(history.messages);
 	messages.current = history.messages;
+
+	useLayoutEffect(() => {
+		const element = dock.current;
+		if (!element) return;
+		const measure = () => setDockHeight(element.getBoundingClientRect().height);
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, []);
 
 	const captureSnapshot = useCallback(() => {
 		const element = scroll.current;
@@ -226,6 +238,7 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 			scheduleSnapshot();
 		});
 		observer.observe(inner);
+		observer.observe(element);
 		const beforeNavigation = (event: Event) => {
 			if (event instanceof KeyboardEvent) {
 				if (
@@ -253,7 +266,7 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 		};
 	}, [correctAnchor, scheduleAnchor, captureSnapshot, scheduleSnapshot]);
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+		<div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
 			<main
 				ref={bindScroll}
 				style={{ overflowAnchor: "none" }}
@@ -278,7 +291,7 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 					captureSnapshot();
 					scheduleSnapshot();
 				}}
-				className="min-h-0 flex-1 overflow-y-auto px-6 py-8"
+				className="min-h-0 flex-1 overflow-y-auto px-6 pt-8"
 			>
 				<div ref={content} className="mx-auto max-w-3xl">
 					{history.loading && !history.page && (
@@ -296,7 +309,7 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 					{history.hasOlder && (
 						<button
 							type="button"
-							disabled={history.loading}
+							disabled={!history.connected || !history.enabled}
 							className="mb-4 text-ui-12 text-ink-faint"
 							onClick={() => {
 								const element = scroll.current;
@@ -321,15 +334,23 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 						<p className="text-ui-12 text-ink-faint">{t("channels.emptyHistory")}</p>
 					)}
 					<ChannelMessageList target={target} messages={history.messages} scrollElement={scrollElement} />
+					{/* Part of the measured content so dock growth preserves bottom-follow without hiding the tail. */}
+					<div aria-hidden="true" style={{ height: dockHeight + 16 }} />
 				</div>
 			</main>
-			<ChannelComposer
-				target={target}
-				disabled={
-					!history.connected || !history.enabled || !history.page || history.page.archived || !!history.error
-				}
-				refresh={history.refresh}
-			/>
+			<div ref={dock} className="pointer-events-none absolute inset-x-0 bottom-0 z-20">
+				<ChannelComposer
+					target={target}
+					disabled={
+						!history.connected ||
+						!history.enabled ||
+						!history.page ||
+						history.page.archived ||
+						!!history.error
+					}
+					refresh={history.refresh}
+				/>
+			</div>
 		</div>
 	);
 }

@@ -56,7 +56,7 @@ export function createDirectoryController(options: {
 				entries = entries.map((entry) => updates.get(key(entry)) ?? entry);
 			}
 			hasPage = true;
-			options.publish({ entries, cursor });
+			options.publish({ entries, cursor, error: undefined });
 		} catch (error) {
 			if (valid() && version === generation) options.publish({ entries, cursor, error: String(error) });
 		} finally {

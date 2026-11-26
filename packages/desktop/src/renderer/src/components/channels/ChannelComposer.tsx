@@ -1,15 +1,26 @@
-import { composerDocumentText, environmentKey } from "@percho/shared";
+import { type ChannelHumanPostRejectionCode, composerDocumentText, environmentKey } from "@percho/shared";
 import { useEffect, useRef } from "react";
-import { useT } from "../../i18n";
+import { type MessageKey, useT } from "../../i18n";
 import { channelDraftKey, EMPTY_CHANNEL_DRAFT, useChannelDrafts } from "../../stores/channel-drafts";
 import type { ChannelViewTarget } from "../../stores/channel-navigation";
 import { useChannelPosts } from "../../stores/channel-post";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { ComposerEditor, type ComposerEditorHandle } from "../composer/ComposerEditor";
+import { ComposerSendButton, ComposerSurface } from "../composer/ComposerSurface";
 import { releaseComposerEditor } from "../composer/editor-host";
 import "../composer/composer-editor.css";
 
 const editorOwners = new Map<string, number>();
+const rejectionKeys: Record<ChannelHumanPostRejectionCode, MessageKey> = {
+	directory_unavailable: "channels.postDirectoryUnavailable",
+	directory_changed: "channels.postDirectoryChanged",
+	not_directory: "channels.postNotDirectory",
+	watch_disabled: "channels.postWatchDisabled",
+	trust_required: "channels.postTrustRequired",
+	trust_revoked: "channels.postTrustRevoked",
+	no_subscribers: "channels.postNoSubscribers",
+	invalid_message: "channels.postInvalidMessage",
+};
 
 export function ChannelComposer({
 	target,
@@ -64,17 +75,19 @@ export function ChannelComposer({
 			if (active.current === key) refresh();
 		});
 	};
-	const label = `${t("channels.composePlaceholder")} #${target.topic} · ${target.projectRoot} · ${environmentKey(target.environment)}`;
+	const recipient = `#${target.topic} · ${target.projectRoot} · ${environmentKey(target.environment)}`;
+	const label = `${t("channels.composePlaceholder")} ${recipient}`;
 	return (
 		<div className="mx-auto w-full max-w-3xl px-6 pb-5">
-			<div className="rounded-[20px] border-[0.5px] border-border bg-surface shadow-soft" title={label}>
-				<div className="px-4 pt-4">
+			<ComposerSurface className="pointer-events-auto">
+				<div className="px-4 pb-5.5 pt-2">
 					<ComposerEditor
 						key={key}
 						ref={editor}
 						draftKey={key}
 						document={draft.document}
-						placeholder={label}
+						placeholder={t("channels.composePlaceholder")}
+						ariaLabel={label}
 						readOnly={false}
 						onChange={(document) => useChannelDrafts.getState().setText(key, composerDocumentText(document))}
 						onSelectionChange={() => {}}
@@ -92,14 +105,14 @@ export function ChannelComposer({
 								if (range) editor.current?.replaceText(range.start, range.end, text);
 							}
 						}}
-					/>{" "}
+					/>
 				</div>
-				<div className="flex items-center justify-between px-4 pb-3 pt-2 text-ui-12 text-ink-faint">
+				<div className="flex items-center justify-between gap-2 px-3 pb-2 text-ui-12 text-ink-faint">
 					<span>
 						{pending?.status === "uncertain"
 							? t("channels.postUncertain")
 							: pending?.status === "rejected"
-								? `${t("channels.postRejected")}: ${pending.reason ?? ""}`
+								? `${t("channels.postRejected")}${pending.reason && Object.hasOwn(rejectionKeys, pending.reason) ? `: ${t(rejectionKeys[pending.reason as ChannelHumanPostRejectionCode])}` : ""}`
 								: [...text].length > 1000
 									? t("channels.postTooLong")
 									: ""}
@@ -133,17 +146,14 @@ export function ChannelComposer({
 								{t("channels.postRetry")}
 							</button>
 						)}
-						<button
-							type="button"
+						<ComposerSendButton
 							disabled={!canSend}
 							onClick={send}
-							className="rounded-full bg-ink px-3 py-1 text-surface disabled:opacity-40"
-						>
-							{pending?.status === "sending" ? t("channels.postSending") : t("channels.postSend")}
-						</button>
+							label={`${pending?.status === "sending" ? t("channels.postSending") : t("channels.postSend")} · ${recipient}`}
+						/>
 					</div>
 				</div>
-			</div>
+			</ComposerSurface>
 		</div>
 	);
 }
