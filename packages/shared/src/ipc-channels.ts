@@ -1,5 +1,15 @@
 import { CACHE_WARMING_MODES, type CacheWarmingInfo, type CacheWarmingMode } from "./cache-warming";
 import type { ChannelSubscriptionsSnapshot } from "./channel-subscriptions";
+import type {
+	ChannelDirectoryPage,
+	ChannelDirectoryQuery,
+	ChannelHistoryPage,
+	ChannelHistoryRequest,
+	ChannelHumanPostConfirmation,
+	ChannelHumanPostLookup,
+	ChannelHumanPostOutcome,
+	ChannelHumanPostRequest,
+} from "./collaboration-channels";
 import type { ComposerDocument } from "./composer-document";
 import type { EnvironmentRef } from "./environment";
 import type { EnvironmentUiState } from "./environment-ui-state";
@@ -37,7 +47,7 @@ import type {
 	SshAliasDiscovery,
 	SshPreflight,
 } from "./remote-runtime";
-import { type ArgumentRules, input, validateArguments } from "./request-validation";
+import { type ArgumentRules, type InputRule, input, validateArguments } from "./request-validation";
 import type {
 	AppInfo,
 	AvailableModel,
@@ -1084,7 +1094,60 @@ export const STORAGE_STARTUP_CHANNELS = {
 	}),
 } as const;
 
+const channelPageLimit: InputRule<number> = {
+	validate(value) {
+		if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 100)
+			throw new Error("Invalid execution request arguments");
+	},
+};
+
+export const COLLABORATION_CHANNELS = {
+	postChannelMessage: ch(
+		"collaboration:postChannelMessage",
+		"environment",
+		"mutation",
+	)<ChannelHumanPostRequest, ChannelHumanPostOutcome>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		requestId: input.id,
+		body: input.text,
+	}),
+	confirmChannelPost: ch(
+		"collaboration:confirmChannelPost",
+		"environment",
+		"read",
+	)<ChannelHumanPostLookup, ChannelHumanPostConfirmation>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		requestId: input.id,
+	}),
+	getChannelDirectory: ch(
+		"collaboration:getChannelDirectory",
+		"environment",
+		"read",
+	)<ChannelDirectoryQuery, ChannelDirectoryPage>({
+		filter: input.optional(input.oneOf("active", "archived", "all")),
+		cursor: input.optional(input.id),
+		limit: input.optional(channelPageLimit),
+	}),
+	getChannelHistory: ch(
+		"collaboration:getChannelHistory",
+		"environment",
+		"read",
+	)<ChannelHistoryRequest, ChannelHistoryPage>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		cursor: input.optional(input.id),
+		limit: input.optional(channelPageLimit),
+		after: input.optional(input.id),
+	}),
+} as const;
+
 export const CHANNEL_TABLE = {
+	...COLLABORATION_CHANNELS,
 	...STORAGE_STARTUP_CHANNELS,
 	...REMOTE_CHANNELS,
 	...SESSION_CHANNELS,
@@ -1140,6 +1203,10 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
+	onChannelDataChanged: subscription<import("./collaboration-channels").ChannelDataChange>()(
+		"ChannelDataChanged",
+		"channel:dataChanged",
+	),
 	onSessionCatalogChanged: subscription<import("./session-catalog").SessionCatalogChange>()(
 		"SessionCatalogChanged",
 		"session:catalogChanged",

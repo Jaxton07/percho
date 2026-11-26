@@ -24,6 +24,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type {
 	AvailableModel,
+	ChannelDirectoryPage,
+	ChannelDirectoryQuery,
+	ChannelHistoryPage,
+	ChannelHistoryRequest,
+	ChannelHumanPostConfirmation,
+	ChannelHumanPostLookup,
+	ChannelHumanPostOutcome,
+	ChannelHumanPostRequest,
 	ChannelSubscriptionsSnapshot,
 	ChannelWakePause,
 	ContextUsageInfo,
@@ -59,6 +67,7 @@ import type {
 	TrustResolved,
 } from "@percho/shared";
 import {
+	COLLABORATION_CHANNELS,
 	type ComposerDocument,
 	composerDocumentFromText,
 	composerDocumentText,
@@ -162,6 +171,7 @@ import type { LocalSessionPaths } from "./storage/session-paths";
 import { readChannelWatchEnabled, writeChannelWatchEnabled } from "./tools/channel-watch";
 import { ChannelBackendHost } from "./tools/channels/backend-host";
 import { makeChannelsExtension } from "./tools/channels/extension";
+import { ChannelPostRejectedError } from "./tools/channels/post-rejected";
 import { resolveChannelProject } from "./tools/channels/project";
 import { ChannelDatabaseService, ChannelService } from "./tools/channels/service";
 import type { ChannelNotificationSnapshotEntry } from "./tools/channels/types";
@@ -415,11 +425,30 @@ export class PiBackend {
 	private readonly channelRoots = new WeakMap<PermissionModeRef, string>();
 	private channelHost?: ChannelBackendHost;
 	private channelDatabase?: ChannelDatabaseService;
+	private readonly channelDataListeners = new Set<
+		(change: import("@percho/shared").ChannelDataChange) => void
+	>();
+	onChannelDataChanged(handler: (change: import("@percho/shared").ChannelDataChange) => void): () => void {
+		this.channelDataListeners.add(handler);
+		return () => {
+			this.channelDataListeners.delete(handler);
+		};
+	}
+	private emitChannelDataChanged(change: import("@percho/shared").ChannelDataChange): void {
+		for (const handler of this.channelDataListeners) {
+			try {
+				handler(change);
+			} catch (error) {
+				log.warn("channel data listener failed", error);
+			}
+		}
+	}
 	private channelRecovery?: Promise<void>;
 	private getChannelDatabase(): ChannelDatabaseService {
 		this.assertRunning();
 		if (!this.channelDatabase) {
 			this.channelDatabase = new ChannelDatabaseService({ agentDir: getAgentDir() });
+			this.channelDatabase.subscribeChanges((change) => this.emitChannelDataChanged(change));
 			this.channelDatabase.subscribePosts((post) => {
 				if (this.stopping || !readChannelWatchEnabled(getAgentDir())) return;
 				this.channelWake.post(post);
@@ -2325,6 +2354,98 @@ export class PiBackend {
 	}
 
 	/** 单会话订阅快照（renderer 一次性查询 / reload 恢复用）：带 (generation, revision) 供 renderer 判新旧 */
+	getChannelDirectory(query: ChannelDirectoryQuery = {}): Promise<ChannelDirectoryPage> {
+		return this.getChannelDatabase().directory(query);
+	}
+
+	getChannelHistory(request: ChannelHistoryRequest): Promise<ChannelHistoryPage> {
+		return this.getChannelDatabase().history(request);
+	}
+
+	async confirmChannelPost(request: ChannelHumanPostLookup): Promise<ChannelHumanPostConfirmation> {
+		this.assertRunning();
+		COLLABORATION_CHANNELS.confirmChannelPost.validate(request);
+		return this.getChannelDatabase().lookupHumanPost(request);
+	}
+
+	async postChannelMessage(request: ChannelHumanPostRequest): Promise<ChannelHumanPostOutcome> {
+		this.assertRunning();
+		COLLABORATION_CHANNELS.postChannelMessage.validate(request);
+		// Capture identity before the worker lookup, without preventing replay if the directory is gone.
+		let initial: ReturnType<typeof statSync> | undefined;
+		let initialError: unknown;
+		try {
+			initial = statSync(request.projectRoot);
+		} catch (error) {
+			initialError = error;
+		}
+		const database = this.getChannelDatabase();
+		const prior = await database.lookupHumanPost(request);
+		if (prior.message) return { ...prior, message: prior.message };
+		try {
+			this.assertRunning();
+			if (
+				initialError &&
+				!(
+					initialError instanceof Error &&
+					"code" in initialError &&
+					["ENOENT", "ENOTDIR", "EACCES"].includes(String(initialError.code))
+				)
+			)
+				throw initialError;
+			if (initial && !initial.isDirectory())
+				throw new ChannelPostRejectedError("Channel project path is not a directory");
+			if (!readChannelWatchEnabled(getAgentDir()))
+				throw new ChannelPostRejectedError("Channel watch is disabled");
+			const checkDirectory = async () => {
+				try {
+					const path = await validateProjectDirectory(request.projectRoot);
+					return { path, info: await stat(path) };
+				} catch (error) {
+					if (
+						error instanceof Error &&
+						"code" in error &&
+						["ENOENT", "ENOTDIR", "EACCES"].includes(String(error.code))
+					)
+						throw new ChannelPostRejectedError("Channel project directory unavailable");
+					throw error;
+				}
+			};
+			const before = await checkDirectory();
+			const cwd = before.path;
+			if (
+				cwd !== request.projectRoot ||
+				!initial ||
+				initial.dev !== before.info.dev ||
+				initial.ino !== before.info.ino
+			)
+				throw new ChannelPostRejectedError("Channel project directory changed");
+			if (!(await this.projectLoader.ensureTrust(cwd)))
+				throw new ChannelPostRejectedError("Channel project requires trust");
+			this.assertRunning();
+			const current = await checkDirectory();
+			if (current.path !== cwd || current.info.dev !== initial.dev || current.info.ino !== initial.ino)
+				throw new ChannelPostRejectedError("Channel project directory changed");
+			const trusted = await resolveProjectTrust({
+				cwd,
+				trustStore: this.trustStore,
+				defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+					projectTrusted: false,
+				}).getDefaultProjectTrust(),
+			});
+			this.assertRunning();
+			if (!trusted || this.trustStore.get(cwd) === false)
+				throw new ChannelPostRejectedError("Channel project trust was revoked");
+			if (!readChannelWatchEnabled(getAgentDir()))
+				throw new ChannelPostRejectedError("Channel watch is disabled");
+			return await database.postHuman(request);
+		} catch (error) {
+			if (!(error instanceof ChannelPostRejectedError)) throw error;
+			const { databaseId, projectRoot, topic, requestId } = request;
+			return { databaseId, projectRoot, topic, requestId, rejected: true, reason: error.message };
+		}
+	}
+
 	async getChannelSubscriptions(sessionId: string): Promise<ChannelSubscriptionsSnapshot> {
 		const entry = this.registry.get(sessionId);
 		const before = this.channelSubs.snapshot(sessionId);
@@ -3819,12 +3940,14 @@ export class PiBackend {
 
 	/** 写频道开关，下一次会话加载生效；保留成员数据，关闭时隐藏状态和工具。损坏拒写时上抛。 */
 	setChannelWatchEnabled(enabled: boolean): void {
+		const previous = readChannelWatchEnabled(getAgentDir());
 		try {
 			writeChannelWatchEnabled(getAgentDir(), enabled);
 		} catch (err) {
 			log.error("settings.json 写入失败（channel-watch 开关未保存）", err);
 			throw err; // ipcMain.handle，reject 传回 renderer
 		}
+		if (previous !== enabled) this.emitChannelDataChanged({ databaseId: null, kind: "availability" });
 		if (!enabled) this.channelWake.clearAll();
 		log.info("channel watch enabled", enabled);
 	}

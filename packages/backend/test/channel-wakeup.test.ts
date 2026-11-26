@@ -72,6 +72,7 @@ async function withFixture(
 		sender: string;
 		requests: Array<{ id: string; context: unknown }>;
 		gates: Map<string, Promise<void>>;
+		readNext: Set<string>;
 		transforms: Map<string, (messages: AgentMessage[]) => AgentMessage[]>;
 		errors: Set<string>;
 		file: string;
@@ -101,6 +102,7 @@ async function withFixture(
 	const requests: Array<{ id: string; context: unknown }> = [];
 	const gates = new Map<string, Promise<void>>();
 	const errors = new Set<string>();
+	const readNext = new Set<string>();
 	const transforms = new Map<string, (messages: AgentMessage[]) => AgentMessage[]>();
 	const sessions = new Map<string, Session>();
 	fixture.inject = (value) => {
@@ -119,6 +121,12 @@ async function withFixture(
 			requests.push({ id: session.sessionId, context: structuredClone(context) });
 			await gates.get(session.sessionId);
 			const message = response(errors.has(session.sessionId));
+			if (readNext.delete(session.sessionId)) {
+				message.stopReason = "toolUse";
+				message.content = [
+					{ type: "toolCall", id: "human-read", name: "channel_read", arguments: { topic: "work" } },
+				];
+			}
 			const stream = createAssistantMessageEventStream();
 			if (message.stopReason === "error") stream.push({ type: "error", reason: "error", error: message });
 			else stream.push({ type: "done", reason: "stop", message });
@@ -150,6 +158,7 @@ async function withFixture(
 			sender,
 			requests,
 			gates,
+			readNext,
 			transforms,
 			errors,
 			file,
@@ -170,6 +179,131 @@ async function withFixture(
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
+
+test("human post wakes idle subscriber and SDK reads its full author and body", async () => {
+	await withFixture(async ({ backend, receiver, requests, readNext }) => {
+		const databaseId = (await backend.getChannelDirectory()).databaseId;
+		if (!databaseId) throw new Error("missing channel database");
+		const request = {
+			databaseId,
+			projectRoot: fixture.root,
+			topic: "work",
+			requestId: "human-idle",
+			body: "完整的人类消息",
+		};
+		readNext.add(receiver);
+		await backend.postChannelMessage(request);
+		await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(2));
+		const context = JSON.stringify(requests.filter((r) => r.id === receiver)[1].context);
+		expect(context).toMatch(/authorKind\\*":\\*"human/);
+		expect(context).toMatch(/name\\*":\\*"用户/);
+		expect(context).toContain(request.body);
+		expect(context).toMatch(/isSelf\\*":false/);
+		expect((await backend.getChannelHistory(request)).messages).toEqual([
+			expect.objectContaining({ authorKind: "human", name: "用户", body: request.body, handle: null }),
+		]);
+	});
+}, 30000);
+
+test("human post reopens a closed subscriber in the background", async () => {
+	await withFixture(async ({ backend, receiver, requests }) => {
+		const databaseId = (await backend.getChannelDirectory()).databaseId;
+		if (!databaseId) throw new Error("missing channel database");
+		const request = {
+			databaseId,
+			projectRoot: fixture.root,
+			topic: "work",
+			requestId: "human-cold",
+			body: "cold human",
+		};
+		await backend.setSessionPermissionMode(receiver, "default");
+		await backend.closeSession(receiver);
+		const open = vi.spyOn(backend, "openSession");
+		try {
+			await backend.postChannelMessage(request);
+			await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(1));
+			expect(JSON.stringify(requests.find((r) => r.id === receiver)?.context)).toContain("work");
+			expect(open).toHaveBeenCalledTimes(1);
+			expect(open.mock.calls[0][1]).toBe(true);
+			expect(backend.getSessionPermissionMode(receiver)).toBe("default");
+			expect((await backend.getChannelHistory(request)).messages).toEqual([
+				expect.objectContaining({ body: request.body }),
+			]);
+		} finally {
+			open.mockRestore();
+		}
+	});
+}, 30000);
+
+test("paused subscriber retains its stopped state and permission on human post", async () => {
+	await withFixture(async ({ backend, receiver, sender, requests, file, service }) => {
+		const databaseId = (await backend.getChannelDirectory()).databaseId;
+		if (!databaseId) throw new Error("missing channel database");
+		const request = {
+			databaseId,
+			projectRoot: fixture.root,
+			topic: "work",
+			requestId: "human-paused",
+			body: "paused human",
+		};
+		await backend.setSessionPermissionMode(receiver, "default");
+		await backend.abort(receiver);
+		await service.post({ sessionId: sender }, "work", "old pending", "old-pending-human-test");
+		expect(await service.snapshot(receiver)).toEqual([{ topic: "work", unread: 1 }]);
+		await backend.postChannelMessage(request);
+		await service.notificationMembership(receiver);
+		expect(requests.filter((r) => r.id === receiver)).toHaveLength(0);
+		expect(backend.getSessionBaseline(receiver).channelWakePause?.reason).toBe("stopped");
+		expect(await new SessionControlStore(fixture.agent).permission(receiver, file)).toBe("default");
+		expect(await service.snapshot(receiver)).toEqual([{ topic: "work", unread: 2 }]);
+		expect((await backend.getChannelHistory(request)).messages).toEqual([
+			expect.objectContaining({ body: "old pending" }),
+			expect.objectContaining({ body: request.body }),
+		]);
+	});
+}, 30000);
+
+test("human replay does not duplicate a busy subscriber wake", async () => {
+	await withFixture(async ({ backend, receiver, requests, gates }) => {
+		const databaseId = (await backend.getChannelDirectory()).databaseId;
+		if (!databaseId) throw new Error("missing channel database");
+		const request = {
+			databaseId,
+			projectRoot: fixture.root,
+			topic: "work",
+			requestId: "human-busy",
+			body: "busy human",
+		};
+		const gate = deferred();
+		gates.set(receiver, gate.promise);
+		try {
+			await backend.prompt(receiver, "busy");
+			await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(1));
+			const first = await backend.postChannelMessage(request);
+			expect(await backend.postChannelMessage(request)).toEqual(first);
+			expect(await backend.postChannelMessage(request)).toEqual(first);
+			expect(requests.filter((r) => r.id === receiver)).toHaveLength(1);
+			gates.delete(receiver);
+			gate.release();
+			await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(2));
+			await vi.waitFor(() =>
+				expect(backend.getLoadedSessions().find((s) => s.meta.sessionId === receiver)?.streaming).toBe(false),
+			);
+			expect(await backend.postChannelMessage(request)).toEqual(first);
+			const next = { ...request, requestId: "human-busy-next", body: "next human" };
+			await backend.postChannelMessage(next);
+			await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(3));
+			expect(JSON.stringify(requests.filter((r) => r.id === receiver)[1].context)).toContain("work");
+			expect((await backend.getChannelHistory(request)).messages).toEqual([
+				expect.objectContaining({ body: request.body }),
+				expect.objectContaining({ body: next.body }),
+			]);
+		} finally {
+			gates.delete(receiver);
+			gate.release();
+		}
+	});
+}, 30000);
 
 test("disabling channels cancels a dispatch already waiting on membership", async () => {
 	await withFixture(async ({ backend, receiver, sender, service, requests }) => {

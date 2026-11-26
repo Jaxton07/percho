@@ -2,6 +2,7 @@ import type { TrustRequest } from "@percho/shared";
 import { environmentEntityRef, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useCallback, useEffect, useRef } from "react";
 import { getPi } from "./api";
+import { ChannelView, channelTargetKey } from "./components/channels/ChannelView";
 import { CornerStack } from "./components/chat/CornerStack";
 import { EmptyState } from "./components/chat/EmptyState";
 import { MessageList } from "./components/chat/MessageList";
@@ -30,6 +31,7 @@ import { Slot } from "./plugins/Slot";
 import { UI_REGIONS, UI_SLOTS } from "./plugins/slots";
 import { finishSplash } from "./splash";
 import { initAppQuit } from "./stores/app-quit";
+import { useChannelNavigation } from "./stores/channel-navigation";
 import {
 	initChannelSubscriptions,
 	invalidateChannelSubscriptionQueries,
@@ -56,6 +58,8 @@ import { initUpdateStore } from "./stores/update";
 
 export default function App() {
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const channelContent = useChannelNavigation((s) => s.content);
+	const channelTarget = useChannelNavigation((s) => s.target);
 	// 子代理检视页才挂返回入口：无关系时连左上定位容器都不出现（不留占位）
 	const hasParentRelation = useHasParentRelation(activeSessionId);
 	/** Todo 槽位的 `display: contents` 宿主：CornerStack 靠它测量渲染根底边（插件原绝对定位不受影响） */
@@ -157,35 +161,44 @@ export default function App() {
 					<Sidebar />
 					{/* 聊天页容器：会话推/出过渡的动画主体（lib/session-page-slide.ts 认 data-session-page 找它，
 					   用 data-session-id 判定「新内容已上屏」）。顶栏与左栏不在此容器内 ⇒ 导航时保持静态 */}
-					<div
-						className="relative flex min-w-0 flex-1 flex-col"
-						data-session-page=""
-						data-session-id={activeSessionId ?? ""}
-					>
-						{/* 会话轨道当前暂停展示，组件内由统一可用性标记控制，代码与旧偏好保留。
+					{channelContent === "channel" && channelTarget ? (
+						<div className="flex min-w-0 flex-1 flex-col">
+							<ChannelView key={channelTargetKey(channelTarget)} target={channelTarget} />
+							<DockSlot sessionId={activeSessionId} hideComposer />
+						</div>
+					) : (
+						<>
+							<div
+								className="relative flex min-w-0 flex-1 flex-col"
+								data-session-page=""
+								data-session-id={activeSessionId ?? ""}
+							>
+								{/* 会话轨道当前暂停展示，组件内由统一可用性标记控制，代码与旧偏好保留。
 						    挂载点仍在 main + DockSlot 的父容器，恢复后不受输入框高度影响。 */}
-						<SessionRail />
-						{/* 右侧 DiffSidebar 是独立浮层，不参与中间聊天列宽度与布局动画。 */}
-						<main className="relative min-h-0 flex-1">
-							{showEmpty ? <EmptyState /> : <MessageList />}
-							{/* Todo 槽位宿主：display:contents 不产生盒子（插件/默认 Todo 的原绝对定位不受影响），
+								<SessionRail />
+								{/* 右侧 DiffSidebar 是独立浮层，不参与中间聊天列宽度与布局动画。 */}
+								<main className="relative min-h-0 flex-1">
+									{showEmpty ? <EmptyState /> : <MessageList />}
+									{/* Todo 槽位宿主：display:contents 不产生盒子（插件/默认 Todo 的原绝对定位不受影响），
 							    只给 CornerStack 一个可 observe 的挂载点（它去测量渲染根的实际底边） */}
-							<div ref={todoSlotHostRef} style={{ display: "contents" }}>
-								<Slot name={UI_SLOTS.TodoPanel} props={{}} fallback={TodoPanel} />
-							</div>
-							{/* 右上角：频道胶囊 + top-right 贡献共用一个堆叠（CornerStack），一起避开 Todo 实际底边；
+									<div ref={todoSlotHostRef} style={{ display: "contents" }}>
+										<Slot name={UI_SLOTS.TodoPanel} props={{}} fallback={TodoPanel} />
+									</div>
+									{/* 右上角：频道胶囊 + top-right 贡献共用一个堆叠（CornerStack），一起避开 Todo 实际底边；
 							    top-left 用 leading 插返回父会话入口，与左上区域贡献共用同一定位容器 */}
-							<CornerStack slotHostRef={todoSlotHostRef} />
-							<RegionHost
-								region={UI_REGIONS.CornerTopLeft}
-								leading={hasParentRelation ? <SubagentBackButton /> : undefined}
-							/>
-							<RegionHost region={UI_REGIONS.CornerBottomLeft} />
-							<RegionHost region={UI_REGIONS.CornerBottomRight} />
-						</main>
-						<DockSlot sessionId={activeSessionId} hideComposer={showEmpty} />
-					</div>
-					<DiffSidebar />
+									<CornerStack slotHostRef={todoSlotHostRef} />
+									<RegionHost
+										region={UI_REGIONS.CornerTopLeft}
+										leading={hasParentRelation ? <SubagentBackButton /> : undefined}
+									/>
+									<RegionHost region={UI_REGIONS.CornerBottomLeft} />
+									<RegionHost region={UI_REGIONS.CornerBottomRight} />
+								</main>
+								<DockSlot sessionId={activeSessionId} hideComposer={showEmpty} />
+							</div>
+							<DiffSidebar />
+						</>
+					)}
 				</div>
 			</div>
 			{/* 悬浮贡献层：内容列之后、设置弹窗之前（z-20 < z-40，插件层永在弹窗之下） */}

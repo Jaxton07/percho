@@ -23,7 +23,12 @@ export interface ChannelEntry {
 	subscribed: boolean;
 	unread: number;
 }
+export interface ChannelParticipantIdentity {
+	sessionId: string;
+	handle: string;
+}
 export interface ChannelManageResult {
+	self: ChannelParticipantIdentity | null;
 	channels: ChannelEntry[];
 	nextCursor?: string;
 }
@@ -48,6 +53,8 @@ export interface ChannelMessage {
 	id: string;
 	topic: string;
 	sender: string;
+	authorKind: "session" | "human";
+	handle: string | null;
 	name: string;
 	at: string;
 	body: string;
@@ -60,7 +67,18 @@ export interface ChannelReadParams {
 }
 export interface ChannelReadResult {
 	mode: "unread" | "recent" | "start";
-	messages: ChannelMessage[];
+	self: ChannelParticipantIdentity | null;
+	legacyReceiptReplay?: boolean;
+	projectionVersion?: 2;
+	messages: (
+		| (ChannelMessage & { isSelf: boolean; bodyOmitted?: never })
+		| (Omit<ChannelMessage, "body" | "name"> & {
+				isSelf: true;
+				bodyOmitted: true;
+				status: "sent";
+				body?: never;
+		  })
+	)[];
 	direction: "older" | "newer";
 	upper: string;
 	count: number;

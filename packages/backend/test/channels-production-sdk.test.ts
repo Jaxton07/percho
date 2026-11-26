@@ -144,6 +144,7 @@ test("production backend carries unread projection through real SDK tool continu
 		await service.manage({ sessionId: "other" }, { action: "subscribe", topic: "work" });
 		for (let i = 0; i < 5; i++)
 			await service.post({ sessionId: "other" }, "work", `message-${i}`, `post-${i}`);
+		await service.post({ sessionId: meta.sessionId }, "work", "own-private-body", "own-post");
 		session.agent.state.model = model;
 		const runtime = (session as unknown as { _modelRuntime: { checkAuth: () => Promise<unknown> } })
 			._modelRuntime;
@@ -175,6 +176,8 @@ test("production backend carries unread projection through real SDK tool continu
 		};
 		const before = snapshot();
 		await session.prompt("final only");
+		expect(requests).toHaveLength(1);
+		expect(JSON.stringify(requests[0].messages)).toContain("你是 S01");
 		expect(register).not.toHaveBeenCalled();
 		expect(fences).not.toHaveBeenCalled();
 		expect(snapshot()).toEqual(before);
@@ -184,6 +187,7 @@ test("production backend carries unread projection through real SDK tool continu
 		expect(requests).toHaveLength(2);
 		const first = requests[0];
 		expect(JSON.stringify(first)).toContain("可自行决定是否读取");
+		expect(JSON.stringify(first.messages)).toContain("你是 S01");
 		expect(JSON.stringify(first.messages[0])).toContain("system");
 		const system = first.messages[0];
 		if (system.role !== "system") throw new Error("Missing system message");
@@ -212,6 +216,8 @@ test("production backend carries unread projection through real SDK tool continu
 		);
 		expect((await service.snapshot(meta.sessionId)).find((item) => item.topic === "work")?.unread).toBe(0);
 		expect(JSON.stringify(second.messages)).toContain("message-0");
+		expect(JSON.stringify(second.messages)).toContain("bodyOmitted");
+		expect(JSON.stringify(second.messages)).not.toContain("own-private-body");
 		expect(JSON.stringify(session.sessionManager.getEntries())).not.toContain("可自行决定是否读取");
 		const sessionFile = session.sessionManager.getSessionFile();
 		if (!sessionFile) throw new Error("Missing session JSONL");
@@ -219,6 +225,8 @@ test("production backend carries unread projection through real SDK tool continu
 		requests.length = 0;
 		invokeTool = false;
 		await session.prompt("check again");
+		expect(requests).toHaveLength(1);
+		expect(JSON.stringify(requests[0].messages)).toContain("你是 S01");
 		expect(JSON.stringify(requests[0].messages)).not.toContain("可自行决定是否读取");
 	} finally {
 		vi.restoreAllMocks();

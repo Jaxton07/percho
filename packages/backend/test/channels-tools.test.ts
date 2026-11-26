@@ -128,6 +128,83 @@ test("list and history tools resolve services without unrelated maintenance", as
 	expect(await service.snapshot("bob")).toEqual([{ topic: "work", unread: 1 }]);
 });
 
+test("unread tools preserve own committed messages without their bodies", async () => {
+	const base = resolve("../../.local/tmp/channels-tools");
+	await mkdir(base, { recursive: true });
+	dir = await mkdtemp(join(base, "own-unread-"));
+	service = new ChannelService({ projectRoot: dir, agentDir: dir });
+	let id = "alice";
+	const tools = makeChannelTools({ service: async () => service!, actor: () => ({ sessionId: id }) });
+	const call = (name: string, callId: string, params: object) =>
+		tools.find((tool) => tool.name === name)!.execute(callId, params, undefined, undefined, {} as never);
+	await call("channel_manage", "create", { action: "create", topic: "work" });
+	id = "bob";
+	await call("channel_manage", "subscribe", { action: "subscribe", topic: "work" });
+	await call("channel_post", "other", { topic: "work", message: "external" });
+	id = "alice";
+	const post = await call("channel_post", "own", { topic: "work", message: "secret own body" });
+	const result = await call("channel_read", "read", { topic: "work" });
+	expect(post.details).toMatchObject({ id: expect.any(String), handle: "S01", at: expect.any(String) });
+	expect(result.details).toMatchObject({
+		projectionVersion: 2,
+		count: 2,
+		unread: 0,
+		messages: [
+			{ body: "external", isSelf: false },
+			{ id: (post.details as { id: string }).id, isSelf: true, bodyOmitted: true, status: "sent" },
+		],
+	});
+	expect(JSON.stringify(result)).not.toContain("secret own body");
+});
+
+test("own placeholders use projected budget and preserve history bodies", async () => {
+	const base = resolve("../../.local/tmp/channels-tools");
+	await mkdir(base, { recursive: true });
+	dir = await mkdtemp(join(base, "budget-"));
+	service = new ChannelService({ projectRoot: dir, agentDir: dir });
+	const actor = { sessionId: "alice" };
+	await service.manage(actor, { action: "create", topic: "work" });
+	for (let i = 0; i < 20; i++) await service.post(actor, "work", "x".repeat(1000), `p${i}`);
+	const page = await service.read(actor, { topic: "work", limit: 20 }, "read");
+	expect(page).toMatchObject({ count: 20, hasMore: false, unread: 0 });
+	expect(page.messages.every((message) => message.bodyOmitted === true)).toBe(true);
+	const history = await service.read(actor, { topic: "work", mode: "start", limit: 1 }, "history");
+	expect(history.messages[0]).toMatchObject({ isSelf: true, body: "x".repeat(1000) });
+});
+
+test("history identifies the real session author even when names match", async () => {
+	const base = resolve("../../.local/tmp/channels-tools");
+	await mkdir(base, { recursive: true });
+	dir = await mkdtemp(join(base, "identity-"));
+	service = new ChannelService({ projectRoot: dir, agentDir: dir });
+	let id = "alice";
+	const tools = makeChannelTools({
+		service: async () => {
+			if (!service) throw new Error("Missing service");
+			return service;
+		},
+		actor: () => ({ sessionId: id, sessionName: "same" }),
+	});
+	const call = async (name: string, callId: string, params: object) => {
+		const tool = tools.find((item) => item.name === name);
+		if (!tool) throw new Error("Missing channel tool");
+		return tool.execute(callId, params, undefined, undefined, {} as never);
+	};
+	await call("channel_manage", "create", { action: "create", topic: "work" });
+	id = "bob";
+	await call("channel_manage", "subscribe", { action: "subscribe", topic: "work" });
+	await call("channel_post", "bob-post", { topic: "work", message: "from bob" });
+	id = "alice";
+	await call("channel_post", "alice-post", { topic: "work", message: "from alice" });
+	const history = await call("channel_read", "history", { topic: "work", mode: "start" });
+	expect(history.details).toMatchObject({
+		messages: [
+			{ sender: "bob", authorKind: "session", isSelf: false, body: "from bob" },
+			{ sender: "alice", authorKind: "session", isSelf: true, body: "from alice" },
+		],
+	});
+});
+
 test("real tools share a worker and preserve unread and call receipts", async () => {
 	const base = resolve("../../.local/tmp/channels-tools");
 	await mkdir(base, { recursive: true });

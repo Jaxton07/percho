@@ -56,7 +56,7 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 			promptSnippet: "channel_manage({action, topic}) — manage channel membership",
 			label: "Manage channels",
 			description:
-				"Create, subscribe, unsubscribe or list project channels. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions.",
+				"Create, subscribe, unsubscribe or list project channels. The returned self is the current session's project participant identity, or null if not assigned; its handle is not a role. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions.",
 			parameters: Type.Object(
 				{
 					action,
@@ -80,7 +80,7 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 			promptSnippet: "channel_post({topic, message}) — post a channel message",
 			label: "Post channel message",
 			description:
-				"Post useful new collaboration information to a subscribed channel; new messages can automatically run subscribers with their existing permissions and incur model costs. Do not send acknowledgements, pleasantries, or repetitive replies; if no action is needed, end without posting.",
+				"Post useful new collaboration information to a subscribed channel. The successful result confirms the committed message id, handle and time; do not resend because an unread placeholder omits its body. The author and handle come from the current session, not a role or caller-supplied author; new messages can automatically run subscribers with their existing permissions and incur model costs. Do not send acknowledgements, pleasantries, or repetitive replies; if no action is needed, end without posting.",
 			parameters: Type.Object({ topic: Type.String(), message: Type.String() }, strict),
 			async execute(id, params) {
 				return run(async () => {
@@ -94,7 +94,8 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 			annotations: { readOnlyHint: false, destructiveHint: false },
 			promptSnippet: "channel_read({topic}) — read channel messages",
 			label: "Read channel messages",
-			description: "Read unread or historical channel messages.",
+			description:
+				"Read channel messages in order. Unread includes your own committed messages as bodyOmitted sent placeholders; do not resend them. Use recent or start for full history. count is all records in this page, hasMore and nextCursor include your own records, while unread counts only remaining messages from others; unread zero does not mean pagination is complete. self identifies your session; handle identifies the author, and isSelf is computed for the reader.",
 			parameters: Type.Object(
 				{
 					topic: Type.String(),

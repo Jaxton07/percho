@@ -23,6 +23,7 @@ import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { prefersReducedMotion, useListShift } from "../../lib/use-list-shift";
 import { useWorkspaceRemoval } from "../../lib/workspace-actions";
+import { useChannelNavigation } from "../../stores/channel-navigation";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { loadReferencedSessionMetadata, useProjectsStore } from "../../stores/projects";
 import {
@@ -235,7 +236,9 @@ export function SessionTabBar() {
 	const t = useT();
 	const platform = getPi().platform;
 	const sessions = useSessionsStore((s) => s.sessions);
-	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
+	const content = useChannelNavigation((s) => s.content);
+	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
 	const activateNewSessionDraft = useSessionsStore((s) => s.activateNewSessionDraft);
 
 	const cwd = useSessionsStore(selectActiveCwd);

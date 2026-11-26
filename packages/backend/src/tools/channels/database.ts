@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { JsonStore } from "../../json-store";
 import type { ChannelFence, DeleteFingerprint } from "./types";
 
@@ -11,7 +12,7 @@ interface Marker {
 }
 export type ProjectChannelFence = ChannelFence & { projectRoot: string };
 
-const SCHEMA: Record<string, string> = {
+const SCHEMA_V1: Record<string, string> = {
 	channel_meta:
 		"CREATE TABLE channel_meta (id TEXT NOT NULL, version INTEGER NOT NULL, cursor_secret TEXT NOT NULL)",
 	projects: "CREATE TABLE projects (project TEXT PRIMARY KEY)",
@@ -33,6 +34,13 @@ const SCHEMA: Record<string, string> = {
 		"CREATE TABLE receipts (project TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, call_id TEXT NOT NULL, params TEXT NOT NULL, epoch INTEGER, result TEXT NOT NULL, PRIMARY KEY(project,session,kind,call_id))",
 	maintenance_history:
 		"CREATE TABLE maintenance_history (project TEXT NOT NULL, session TEXT NOT NULL, op TEXT NOT NULL, PRIMARY KEY(project,session,op))",
+};
+const SCHEMA_V2: Record<string, string> = {
+	...SCHEMA_V1,
+	messages:
+		"CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, topic TEXT NOT NULL, sender TEXT NOT NULL, name TEXT NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL, author_kind TEXT NOT NULL DEFAULT 'session' CHECK(author_kind IN ('session','human')))",
+	participants:
+		"CREATE TABLE participants (project TEXT NOT NULL, session TEXT NOT NULL, handle TEXT NOT NULL, PRIMARY KEY(project,session), UNIQUE(project,handle))",
 };
 
 /** One synchronous connection per worker. Project views share this owner, never its lifetime. */
@@ -79,19 +87,25 @@ export class ChannelDatabase {
 		}).readSync();
 	}
 
-	private identity(db: DatabaseSync): { id: string; secret: string } {
-		for (const [name, definition] of Object.entries(SCHEMA)) {
+	private identity(db: DatabaseSync): { id: string; secret: string; version: number } {
+		const rows = db.prepare("SELECT id, version, cursor_secret FROM channel_meta").all();
+		const row = rows[0];
+		if (
+			rows.length !== 1 ||
+			!row ||
+			(row.version !== 1 && row.version !== 2) ||
+			typeof row.id !== "string" ||
+			!row.id
+		)
+			throw new Error("Unsupported channel database identity");
+		for (const [name, definition] of Object.entries(row.version === 1 ? SCHEMA_V1 : SCHEMA_V2)) {
 			const row = db.prepare("SELECT sql FROM sqlite_master WHERE name=?").get(name);
 			if (row?.sql !== definition)
 				throw new Error("Incomplete channel database schema; explicit recovery required");
 		}
-		const rows = db.prepare("SELECT id, version, cursor_secret FROM channel_meta").all();
-		const row = rows[0];
-		if (rows.length !== 1 || !row || row.version !== 1 || typeof row.id !== "string" || !row.id)
-			throw new Error("Unsupported channel database identity");
 		if (typeof row.cursor_secret !== "string" || !/^[0-9a-f]{64}$/.test(row.cursor_secret))
 			throw new Error("Invalid channel cursor secret");
-		return { id: row.id, secret: row.cursor_secret };
+		return { id: row.id, secret: row.cursor_secret, version: Number(row.version) };
 	}
 
 	open(create: true): DatabaseSync;
@@ -122,10 +136,41 @@ export class ChannelDatabase {
 		if (!create && !mark) throw new Error("Channel marker missing; explicit recovery required");
 		if (create) mkdirSync(this.directory, { recursive: true });
 		if (mark && statSync(this.databasePath).size === 0) throw new Error("Channel database missing or empty");
-		const db = new DatabaseSync(this.databasePath, { readOnly: !create });
+		const openExisting = (readOnly: boolean): DatabaseSync => {
+			const uri = pathToFileURL(this.databasePath);
+			uri.searchParams.set("mode", readOnly ? "ro" : "rw");
+			try {
+				return new DatabaseSync(uri.href, { readOnly });
+			} catch (error) {
+				if (!existsSync(this.databasePath)) throw new Error("Channel database missing", { cause: error });
+				throw error;
+			}
+		};
+		let db = exists ? openExisting(!create) : new DatabaseSync(this.databasePath);
+		let writable = create;
+		let closed = false;
 		try {
 			db.exec("PRAGMA busy_timeout=5000");
-			if (create) {
+			if (!create) {
+				const original = this.identity(db);
+				if (mark?.id !== original.id) throw new Error("Channel database identity mismatch");
+				if (original.version === 1) {
+					const before = statSync(this.databasePath);
+					db.close();
+					closed = true;
+					db = openExisting(false);
+					closed = false;
+					writable = true;
+					db.exec("PRAGMA busy_timeout=5000");
+					const after = statSync(this.databasePath);
+					if (before.dev !== after.dev || before.ino !== after.ino || this.readMarker()?.id !== original.id)
+						throw new Error("Channel database replaced");
+					const reopened = this.identity(db);
+					if (reopened.id !== original.id || reopened.secret !== original.secret || reopened.version !== 1)
+						throw new Error("Channel database identity changed");
+				}
+			}
+			if (writable) {
 				db.exec("BEGIN IMMEDIATE");
 				const meta = db
 					.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_meta'")
@@ -135,18 +180,46 @@ export class ChannelDatabase {
 						.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
 						.get();
 					if (mark || Number(objects?.n) !== 0) throw new Error("Unsupported channel database");
-					db.exec(Object.values(SCHEMA).join(";"));
-					db.prepare("INSERT INTO channel_meta VALUES (?,1,?)").run(
+					db.exec(Object.values(SCHEMA_V2).join(";"));
+					db.prepare("INSERT INTO channel_meta VALUES (?,2,?)").run(
 						randomUUID(),
 						randomBytes(32).toString("hex"),
 					);
 				}
 			}
-			const identity = this.identity(db);
+			let identity = this.identity(db);
+			if (mark && mark.id !== identity.id) throw new Error("Channel database identity mismatch");
+			if (identity.version === 1) {
+				if (!mark || this.readMarker()?.id !== identity.id)
+					throw new Error("Channel marker missing or replaced");
+				db.exec(
+					"ALTER TABLE messages ADD COLUMN author_kind TEXT NOT NULL DEFAULT 'session' CHECK(author_kind IN ('session','human'))",
+				);
+				db.exec(SCHEMA_V2.participants as string);
+				const people = db
+					.prepare(
+						"SELECT project,session FROM members UNION SELECT project,sender AS session FROM messages ORDER BY project COLLATE BINARY,session COLLATE BINARY",
+					)
+					.all();
+				let project = "";
+				let number = 0;
+				const insert = db.prepare("INSERT INTO participants VALUES (?,?,?)");
+				for (const person of people) {
+					if (person.project !== project) {
+						project = String(person.project);
+						number = 0;
+					}
+					insert.run(project, String(person.session), `S${String(++number).padStart(2, "0")}`);
+				}
+				db.exec("UPDATE channel_meta SET version=2");
+				identity = this.identity(db);
+			}
 			if (create && exists && !mark && db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
 				throw new Error("Channel database integrity check failed");
 			if (mark && mark.id !== identity.id) throw new Error("Channel database identity mismatch");
-			if (create) {
+			if (writable) {
+				if (mark && this.readMarker()?.id !== identity.id)
+					throw new Error("Channel marker missing or replaced");
 				db.exec("COMMIT; BEGIN IMMEDIATE");
 				const current = this.readMarker();
 				if (current && current.id !== identity.id) throw new Error("Channel marker identity mismatch");
@@ -154,7 +227,7 @@ export class ChannelDatabase {
 				db.exec("COMMIT");
 			}
 			this.db = db;
-			this.readOnly = !create;
+			this.readOnly = !writable;
 			this.databaseId = identity.id;
 			this.cursorSecret = identity.secret;
 			const stat = statSync(this.databasePath);
@@ -162,8 +235,10 @@ export class ChannelDatabase {
 			this.verify();
 			return db;
 		} catch (error) {
-			if (db.isTransaction) db.exec("ROLLBACK");
-			db.close();
+			if (!closed) {
+				if (db.isTransaction) db.exec("ROLLBACK");
+				db.close();
+			}
 			this.db = null;
 			this.databaseId = null;
 			this.cursorSecret = null;
@@ -180,7 +255,7 @@ export class ChannelDatabase {
 		const mark = this.readMarker();
 		if (!mark || mark.id !== this.databaseId) throw new Error("Channel marker missing or replaced");
 		const row = this.db.prepare("SELECT id,version FROM channel_meta").get();
-		if (!row || row.id !== this.databaseId || row.version !== 1)
+		if (!row || row.id !== this.databaseId || row.version !== 2)
 			throw new Error("Channel database identity changed");
 	}
 

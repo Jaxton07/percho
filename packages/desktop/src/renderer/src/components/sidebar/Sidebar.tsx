@@ -1,16 +1,20 @@
 import { environmentEntityRef, environmentKey } from "@percho/shared";
-import { type CSSProperties, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { useEdgeFade } from "../../lib/use-edge-fade";
+import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useProjectsStore } from "../../stores/projects";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
+import { ChannelBell } from "../channels/ChannelBell";
+import { ChannelDirectory } from "../channels/ChannelDirectory";
 import { ProjectSection } from "./ProjectSection";
 import { SidebarFooter } from "./SidebarFooter";
 import { SidebarGroup } from "./SidebarGroup";
 import { SidebarHeader } from "./SidebarHeader";
+import { SidebarPanels } from "./SidebarPanels";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { usePagedSidebar } from "./usePagedSidebar";
 import { useSidebarBatching } from "./useSidebarBatching";
@@ -29,6 +33,11 @@ import { useSidebarRenderWidth } from "./useSidebarRenderWidth";
  */
 export function Sidebar() {
 	const t = useT();
+	const sidebarMode = useChannelNavigation((s) => s.sidebarMode);
+	const content = useChannelNavigation((s) => s.content);
+	const setSidebarMode = useChannelNavigation((s) => s.setSidebarMode);
+	const [channelsAvailable, setChannelsAvailable] = useState(false);
+	const onAvailability = useCallback((value: boolean) => setChannelsAvailable(value), []);
 	const collapsed = useUiPreferencesStore((s) => s.sidebarCollapsed);
 	const sidebarWidth = useUiPreferencesStore((s) => s.sidebarWidth);
 	const [resizing, setResizing] = useState(false);
@@ -43,7 +52,8 @@ export function Sidebar() {
 	const allSessions = useProjectsStore((s) => s.allSessions);
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
 	const deleteProject = useProjectsStore((s) => s.deleteProject);
-	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
+	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
 	// 默认展开组使用同一当前目录规则，不依赖外部seed的兼容镜像。
 	const activeCwd = useSessionsStore(selectActiveCwd);
 
@@ -103,47 +113,65 @@ export function Sidebar() {
 			{/* 折叠态不渲染把手：宽度已归 0，它会被裁看不见，还会多一个 Tab 序 */}
 			{!collapsed && <SidebarResizeHandle value={renderWidth} onResizingChange={setResizing} />}
 			<div className="sidebar-inner">
-				<SidebarHeader />
-				{/* 左栏唯一的外层滚动容器：验收脚本用 `data-sidebar-scroll-root` 定位它（纯属性，无视觉影响） */}
-				<div
-					ref={sidebarScrollRef}
-					data-sidebar-scroll-root=""
-					style={{ "--edge-fade-size": "16px" } as CSSProperties}
-					className="edge-fade min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-0.5 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-				>
-					{data.dailies.map((group) => (
-						<SidebarGroup
-							key={group.key}
-							group={group}
-							activeSessionId={activeSessionId}
-							batching={batching}
-							paging={paging}
-						/>
-					))}
-					<ProjectSection
-						projects={data.projects}
-						discoveryFallback={discoveryFallback}
-						activeSessionId={activeSessionId}
-						batching={batching}
-						paging={paging}
-						onTogglePin={toggleProjectPin}
-						activeCwd={activeCwd}
-						visible={!collapsed}
-						onRemoveProject={async (cwd, token) => {
-							await deleteProject(cwd, token);
-							batching.forget(cwd);
-						}}
-					/>
-					{empty &&
-						environments.every(
-							(environment) => catalogs[environmentKey(environment)]?.projects?.complete,
-						) && (
-							<p className="px-1.5 py-6 text-center text-ui-12 text-ink-faint">
-								{search ? t("sidebar.searchEmpty") : t("sidebar.noSessions")}
-							</p>
-						)}
-				</div>
-				<SidebarFooter />
+				<SidebarPanels
+					mode={sidebarMode}
+					collapsed={collapsed}
+					sessions={
+						<>
+							<SidebarHeader />
+							{channelsAvailable && (
+								<button
+									type="button"
+									className="mx-2.5 flex items-center gap-2 rounded-lg px-2 py-2 text-left text-ui-13 text-ink-2 hover:bg-hover"
+									onClick={() => setSidebarMode("channels")}
+								>
+									<ChannelBell /> {t("channels.entry")}
+								</button>
+							)}
+							{/* 左栏唯一的外层滚动容器：验收脚本用 `data-sidebar-scroll-root` 定位它（纯属性，无视觉影响） */}
+							<div
+								ref={sidebarScrollRef}
+								data-sidebar-scroll-root=""
+								style={{ "--edge-fade-size": "16px" } as CSSProperties}
+								className="edge-fade min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-0.5 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+							>
+								{data.dailies.map((group) => (
+									<SidebarGroup
+										key={group.key}
+										group={group}
+										activeSessionId={activeSessionId}
+										batching={batching}
+										paging={paging}
+									/>
+								))}
+								<ProjectSection
+									projects={data.projects}
+									discoveryFallback={discoveryFallback}
+									activeSessionId={activeSessionId}
+									batching={batching}
+									paging={paging}
+									onTogglePin={toggleProjectPin}
+									activeCwd={activeCwd}
+									visible={!collapsed}
+									onRemoveProject={async (cwd, token) => {
+										await deleteProject(cwd, token);
+										batching.forget(cwd);
+									}}
+								/>
+								{empty &&
+									environments.every(
+										(environment) => catalogs[environmentKey(environment)]?.projects?.complete,
+									) && (
+										<p className="px-1.5 py-6 text-center text-ui-12 text-ink-faint">
+											{search ? t("sidebar.searchEmpty") : t("sidebar.noSessions")}
+										</p>
+									)}
+							</div>
+							<SidebarFooter />
+						</>
+					}
+					channels={<ChannelDirectory onAvailability={onAvailability} />}
+				/>
 			</div>
 		</aside>
 	);

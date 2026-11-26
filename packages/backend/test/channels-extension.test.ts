@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { makeChannelsExtension } from "../src/tools/channels/extension";
 import { resolveChannelProject } from "../src/tools/channels/project";
 import type { ChannelService } from "../src/tools/channels/service";
@@ -24,6 +24,7 @@ test("unread projection is ephemeral, fails softly and never wakes sessions", as
 	const modes: Array<boolean | undefined> = [];
 	const service = {
 		snapshot: async () => [{ topic: "work", unread }],
+		identity: async () => null,
 		manage: async () => ({ channels: [] }),
 	} as unknown as ChannelService;
 	const extension = makeChannelsExtension({
@@ -66,6 +67,7 @@ test("confirms only a constructed unread context snapshot", async () => {
 			({
 				snapshot: async () => [{ topic: "x", unread: 1 }],
 				notificationSnapshot: async () => [{ topic: "x", unread: 1, epoch: 1, upper: "42" }],
+				identity: async () => null,
 			}) as unknown as ChannelService,
 		onContextSnapshot: (id, root, entries) => confirmations.push({ id, root, entries }),
 	});
@@ -83,6 +85,76 @@ test("confirms only a constructed unread context snapshot", async () => {
 			entries: [{ topic: "x", unread: 1, epoch: 1, upper: "42" }],
 		},
 	]);
+});
+
+test("identity is independent of unread coverage and respects subscription and cleanup", async () => {
+	const handlers = new Map<string, (...args: any[]) => any>();
+	const confirmations: unknown[] = [];
+	const ctx = { sessionManager: { getSessionId: () => "s" } } as unknown as ExtensionContext;
+	let entries = [{ topic: "x", unread: 0, epoch: 1, upper: "0" }];
+	let identity: { sessionId: string; handle: string } | null = { sessionId: "s", handle: "S01" };
+	let release: (() => void) | undefined;
+	let pause = false;
+	let fail = false;
+	let calls = 0;
+	const extension = makeChannelsExtension({
+		cwd: process.cwd(),
+		agentDir: process.cwd(),
+		isEnabled: () => true,
+		authorizeRoot: async () => true,
+		service: async () =>
+			({
+				snapshot: async () => entries,
+				notificationSnapshot: async () => entries,
+				identity: async () => {
+					calls++;
+					if (fail) throw new Error("identity unavailable");
+					if (pause)
+						await new Promise<void>((resolve) => {
+							release = resolve;
+						});
+					return identity;
+				},
+			}) as unknown as ChannelService,
+		onContextSnapshot: (...args) => confirmations.push(args),
+	});
+	await extension.factory({
+		on: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler),
+		registerTool: () => {},
+	} as unknown as ExtensionAPI);
+	await handlers.get("session_start")!({}, ctx);
+	const event = { messages: [] };
+	const result = await handlers.get("context_with_system")!(event, ctx);
+	expect(result.messages).toEqual([
+		expect.objectContaining({
+			customType: "channels-identity",
+			content: expect.stringContaining("你是 S01"),
+		}),
+	]);
+	expect(confirmations).toEqual([]);
+	identity = null;
+	expect(await handlers.get("context_with_system")!(event, ctx)).toBeUndefined();
+	entries = [];
+	expect(await handlers.get("context_with_system")!(event, ctx)).toBeUndefined();
+	expect(calls).toBe(2);
+	entries = [{ topic: "x", unread: 1, epoch: 1, upper: "1" }];
+	fail = true;
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const unreadResult = await handlers.get("context_with_system")!(event, ctx);
+	expect(unreadResult.messages).toEqual([expect.objectContaining({ customType: "channels-unread" })]);
+	expect(confirmations).toHaveLength(1);
+	log.mockRestore();
+	confirmations.length = 0;
+	fail = false;
+	entries = [{ topic: "x", unread: 0, epoch: 1, upper: "0" }];
+	identity = { sessionId: "s", handle: "S01" };
+	pause = true;
+	const pending = handlers.get("context_with_system")!(event, ctx);
+	await vi.waitFor(() => expect(release).toBeDefined());
+	await handlers.get("session_shutdown")!({}, ctx);
+	release!();
+	expect(await pending).toBeUndefined();
+	expect(confirmations).toEqual([]);
 });
 
 test("disabled at load exposes no tools and remains disabled until reload", async () => {

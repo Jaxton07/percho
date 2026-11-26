@@ -1,5 +1,5 @@
 import { createExecutionHandlers, type PiBackend } from "@percho/backend";
-import { MCP_CHANNELS, SETTINGS_CHANNELS } from "@percho/shared";
+import { COLLABORATION_CHANNELS, MCP_CHANNELS, SETTINGS_CHANNELS } from "@percho/shared";
 import { registerInvokeHandlers } from "./invoke";
 
 /** 设置域：provider 设置 + 权限门控配置 + 项目信任应答 */
@@ -8,4 +8,5 @@ export function registerSettingsIpc(backend: PiBackend): void {
 	registerInvokeHandlers(MCP_CHANNELS, createExecutionHandlers(backend));
 
 	registerInvokeHandlers(SETTINGS_CHANNELS, createExecutionHandlers(backend));
+	registerInvokeHandlers(COLLABORATION_CHANNELS, createExecutionHandlers(backend));
 }

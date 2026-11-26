@@ -1,6 +1,7 @@
 import type { SessionEvent, TrustRequest } from "@percho/shared";
 import { useEffect } from "react";
 import { subscribeExecutionEnvironments } from "../environment-api";
+import { useChannelNavigation } from "../stores/channel-navigation";
 import { useDraftStore, withDraftText } from "../stores/drafts";
 import { EventConflator } from "../stores/event-conflator";
 import { acceptInteractionEvent, useInteractionStore } from "../stores/interactions";
@@ -27,8 +28,10 @@ export function useSessionEventBridge({
 		const conflator = new EventConflator({
 			apply: (sessionId, event) => {
 				useTranscriptStore.getState().applyEvent(sessionId, event, {
-					// 正被查看（= 当前活跃 tab）的会话完成时不打未读标记
-					isActiveViewing: useSessionsStore.getState().activeSessionId === sessionId,
+					// 频道可保留后台活跃会话，只有会话内容实际显示时才算正在查看。
+					isActiveViewing:
+						useChannelNavigation.getState().content === "conversation" &&
+						useSessionsStore.getState().activeSessionId === sessionId,
 				});
 				if (event.type === "agent_settled") void retrySessionHistory(sessionId);
 			},

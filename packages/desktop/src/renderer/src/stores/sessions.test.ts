@@ -7,7 +7,7 @@ import {
 	type SessionEvent,
 	type SessionMeta,
 } from "@percho/shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { subscribeImageInvalidation } from "../components/chat/history-image/image-invalidation";
 
 /** window.pi 的 mock：sessions store 经 getPi() 访问，测试环境无 preload 注入 */
@@ -52,6 +52,7 @@ vi.mock("../api", () => ({
 }));
 
 import { selectActiveCwd } from "../lib/active-cwd";
+import { useChannelNavigation } from "./channel-navigation";
 import { NEW_SESSION_DRAFT_KEY, useDraftStore } from "./drafts";
 import {
 	acceptSessionEvent,
@@ -76,6 +77,53 @@ import {
 import { useToastsStore } from "./toasts";
 import { useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
+
+describe("频道主内容与普通导航", () => {
+	const target = {
+		environment: { kind: "local" as const },
+		databaseId: "fixture-db",
+		projectRoot: "/fixture",
+		topic: "work",
+	};
+	afterEach(() => useChannelNavigation.getState().showConversation());
+
+	it("显式切换真实会话返回普通内容但保留频道侧栏", () => {
+		const meta = realMeta("channel-return", "/fixture");
+		useSessionsStore.setState({ sessions: [meta], activeSessionId: meta.sessionId });
+		useTranscriptStore.getState().resetSession(meta.sessionId);
+		useChannelNavigation.getState().setSidebarMode("channels");
+		useChannelNavigation.getState().openChannel(target);
+		useSessionsStore.getState().switchSession(meta.sessionId);
+		expect(useChannelNavigation.getState()).toMatchObject({
+			content: "conversation",
+			sidebarMode: "channels",
+		});
+	});
+
+	it("已有后台新会话草稿时显式新建也能离开频道", () => {
+		useSessionsStore.setState({ sessions: [], activeSessionId: null });
+		useSessionsStore.getState().activateNewSessionDraft();
+		useChannelNavigation.getState().openChannel(target);
+		useSessionsStore.getState().activateNewSessionDraft();
+		expect(useChannelNavigation.getState().content).toBe("conversation");
+	});
+
+	it("迟到的会话打开不能覆盖后来选中的频道", async () => {
+		const meta = realMeta("channel-late", "/fixture");
+		let release!: (value: SessionMeta) => void;
+		piMock.openSession.mockImplementationOnce(
+			() =>
+				new Promise<SessionMeta>((resolve) => {
+					release = resolve;
+				}),
+		);
+		const opening = useSessionsStore.getState().openFromHistory(meta.sessionFile as string);
+		useChannelNavigation.getState().openChannel(target);
+		release(meta);
+		await opening;
+		expect(useChannelNavigation.getState()).toMatchObject({ content: "channel", target });
+	});
+});
 
 describe("后台会话事件", () => {
 	it("未知后台会话的运行事件不改变焦点、工作区或胶囊", () => {
@@ -152,6 +200,29 @@ describe("子代理详细事件跟随当前页面", () => {
 		expect(piMock.setViewedSubagent).toHaveBeenLastCalledWith({ sessionId: other.sessionId });
 		useSessionsStore.getState().activateNewSessionDraftForCwd("/fixture");
 		expect(piMock.setViewedSubagent).toHaveBeenLastCalledWith({});
+	});
+
+	it("切到频道释放只读子代理观察，返回同一会话重新观察而不创建会话", async () => {
+		useSessionsStore.setState({ sessions: [parent, child], activeSessionId: parent.sessionId });
+		piMock.getSessionBaseline.mockResolvedValue(baseline());
+		useSessionsStore.getState().switchSession(child.sessionId);
+		await vi.waitFor(() => expect(isHistoryReady(child.sessionId)).toBe(true));
+		piMock.setViewedSubagent.mockClear();
+		piMock.createSession.mockClear();
+		useChannelNavigation.getState().openChannel({
+			environment: { kind: "local" },
+			databaseId: "db",
+			projectRoot: "/fixture",
+			topic: "work",
+		});
+		expect(piMock.setViewedSubagent).toHaveBeenCalledExactlyOnceWith({});
+		expect(isHistoryReady(child.sessionId)).toBe(false);
+		useSessionsStore.getState().switchSession(child.sessionId);
+		await vi.waitFor(() => expect(isHistoryReady(child.sessionId)).toBe(true));
+		expect(piMock.setViewedSubagent).toHaveBeenCalledTimes(2);
+		expect(piMock.setViewedSubagent).toHaveBeenLastCalledWith({ sessionId: child.sessionId });
+		expect(piMock.createSession).not.toHaveBeenCalled();
+		useSessionsStore.getState().switchSession(parent.sessionId);
 	});
 
 	it("快速离开再进入时，新基线不等待旧请求，迟到结果不能覆盖新内容", async () => {
