@@ -37,6 +37,51 @@ afterEach(async () => {
 	await rm(fixture.root, { recursive: true, force: true });
 });
 describe("remote navigation data exposure", () => {
+	it("requires authorization for a record containing only a hidden remote identity, without overwriting it on refusal", async () => {
+		const path = join(fixture.root, "environment-ui-state.json");
+		const hidden = {
+			...state(),
+			projects: [],
+			hiddenProjects: [environmentEntityKey(env, "/private/project")],
+		};
+		const original = JSON.stringify(hidden);
+		await writeFile(path, original);
+		const authorize = vi.fn(async () => {
+			throw new Error("declined");
+		});
+		setEnvironmentUiAuthorization(authorize);
+		await expect(loadEnvironmentUiState()).rejects.toThrow("declined");
+		await expect(saveEnvironmentUiState({ ...hidden, hiddenProjects: [] })).rejects.toThrow("declined");
+		expect(authorize).toHaveBeenCalledTimes(2);
+		expect(await readFile(path, "utf8")).toBe(original);
+		setEnvironmentUiAuthorization(async () => {});
+		expect((await loadEnvironmentUiState())?.hiddenProjects).toEqual(hidden.hiddenProjects);
+		await writeFile(path, JSON.stringify({ ...hidden, hiddenProjects: [] }));
+		setEnvironmentUiAuthorization(authorize);
+		await expect(saveEnvironmentUiState(hidden)).rejects.toThrow("declined");
+		expect(JSON.parse(await readFile(path, "utf8")).hiddenProjects).toEqual([]);
+	});
+	it("distinguishes missing navigation from malformed JSON and invalid records without overwriting them", async () => {
+		setEnvironmentUiAuthorization(async () => {});
+		const path = join(fixture.root, "environment-ui-state.json");
+		expect(await loadEnvironmentUiState()).toBeNull();
+		for (const original of [
+			"{broken",
+			JSON.stringify({ version: 2 }),
+			"null",
+			JSON.stringify({ ...state(), hiddenProjects: null }),
+		]) {
+			await writeFile(path, original);
+			await expect(loadEnvironmentUiState()).rejects.toThrow();
+			await expect(saveEnvironmentUiState(state())).rejects.toThrow();
+			expect(await readFile(path, "utf8")).toBe(original);
+		}
+	});
+	it("propagates read I/O errors instead of treating them as missing", async () => {
+		await mkdir(join(fixture.root, "environment-ui-state.json"));
+		await expect(loadEnvironmentUiState()).rejects.toThrow();
+		await expect(saveEnvironmentUiState(state())).rejects.toThrow();
+	});
 	it("does not return cached remote data before workbench approval", async () => {
 		await writeFile(join(fixture.root, "environment-ui-state.json"), JSON.stringify(state()));
 		let release!: () => void,

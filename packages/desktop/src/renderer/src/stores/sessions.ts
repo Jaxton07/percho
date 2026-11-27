@@ -59,6 +59,7 @@ export {
 	isLatestUserIntent,
 } from "./session-navigation";
 
+import { beginProjectAddition, canRestoreProject, restoreProject } from "./project-visibility";
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSubagentReturnStore } from "./subagent-return";
 import { pushToast } from "./toasts";
@@ -952,9 +953,18 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	},
 
 	pickDirectory: async () => {
+		noteUserIntent();
+		const navigation = claimActivation();
+		const intent = beginProjectAddition();
 		const cwd = await getPi().pickDirectory();
-		// 走 setDraftCwd：同时更新 draft 配置与全局 cwd（新会话归属哪个项目只看这一处）
-		if (cwd) get().setDraftCwd(cwd);
+		if (!cwd || !isLatestActivation(navigation) || !canRestoreProject(cwd, intent)) return;
+		get().setDraftCwd(cwd);
+		// Existing project metadata is retained; explicit picking restores its navigation visibility.
+		try {
+			await restoreProject(cwd, intent);
+		} catch (error) {
+			pushToast("warning", "navigationPersistence.saveError", String(error));
+		}
 	},
 
 	loadModels: async (environment = currentEnvironment(get())) => {

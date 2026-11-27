@@ -2,6 +2,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
+import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { SessionSearchDialog } from "./SessionSearchDialog";
 
 const fake = vi.hoisted(() => ({
@@ -41,6 +43,8 @@ const key = async (key: string, extra: KeyboardEventInit = {}) => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.clearAllMocks();
+	useNavigationPersistenceStatus.setState({ read: "ready", saveError: false });
+	useProjectVisibilityStore.setState({ hiddenProjects: [] });
 	fake.data = {
 		items: [item("one"), item("offline", true), item("two")],
 		loading: false,
@@ -60,6 +64,16 @@ afterEach(async () => {
 	trigger.remove();
 	vi.unstubAllGlobals();
 });
+it("blocks results and keyboard opening when navigation could not be read", async () => {
+	useNavigationPersistenceStatus.setState({ read: "error" });
+	await render();
+	expect(document.querySelectorAll('[role="option"]')).toHaveLength(0);
+	expect(document.body.textContent).toContain("navigationPersistence.readError");
+	expect(document.body.textContent).toContain("navigationPersistence.retry");
+	await key("Enter");
+	expect(fake.open).not.toHaveBeenCalled();
+});
+
 it("uses a frosted compact panel without footer keyboard hints", async () => {
 	await render();
 	const panel = document.querySelector('[role="dialog"]');
@@ -195,6 +209,37 @@ it("ignores composition, traps tab and restores focus on escape", async () => {
 	expect(document.activeElement).toBe(trigger);
 	expect(trigger.inert).toBe(false);
 });
+it("checks visibility again before opening a stale option", async () => {
+	await render();
+	const option = document.querySelector<HTMLButtonElement>('[role="option"]');
+	useProjectVisibilityStore.setState({ hiddenProjects: ["/project"] });
+	await act(async () => option?.click());
+	await key("Enter");
+	expect(fake.open).not.toHaveBeenCalled();
+	expect(fake.close).not.toHaveBeenCalled();
+});
+
+it("moves selection and active descendant when the selected result disappears", async () => {
+	await render();
+	await key("ArrowDown");
+	fake.data.items = [item("one")];
+	await render();
+	const input = document.querySelector<HTMLInputElement>("input");
+	const active = document.getElementById(input?.getAttribute("aria-activedescendant") ?? "");
+	expect(active?.textContent).toContain("one");
+	await key("Enter");
+	expect(fake.open).toHaveBeenCalledWith(item("one").session);
+});
+
+it("shows a neutral empty page when more results exist", async () => {
+	fake.data.items = [];
+	fake.data.hasMore = true;
+	await render();
+	expect(document.body.textContent).toContain("sessionSearch.emptyPage");
+	expect(document.body.textContent).not.toContain("sessionSearch.noResults");
+	expect(document.body.textContent).toContain("sessionSearch.loadMore");
+});
+
 it("shows empty and loading states", async () => {
 	fake.data.items = [];
 	fake.data.loading = true;

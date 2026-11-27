@@ -1,6 +1,12 @@
 import { TASK_NOTIFICATION_COPY, UI_WORKBENCH_TRUST_COPY } from "@percho/shared";
 /** 中文语言包（作为 key 的结构定义，en.ts 与之同形） */
 export const zh = {
+	navigationPersistence: {
+		loading: "正在恢复导航…",
+		readError: "无法读取导航记录，请重试。",
+		saveError: "导航保存失败，请重试。",
+		retry: "重试",
+	},
 	channels: {
 		you: "你",
 		project: "项目",
@@ -748,6 +754,7 @@ export const zh = {
 		recent: "最近会话",
 		results: "搜索结果",
 		empty: "暂无会话",
+		emptyPage: "当前页没有可见会话，可继续加载更多。",
 		noResults: "没有匹配的会话",
 		loading: "正在搜索…",
 		partial: "部分来源暂不可用，仅显示可用或缓存的结果",
@@ -777,7 +784,7 @@ export const zh = {
 		removeProject: "移除项目",
 		removeProjectTitle: "移除 {name}？",
 		removeProjectDesc:
-			"这会删除 Percho 中该项目下的 {count} 个未归档会话和 {archived} 个已归档会话；你电脑上的项目文件不受影响。",
+			"该项目将从项目列表和会话搜索中隐藏，项目文件和会话数据不会被删除，已打开的会话不受影响。重新添加同一项目后恢复展示。",
 		removeProjectRetry: "移除 {name} 失败，请重试",
 		catalogOffline: "远端未连接",
 		catalogConnect: "连接",

@@ -1,6 +1,5 @@
 import type { SessionMeta } from "@percho/shared";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import type { SidebarProjectEntry } from "../../lib/sidebar-groups";
 import { PlusIcon } from "../icons";
@@ -29,7 +28,7 @@ export function ProjectSection({
 	activeSessionId: string | null;
 	batching: SidebarBatching;
 	onTogglePin: (cwd: string) => void;
-	onRemoveProject: (cwd: string, token: string) => Promise<void>;
+	onRemoveProject: (cwd: string) => Promise<void>;
 	activeCwd?: string | null;
 	visible?: boolean;
 	discoveryFallback?: ReactNode;
@@ -42,18 +41,9 @@ export function ProjectSection({
 }) {
 	const t = useT();
 	const [adding, setAdding] = useState(false);
-	const [preview, setPreview] = useState<{
-		cwd: string;
-		label: string;
-		token: string;
-		sessionCount: number;
-		archivedCount: number;
-	} | null>(null);
+	const [preview, setPreview] = useState<{ cwd: string; label: string } | null>(null);
 	const [error, setError] = useState<{ cwd: string; label: string } | null>(null);
 	const generation = useRef(0);
-	const cancelPending = useRef<() => void>(() => {});
-	const projectCwds = useRef(new Set(projects.map((project) => project.cwd)));
-	projectCwds.current = new Set(projects.map((project) => project.cwd));
 	const context = useRef({ activeSessionId, activeCwd, visible });
 	if (
 		context.current.activeSessionId !== activeSessionId ||
@@ -72,45 +62,13 @@ export function ProjectSection({
 	useEffect(
 		() => () => {
 			generation.current++;
-			cancelPending.current();
 		},
 		[],
 	);
 	const startPreview = (cwd: string, label: string) => {
-		cancelPending.current();
-		const current = ++generation.current;
-		setPreview(null);
+		generation.current++;
 		setError(null);
-		// A later interaction cancels the pending intent, including opening another menu.
-		const cleanup = () => {
-			window.removeEventListener("pointerdown", cancel, true);
-			window.removeEventListener("keydown", cancel, true);
-		};
-		const cancel = () => {
-			if (generation.current === current) generation.current++;
-			cleanup();
-		};
-		cancelPending.current = cancel;
-		window.addEventListener("pointerdown", cancel, { capture: true });
-		window.addEventListener("keydown", cancel, { capture: true });
-		void Promise.resolve()
-			.then(() => getExecutionApi(cwd).previewSessionProjectDeletion({ cwd }))
-			.then((result) => {
-				if (
-					!result.token ||
-					!Number.isSafeInteger(result.sessionCount) ||
-					!Number.isSafeInteger(result.archivedCount) ||
-					result.archivedCount < 0 ||
-					result.sessionCount < result.archivedCount
-				)
-					throw new Error("Invalid project deletion preview");
-				if (generation.current === current && projectCwds.current.has(cwd))
-					setPreview({ ...result, cwd, label });
-			})
-			.catch(() => {
-				if (generation.current === current) setError({ cwd, label });
-			})
-			.finally(cleanup);
+		setPreview({ cwd, label });
 	};
 	return (
 		<div>
@@ -119,17 +77,14 @@ export function ProjectSection({
 				<ConfirmDialog
 					danger
 					title={t("sidebar.removeProjectTitle", { name: preview.label })}
-					description={t("sidebar.removeProjectDesc", {
-						count: preview.sessionCount - preview.archivedCount,
-						archived: preview.archivedCount,
-					})}
+					description={t("sidebar.removeProjectDesc")}
 					confirmLabel={t("sidebar.removeProject")}
 					cancelLabel={t("common.cancel")}
 					onCancel={() => setPreview(null)}
 					onConfirm={() => {
 						const current = ++generation.current;
 						setPreview(null);
-						void onRemoveProject(preview.cwd, preview.token).catch(() => {
+						void onRemoveProject(preview.cwd).catch(() => {
 							if (generation.current === current) setError({ cwd: preview.cwd, label: preview.label });
 						});
 					}}

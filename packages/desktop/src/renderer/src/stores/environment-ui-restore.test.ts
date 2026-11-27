@@ -149,6 +149,151 @@ async function stores() {
 	};
 }
 describe("mixed navigation cold start", () => {
+	it("does not convert or save after a failed read, and can retry", async () => {
+		fixture.read.mockRejectedValueOnce(new Error("read failed"));
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		api.startEnvironmentUiPersistence();
+		(await stores()).prefs.setState({ lastCwd: "/changed" });
+		expect(fixture.save).not.toHaveBeenCalled();
+		await api.initEnvironmentUiState();
+		expect((await stores()).projects.getState().addedProjects).toEqual(snapshot().projects);
+	});
+
+	it("waits for the actual projection acknowledgement and retains pending after failure", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let reject!: (error: Error) => void;
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((_, fail) => {
+					reject = fail;
+				}),
+		);
+		let releaseNew!: () => void;
+		let newStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			newStarted = resolve;
+		});
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseNew = resolve;
+					newStarted();
+				}),
+		);
+		const s = await stores();
+		s.prefs.setState({ lastCwd: "/first" });
+		const first = api.flushEnvironmentUiState();
+		s.prefs.setState({ lastCwd: "/second" });
+		let settled = false;
+		const second = api.flushEnvironmentUiState().then((value) => {
+			settled = true;
+			return value;
+		});
+		reject(new Error("save failed"));
+		await expect(first).rejects.toThrow("save failed");
+		await started;
+		expect(settled).toBe(false);
+		releaseNew();
+		expect((await second).lastCwd).toBe("/second");
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.lastCwd).toBe("/second");
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/second");
+	});
+
+	it("retains the actual old acknowledgement when a newer write fails, without reverting other UI state", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let release!: () => void;
+		let reject!: (error: Error) => void;
+		let started!: () => void;
+		const secondStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+		);
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((_, fail) => {
+					reject = fail;
+					started();
+				}),
+		);
+		const s = await stores();
+		s.prefs.setState({ lastCwd: "/first" });
+		const first = api.flushEnvironmentUiState();
+		s.prefs.setState({ lastCwd: "/second", pinnedProjects: ["/other"] });
+		const second = api.flushEnvironmentUiState();
+		const failed = expect(second).rejects.toThrow("new save failed");
+		release();
+		await secondStarted;
+		reject(new Error("new save failed"));
+		await failed;
+		expect((await first).lastCwd).toBe("/first");
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/first");
+		expect(s.prefs.getState().pinnedProjects).toEqual(["/other"]);
+		expect((await api.flushEnvironmentUiState()).lastCwd).toBe("/second");
+	});
+
+	it("can retry after the native save throws synchronously", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		fixture.save.mockImplementationOnce(() => {
+			throw new Error("synchronous failure");
+		});
+		(await stores()).prefs.setState({ lastCwd: "/retry" });
+		await expect(api.flushEnvironmentUiState()).rejects.toThrow("synchronous failure");
+		expect((await api.flushEnvironmentUiState()).lastCwd).toBe("/retry");
+	});
+	it("returns the newer acknowledged snapshot rather than the earlier in-flight write", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let releaseFirst!: () => void;
+		let releaseSecond!: () => void;
+		let secondStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			secondStarted = resolve;
+		});
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseFirst = resolve;
+				}),
+		);
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseSecond = resolve;
+					secondStarted();
+				}),
+		);
+		const s = await stores();
+		s.prefs.setState({ lastCwd: "/first" });
+		const first = api.flushEnvironmentUiState();
+		s.prefs.setState({ lastCwd: "/second" });
+		let settled = false;
+		const second = api.flushEnvironmentUiState().then((value) => {
+			settled = true;
+			return value;
+		});
+		releaseFirst();
+		await started;
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.lastCwd).toBe("/second");
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/first");
+		expect(settled).toBe(false);
+		releaseSecond();
+		expect((await first).lastCwd).toBe("/second");
+		expect((await second).lastCwd).toBe("/second");
+	});
+
 	it("persists newly learned retired directories without any unrelated store update", async () => {
 		await (await import("./environment-ui-restore")).initEnvironmentUiState();
 		fixture.save.mockClear();
@@ -353,4 +498,23 @@ describe("mixed navigation cold start", () => {
 			})?.projects,
 		).toHaveLength(1);
 	});
+});
+
+it("explicit retry clears an invalid-projection error after returning to the already saved state", async () => {
+	const api = await import("./environment-ui-restore");
+	await api.initEnvironmentUiState();
+	api.startEnvironmentUiPersistence();
+	await api.flushEnvironmentUiState();
+	const s = await stores(),
+		before = [...s.projects.getState().addedProjects];
+	s.projects.setState({ addedProjects: [""] });
+	await expect(api.flushEnvironmentUiState()).rejects.toThrow();
+	expect(
+		(await import("./navigation-persistence-status")).useNavigationPersistenceStatus.getState().saveError,
+	).toBe(true);
+	s.projects.setState({ addedProjects: before });
+	await api.flushEnvironmentUiState();
+	expect(
+		(await import("./navigation-persistence-status")).useNavigationPersistenceStatus.getState().saveError,
+	).toBe(false);
 });

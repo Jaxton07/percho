@@ -10,6 +10,8 @@ import {
 	onDailyDirectoriesChanged,
 } from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
+import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
+import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
@@ -18,14 +20,17 @@ import { CoffeeIcon } from "../icons";
 import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator";
 import { AddProjectDialog } from "../sidebar/AddProjectDialog";
 import { Dropdown } from "../ui/Dropdown";
+import { NavigationPersistenceNotice } from "../ui/NavigationPersistenceNotice";
 
 /** 空态 Composer 下方：项目目录选择 + git 分支选择（对标 opencode） */
 export function ProjectBranchPicker() {
 	const cwd = useSessionsStore(selectActiveCwd);
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const navigationReady = useNavigationPersistenceStatus((s) => s.read === "ready");
 	// 真实会话的项目在创建时已绑定、不可更改：只在新会话页（无 active）提供切换，
 	// 避免选择器看起来能切、实际不生效的假交互
 	if (activeSessionId) return null;
+	if (!navigationReady) return <NavigationPersistenceNotice />;
 	// 日常空间目录不是 git 仓库：隐藏分支选择器，只留归属 chip（可下拉切回项目）
 	const daily = isDailyCwd(cwd);
 	return (
@@ -49,10 +54,11 @@ function ProjectPicker() {
 	const setDraftCwd = useSessionsStore((s) => s.setDraftCwd);
 	const allSessions = useProjectsStore((s) => s.allSessions);
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
+	const hiddenProjects = useProjectVisibilityStore((s) => s.hiddenProjects);
 	const catalogs = useSessionCatalogStore((s) => s.byEnvironment);
 	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
 	const projects = deriveProjects(
-		{ allSessions, addedProjects },
+		{ allSessions, addedProjects, hiddenProjects },
 		Object.values(catalogs).flatMap((entry) => entry.projects?.projects ?? []),
 	);
 	const name = cwd ? pathLastSegment(cwd) : undefined;

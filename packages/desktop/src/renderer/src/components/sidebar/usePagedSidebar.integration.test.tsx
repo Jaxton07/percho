@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { isExcludedDailyCwd } from "../../lib/daily";
+import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
@@ -54,6 +55,7 @@ function deferred<T>() {
 afterEach(() => {
 	useSessionCatalogStore.getState().clear();
 	useProjectsStore.setState({ allSessions: [], search: "" });
+	useProjectVisibilityStore.setState({ hiddenProjects: [] });
 	useSessionsStore.setState({ sessions: [] });
 	useRemoteConnectionStore.setState({ status: { revision: 0, state: "disconnected" } });
 	vi.unstubAllGlobals();
@@ -87,6 +89,29 @@ it("filters old remote daily projects from the live paged sidebar when an offlin
 	expect(
 		isExcludedDailyCwd(environmentEntityKey({ ...remote, environmentId: "replacement" }, "/agent/daily")),
 	).toBe(false);
+	await act(() => root.unmount());
+});
+
+it("hides exact project identities across summaries, added projects and pending runtime updates", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const remoteCwd = environmentEntityKey(remote, "/new");
+	api.querySessionProjects.mockResolvedValue({
+		projects: [{ cwd: "/new", sessionCount: 1, lastActive: 1 }],
+		complete: true,
+		revision: "hidden",
+		errors: 0,
+	});
+	useSessionsStore.setState({ sessions: [meta] });
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness added={["/new", "/new-child", remoteCwd]} />));
+	expect(result.data.projects.map((p) => p.cwd)).toContain("/new");
+	await act(() => useProjectVisibilityStore.setState({ hiddenProjects: ["/new"] }));
+	expect(result.data.projects.map((p) => p.cwd)).toEqual(expect.arrayContaining(["/new-child", remoteCwd]));
+	expect(result.data.projects.map((p) => p.cwd)).not.toContain("/new");
+	await act(() => useSessionsStore.setState({ sessions: [meta] }));
+	expect(result.data.projects.map((p) => p.cwd)).not.toContain("/new");
+	await act(() => useProjectVisibilityStore.setState({ hiddenProjects: [] }));
+	expect(result.data.projects.map((p) => p.cwd)).toContain("/new");
 	await act(() => root.unmount());
 });
 

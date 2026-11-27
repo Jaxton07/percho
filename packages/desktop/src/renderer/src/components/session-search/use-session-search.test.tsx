@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerEnvironment } from "../../environment-registry";
 import { setDailyDirForTest } from "../../lib/daily";
+import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
@@ -60,6 +61,7 @@ async function render(search: string) {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.resetAllMocks();
+	useProjectVisibilityStore.setState({ hiddenProjects: [] });
 	useSessionCatalogStore.getState().clear();
 	useProjectsStore.setState({ allSessions: [] });
 	useSessionsStore.setState({ sessions: [] });
@@ -80,6 +82,97 @@ afterEach(async () => {
 	unregister = undefined;
 	setDailyDirForTest(null, remote);
 	host.remove();
+});
+
+it("filters exact project identities across online, memory and offline results and restores them", async () => {
+	const remoteCwd = environmentEntityKey(remote, "/p");
+	const remoteItem = meta(environmentEntityKey(remote, "remote-id"), {
+		cwd: remoteCwd,
+		name: "needle remote",
+	});
+	api.querySessionCatalog.mockResolvedValue(
+		page([
+			meta("online-id", { name: "needle online" }),
+			meta("neighbor", { cwd: "/p/sub", name: "needle neighbor" }),
+		]),
+	);
+	useSessionsStore.setState({ sessions: [meta("memory-id", { active: true, name: "needle memory" })] });
+	useProjectsStore.setState({ allSessions: [remoteItem] });
+	useProjectVisibilityStore.setState({ hiddenProjects: ["/p"] });
+	await render("");
+	expect(result.items.map((x) => x.session.sessionId).sort()).toEqual(
+		[remoteItem.sessionId, "neighbor"].sort(),
+	);
+	await render("needle");
+	expect(result.items.map((x) => x.session.sessionId).sort()).toEqual(
+		[remoteItem.sessionId, "neighbor"].sort(),
+	);
+	await render("online-id");
+	expect(result.items).toHaveLength(0);
+	await act(async () => useProjectVisibilityStore.setState({ hiddenProjects: [] }));
+	expect(result.items.map((x) => x.session.sessionId)).toEqual(["online-id"]);
+});
+
+it("filters before the cached window and keeps late pages hidden", async () => {
+	const late = deferred<SessionCatalogPage>();
+	api.querySessionCatalog.mockReturnValueOnce(late.promise);
+	useProjectsStore.setState({
+		allSessions: Array.from({ length: 45 }, (_, i) =>
+			meta(environmentEntityKey(remote, `cache-${i}`), {
+				cwd: environmentEntityKey(remote, i < 25 ? "/hidden" : "/visible"),
+				modifiedAt: 100 - i,
+			}),
+		),
+	});
+	await render("");
+	await act(async () =>
+		useProjectVisibilityStore.setState({ hiddenProjects: ["/p", environmentEntityKey(remote, "/hidden")] }),
+	);
+	await act(async () => {
+		late.resolve(page([meta("late")], "next"));
+		await late.promise;
+	});
+	expect(result.items).toHaveLength(20);
+	expect(result.items.every((x) => x.session.cwd === environmentEntityKey(remote, "/visible"))).toBe(true);
+	expect(result.hasMore).toBe(true);
+});
+
+it("filters subsequent pages and retry responses without automatically scanning", async () => {
+	const next = deferred<SessionCatalogPage>();
+	api.querySessionCatalog
+		.mockResolvedValueOnce(page([meta("first")], "cursor"))
+		.mockReturnValueOnce(next.promise)
+		.mockResolvedValueOnce(page([meta("retry-hidden"), meta("retry-visible", { cwd: "/other" })]));
+	await render("");
+	await act(async () => {
+		result.loadMore();
+	});
+	await act(async () => useProjectVisibilityStore.setState({ hiddenProjects: ["/p"] }));
+	await act(async () => {
+		next.resolve(page([meta("next-hidden"), meta("next-visible", { cwd: "/other" })]));
+		await next.promise;
+	});
+	expect(result.items.map((x) => x.session.sessionId)).toEqual(["next-visible"]);
+	expect(api.querySessionCatalog).toHaveBeenCalledTimes(2);
+	await act(async () => result.retry());
+	expect(result.items.map((x) => x.session.sessionId)).toEqual(["retry-visible"]);
+});
+
+it("does not count hidden cached entries toward either visible window", async () => {
+	useProjectsStore.setState({
+		allSessions: Array.from({ length: 65 }, (_, i) =>
+			meta(environmentEntityKey(remote, `entry-${i}`), {
+				cwd: environmentEntityKey(remote, i < 20 ? "/hidden" : "/visible"),
+				modifiedAt: 100 - i,
+			}),
+		),
+	});
+	useProjectVisibilityStore.setState({ hiddenProjects: [environmentEntityKey(remote, "/hidden")] });
+	await render("");
+	expect(result.items).toHaveLength(20);
+	expect(result.hasMore).toBe(true);
+	await act(async () => result.loadMore());
+	expect(result.items).toHaveLength(40);
 });
 
 it("marks known bound offline environments partial even without cached sessions", async () => {

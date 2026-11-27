@@ -7,6 +7,7 @@ import {
 	onDailyDirectoriesChanged,
 } from "../../lib/daily";
 import { isPrimaryNavigationSession } from "../../lib/session-visibility";
+import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
@@ -29,6 +30,7 @@ export function useSessionSearch(search: string): {
 	const status = useRemoteConnectionStore((state) => state.status);
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const catalog = useSessionCatalogStore((state) => state.byEnvironment);
+	const hiddenProjects = useProjectVisibilityStore((state) => state.hiddenProjects);
 	const known = useProjectsStore((state) => state.allSessions);
 	const memory = useSessionsStore((state) => state.sessions);
 	const term = search.trim().toLowerCase();
@@ -91,7 +93,12 @@ export function useSessionSearch(search: string): {
 		if (seenIds.has(session.sessionId) || (session.sessionFile && seenFiles.has(session.sessionFile))) return;
 		seenIds.add(session.sessionId);
 		if (session.sessionFile) seenFiles.add(session.sessionFile);
-		if (session.archivedAt || !isPrimaryNavigationSession(session) || isRetiredRemoteDailyCwd(session.cwd))
+		if (
+			isProjectHidden(session.cwd, hiddenProjects) ||
+			session.archivedAt ||
+			!isPrimaryNavigationSession(session) ||
+			isRetiredRemoteDailyCwd(session.cwd)
+		)
 			return;
 		const rawId = environmentEntityRef(session.sessionId).id.toLowerCase();
 		if (term && !(session.name ?? "").toLowerCase().includes(term) && !rawId.includes(term)) return;

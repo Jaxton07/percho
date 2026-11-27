@@ -3,10 +3,13 @@ import { createPortal, flushSync } from "react-dom";
 import { useT } from "../../i18n";
 import { isDailyCwd, isRetiredRemoteDailyCwd } from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
+import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
+import { isProjectHidden } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { ChatBubbleIcon, SearchIcon } from "../icons";
 import { sessionTitle } from "../session/session-status";
+import { NavigationPersistenceNotice } from "../ui/NavigationPersistenceNotice";
 import { type SessionSearchItem, useSessionSearch } from "./use-session-search";
 
 const itemKey = (item: SessionSearchItem) => item.session.sessionFile ?? item.session.sessionId;
@@ -22,7 +25,9 @@ export function SessionSearchDialog({
 	const [value, setValue] = useState("");
 	const [search, setSearch] = useState("");
 	const [selected, setSelected] = useState<string | null>(null);
-	const { items, loading, partial, hasMore, loadMore, retry } = useSessionSearch(search);
+	const navigationReady = useNavigationPersistenceStatus((state) => state.read === "ready");
+	const { items: results, loading, partial, hasMore, loadMore, retry } = useSessionSearch(search);
+	const items = navigationReady ? results : [];
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const input = useRef<HTMLInputElement>(null);
 	const dialog = useRef<HTMLDivElement>(null);
@@ -65,8 +70,19 @@ export function SessionSearchDialog({
 			document.getElementById(`${listId}-${currentIndex}`)?.scrollIntoView?.({ block: "nearest" });
 	}, [currentIndex, listId]);
 
+	useEffect(() => {
+		if (selected && !available.some((item) => itemKey(item) === selected)) setSelected(null);
+	}, [selected, available]);
+
 	function open(item: SessionSearchItem) {
-		if (item.offline || composing.current || isRetiredRemoteDailyCwd(item.session.cwd)) return;
+		if (
+			useNavigationPersistenceStatus.getState().read !== "ready" ||
+			item.offline ||
+			composing.current ||
+			isRetiredRemoteDailyCwd(item.session.cwd) ||
+			isProjectHidden(item.session.cwd)
+		)
+			return;
 		restoreFocus.current = false;
 		// Finish restoring background interactivity before the existing navigation/trust flow starts.
 		flushSync(onClose);
@@ -176,7 +192,8 @@ export function SessionSearchDialog({
 						Esc
 					</button>
 				</div>
-				<div className="min-h-0 overflow-y-auto px-2 pb-2">
+				{!navigationReady && <NavigationPersistenceNotice />}
+				<div hidden={!navigationReady} className="min-h-0 overflow-y-auto px-2 pb-2">
 					<div className="px-3 py-2 text-ui-11 font-medium text-ink-faint">
 						{t(search.trim() ? "sessionSearch.results" : "sessionSearch.recent")}
 					</div>
@@ -234,7 +251,13 @@ export function SessionSearchDialog({
 					{loading && <div className="px-3 py-3 text-ui-12 text-ink-faint">{t("sessionSearch.loading")}</div>}
 					{!loading && !items.length && (
 						<div className="px-3 py-3 text-ui-12 text-ink-faint">
-							{t(search.trim() ? "sessionSearch.noResults" : "sessionSearch.empty")}
+							{t(
+								hasMore
+									? "sessionSearch.emptyPage"
+									: search.trim()
+										? "sessionSearch.noResults"
+										: "sessionSearch.empty",
+							)}
 						</div>
 					)}
 					{partial && (

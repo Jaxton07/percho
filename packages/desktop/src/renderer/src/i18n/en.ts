@@ -3,6 +3,12 @@ import type { Messages } from "./zh";
 
 /** English language pack (mirrors zh.ts shape) */
 export const en: Messages = {
+	navigationPersistence: {
+		loading: "Restoring navigation…",
+		readError: "Unable to read navigation. Please retry.",
+		saveError: "Unable to save navigation. Please retry.",
+		retry: "Retry",
+	},
 	channels: {
 		you: "You",
 		project: "Project",
@@ -775,6 +781,7 @@ export const en: Messages = {
 		recent: "Recent sessions",
 		results: "Search results",
 		empty: "No sessions yet",
+		emptyPage: "No visible sessions on this page. More may be available.",
 		noResults: "No matching sessions",
 		loading: "Searching…",
 		partial: "Some sources are unavailable. Showing available or cached results.",
@@ -804,7 +811,7 @@ export const en: Messages = {
 		removeProject: "Remove project",
 		removeProjectTitle: "Remove {name}?",
 		removeProjectDesc:
-			"This deletes {count} unarchived and {archived} archived sessions under this project in Percho; the project files on your computer stay untouched.",
+			"This hides the project from the project list and session search. Project files and session data are not deleted, and open sessions are unaffected. Add the same project again to restore its visibility.",
 		removeProjectRetry: "Could not remove {name}. Retry",
 		catalogOffline: "Remote disconnected",
 		catalogConnect: "Connect",

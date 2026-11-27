@@ -4,12 +4,14 @@ import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { useChannelNavigation } from "../../stores/channel-navigation";
+import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
 import { useProjectsStore } from "../../stores/projects";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ChannelBell } from "../channels/ChannelBell";
 import { ChannelDirectory } from "../channels/ChannelDirectory";
+import { NavigationPersistenceNotice } from "../ui/NavigationPersistenceNotice";
 import { ProjectSection } from "./ProjectSection";
 import { SidebarFooter } from "./SidebarFooter";
 import { SidebarGroup } from "./SidebarGroup";
@@ -33,6 +35,7 @@ import { useSidebarRenderWidth } from "./useSidebarRenderWidth";
  */
 export function Sidebar() {
 	const t = useT();
+	const navigationReady = useNavigationPersistenceStatus((s) => s.read === "ready");
 	const sidebarMode = useChannelNavigation((s) => s.sidebarMode);
 	const content = useChannelNavigation((s) => s.content);
 	const setSidebarMode = useChannelNavigation((s) => s.setSidebarMode);
@@ -51,7 +54,7 @@ export function Sidebar() {
 	const search = useProjectsStore((s) => s.search);
 	const allSessions = useProjectsStore((s) => s.allSessions);
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
-	const deleteProject = useProjectsStore((s) => s.deleteProject);
+	const removeProject = useProjectsStore((s) => s.removeProject);
 	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
 	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
 	// 默认展开组使用同一当前目录规则，不依赖外部seed的兼容镜像。
@@ -138,30 +141,34 @@ export function Sidebar() {
 								style={{ "--edge-fade-size": "16px" } as CSSProperties}
 								className="edge-fade min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-1 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
 							>
-								{data.dailies.map((group) => (
-									<SidebarGroup
-										key={group.key}
-										group={group}
+								<NavigationPersistenceNotice />
+								{navigationReady &&
+									data.dailies.map((group) => (
+										<SidebarGroup
+											key={group.key}
+											group={group}
+											activeSessionId={activeSessionId}
+											batching={batching}
+											paging={paging}
+										/>
+									))}
+								{navigationReady && (
+									<ProjectSection
+										projects={data.projects}
+										discoveryFallback={discoveryFallback}
 										activeSessionId={activeSessionId}
 										batching={batching}
 										paging={paging}
+										onTogglePin={toggleProjectPin}
+										activeCwd={activeCwd}
+										visible={!collapsed}
+										onRemoveProject={async (cwd) => {
+											if (await removeProject(cwd)) batching.forget(cwd);
+										}}
 									/>
-								))}
-								<ProjectSection
-									projects={data.projects}
-									discoveryFallback={discoveryFallback}
-									activeSessionId={activeSessionId}
-									batching={batching}
-									paging={paging}
-									onTogglePin={toggleProjectPin}
-									activeCwd={activeCwd}
-									visible={!collapsed}
-									onRemoveProject={async (cwd, token) => {
-										await deleteProject(cwd, token);
-										batching.forget(cwd);
-									}}
-								/>
-								{empty &&
+								)}
+								{navigationReady &&
+									empty &&
 									environments.every(
 										(environment) => catalogs[environmentKey(environment)]?.projects?.complete,
 									) && (

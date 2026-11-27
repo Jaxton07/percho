@@ -39,6 +39,8 @@ import {
 } from "./stores/channel-subscriptions";
 import { startEnvironmentUiPersistence } from "./stores/environment-ui-restore";
 import { useInteractionStore } from "./stores/interactions";
+import { useNavigationPersistenceStatus } from "./stores/navigation-persistence-status";
+import { isProjectHidden } from "./stores/project-visibility";
 import { initRemoteConnectionBridge } from "./stores/remote-connection";
 import { restoreSessionWorkspace } from "./stores/session-workspace-restore";
 import { useSessionsStore } from "./stores/sessions";
@@ -115,8 +117,15 @@ export default function App() {
 		// v10 启动仍是纯空会话页，历史全在左栏。偏好已在 main.tsx render 前 init 完毕，这里同步可用。
 		// 单例 draft：开屏就建好唯一那份（cwd = lastCwd，模型等 loadModels 回填），
 		// 这样「空态输入框 / 项目选择器 / 发送」从一开始就有同一份配置真相
-		const lastCwd = useUiPreferencesStore.getState().lastCwd;
-		useSessionsStore.getState().activateNewSessionDraft(lastCwd ?? undefined);
+		// A failed mixed-navigation read cannot establish that a legacy directory is still visible.
+		// Start unbound and preserve that draft across retry instead of importing an unknown hidden target.
+		const lastCwd =
+			useNavigationPersistenceStatus.getState().read === "ready"
+				? useUiPreferencesStore.getState().lastCwd
+				: null;
+		useSessionsStore
+			.getState()
+			.activateNewSessionDraft(lastCwd && !isProjectHidden(lastCwd) ? lastCwd : undefined);
 		// 开屏就绪信号：首批数据（模型列表）settle 后收场（finishSplash 幂等）。
 		// v10：**不再恢复上次打开的会话**（启动纯空 = 新会话页，与 pi 原生 / Codex 一致）；
 		// 历史全在左栏，点一下才按需加载
@@ -124,7 +133,8 @@ export default function App() {
 			finishSplash(),
 		);
 		// 后台恢复工作区成员与顺序；历史内容只在用户点击会话时加载。
-		void restoreSessionWorkspace().finally(startEnvironmentUiPersistence);
+		if (useNavigationPersistenceStatus.getState().read === "ready")
+			void restoreSessionWorkspace().finally(startEnvironmentUiPersistence);
 		initUpdateStore();
 		// 退出确认（Windows）：挂载即向 main 声明接管，点 ✕ 才会拦下来弹窗
 		initAppQuit();

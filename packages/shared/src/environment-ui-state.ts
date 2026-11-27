@@ -5,6 +5,8 @@ import type { SessionMeta } from "./session";
 export interface EnvironmentUiState {
 	version: 1;
 	projects: string[];
+	/** Navigation-only suppression; older records omit it. */
+	hiddenProjects?: string[];
 	/** Local daily space plus retired remote references used only to hide legacy navigation. */
 	dailyDirs: string[];
 	pinnedSessions: string[];
@@ -93,6 +95,16 @@ export function parseEnvironmentUiState(value: unknown): EnvironmentUiState | nu
 				name: typeof meta.name === "string" ? meta.name.slice(0, 1000) : undefined,
 				active: false,
 				messageCount: Math.max(0, meta.messageCount),
+				archivedAt:
+					typeof meta.archivedAt === "number" && Number.isFinite(meta.archivedAt)
+						? meta.archivedAt
+						: undefined,
+				archiveRevision:
+					typeof meta.archiveRevision === "number" && Number.isFinite(meta.archiveRevision)
+						? meta.archiveRevision
+						: undefined,
+				archiveCleanupPending: meta.archiveCleanupPending === true ? true : undefined,
+				readOnly: meta.readOnly === true ? true : undefined,
 				createdAt: meta.createdAt,
 				modifiedAt:
 					typeof meta.modifiedAt === "number" && Number.isFinite(meta.modifiedAt)
@@ -105,6 +117,7 @@ export function parseEnvironmentUiState(value: unknown): EnvironmentUiState | nu
 		return {
 			version: 1,
 			projects: identities(raw.projects),
+			hiddenProjects: identities(raw.hiddenProjects === undefined ? [] : raw.hiddenProjects),
 			dailyDirs: identities(raw.dailyDirs ?? []),
 			pinnedSessions: identities(raw.pinnedSessions),
 			pinnedProjects: identities(raw.pinnedProjects),
