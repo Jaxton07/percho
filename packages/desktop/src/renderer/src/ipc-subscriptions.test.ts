@@ -113,7 +113,7 @@ describe("single-source subscription contract and real bundled preload", () => {
 			expect(ipc.removeListener.mock.calls.at(-1)).toEqual([def.channel, listener]);
 		}
 	});
-	it("independent subscriptions do not unsubscribe each other; quit invokes its callback with zero arguments", () => {
+	it("independent subscriptions do not unsubscribe each other; quit forwards its request identity", () => {
 		const { api, listeners } = bootPreload();
 		const first = vi.fn(),
 			second = vi.fn();
@@ -129,8 +129,9 @@ describe("single-source subscription contract and real bundled preload", () => {
 		expect(listeners.get(IpcChannels.UiPluginsEvent)?.size).toBe(0);
 		const quit = vi.fn();
 		api.onQuitRequested(quit);
-		for (const listener of listeners.get(IpcChannels.QuitRequested) ?? []) listener({});
-		expect(quit.mock.calls).toEqual([[]]);
+		for (const listener of listeners.get(IpcChannels.QuitRequested) ?? [])
+			listener({}, { requestId: "quit-1" });
+		expect(quit.mock.calls).toEqual([[{ requestId: "quit-1" }]]);
 	});
 	it("native synchronous fields and independent invoke construction remain unchanged", async () => {
 		const { api, ipc, getPathForFile } = bootPreload();
@@ -237,7 +238,7 @@ describe("actual TypeScript diagnostics, not uncompiled @ts-expect-error comment
 forward((handler: (payload: {kind: "config"}) => void) => handler({kind:"config"}), IpcChannels.UiPluginsEvent);
 api.onUiPluginsEvent(payload => { const kind: string = payload.kind; });
 const off: () => void = api.onQuitRequested(() => {}); off();
-sendToRenderer(IpcChannels.QuitRequested, undefined);`),
+sendToRenderer(IpcChannels.QuitRequested, {requestId: null});`),
 		).toEqual([]);
 	}, 20000);
 	it("rejects wrong send payload, source, callback, zero-arg quit, return type and unknown channel", () => {

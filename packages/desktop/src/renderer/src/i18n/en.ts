@@ -332,7 +332,7 @@ export const en: Messages = {
 	},
 	quitConfirm: {
 		title: "Quit Percho",
-		desc: "Any task that is currently running will be terminated.",
+		desc: "Running local tasks will stop. Independently running remote services are not controlled by quitting.",
 		confirm: "Quit",
 	},
 	tabbar: {

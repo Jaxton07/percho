@@ -21,7 +21,9 @@ describe("renderer event send leaf", () => {
 		};
 		sendToRenderer("pi:event", payload, remote);
 		expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith("pi:event", payload, remote);
-		expect(() => sendToRenderer("app:quit-requested", undefined, remote)).toThrow("Desktop events");
+		expect(() => sendToRenderer("app:quit-requested", { requestId: "quit" }, remote)).toThrow(
+			"Desktop events",
+		);
 		expect(window.webContents.send).toHaveBeenCalledTimes(1);
 	});
 	it("adds desktop-only connection boundary metadata to a sourced event", () => {
@@ -62,11 +64,11 @@ describe("renderer event send leaf", () => {
 		expect(second.webContents.send).not.toHaveBeenCalled();
 	});
 	it("no window is a no-op; a destroyed first window does not fall through to another window", () => {
-		expect(sendToRenderer("app:quit-requested", undefined)).toBeUndefined();
+		expect(sendToRenderer("app:quit-requested", { requestId: null })).toBeUndefined();
 		const destroyed = { isDestroyed: () => true, webContents: { send: vi.fn() } };
 		const second = { isDestroyed: () => false, webContents: { send: vi.fn() } };
 		state.windows = [destroyed, second];
-		expect(sendToRenderer("app:quit-requested", undefined)).toBeUndefined();
+		expect(sendToRenderer("app:quit-requested", { requestId: null })).toBeUndefined();
 		expect(destroyed.webContents.send).not.toHaveBeenCalled();
 		expect(second.webContents.send).not.toHaveBeenCalled();
 	});

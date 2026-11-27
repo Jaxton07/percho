@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { IpcChannels, type Rect, type ThemeMode } from "@percho/shared";
-import { app, BrowserWindow, nativeTheme, shell } from "electron";
+import type { Rect, ThemeMode } from "@percho/shared";
+import { BrowserWindow, nativeTheme, shell } from "electron";
 import { attachComposerEditMenu } from "./composer-edit-menu";
 import { taskNotificationNavigation } from "./task-notifications";
 import { saveUiState, saveUiStateSync } from "./ui-state";
@@ -11,20 +11,9 @@ import {
 	WINDOW_MIN_HEIGHT,
 	WINDOW_MIN_WIDTH,
 } from "./window-bounds";
+import { windowLifecycle } from "./window-lifecycle";
 
 const __dirname = import.meta.dirname;
-
-/** 等「确认窗已上屏」回执的兑底时长：超过它没回执 = 渲染进程卡死/崩溃 */
-const QUIT_ACK_TIMEOUT_MS = 1500;
-
-/** 应用是否正在退出（⌘Q / 菜单「退出」/ Dock 右键退出时由 before-quit 置位） */
-let quitting = false;
-
-/** 渲染端是否已接管退出确认（App 挂载时经 `app:setQuitGuard` 置位）。
- *  只有托管成功才拦关窗——没人弹窗时拦下来等于窗口关不掉 */
-let quitGuard = false;
-/** 等「弹窗已上屏」回执的兑底计时（详见 close 分支） */
-let quitAckTimer: NodeJS.Timeout | undefined;
 
 /* ---------------- 窗口位置/尺寸持久化（spec layout-freedom §5.1/§5.2） ---------------- */
 
@@ -54,7 +43,7 @@ function scheduleBoundsPersist(window: BrowserWindow): void {
 
 /**
  * 退出兜底：清掉待写的计时器并**同步**写一次。
- * 为什么必须有：防抖窗口内直接退出（Windows 点 ✕ = `app.quit()`）时异步写可能来不及落盘；
+ * 为什么必须有：防抖窗口内关闭或退出时异步写可能来不及落盘；
  * `updateSync` 不走异步写盘队列（spec §8 事实 5），能在 `close` 回调里真写完。
  */
 function flushBounds(): void {
@@ -64,23 +53,6 @@ function flushBounds(): void {
 	const window = boundsWindow;
 	if (!window || window.isDestroyed()) return;
 	saveUiStateSync({ windowBounds: window.getNormalBounds() });
-}
-
-/** before-quit 调用：置位后 close 事件不再被拦截（macOS 关窗隐藏态也要能让 ⌘Q 真退出） */
-export function markQuitting(): void {
-	quitting = true;
-	ackQuitDialog();
-}
-
-export function setQuitGuard(enabled: boolean): void {
-	quitGuard = enabled;
-}
-
-/** 渲染端回执「确认窗已上屏」→ 撤掉兑底计时，交回给用户决定 */
-export function ackQuitDialog(): void {
-	if (!quitAckTimer) return;
-	clearTimeout(quitAckTimer);
-	quitAckTimer = undefined;
 }
 
 /** 窗口启动底色跟随主题，避免深色模式下启动白闪（也是开屏动画的底色）。与 renderer bg-canvas 同色 */
@@ -147,8 +119,10 @@ export function createWindow(
 		},
 	});
 
+	windowLifecycle.bind(window);
 	attachComposerEditMenu(window);
-	window.on("ready-to-show", () => {
+	window.once("ready-to-show", () => {
+		if (windowLifecycle.isQuitting || window.isDestroyed()) return;
 		window.show();
 		// macOS 首次 show() 会把窗口 x 抬到 ≥221 DIP（≈15% 屏宽，详见 docs/PITFALLS.md 与 IMPL-NOTES X1）——
 		// 传参没错，是系统的窗口位置约束。**已显示的窗口 setBounds 不受此限**，所以显示后校准一次。
@@ -170,43 +144,23 @@ export function createWindow(
 	// 新文档开始加载（重载/HMR）→ 旧 guard 失效，等 renderer 重新挂载后再接管
 	window.webContents.on("did-start-loading", () => {
 		taskNotificationNavigation.setReady(false);
-		quitGuard = false;
+		windowLifecycle.setQuitGuard(false);
 	});
 
-	// 关窗语义按平台：
-	// - macOS：红点/⌘W = 收起窗口（应用继续跑，Dock/菜单栏可恢复）
-	// - Windows：✕ 就是退出（微软惯例），保留；只在渲染端接管了确认弹窗时拦一手，
-	//   让用户看到「退出后正在跑的任务会终止」再决定
-	// - Linux：关窗即退，行为不变
+	// 询问可能被系统取消；只有真正结束会话时才进入不可逆退出状态。
+	if (process.platform === "win32") window.on("session-end", () => windowLifecycle.markQuitting());
+
+	// 普通关窗与真正退出分离；存储准备仍优先沿用安全关闭流程。
 	window.on("close", (event) => {
 		// No navigation writes or macOS hide semantics until data preparation has completed.
-		if (startup?.isPreparing()) {
+		if (!windowLifecycle.isQuitting && startup?.isPreparing()) {
 			event.preventDefault();
 			startup.onClose();
 			return;
 		}
-		// 先兜底把待写的 bounds 同步落盘（无论哪个平台、无论下面拦不拦关窗），
-		// 拦下来（macOS 隐藏 / Windows 等确认弹窗）也不影响：写的是当前真实 bounds
-		flushBounds();
-		if (quitting) return;
-		if (process.platform === "darwin") {
-			event.preventDefault();
-			window.hide();
-			return;
-		}
-		if (process.platform !== "win32") return;
-		if (!quitGuard || window.webContents.isDestroyed()) return;
-		event.preventDefault();
-		window.webContents.send(IpcChannels.QuitRequested);
-		// 兑底：渲染端弹窗上屏后会回执 `app:quitDialogShown`；超时没回执就说明渲染进程
-		// 卡死/崩溃（实测 unresponsive 事件此时不一定来），弹窗永远不会出现——
-		// 那就放行退出，退回「关窗即退」的原行为。关不掉的窗口比误点退出更糟
-		ackQuitDialog();
-		quitAckTimer = setTimeout(() => {
-			quitAckTimer = undefined;
-			quitting = true;
-			app.quit();
-		}, QUIT_ACK_TIMEOUT_MS);
+		// 隐藏也保存普通尺寸；未完成存储准备时不写导航/窗口偏好。
+		if (!startup?.isPreparing()) flushBounds();
+		windowLifecycle.handleClose(event);
 	});
 
 	// 聊天中的相对链接不能导航主窗口：否则按 app.asar/out/renderer/ 解析，找不到即白屏。

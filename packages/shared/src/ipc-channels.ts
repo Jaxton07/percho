@@ -964,12 +964,12 @@ export const APP_CHANNELS = {
 	getUpdateDiagnostics: ch("update:diagnostics", "desktop")<void, UpdateDiagnosticsInfo>(),
 	/** 用户选择路径后导出专用更新诊断；取消返回 null，不含会话/认证文件 */
 	exportUpdateDiagnostics: ch("update:exportDiagnostics", "desktop")<void, string | null>(),
-	/** 渲染端声明「退出确认由我接管」（App 挂载时置位）——未接管时 main 关窗直接放行 */
-	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>(),
-	/** 渲染端回执「退出确认窗已上屏」→ main 撤掉兑底计时（超时 = 渲染进程卡死，直接放行退出） */
-	quitDialogShown: ch("app:quitDialogShown", "desktop")<void, void>(),
-	/** 用户在退出确认弹窗点了「退出」→ main 置 quitting 后真退 */
-	confirmQuit: ch("app:confirmQuit", "desktop")<void, void>(),
+	/** 渲染端声明退出确认已就绪 */
+	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>({ enabled: input.boolean }),
+	/** 当前退出确认窗已上屏 */
+	quitDialogShown: ch("app:quitDialogShown", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
+	confirmQuit: ch("app:confirmQuit", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
+	cancelQuit: ch("app:cancelQuit", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
 } as const;
 
 /** UI 插件域：配置读写 / 列表 / 构建 / 代码读取 / 目录打开（参数校验在 handler 内） */
@@ -1236,7 +1236,10 @@ export const SUBSCRIPTION_TABLE = {
 		"UiPluginsEvent",
 		"uiPlugins:event",
 	),
-	onQuitRequested: subscription<void, "desktop">("desktop")("QuitRequested", "app:quit-requested", true),
+	onQuitRequested: subscription<{ requestId: string | null }, "desktop">("desktop")(
+		"QuitRequested",
+		"app:quit-requested",
+	),
 	onUpdateEvent: subscription<UpdateState, "desktop">("desktop")("UpdateEvent", "update:event"),
 	onEvent: subscription<SessionEventEnvelope>()("Event", "pi:event"),
 	onPermissionRequest: subscription<PermissionRequest>()("PermissionRequest", "pi:permission-request"),

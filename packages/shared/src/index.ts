@@ -3,6 +3,7 @@ export * from "./channel-subscriptions";
 export * from "./channel-wakeup";
 export * from "./collaboration-channels";
 export * from "./composer-document";
+export * from "./desktop-tray";
 export * from "./display-image";
 export * from "./environment";
 export * from "./environment-ui-state";

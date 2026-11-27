@@ -314,7 +314,7 @@ export const zh = {
 	},
 	quitConfirm: {
 		title: "退出 Percho",
-		desc: "退出后，当前正在进行的任务会终止。",
+		desc: "退出后，本机正在进行的任务会终止；独立运行的远端服务不受此操作控制。",
 		confirm: "退出",
 	},
 	tabbar: {
