@@ -50,7 +50,11 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 		if (name) break;
 	}
 	const args = tool?.id ? tool.args : undefined;
-	const mapped = useMemo(() => (name ? activityStatus(name, args) : undefined), [name, args]);
+	const mapped = useMemo(() => {
+		if (name === "show_chart" && tool?.state === "done") return STATUS.chartReady;
+		if (name === "show_chart" && tool?.state === "error") return STATUS.chartError;
+		return name ? activityStatus(name, args) : undefined;
+	}, [name, args, tool?.state]);
 	const subagentIsLatest = Boolean(
 		activeSubagent &&
 			(!name ||

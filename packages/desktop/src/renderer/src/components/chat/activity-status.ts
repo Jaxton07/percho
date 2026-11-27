@@ -11,6 +11,9 @@ export type ActivityStatusKind =
 	| "todo"
 	| "toolSearch"
 	| "packageSearch"
+	| "chart"
+	| "chartReady"
+	| "chartError"
 	| "channelRead"
 	| "channelPost"
 	| "channelManage"
@@ -39,6 +42,9 @@ export const STATUS = Object.fromEntries(
 		"todo",
 		"toolSearch",
 		"packageSearch",
+		"chart",
+		"chartReady",
+		"chartError",
 		"channelRead",
 		"channelPost",
 		"channelManage",
@@ -71,6 +77,7 @@ const tools: Record<string, ActivityStatusKind> = {
 	todo: "todo",
 	tool_search: "toolSearch",
 	search_pi_packages: "packageSearch",
+	show_chart: "chart",
 	channel_read: "channelRead",
 	channel_post: "channelPost",
 	channel_manage: "channelManage",

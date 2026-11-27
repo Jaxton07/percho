@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import {
@@ -31,7 +32,7 @@ import {
 } from "../src/session/composer-input";
 import { prepareMediaFork } from "../src/session/media-fork";
 import { SessionMediaStore } from "../src/session/media-store";
-import { toBranchSessionMessages } from "../src/session/messages";
+import { readSessionMessagesFromContent, toBranchSessionMessages } from "../src/session/messages";
 import type { RegisteredSession, SessionRegistry } from "../src/session/registry";
 import { emitSessionShutdown } from "../src/session/shutdown";
 import { beginSessionSwitchProbe, finishSessionSwitchProbe } from "../src/session/switch-diagnostics";
@@ -67,7 +68,7 @@ async function fixture(
 	noTools: "all" | "builtin" = "all",
 	providedManager?: SessionManager,
 ) {
-	const fixtureRoot = resolve("../../.local/tmp/sdk-lifecycle");
+	const fixtureRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../.local/tmp/sdk-lifecycle");
 	mkdirSync(fixtureRoot, { recursive: true });
 	const root = mkdtempSync(join(fixtureRoot, "run-"));
 	roots.push(root);
@@ -181,7 +182,172 @@ async function fixture(
 	};
 }
 
+function productionChartExtension(): InlineExtension {
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false, webFetch: false });
+	backends.push(backend);
+	const mode = { current: "default" as const };
+	const tools = (
+		backend as unknown as {
+			buildCustomTools(
+				gate: unknown,
+				builtin: boolean,
+				getMode: () => string,
+				mode: typeof mode,
+			): ToolDefinition[];
+		}
+	).buildCustomTools({}, false, () => "default", mode);
+	const tool = tools.find((item) => item.name === "show_chart");
+	if (!tool) throw new Error("Missing production show_chart");
+	return { name: "production-chart", factory: (pi) => pi.registerTool(tool) };
+}
+
+const historyChartOption = (name: string) => ({
+	xAxis: { type: "category", data: ["a"] },
+	yAxis: { type: "value" },
+	series: [{ type: "line", name, data: [1] }],
+});
+
 describe("SDK 1.5.1 real offline run lifecycle", () => {
+	it("真实权限门控默认放行图表，显式 deny 阻止实际执行", async () => {
+		let confirmations = 0;
+		const f = await fixture(
+			({ agentDir, cwd }) => [
+				productionChartExtension(),
+				makePermissionGateExtension(agentDir, {
+					projectRoot: cwd,
+					confirm: async () => {
+						confirmations++;
+						return false;
+					},
+				}),
+			],
+			"builtin",
+		);
+		const allowed = await f.callTool("show_chart", { option: historyChartOption("allowed") });
+		expect(allowed).toMatchObject({ isError: false, details: { chart: { palette: "sky" } } });
+		expect(confirmations).toBe(0);
+		writeFileSync(join(f.agentDir, "permissions.json"), JSON.stringify({ rules: { show_chart: "deny" } }));
+		const denied = await f.callTool("show_chart", { option: historyChartOption("denied") });
+		expect(denied).toMatchObject({
+			isError: true,
+			content: [expect.objectContaining({ text: expect.stringContaining("permission rule") })],
+		});
+		expect(denied).not.toHaveProperty("details.chart");
+		expect(confirmations).toBe(0);
+	});
+
+	it("真实文件乱序结果经完整分支投影，压缩及分叉后恢复", async () => {
+		const f = await fixture(() => [productionChartExtension()], "builtin");
+		await f.callTool("show_chart", { option: historyChartOption("first"), palette: "berry" });
+		await f.callTool("show_chart", { option: historyChartOption("second"), palette: "lagoon" });
+		const calls = f.session.messages.filter(
+			(m) => m.role === "assistant" && m.content.some((c) => c.type === "toolCall"),
+		);
+		const results = f.session.messages.filter((m) => m.role === "toolResult");
+		const [firstCall, secondCall] = calls;
+		const [firstResult, secondResult] = results;
+		if (
+			calls.length !== 2 ||
+			results.length !== 2 ||
+			!firstCall ||
+			!secondCall ||
+			!firstResult ||
+			!secondResult
+		)
+			throw new Error("missing real SDK tool calls/results");
+		const manager = SessionManager.create(f.cwd, join(f.agentDir, "history"));
+		const user = manager.appendMessage({ role: "user", content: "history", timestamp: Date.now() });
+		manager.appendMessage(firstCall);
+		manager.appendMessage(secondCall);
+		manager.appendMessage(secondResult);
+		manager.appendMessage(firstResult);
+		const kept = manager.appendMessage({ role: "user", content: "after charts", timestamp: Date.now() });
+		manager.appendCompaction("summary", kept, 100);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("missing history file");
+		const requests = f.requests.length;
+		const saved = readFileSync(file, "utf8");
+		f.session.dispose();
+		sessions.splice(sessions.indexOf(f.session), 1);
+		const reopened = SessionManager.open(file);
+		expect(JSON.stringify(reopened.buildSessionContext().messages)).not.toContain('"berry"');
+		const projected = toBranchSessionMessages(reopened.getBranch());
+		expect(readSessionMessagesFromContent(saved)).toEqual(projected);
+		const charts = projected
+			.flatMap((m) => (m.role === "assistant" ? m.tools : []))
+			.filter((t) => t.name === "show_chart");
+		expect(charts.map((t) => [t.id, t.chart?.palette])).toEqual([
+			[firstResult.toolCallId, "berry"],
+			[secondResult.toolCallId, "lagoon"],
+		]);
+		// 模拟原始条目的页边界：先投影完整分支再切分，不等同于产品分页集成。
+		const branch = reopened.getBranch();
+		expect(branch.filter((e) => e.type === "message").map((e) => e.message.role)).toEqual([
+			"user",
+			"assistant",
+			"assistant",
+			"toolResult",
+			"toolResult",
+			"user",
+		]);
+		const pages = [projected.slice(0, 2), projected.slice(2)];
+		expect(
+			pages
+				.flat()
+				.flatMap((m) => (m.role === "assistant" ? m.tools : []))
+				.filter((t) => t.chart),
+		).toHaveLength(2);
+		const fork = reopened.createBranchedSession(user);
+		if (!fork) throw new Error("missing fork file");
+		expect(
+			toBranchSessionMessages(SessionManager.open(fork).getBranch()).flatMap((m) =>
+				m.role === "assistant" ? m.tools : [],
+			),
+		).toHaveLength(0);
+		expect(f.requests).toHaveLength(requests);
+		expect(readFileSync(file, "utf8")).toBe(saved);
+	});
+	it("生产工具注册可执行图表并从真实会话分支恢复", async () => {
+		const modeRef = { current: "default" as const };
+		const f = await fixture(() => {
+			const backend = new PiBackend({ projectTrust: false, permissionGates: false, webFetch: false });
+			backends.push(backend);
+			const tools = (
+				backend as unknown as {
+					buildCustomTools(
+						gate: unknown,
+						builtin: boolean,
+						getMode: () => string,
+						mode: typeof modeRef,
+					): ToolDefinition[];
+				}
+			).buildCustomTools({}, false, () => "default", modeRef);
+			const tool = tools.find((item) => item.name === "show_chart");
+			if (!tool) throw new Error("Missing production show_chart");
+			expect(tool.annotations).toMatchObject({
+				readOnlyHint: true,
+				destructiveHint: false,
+				openWorldHint: false,
+			});
+			return [{ name: "show-chart-fixture", factory: (pi) => pi.registerTool(tool) }];
+		}, "builtin");
+		const option = {
+			xAxis: { type: "category", data: ["a", "b"] },
+			yAxis: { type: "value" },
+			series: [{ type: "line", name: "sales", data: [0, -2] }],
+		};
+		const result = await f.callTool("show_chart", { option });
+		expect(result).toMatchObject({
+			isError: false,
+			details: { chart: { version: 1, palette: "sky", option } },
+		});
+		expect(readFileSync(f.session.sessionFile as string, "utf8")).toContain('"palette":"sky"');
+		const reopened = SessionManager.open(f.session.sessionFile as string);
+		const history = toBranchSessionMessages(reopened.getBranch());
+		expect(
+			history.some((m) => m.role === "assistant" && m.tools.some((t) => t.chart?.palette === "sky")),
+		).toBe(true);
+	});
 	it("诊断开关不改变真实SDK模型消息或扩展触发次数", async () => {
 		const run = async (enabled: boolean) => {
 			let starts = 0;

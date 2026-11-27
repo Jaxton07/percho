@@ -1,4 +1,5 @@
 import type { ChannelWakePause } from "../channel-wakeup";
+import type { ChartResult } from "../chart";
 import type { ComposerDocument } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
@@ -123,6 +124,7 @@ export interface CompactionUiState {
 
 /** 工具调用卡片状态 */
 export interface UIToolCall {
+	chart?: ChartResult;
 	/** 本地稳定标识（React key 用）：创建时分配，不随 toolcall_end 改写（id 会从 "" 翻转为真实 id） */
 	key: string;
 	id: string;

@@ -8,6 +8,7 @@ import {
 	isReferenceImage,
 	modelGenerationStats,
 	parseExpandedSkillInvocation,
+	readChartDetails,
 	readComposerDocument,
 	type SessionMessage,
 	type SessionToolCall,
@@ -357,6 +358,10 @@ export function toSessionMessages(
 				if (tool) {
 					tool.output = blockText(raw.content);
 					tool.isError = raw.isError === true;
+					if (tool.name === "show_chart" && !tool.isError) {
+						const chart = readChartDetails(raw.details);
+						if (chart) tool.chart = chart;
+					}
 					// 工具执行结束时刻（entry 自带；轮次计时 deriveTurnTimings 的历史回放数据源）
 					if (typeof raw.timestamp === "number") tool.endedAt = raw.timestamp;
 					// edit：unified patch 提取进 SessionToolCall.diff（diff 侧栏历史回放数据源；模型不可见）

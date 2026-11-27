@@ -181,6 +181,7 @@ import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
 import { makeEvapExtension, reportEvapBatch } from "./tools/context-evaporation";
+import { makeShowChartTool } from "./tools/show-chart";
 import { makeShowImageTool } from "./tools/show-image";
 import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
@@ -1340,7 +1341,7 @@ export class PiBackend {
 				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
 			}),
 		);
-		tools.push(makeTodoTool());
+		tools.push(makeShowChartTool(), makeTodoTool());
 		if (preferBuiltin) {
 			tools.push(
 				makeSubagentTool({

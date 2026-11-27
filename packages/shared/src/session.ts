@@ -3,6 +3,7 @@ import type { AgentSessionEvent as PiAgentSessionEvent } from "@earendil-works/p
 export type { CompactionPause } from "@earendil-works/pi-coding-agent";
 
 import type { ChannelWakePause } from "./channel-wakeup";
+import type { ChartResult } from "./chart";
 import type { ComposerDocument } from "./composer-document";
 import type { DisplayImage } from "./display-image";
 import type { ModelGenerationStats } from "./model-generation";
@@ -161,6 +162,7 @@ export interface SessionStats {
 
 /** 历史会话中的一次工具调用（渲染用） */
 export interface SessionToolCall {
+	chart?: ChartResult;
 	id: string;
 	name: string;
 	/** 参数（JSON 字符串） */

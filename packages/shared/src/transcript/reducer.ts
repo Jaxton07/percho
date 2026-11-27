@@ -1,4 +1,5 @@
 import { channelWakeDetails } from "../channel-wakeup";
+import { readChartDetails } from "../chart";
 import { readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
 import { modelGenerationStats } from "../model-generation";
@@ -52,6 +53,21 @@ function patchStreamingTool(
 	patch: (tool: UIToolCall) => UIToolCall,
 ): UIToolCall[] {
 	return tools.map((t) => (t.id === toolCallId ? patch(t) : t));
+}
+
+function applyChartToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
+	if (!result || typeof result !== "object") return state;
+	const raw = result as { toolCallId?: unknown; isError?: unknown; details?: unknown };
+	if (typeof raw.toolCallId !== "string") return state;
+	const chart = raw.isError === false ? readChartDetails(raw.details) : null;
+	return withStreaming(state, (streaming) => ({
+		...streaming,
+		tools: patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
+			if (tool.name !== "show_chart" || (raw.isError !== true && raw.isError !== false)) return tool;
+			const { chart: _previous, ...rest } = tool;
+			return { ...rest, state: raw.isError === true ? "error" : "done", ...(chart ? { chart } : {}) };
+		}),
+	}));
 }
 
 /** message_update 二级分派：流式容器内文本/思考/工具调用增量（无容器分支由 withStreaming 守卫） */
@@ -321,6 +337,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			};
 		}
 		case "message_start": {
+			if (event.message.role === "toolResult") return applyChartToolResult(state, event.message);
 			const wake = channelWakeDetails(event.message);
 			if (wake)
 				return appendMessage(state, {
@@ -575,12 +592,17 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			}
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
+			const chart =
+				event.toolName === "show_chart" && !event.isError
+					? readChartDetails((event.result as { details?: unknown } | undefined)?.details)
+					: null;
 			const tools = patchStreamingTool(streaming.tools, event.toolCallId, (t) => ({
 				...t,
 				state: (event.isError ? "error" : "done") as "error" | "done",
 				// 执行结束时刻（轮次计时 deriveTurnTimings 的结束分量）
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
+				...(event.toolName === "show_chart" ? { chart: chart ?? undefined } : {}),
 			}));
 			// show_image：图片先入 pendingImages 缓冲，turn_end 固化时排在 assistant 消息之后
 			const shown = event.toolName === "show_image" && !event.isError ? extractShowImage(event.result) : null;
@@ -604,7 +626,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "auto_retry_end":
 			return { ...state, retrying: null };
 		case "turn_end": {
-			const final = finalizeStreaming({ ...state, phase: "idle" }, event.message);
+			const withResults = event.toolResults?.reduce(applyChartToolResult, state) ?? state;
+			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message);
 			// LLM 错误轮：不当场落卡，挂 pending 等 agent_end 的 willRetry 判定（决策 D1：
 			// SDK 每个 retry 轮都发 turn_end(error)，只有最终失败才落卡；判定与 replay 路径
 			// 共用 isLlmErrorRound——live/replay 唯一事实源，llm-errors.ts）

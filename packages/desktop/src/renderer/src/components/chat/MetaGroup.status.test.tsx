@@ -66,6 +66,7 @@ it.each([
 	["webfetch", "", "正在联网查询", "Searching online"],
 	["todo", "", "正在编辑 TODO 内容", "Editing TODO content"],
 	["tool_search", "", "正在查找可用工具", "Finding available tools"],
+	["show_chart", "", "正在准备图表…", "Preparing chart…"],
 	["search_pi_packages", "", "正在查找相关扩展", "Finding relevant extensions"],
 	["channel_read", "", "读取频道消息", "Reading channel messages"],
 	["channel_post", "", "发送频道消息", "Sending channel messages"],

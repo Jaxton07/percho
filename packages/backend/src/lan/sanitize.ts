@@ -46,6 +46,10 @@ function sanitizeDetails(details: unknown): unknown {
 		if (!out) out = { ...d };
 		out[key] = value;
 	};
+	if ("chart" in d) {
+		out = { ...d };
+		delete out.chart;
+	}
 	if (Array.isArray(d.images)) set("images", placeholderImages(d.images));
 	if (typeof d.image === "string") set("image", LAN_IMAGE_PLACEHOLDER);
 	if (d.image && typeof d.image === "object") set("image", { ...PLACEHOLDER_IMAGE });
@@ -111,7 +115,11 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 	}
 	if (message.role === "assistant") {
 		const { sourceText: _st, ...rest } = message;
-		return { ...rest, images: placeholderImages(message.images) };
+		return {
+			...rest,
+			tools: rest.tools.map(({ chart: _chart, ...tool }) => tool),
+			images: placeholderImages(message.images),
+		};
 	}
 	if (message.role === "channel-wakeup") return message;
 	if (message.role === "compaction") {

@@ -121,6 +121,7 @@ export function messagesToUIMessages(
 			args: tool.args,
 			output: tool.output,
 			...(tool.diff ? { diff: tool.diff } : {}),
+			...(tool.chart ? { chart: tool.chart } : {}),
 			...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),
 			state: tool.isError ? "error" : "done",
 		}));
