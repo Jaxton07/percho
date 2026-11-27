@@ -1,9 +1,14 @@
 import { environmentEntityRef, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
-import { getDailyDirCached, isDailyCwd } from "../../lib/daily";
+import {
+	getDailyDirCached,
+	getDailyDirectoriesRevision,
+	isDailyCwd,
+	onDailyDirectoriesChanged,
+} from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
 import { deriveProjects, useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
@@ -45,18 +50,15 @@ function ProjectPicker() {
 	const allSessions = useProjectsStore((s) => s.allSessions);
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
 	const catalogs = useSessionCatalogStore((s) => s.byEnvironment);
-	const projects = useMemo(
-		() =>
-			deriveProjects(
-				{ allSessions, addedProjects },
-				Object.values(catalogs).flatMap((entry) => entry.projects?.projects ?? []),
-			),
-		[allSessions, addedProjects, catalogs],
+	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
+	const projects = deriveProjects(
+		{ allSessions, addedProjects },
+		Object.values(catalogs).flatMap((entry) => entry.projects?.projects ?? []),
 	);
 	const name = cwd ? pathLastSegment(cwd) : undefined;
 	const daily = isDailyCwd(cwd);
 	// 模块缓存（load() 已 await 初始化；空态 EmptyState 挂载即触发 load）
-	const dailyDir = getDailyDirCached(cwd ? environmentEntityRef(cwd).environment : LOCAL_ENVIRONMENT);
+	const dailyDir = getDailyDirCached();
 	const remote = cwd ? environmentEntityRef(cwd).environment.kind === "ssh" : false;
 
 	return (
@@ -93,11 +95,6 @@ function ProjectPicker() {
 										<CoffeeIcon size={10} />
 									</span>
 									<span className="truncate">{t("projects.daily")}</span>
-									{remote && (
-										<RemoteEnvironmentIndicator
-											environment={cwd ? environmentEntityRef(cwd).environment : LOCAL_ENVIRONMENT}
-										/>
-									)}
 								</button>
 								{projects.length > 0 && <div className="my-0.5 border-t border-border" />}
 							</>

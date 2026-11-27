@@ -15,6 +15,7 @@ import { create } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { registerEnvironment } from "../environment-registry";
+import { flushDailyDirectories, rememberDailyDirectory } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { useInteractionStore } from "./interactions";
 import { useProjectsStore } from "./projects";
@@ -107,6 +108,16 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		const current = get().catalog;
 		if (current.epoch && catalog.epoch !== current.epoch) return;
 		if (catalog.revision <= current.revision) return;
+		for (const record of catalog.records) {
+			if (!record.binding) continue;
+			const environment: EnvironmentRef = {
+				kind: "ssh",
+				connectionId: record.connectionId,
+				environmentId: record.binding.environmentId,
+			};
+			const agentDir = record.binding.canonicalAgentDir.replace(/\/+$/, "");
+			rememberDailyDirectory(environmentEntityKey(environment, `${agentDir}/daily`));
+		}
 		const checks = get().lastChecks;
 		const ids = new Set(catalog.records.map((record) => record.connectionId));
 		const retained = Object.entries(checks).filter(([id]) => ids.has(id));
@@ -224,6 +235,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		}
 	},
 	forget: async (cmd) => {
+		await flushDailyDirectories();
 		get().acceptCatalog(await getPi().remoteForget(cmd));
 	},
 	install: async (cmd) => {

@@ -21,6 +21,21 @@ import { MutationBook, MutationProtocolError } from "./mutations";
 import { acquireOwner, ownerIsCurrent, type RuntimePaths } from "./paths";
 import { readRuntimeRelease } from "./release";
 
+export function createRuntimeExecution(paths: RuntimePaths) {
+	const backend = new PiBackend({
+		defaultCwd: paths.root,
+		validateWorkspace: true,
+		maintenanceSessionRoot: paths.agent,
+		disabledDailyAgentDir: paths.agent,
+	});
+	return {
+		backend,
+		handlers: createExecutionHandlers(backend, {
+			allowInteractiveAuth: false,
+		}),
+	};
+}
+
 export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () => never) {
 	const owner = await acquireOwner(paths);
 	if (!owner) throw new Error("RUNTIME_OWNER_BUSY: another service owns this data directory");
@@ -42,14 +57,11 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 		if (!identity || typeof identity.environmentId !== "string" || !identity.environmentId)
 			throw new Error("Invalid runtime environment identity");
 		await assertRemoteStorage(paths.agent);
-		backend = new PiBackend({
-			defaultCwd: paths.root,
-			validateWorkspace: true,
-			maintenanceSessionRoot: paths.agent,
-		});
+		const execution = createRuntimeExecution(paths);
+		backend = execution.backend;
 		await backend.init();
 		const runtimeBackend = backend;
-		const handlers = createExecutionHandlers(runtimeBackend, { allowInteractiveAuth: false });
+		const handlers = execution.handlers;
 		const info: RuntimeInfo = {
 			...executionContract(),
 			sdkVersion: SDK_VERSION,

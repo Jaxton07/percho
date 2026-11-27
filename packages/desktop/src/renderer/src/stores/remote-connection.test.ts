@@ -5,6 +5,7 @@ const fixture = vi.hoisted(() => ({
 	disconnect: vi.fn(),
 	preflight: vi.fn(),
 	remoteAdd: vi.fn(),
+	remoteForget: vi.fn(),
 	closeSettings: vi.fn(),
 	getCatalog: vi.fn(),
 	getStatus: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("../api", () => ({
 		remoteDisconnect: fixture.disconnect,
 		remotePreflight: fixture.preflight,
 		remoteAdd: fixture.remoteAdd,
+		remoteForget: fixture.remoteForget,
 		remoteGetCatalog: fixture.getCatalog,
 		remoteGetStatus: fixture.getStatus,
 		onRemoteCatalog: fixture.onCatalog,
@@ -77,6 +79,45 @@ afterEach(() => {
 });
 
 describe("remote command capture", () => {
+	it("does not forget a connection before its learned directory classification is saved", async () => {
+		const { onDailyDirectoriesChanged } = await import("../lib/daily");
+		let release!: () => void;
+		const saved = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const off = onDailyDirectoriesChanged(() => saved);
+		try {
+			const catalog = { epoch: "forget-run", revision: 1, records: [], lastSuccessfulConnectionId: null };
+			useRemoteConnectionStore.setState({ catalog });
+			fixture.remoteForget.mockResolvedValueOnce({ ...catalog, revision: 2 });
+			const pending = useRemoteConnectionStore
+				.getState()
+				.forget({ epoch: "forget-run", generation: 0, connectionId: "company", recordRevision: 1 });
+			expect(fixture.remoteForget).not.toHaveBeenCalled();
+			release();
+			await pending;
+			expect(fixture.remoteForget).toHaveBeenCalledTimes(1);
+		} finally {
+			off();
+		}
+	});
+
+	it("keeps a connection when the classification cannot be persisted", async () => {
+		const { onDailyDirectoriesChanged } = await import("../lib/daily");
+		const off = onDailyDirectoriesChanged(async () => {
+			throw new Error("save failed");
+		});
+		try {
+			await expect(
+				useRemoteConnectionStore
+					.getState()
+					.forget({ epoch: "forget-run", generation: 0, connectionId: "company", recordRevision: 1 }),
+			).rejects.toThrow("save failed");
+			expect(fixture.remoteForget).not.toHaveBeenCalled();
+		} finally {
+			off();
+		}
+	});
 	it("reads the fresh result and retains each host's last check without borrowing another host's data", async () => {
 		const catalog = {
 			epoch: "run",

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
 	type AgentSessionEvent,
 	emptyTranscript,
+	environmentEntityKey,
 	type LoadedSessionSummary,
 	messagesToUIMessages,
 	type PermissionMode,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const pi = vi.hoisted(() => ({
 	openSession: vi.fn(),
+	verifySessionCatalog: vi.fn(),
 	getSessionMessages: vi.fn(),
 	getSessionBaseline: vi.fn(),
 	setViewedSubagent: vi.fn(async () => {}),
@@ -27,13 +29,11 @@ const pi = vi.hoisted(() => ({
 vi.mock("../api", () => ({
 	getPi: () =>
 		Object.assign(pi, {
-			forEnvironment: (environment: { kind: string }) => {
-				if (environment.kind !== "local") throw new Error("Unexpected remote fixture");
-				return pi;
-			},
+			forEnvironment: () => pi,
 		}),
 }));
 
+import { setDailyDirForTest } from "../lib/daily";
 import { acceptSessionEvent } from "./session-event-boundary";
 import { clearSessionHistory, isHistoryReady } from "./session-history";
 import { createSessionLoader } from "./session-loading";
@@ -130,6 +130,48 @@ beforeEach(() => {
 afterEach(() => {
 	for (const id of ids) clearSessionHistory(id);
 	ids.clear();
+});
+
+describe("remote open preflight", () => {
+	const environment = { kind: "ssh" as const, connectionId: "loader", environmentId: "remote" };
+	const file = environmentEntityKey(environment, "/old.jsonl");
+	afterEach(() => setDailyDirForTest(null, environment));
+	it("verifies unknown files without opening retired daily history", async () => {
+		setDailyDirForTest(environmentEntityKey(environment, "/agent/daily"), environment);
+		pi.verifySessionCatalog.mockResolvedValue([
+			{
+				status: "present",
+				reference: { sessionFile: "/old.jsonl" },
+				meta: { ...meta("old"), cwd: "/agent/daily/sub" },
+			},
+		]);
+		const f = fixture("other");
+		expect(await f.loader.ensureOpenSession(file)).toBeNull();
+		expect(pi.verifySessionCatalog).toHaveBeenCalledOnce();
+		expect(pi.openSession).not.toHaveBeenCalled();
+	});
+	it("opens a verified ordinary remote project", async () => {
+		setDailyDirForTest(environmentEntityKey(environment, "/agent/daily"), environment);
+		pi.verifySessionCatalog.mockResolvedValue([
+			{
+				status: "present",
+				reference: { sessionFile: "/old.jsonl" },
+				meta: { ...meta("normal"), cwd: "/project" },
+			},
+		]);
+		pi.openSession.mockResolvedValue({ ...meta("normal"), cwd: "/project" });
+		const f = fixture("other");
+		expect(await f.loader.ensureOpenSession(file, { loadBundle: false })).not.toBeNull();
+		expect(pi.openSession).toHaveBeenCalledOnce();
+	});
+	it("does not open when read-only verification cannot determine cwd", async () => {
+		pi.verifySessionCatalog.mockResolvedValue([
+			{ status: "unknown", reference: { sessionFile: "/old.jsonl" } },
+		]);
+		const f = fixture("other");
+		expect(await f.loader.ensureOpenSession(file)).toBeNull();
+		expect(pi.openSession).not.toHaveBeenCalled();
+	});
 });
 
 describe("session loader owns flights and data, not navigation", () => {
@@ -493,6 +535,7 @@ describe("session loader owns flights and data, not navigation", () => {
 				ts.isInterfaceDeclaration(item) && item.name.text === "SessionDataPorts",
 		);
 		expect(ports?.members.map((member) => member.name?.getText(source)).sort()).toEqual([
+			"getCachedMeta",
 			"isOpen",
 			"isReadOnly",
 			"landMeta",

@@ -944,8 +944,8 @@ export const APP_CHANNELS = {
 	revealPath: ch("app:revealPath", "desktop")<{ target: string; cwd: string | null }, void>(),
 	/** 应用信息（版本/运行时版本/仓库地址，设置关于页用） */
 	getAppInfo: ch("app:getInfo", "desktop")<void, AppInfo>(),
-	/** 日常空间工作台目录（懒创建后返回；日常会话的固定 cwd） */
-	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string>(),
+	/** 本机日常聊天工作台目录（懒创建）；独立远端宿主返回 null，不创建目录。 */
+	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string | null>(),
 	/** 读取持久化 UI 状态（上次使用的模型/思考级别/主题/背景；无数据返回 null） */
 	loadEnvironmentUiState: ch("environmentUi:load", "desktop")<void, EnvironmentUiState | null>(),
 	saveEnvironmentUiState: ch("environmentUi:save", "desktop")<{ state: EnvironmentUiState }, void>(),

@@ -2,6 +2,7 @@ import type { SlashCommandInfo } from "@percho/shared";
 import { type RefObject, useEffect, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
+import { isRetiredRemoteDailyCwd } from "../../lib/daily";
 import type { ComposerEditorHandle } from "./ComposerEditor";
 import { extractSlashToken, filterCommands, type SlashToken } from "./slash-filter";
 
@@ -60,6 +61,7 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 		// 真实会话按 sessionId 拉（命令与项目的资源加载器绑定）；新会话页按 draft 的 cwd 拉
 		setSlashToken(null);
 		setSlashCommands([]);
+		if (isRetiredRemoteDailyCwd(cwd)) return;
 		const request = activeSessionId
 			? getExecutionApi(activeSessionId).listSlashCommands({ sessionId: activeSessionId })
 			: cwd
@@ -97,6 +99,10 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 	 */
 	const confirmCommand = async (command: SlashCommandInfo, { allowInline = true } = {}) => {
 		if (!command.supported || !slashOpen) return;
+		if (isRetiredRemoteDailyCwd(cwd)) {
+			options.setError(t("toast.remoteDailyUnavailable"));
+			return;
+		}
 		const token = slashToken;
 		if (command.source === "skill" && command.skillId && token) {
 			options.editorRef.current?.insertReference(token.start, token.end, {

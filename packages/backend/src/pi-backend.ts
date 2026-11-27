@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { lstat, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
@@ -79,6 +79,7 @@ import {
 	parseExpandedSkillInvocation,
 	projectMcpRuntime,
 	type QueuedMessages,
+	REMOTE_DAILY_UNAVAILABLE,
 	readComposerDocument,
 	reduceTaskRun,
 	type TaskRunState,
@@ -146,6 +147,7 @@ import {
 	SessionRegistry,
 } from "./session/registry";
 import { renameSessionFile } from "./session/rename";
+import { readSessionHeader } from "./session/session-header";
 import { emitSessionShutdown } from "./session/shutdown";
 import { KeyedSingleFlight } from "./session/single-flight";
 import { SessionSourceSnapshots } from "./session/source-snapshot";
@@ -228,6 +230,8 @@ export interface PiBackendOptions {
 	defaultCwd?: string;
 	/** Independent remote host validates literal directories before new execution. */
 	validateWorkspace?: boolean;
+	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
+	disabledDailyAgentDir?: string;
 	/** 每会话工具白名单；缺省用 pi 默认（read/bash/edit/write） */
 	tools?: string[];
 	/** 额外自定义工具 */
@@ -1813,17 +1817,52 @@ export class PiBackend {
 		return walkProjectFiles(cwd || this.options.defaultCwd || process.cwd());
 	}
 
+	async getDailyDir(): Promise<string | null> {
+		if (this.options.disabledDailyAgentDir) return null;
+		const directory = join(getAgentDir(), "daily");
+		await mkdir(directory, { recursive: true });
+		return directory;
+	}
+
+	private async assertDailyAllowed(cwd: string): Promise<void> {
+		const agent = this.options.disabledDailyAgentDir;
+		if (!agent) return;
+		const daily = resolve(agent, "daily");
+		const isWithin = (root: string, path: string) => {
+			const rel = relative(root, resolve(path));
+			return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+		};
+		if (isWithin(daily, cwd))
+			throw new Error(`${REMOTE_DAILY_UNAVAILABLE}: Remote daily sessions are unavailable`);
+		try {
+			const [canonicalDaily, canonicalCwd] = await Promise.all([realpath(daily), realpath(cwd)]);
+			if (isWithin(canonicalDaily, canonicalCwd))
+				throw new Error(`${REMOTE_DAILY_UNAVAILABLE}: Remote daily sessions are unavailable`);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
+
+	private async assertSessionDailyAllowed(file: string): Promise<void> {
+		if (!this.options.disabledDailyAgentDir) return;
+		const header = await readSessionHeader(file);
+		if (header.status !== "valid") throw new Error(`Session header unavailable: ${header.reason}`);
+		await this.assertDailyAllowed(header.meta.cwd);
+	}
+
 	createSession(options: CreateSessionOptions): Promise<SessionMeta> {
 		if (this.projectDeletion?.isDeleting(options.cwd || this.options.defaultCwd || process.cwd()))
 			throw new Error("Project deletion is in progress");
 		return this.trackCreation(() => this.createSessionOnce(options));
 	}
 	private async createSessionOnce(options: CreateSessionOptions): Promise<SessionMeta> {
+		const requested = options.cwd || this.options.defaultCwd || process.cwd();
+		await this.assertDailyAllowed(requested);
 		const runtime = await this.getModelRuntime();
 		this.assertRunning();
-		const requested = options.cwd || this.options.defaultCwd || process.cwd();
 		this.options.localSessionPaths?.assertCwd(requested);
 		const cwd = this.options.validateWorkspace ? await validateProjectDirectory(requested) : requested;
+		await this.assertDailyAllowed(cwd);
 		if (this.projectDeletion?.isDeleting(cwd)) throw new Error("Project deletion is in progress");
 		this.assertRunning();
 		let channelRoot: string | undefined;
@@ -1901,6 +1940,7 @@ export class PiBackend {
 		const meta = await this.trackCreation(() =>
 			this.openFlights.run(this.fileOperations.key(key), () =>
 				this.fileOperations.run([key], "open", async () => {
+					await this.assertSessionDailyAllowed(key);
 					await (await this.archives()).assertOpen(key);
 					return this.openSessionOnce(key, background, directory);
 				}),
@@ -1939,6 +1979,7 @@ export class PiBackend {
 			} // 无关的损坏来源不能阻止本次打开。
 		});
 		if (registered) {
+			await this.assertDailyAllowed(registered.cwd);
 			if (this.projectDeletion?.isDeleting(registered.cwd))
 				throw new Error("Project deletion is in progress");
 			if (existsSync(filePath) && (await readSessionHeaderId(filePath)) !== registered.session.sessionId)
@@ -1951,9 +1992,11 @@ export class PiBackend {
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
 		if (isSubagentSessionPath(filePath)) return this.openReadOnlySession(filePath);
+		await this.assertSessionDailyAllowed(filePath);
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
 		const sessionManager = SessionManager.open(filePath);
+		await this.assertDailyAllowed(sessionManager.getCwd() || process.cwd());
 		if (this.deletingSessions.has(sessionManager.getSessionId()))
 			throw new Error("Session deletion is in progress");
 		if (this.projectDeletion?.isDeleting(sessionManager.getCwd()))
@@ -3485,6 +3528,7 @@ export class PiBackend {
 	 */
 	async forkSession(sessionId: string, ref: { entryId?: string; text?: string }): Promise<SessionMeta> {
 		const entry = this.requireWritable(sessionId);
+		await this.assertDailyAllowed(entry.cwd);
 		if (entry.session.isStreaming || entry.session.isCompacting) {
 			throw new Error("Cannot fork while the agent is running or context is compacting");
 		}

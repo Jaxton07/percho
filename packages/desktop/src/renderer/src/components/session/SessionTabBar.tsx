@@ -17,10 +17,11 @@ import {
 } from "@dnd-kit/sortable";
 import type { SessionMeta } from "@percho/shared";
 import type { ComponentProps } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
+import { getDailyDirectoriesRevision, onDailyDirectoriesChanged } from "../../lib/daily";
 import { prefersReducedMotion, useListShift } from "../../lib/use-list-shift";
 import { useWorkspaceRemoval } from "../../lib/workspace-actions";
 import { useChannelNavigation } from "../../stores/channel-navigation";
@@ -233,6 +234,7 @@ function SessionTab({
 /** 顶栏：macOS hiddenInset 红绿灯在左（预留 pl-20）；Windows 系统按钮覆盖层在右（预留 pr-[140px]）；
  *  Linux 原生框架两侧均不预留。会话 tab 从左排开，可拖拽排序（浏览器标签式） */
 export function SessionTabBar() {
+	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
 	const t = useT();
 	const platform = getPi().platform;
 	const sessions = useSessionsStore((s) => s.sessions);

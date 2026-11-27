@@ -747,7 +747,7 @@ export const zh = {
 		newSession: "新会话",
 		newSessionInProject: "在 {name} 中新建会话",
 		search: "搜索会话",
-		daily: "日常",
+		daily: "日常聊天",
 		projectsSection: "项目",
 		addProject: "添加项目",
 		settings: "设置",
@@ -778,7 +778,7 @@ export const zh = {
 	},
 	projects: {
 		refreshGit: "重新读取分支",
-		daily: "日常",
+		daily: "日常聊天",
 		untitled: "未命名会话",
 		selectProject: "选择项目",
 		noGit: "无 Git",
@@ -1226,6 +1226,7 @@ export const zh = {
 		retryFailed: "重试失败",
 	},
 	toast: {
+		remoteDailyUnavailable: "日常聊天仅可在本机使用，请选择远端项目",
 		remotePathAction: "远端文件请在服务器上打开；这里可以复制路径。",
 		tabsSaveFailed: "标签页保存失败",
 		uiStateSaveFailed: "界面设置保存失败",

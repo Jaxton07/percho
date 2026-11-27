@@ -4,6 +4,7 @@ export type EnvironmentRef =
 	| { readonly kind: "ssh"; readonly connectionId: string; readonly environmentId: string };
 
 export const LOCAL_ENVIRONMENT: EnvironmentRef = Object.freeze({ kind: "local" });
+export const REMOTE_DAILY_UNAVAILABLE = "REMOTE_DAILY_UNAVAILABLE";
 
 function identity(value: unknown): value is string {
 	if (typeof value !== "string" || value.length === 0 || value.length > 256) return false;

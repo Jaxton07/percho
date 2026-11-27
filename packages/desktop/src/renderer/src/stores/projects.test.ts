@@ -26,7 +26,7 @@ vi.mock("../api", () => ({
 	}),
 }));
 
-import { setDailyDirForTest } from "../lib/daily";
+import { getDailyDirCached, initDailyDir, rememberDailyDirectory, setDailyDirForTest } from "../lib/daily";
 import { deriveSidebarNavigation } from "../lib/sidebar-groups";
 import { deriveProjects, useProjectsStore } from "./projects";
 import { useSessionCatalogStore } from "./session-catalog";
@@ -509,15 +509,21 @@ describe("environment catalog isolation", () => {
 		expect(useProjectsStore.getState().selectedCwd).toBe("/same");
 		expect(useProjectsStore.getState().catalogs[environmentKey(remote)]?.failed).toBe(true);
 	});
-	it("same-path daily spaces have separate groups, expansion and members", () => {
+	it("never requests a remote daily directory", async () => {
+		piMock.forEnvironment.mockClear();
+		expect(await initDailyDir(remote)).toBeNull();
+		expect(getDailyDirCached(remote)).toBeNull();
+		expect(piMock.forEnvironment).not.toHaveBeenCalled();
+	});
+	it("hides legacy remote daily spaces without hiding ordinary same-name projects", () => {
 		setDailyDirForTest("/daily");
-		setDailyDirForTest(key("/daily"), remote);
+		rememberDailyDirectory(key("/daily"));
 		const local = session("/daily", 1);
 		const remoteSession = { ...local, sessionId: key(local.sessionId), cwd: key("/daily") };
 		const data = deriveSidebarNavigation({
 			history: [local, remoteSession],
 			memory: [],
-			addedProjects: [],
+			addedProjects: [key("/daily"), key("/other/daily")],
 			search: "",
 			activeCwd: key("/daily"),
 			pinnedSessions: [],
@@ -525,10 +531,10 @@ describe("environment catalog isolation", () => {
 			expandedGroups: [],
 			expandedGroupsTouched: false,
 		});
-		expect(data.projects).toEqual([]);
+		expect(data.projects.map((p) => p.cwd)).toEqual([key("/other/daily")]);
+		expect(getDailyDirCached(remote)).toBeNull();
 		expect(data.dailies.map((g) => [g.cwd, g.expanded, g.sessions[0]?.session.sessionId])).toEqual([
 			["/daily", false, local.sessionId],
-			[key("/daily"), true, remoteSession.sessionId],
 		]);
 	});
 });

@@ -52,6 +52,7 @@ vi.mock("../api", () => ({
 }));
 
 import { selectActiveCwd } from "../lib/active-cwd";
+import { setDailyDirForTest } from "../lib/daily";
 import { useChannelNavigation } from "./channel-navigation";
 import { NEW_SESSION_DRAFT_KEY, useDraftStore } from "./drafts";
 import {
@@ -77,6 +78,45 @@ import {
 import { useToastsStore } from "./toasts";
 import { useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
+
+describe("退役远程日常入口", () => {
+	const environment = {
+		kind: "ssh" as const,
+		connectionId: "compaction-snapshot",
+		environmentId: "daily-fixture",
+	};
+	const cwd = environmentEntityKey(environment, "/agent/daily");
+	afterEach(() => setDailyDirForTest(null, environment));
+	it("分类晚到后拒绝转正，保留草稿且不创建远程会话", async () => {
+		useSessionsStore.getState().activateNewSessionDraftForCwd(cwd, environment);
+		const draft = useSessionsStore.getState().newSessionDraft;
+		setDailyDirForTest(cwd, environment);
+		piMock.createSession.mockClear();
+		expect(await useSessionsStore.getState().createSession()).toBeNull();
+		expect(piMock.createSession).not.toHaveBeenCalled();
+		expect(useSessionsStore.getState().newSessionDraft).toEqual(draft);
+	});
+	it("字面远程路径不能误当本机，显式改投被拒绝", () => {
+		setDailyDirForTest(cwd, environment);
+		const before = useSessionsStore.getState().newSessionDraft;
+		useSessionsStore.getState().setDraftCwd("/agent/daily/sub", environment);
+		expect(useSessionsStore.getState().newSessionDraft).toEqual(before);
+	});
+	it("已装载的退役会话不能重复打开或分叉", async () => {
+		setDailyDirForTest(cwd, environment);
+		const m = {
+			...realMeta(environmentEntityKey(environment, "old"), cwd),
+			sessionFile: environmentEntityKey(environment, "/old.jsonl"),
+		};
+		useSessionsStore.setState({ sessions: [m], activeSessionId: m.sessionId });
+		piMock.openSession.mockClear();
+		piMock.forkSession.mockClear();
+		expect(await useSessionsStore.getState().openFromHistory(m.sessionFile)).toEqual({ ok: false });
+		expect(await useSessionsStore.getState().forkSession({ text: "x" })).toBeUndefined();
+		expect(piMock.openSession).not.toHaveBeenCalled();
+		expect(piMock.forkSession).not.toHaveBeenCalled();
+	});
+});
 
 describe("频道主内容与普通导航", () => {
 	const target = {
@@ -375,7 +415,8 @@ describe("引用历史撤回恢复真实多附件", () => {
 			permissionModes: { [meta.sessionId]: "fullAccess" },
 		});
 		piMock.openSession.mockResolvedValue(meta);
-		const opening = useSessionsStore.getState().openFromHistory(meta.sessionFile!);
+		if (!meta.sessionFile) throw new Error("Missing fixture session file");
+		const opening = useSessionsStore.getState().openFromHistory(meta.sessionFile);
 		vi.stubGlobal("window", { dispatchEvent: vi.fn() });
 		try {
 			await opening;

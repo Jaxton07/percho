@@ -3,10 +3,12 @@ import {
 	composerDocumentFromText,
 	type EnvironmentRef,
 	emptyTranscript,
+	environmentEntityKey,
 	environmentEntityRef,
 	environmentKey,
 	LOCAL_ENVIRONMENT,
 	type PermissionMode,
+	REMOTE_DAILY_UNAVAILABLE,
 	type SessionCloseIntent,
 	type SessionMeta,
 	sameEnvironment,
@@ -18,6 +20,7 @@ import { releaseComposerEditor } from "../components/composer/editor-host";
 import { getExecutionApi } from "../environment-api";
 import { isEnvironmentRegistered } from "../environment-registry";
 import { selectActiveCwd } from "../lib/active-cwd";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { clampThinkingLevel } from "../lib/thinking";
 import { useChannelNavigation } from "./channel-navigation";
@@ -86,6 +89,22 @@ export interface NewSessionDraftConfig {
 	 * D2 必须另发一次 createSession，不能复用 D1 的 Promise（否则 D2 的消息会发进 D1 的会话）。
 	 */
 	generation: number;
+}
+
+function isRetiredTarget(cwd: string | null | undefined, environment?: EnvironmentRef): boolean {
+	if (!cwd) return false;
+	const ref = environmentEntityRef(cwd);
+	const owner = environment ?? ref.environment;
+	return (
+		owner.kind === "ssh" &&
+		isRetiredRemoteDailyCwd(ref.environment.kind === "local" ? environmentEntityKey(owner, cwd) : cwd)
+	);
+}
+
+function rejectRetired(
+	toast: "toast.sessionCreateFailed" | "toast.sessionOpenFailed" | "toast.forkFailed",
+): void {
+	pushToast("warning", toast, REMOTE_DAILY_UNAVAILABLE);
 }
 
 let draftGenerationSeq = 0;
@@ -472,6 +491,10 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const draft = get().newSessionDraft;
 		// 没 draft / 还没选项目 = 没什么可转正：不静默建会话，由调用方中止发送并提示
 		if (!draft?.cwd) return Promise.resolve(null);
+		if (isRetiredTarget(draft.cwd, draft.environment)) {
+			rejectRetired("toast.sessionCreateFailed");
+			return Promise.resolve(null);
+		}
 		// 同一份 draft 的并发发送/命令共享同一次 create；新 draft（新 generation）必须另起一次
 		if (promotion?.generation === draft.generation) return promotion.done;
 		const done = promoteDraft(draft);
@@ -485,6 +508,17 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 
 	activateNewSessionDraft: (cwd) => {
 		const state = get();
+		const active = state.sessions.find((s) => s.sessionId === state.activeSessionId);
+		const target = cwd ?? active?.cwd ?? state.newSessionDraft?.cwd ?? state.cwd;
+		if (
+			isRetiredTarget(
+				target,
+				active ? environmentEntityRef(active.sessionId).environment : state.newSessionDraft?.environment,
+			)
+		) {
+			rejectRetired("toast.sessionCreateFailed");
+			return;
+		}
 		const leavingChannel = useChannelNavigation.getState().content === "channel";
 		if (leavingChannel) claimActivation();
 		// 用户导航意图（供启动恢复链判「用户已经自己选过页面」）。刻意不动 activationSeq：
@@ -551,6 +585,10 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	},
 
 	activateNewSessionDraftForCwd: (cwd, environment = environmentEntityRef(cwd).environment) => {
+		if (isRetiredTarget(cwd, environment)) {
+			rejectRetired("toast.sessionCreateFailed");
+			return;
+		}
 		const state = get();
 		const activeSession = state.sessions.find((s) => s.sessionId === state.activeSessionId);
 		const sourceSession =
@@ -594,6 +632,10 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	},
 
 	setDraftCwd: (cwd, environment = environmentEntityRef(cwd).environment) => {
+		if (isRetiredTarget(cwd, environment)) {
+			rejectRetired("toast.sessionCreateFailed");
+			return;
+		}
 		claimActivation();
 		noteUserIntent();
 		// cwd 变化即前置信任决策
@@ -631,6 +673,11 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	},
 
 	switchSession: (sessionId) => {
+		const target = get().sessions.find((meta) => meta.sessionId === sessionId);
+		if (target && isRetiredTarget(target.cwd, environmentEntityRef(sessionId).environment)) {
+			rejectRetired("toast.sessionOpenFailed");
+			return;
+		}
 		// 同步导航：先领号，在途的 open/create/fork 全部作废（latest-wins 的另一半）
 		const token = claimActivation();
 		noteUserIntent();
@@ -822,7 +869,12 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	returnToParent: async (childSessionId) => {
 		const target = useSubagentReturnStore.getState().relations[childSessionId];
 		if (!target) return false;
-		if (get().sessions.some((s) => s.sessionId === target.parentSessionId)) {
+		const parent = get().sessions.find((s) => s.sessionId === target.parentSessionId);
+		if (parent) {
+			if (isRetiredTarget(parent.cwd, environmentEntityRef(parent.sessionId).environment)) {
+				rejectRetired("toast.sessionOpenFailed");
+				return false;
+			}
 			get().switchSession(target.parentSessionId);
 			return true;
 		}
@@ -838,6 +890,11 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const { activeSessionId } = get();
 		// 新会话页还没有消息，无可分叉（UI 上也到不了这里，防御性拦截）
 		if (!activeSessionId) return undefined;
+		const active = get().sessions.find((meta) => meta.sessionId === activeSessionId);
+		if (active && isRetiredTarget(active.cwd, environmentEntityRef(activeSessionId).environment)) {
+			rejectRetired("toast.forkFailed");
+			return undefined;
+		}
 		// 分叉成功会切到新会话 = 用户导航：先领号
 		const token = claimActivation();
 		noteUserIntent();
@@ -1020,6 +1077,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 }));
 
 const sessionLoader = createSessionLoader({
+	getCachedMeta: (file) => useSessionsStore.getState().sessions.find((meta) => meta.sessionFile === file),
 	isOpen: (sessionId) => useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId),
 	isReadOnly: (sessionId) =>
 		useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId && s.readOnly === true),

@@ -1,6 +1,7 @@
 import type { PermissionMode, SessionMeta } from "@percho/shared";
-import { environmentEntityRef } from "@percho/shared";
+import { environmentEntityKey, environmentEntityRef, REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { measureRendererSwitch } from "../lib/session-switch-probe";
 import { installSessionBaseline } from "./session-baseline-install";
@@ -20,6 +21,7 @@ import { pushToast } from "./toasts";
 import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
 
 export interface SessionDataPorts {
+	getCachedMeta?(file: string): SessionMeta | undefined;
 	isOpen(sessionId: string): boolean;
 	isReadOnly(sessionId: string): boolean;
 	landMeta(meta: SessionMeta): void;
@@ -138,6 +140,30 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	): Promise<SessionMeta | null> {
 		let meta: SessionMeta;
 		try {
+			const environment = environmentEntityRef(filePath).environment;
+			if (environment.kind === "ssh") {
+				// Let the caller register this flight before a cached rejection.
+				await Promise.resolve();
+				if (!isCurrent()) return null;
+				let known = ports.getCachedMeta?.(filePath);
+				if (!known) {
+					const results = await getExecutionApi(environment).verifySessionCatalog({
+						references: [{ sessionFile: filePath }],
+					});
+					if (!isCurrent()) return null;
+					const result = results[0];
+					if (result?.status !== "present" || !result.meta?.cwd) {
+						pushToast("warning", "toast.sessionOpenFailed");
+						return null;
+					}
+					known = result.meta;
+				}
+				const cwd =
+					environmentEntityRef(known.cwd).environment.kind === "local"
+						? environmentEntityKey(environment, known.cwd)
+						: known.cwd;
+				if (isRetiredRemoteDailyCwd(cwd)) throw new Error(REMOTE_DAILY_UNAVAILABLE);
+			}
 			meta = await getExecutionApi(filePath).openSession({ filePath });
 		} catch (error) {
 			console.error("打开会话失败", error);

@@ -10,7 +10,7 @@ import { create } from "zustand";
 import { getPi } from "../api";
 import { invalidateImageOwner } from "../components/chat/history-image/image-lifetime";
 import { getExecutionApi } from "../environment-api";
-import { initDailyDir, isDailyCwd } from "../lib/daily";
+import { initDailyDir, isExcludedDailyCwd as isDailyCwd } from "../lib/daily";
 import { pathLastSegment } from "../lib/path-display";
 import { isPrimaryNavigationSession } from "../lib/session-visibility";
 import { useChannelSubscriptionsStore } from "./channel-subscriptions";

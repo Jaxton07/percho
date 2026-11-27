@@ -1,6 +1,3 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { EnvironmentHandlers } from "@percho/shared";
 import { checkoutBranch, getGitBranch, listGitBranches } from "./git";
 import { resolveExistingPath } from "./path-target";
@@ -10,7 +7,7 @@ import { validateProjectDirectory } from "./project/directory";
 /** Explicit implementations share the existing IPC method identities; there is no backend reflection. */
 export function createExecutionHandlers(
 	backend: PiBackend,
-	options: { getDailyDir?: () => Promise<string>; allowInteractiveAuth?: boolean } = {},
+	options: { getDailyDir?: () => Promise<string | null>; allowInteractiveAuth?: boolean } = {},
 ): EnvironmentHandlers {
 	return {
 		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
@@ -136,12 +133,6 @@ export function createExecutionHandlers(
 		listGitBranches: ({ cwd }) => listGitBranches(cwd),
 		checkoutBranch: ({ cwd, branch }) => checkoutBranch(cwd, branch),
 		resolvePath: ({ target, cwd }) => resolveExistingPath(target, cwd),
-		getDailyDir:
-			options.getDailyDir ??
-			(async () => {
-				const directory = join(getAgentDir(), "daily");
-				await mkdir(directory, { recursive: true });
-				return directory;
-			}),
+		getDailyDir: options.getDailyDir ?? (() => backend.getDailyDir()),
 	};
 }

@@ -7,7 +7,12 @@ import {
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
-import { getDailyDirsCached, isDailyCwd } from "../../lib/daily";
+import {
+	getDailyDirectoriesRevision,
+	getDailyDirsCached,
+	isExcludedDailyCwd as isDailyCwd,
+	onDailyDirectoriesChanged,
+} from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
 import { deriveSidebarGroups } from "../../lib/sidebar-groups";
 import { useLocalSessionsStore } from "../../stores/local-sessions";
@@ -25,6 +30,11 @@ export function usePagedSidebar(input: {
 	expandedGroupsTouched: boolean;
 }) {
 	const environments = useSyncExternalStore(onEnvironmentsChanged, getEnvironments);
+	const dailyRevision = useSyncExternalStore(
+		onDailyDirectoriesChanged,
+		getDailyDirectoriesRevision,
+		getDailyDirectoriesRevision,
+	);
 	const connectedEnvironment = useRemoteConnectionStore((s) =>
 		s.status.state === "connected" && s.status.environment ? environmentKey(s.status.environment) : undefined,
 	);
@@ -133,6 +143,7 @@ export function usePagedSidebar(input: {
 		);
 		for (const id of Object.keys(local)) if (indexed.has(id)) useLocalSessionsStore.getState().forget(id);
 	}, [catalogs, local]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the daily cache revision invalidates this classification-dependent projection
 	const data = useMemo(() => {
 		const projects = new Map<string, ProjectEntry>();
 		const counts = new Map<string, number>();
@@ -229,6 +240,7 @@ export function usePagedSidebar(input: {
 	}, [
 		catalogs,
 		environments,
+		dailyRevision,
 		connectedEnvironment,
 		known,
 		memory,

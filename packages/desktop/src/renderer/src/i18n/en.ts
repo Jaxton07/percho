@@ -774,7 +774,7 @@ export const en: Messages = {
 		newSession: "New session",
 		newSessionInProject: "New session in {name}",
 		search: "Search sessions",
-		daily: "Daily",
+		daily: "Daily Chat",
 		projectsSection: "Projects",
 		addProject: "Add project",
 		settings: "Settings",
@@ -805,7 +805,7 @@ export const en: Messages = {
 	},
 	projects: {
 		refreshGit: "Reload branches",
-		daily: "Daily",
+		daily: "Daily Chat",
 		untitled: "Untitled session",
 		selectProject: "Select project",
 		noGit: "No Git",
@@ -1275,6 +1275,7 @@ export const en: Messages = {
 		retryFailed: "Retry failed",
 	},
 	toast: {
+		remoteDailyUnavailable: "Daily chat is only available locally. Please select a remote project.",
 		remotePathAction: "Open remote files on the server. You can copy their paths here.",
 		tabsSaveFailed: "Failed to save tabs",
 		uiStateSaveFailed: "Failed to save UI state",

@@ -46,6 +46,15 @@ const fixture = vi.hoisted(() => {
 				deleted: ["same-id"],
 				failed: [{ sessionId: "other", error: "literal error" }],
 			})),
+			getDailyDir: vi.fn(async (): Promise<string | null> => "/same/daily"),
+			verifySessionCatalog: vi.fn(
+				async ({ references }: { references: { sessionId?: string; sessionFile?: string }[] }) =>
+					references.map((reference) => ({
+						reference,
+						status: "present" as const,
+						meta: { ...meta, sessionFile: reference.sessionFile ?? meta.sessionFile },
+					})),
+			),
 			createSession: vi.fn(async () => meta),
 			openSession: vi.fn(async () => meta),
 			getSessionMessages: vi.fn(async (): Promise<unknown[]> => []),
@@ -791,6 +800,11 @@ afterEach(() => {
 });
 
 describe("session ownership through the actual renderer execution boundary", () => {
+	it("preserves a missing remote daily space instead of manufacturing a directory identity", async () => {
+		fixture.remote.getDailyDir.mockResolvedValueOnce(null);
+		expect(await getExecutionApi(remote).getDailyDir()).toBeNull();
+		expect(await getExecutionApi(LOCAL_ENVIRONMENT).getDailyDir()).toBe("/same/daily");
+	});
 	it("子代理观察按所属环境切换，停止远端观察不改动本机", async () => {
 		const id = environmentEntityKey(remote, "same-id");
 		await getExecutionApi(id).setViewedSubagent({ sessionId: id });

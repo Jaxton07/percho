@@ -5,6 +5,7 @@ import type { SessionMeta } from "./session";
 export interface EnvironmentUiState {
 	version: 1;
 	projects: string[];
+	/** Local daily space plus retired remote references used only to hide legacy navigation. */
 	dailyDirs: string[];
 	pinnedSessions: string[];
 	pinnedProjects: string[];

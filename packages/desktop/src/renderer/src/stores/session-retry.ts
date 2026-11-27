@@ -1,6 +1,9 @@
+import { REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { canRetryError } from "../lib/error-retry";
 import { errText } from "../lib/error-text";
+import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 import { useTranscriptStore } from "./transcript";
 
@@ -11,6 +14,11 @@ export async function retryFailedTurn(sessionId: string, cardId: string): Promis
 	if (!canRetryError(entry, cardId)) return;
 	const card = entry?.messages.find((message) => message.id === cardId);
 	if (card?.kind !== "error" || !card.error.retryTarget) return;
+	const cwd = useSessionsStore.getState().sessions.find((meta) => meta.sessionId === sessionId)?.cwd;
+	if (isRetiredRemoteDailyCwd(cwd)) {
+		pushToast("warning", "toast.retryFailed", REMOTE_DAILY_UNAVAILABLE);
+		return;
+	}
 	store.markAgentActive(sessionId, true);
 	try {
 		await getExecutionApi(sessionId).retryLastFailedTurn({ sessionId, ref: card.error.retryTarget });

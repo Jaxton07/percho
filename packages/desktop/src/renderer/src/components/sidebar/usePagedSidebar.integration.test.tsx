@@ -4,6 +4,7 @@ import { type EnvironmentRef, environmentEntityKey, environmentKey, LOCAL_ENVIRO
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { isExcludedDailyCwd } from "../../lib/daily";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
@@ -33,8 +34,14 @@ const input = {
 };
 const meta = { sessionId: "new", cwd: "/new", createdAt: 1, name: "new" } as never;
 let result: ReturnType<typeof usePagedSidebar>;
-function Harness({ pins = input.pinnedSessions }: { pins?: string[] }) {
-	result = usePagedSidebar({ ...input, pinnedSessions: pins });
+function Harness({
+	pins = input.pinnedSessions,
+	added = input.addedProjects,
+}: {
+	pins?: string[];
+	added?: string[];
+}) {
+	result = usePagedSidebar({ ...input, pinnedSessions: pins, addedProjects: added });
 	return null;
 }
 function deferred<T>() {
@@ -50,6 +57,37 @@ afterEach(() => {
 	useSessionsStore.setState({ sessions: [] });
 	useRemoteConnectionStore.setState({ status: { revision: 0, state: "disconnected" } });
 	vi.unstubAllGlobals();
+});
+
+it("filters old remote daily projects from the live paged sidebar when an offline binding arrives", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	api.querySessionProjects.mockResolvedValue({ projects: [], complete: true, revision: "1", errors: 0 });
+	const daily = environmentEntityKey(remote, "/agent/daily");
+	const ordinary = environmentEntityKey(remote, "/work/daily");
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness added={[daily, ordinary]} />));
+	expect(result.data.projects.map((project) => project.cwd)).toContain(daily);
+	await act(() =>
+		useRemoteConnectionStore.getState().acceptCatalog({
+			epoch: "daily-test",
+			revision: 1,
+			lastSuccessfulConnectionId: null,
+			records: [
+				{
+					connectionId: "host",
+					alias: "host",
+					revision: 1,
+					binding: { environmentId: "one", uid: 1, canonicalAgentDir: "/agent" },
+				},
+			],
+		}),
+	);
+	expect(result.data.projects.map((project) => project.cwd)).toEqual([ordinary]);
+	expect(result.data.dailies.map((group) => group.cwd)).not.toContain(daily);
+	expect(
+		isExcludedDailyCwd(environmentEntityKey({ ...remote, environmentId: "replacement" }, "/agent/daily")),
+	).toBe(false);
+	await act(() => root.unmount());
 });
 
 it("verifies more than 100 pinned sessions in bounded batches", async () => {

@@ -8,7 +8,13 @@ import {
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { selectActiveCwd } from "../lib/active-cwd";
-import { getDailyDirsCached, rememberDailyDirectory } from "../lib/daily";
+import {
+	getDailyDirsCached,
+	getLegacyRemoteDailyDirs,
+	isRetiredRemoteDailyCwd,
+	onDailyDirectoriesChanged,
+	rememberDailyDirectory,
+} from "../lib/daily";
 import { markMixedWorkspaceState } from "../lib/mixed-workspace-state";
 import { useProjectsStore } from "./projects";
 import { isWorkspaceRecording, useSessionWorkspaceStore } from "./session-workspace";
@@ -17,9 +23,9 @@ import { useUiPreferencesStore } from "./ui-preferences";
 
 let initialized = false;
 let pending: EnvironmentUiState | null = null;
-let flushing = false;
+let flushing: Promise<void> | null = null;
 let lastProjection = "";
-function persist(): void {
+function persist(): Promise<void> {
 	const projects = useProjectsStore.getState(),
 		prefs = useUiPreferencesStore.getState(),
 		workspace = useSessionWorkspaceStore.getState();
@@ -28,12 +34,15 @@ function persist(): void {
 	const state = parseEnvironmentUiState({
 		version: 1,
 		projects: projects.addedProjects,
-		dailyDirs: getDailyDirsCached(),
+		// Retired remote references classify hidden legacy data, never active daily spaces.
+		dailyDirs: [...getDailyDirsCached(), ...getLegacyRemoteDailyDirs()],
 		pinnedSessions: prefs.pinnedSessions,
 		pinnedProjects: prefs.pinnedProjects,
 		expandedGroups: prefs.expandedGroups,
 		expandedGroupsTouched: prefs.expandedGroupsTouched,
-		lastCwd: selectActiveCwd(useSessionsStore.getState()) ?? prefs.lastCwd,
+		lastCwd: isRetiredRemoteDailyCwd(selectActiveCwd(useSessionsStore.getState()) ?? prefs.lastCwd)
+			? null
+			: (selectActiveCwd(useSessionsStore.getState()) ?? prefs.lastCwd),
 		workspace: {
 			members: workspace.members,
 			activeFile: workspace.activeFile,
@@ -41,14 +50,19 @@ function persist(): void {
 		},
 		catalog: [...catalog.values()].filter((meta) => !meta.readOnly).slice(0, 10000),
 	});
-	if (!state) return;
+	if (!state) {
+		const failure = Promise.reject(new Error("Invalid navigation preferences"));
+		void failure.catch((error) =>
+			console.warn("Environment navigation preferences could not be saved", error),
+		);
+		return failure;
+	}
 	const projection = JSON.stringify(state);
-	if (projection === lastProjection) return;
+	if (projection === lastProjection) return flushing ?? Promise.resolve();
 	lastProjection = projection;
 	pending = state;
-	if (flushing) return;
-	flushing = true;
-	void (async () => {
+	if (flushing) return flushing;
+	flushing = (async () => {
 		try {
 			while (pending) {
 				const next = pending;
@@ -56,12 +70,16 @@ function persist(): void {
 				await getPi().saveEnvironmentUiState({ state: next });
 			}
 		} catch (error) {
-			console.warn("Environment navigation preferences could not be saved", error);
 			lastProjection = "";
+			throw error;
 		} finally {
-			flushing = false;
+			flushing = null;
 		}
 	})();
+	void flushing.catch((error) =>
+		console.warn("Environment navigation preferences could not be saved", error),
+	);
+	return flushing;
 }
 /** Before React mounts: hydrate once, then observe the existing authoritative stores. */
 export async function initEnvironmentUiState(): Promise<void> {
@@ -85,7 +103,7 @@ export async function initEnvironmentUiState(): Promise<void> {
 			pinnedProjects: saved.pinnedProjects,
 			expandedGroups: saved.expandedGroups,
 			expandedGroupsTouched: saved.expandedGroupsTouched,
-			lastCwd: saved.lastCwd,
+			lastCwd: isRetiredRemoteDailyCwd(saved.lastCwd) ? null : saved.lastCwd,
 		});
 		if (isWorkspaceRecording() && useSessionWorkspaceStore.getState().epoch === epoch) {
 			const current = useSessionWorkspaceStore.getState();
@@ -174,5 +192,10 @@ export function startEnvironmentUiPersistence(): void {
 	useUiPreferencesStore.subscribe(persist);
 	useSessionWorkspaceStore.subscribe(persist);
 	useSessionsStore.subscribe(persist);
-	persist();
+	onDailyDirectoriesChanged(() => {
+		if (isRetiredRemoteDailyCwd(useUiPreferencesStore.getState().lastCwd))
+			useUiPreferencesStore.setState({ lastCwd: null });
+		return persist();
+	});
+	void persist();
 }
