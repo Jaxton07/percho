@@ -9,6 +9,7 @@
 @theme inline {
 	--color-canvas: var(--color-canvas);
 	--color-surface: var(--color-surface);
+	--color-overlay: var(--color-overlay);
 	--color-hover: var(--color-hover);
 	--color-border: var(--color-border);
 	--color-border-strong: var(--color-border-strong);
@@ -39,6 +40,8 @@
 	--diff-sidebar-width: min(420px, 38vw);
 	--color-canvas: #ffffff;
 	--color-surface: #ffffff;
+	/* 压暗遮罩在深浅主题均为黑色，不复用会随主题翻转的 ink。 */
+	--color-overlay: #000000;
 	/* hover/选中底：中性锌灰，不带蓝调（slate 系 #f1f5f9 偏蓝，已弃） */
 	--color-hover: #f4f4f5;
 	--color-border: #e2e8f0;

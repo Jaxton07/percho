@@ -118,23 +118,25 @@ export function Sidebar() {
 					collapsed={collapsed}
 					sessions={
 						<>
-							<SidebarHeader />
-							{channelsAvailable && (
-								<button
-									type="button"
-									className="mx-2 flex h-9 items-center gap-2 rounded-lg px-1.5 text-left text-ui-14 font-medium text-ink-2 hover:bg-hover"
-									onClick={() => setSidebarMode("channels")}
-								>
-									<ChannelBell />
-									<span>{t("channels.entry")}</span>
-								</button>
-							)}
+							<div data-sidebar-primary-actions="" className="flex shrink-0 flex-col gap-1">
+								<SidebarHeader />
+								{channelsAvailable && (
+									<button
+										type="button"
+										className="mx-2 flex h-[34px] items-center gap-2 rounded-lg px-1.5 text-left text-ui-14 font-medium text-ink-2 hover:bg-hover"
+										onClick={() => setSidebarMode("channels")}
+									>
+										<ChannelBell />
+										<span>{t("channels.entry")}</span>
+									</button>
+								)}
+							</div>
 							{/* 左栏唯一的外层滚动容器：验收脚本用 `data-sidebar-scroll-root` 定位它（纯属性，无视觉影响） */}
 							<div
 								ref={sidebarScrollRef}
 								data-sidebar-scroll-root=""
 								style={{ "--edge-fade-size": "16px" } as CSSProperties}
-								className="edge-fade min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-0.5 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+								className="edge-fade min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-1 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
 							>
 								{data.dailies.map((group) => (
 									<SidebarGroup

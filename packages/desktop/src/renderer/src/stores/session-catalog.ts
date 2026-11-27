@@ -30,6 +30,8 @@ interface CatalogStore {
 		append?: boolean,
 		preserve?: boolean,
 	) => Promise<void>;
+	/** Release a transient query owned by the caller. The single search dialog owns global unarchived keys. */
+	releasePage: (environment: EnvironmentRef, query: SessionCatalogQuery) => void;
 	watch: (environment: EnvironmentRef) => () => void;
 	invalidate: (environment: EnvironmentRef) => void;
 	retainSidebarSearch: (search: string) => void;
@@ -294,6 +296,17 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 						},
 					}));
 			}
+		},
+		releasePage: (environment, query) => {
+			const key = environmentKey(environment);
+			const pageKey = sessionCatalogPageKey(query);
+			requests.delete(JSON.stringify([key, "page", pageKey]));
+			if (!get().byEnvironment[key]?.pages[pageKey]) return;
+			update(key, (state) => {
+				const pages = { ...state.pages };
+				delete pages[pageKey];
+				return { ...state, pages };
+			});
 		},
 		watch: (environment) => {
 			const key = environmentKey(environment);

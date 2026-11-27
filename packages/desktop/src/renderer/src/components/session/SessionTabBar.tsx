@@ -17,7 +17,7 @@ import {
 } from "@dnd-kit/sortable";
 import type { SessionMeta } from "@percho/shared";
 import type { ComponentProps } from "react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
@@ -36,9 +36,11 @@ import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon } from "../icons";
+import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon, SearchIcon } from "../icons";
+import { SessionSearchDialog } from "../session-search/SessionSearchDialog";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import type { MenuAnchor } from "../ui/place-menu";
+import { Tooltip } from "../ui/Tooltip";
 import { RenamePopover } from "./RenamePopover";
 import { SessionAvatar } from "./SessionAvatar";
 import { canOpenSessionMenu, renameSession, sessionMenuItems } from "./session-menu";
@@ -249,6 +251,8 @@ export function SessionTabBar() {
 	const sidebarCollapsed = useUiPreferencesStore((s) => s.sidebarCollapsed);
 	const toggleSidebarCollapsed = useUiPreferencesStore((s) => s.toggleSidebarCollapsed);
 	const [activeId, setActiveId] = useState<string | null>(null);
+	const [searchOpen, setSearchOpen] = useState(false);
+	const searchButtonRef = useRef<HTMLButtonElement>(null);
 	/** 胶囊区横向滚动的滚轮监听：用回调 ref 而非 useEffect + ref 对象——悬浮模式下 scroller 不渲染，
 	 *  回调 ref 在挂载/卸载时天然重挂监听（React 19 支持返回清理函数，不用手写依赖数组） */
 	const attachScroller = useCallback((el: HTMLDivElement | null) => {
@@ -368,6 +372,21 @@ export function SessionTabBar() {
 			>
 				<PanelLeftIcon size={16} />
 			</button>
+			<Tooltip label={t("sidebar.search")}>
+				<button
+					type="button"
+					ref={searchButtonRef}
+					data-session-search-toggle=""
+					aria-label={t("sidebar.search")}
+					className="no-drag shrink-0 rounded-lg p-1.5 text-ink-dim transition-colors hover:bg-hover hover:text-ink"
+					onClick={() => setSearchOpen(true)}
+				>
+					<SearchIcon size={16} />
+				</button>
+			</Tooltip>
+			{searchOpen && (
+				<SessionSearchDialog onClose={() => setSearchOpen(false)} returnFocusRef={searchButtonRef} />
+			)}
 			{/* 胶囊区（含拖拽排序）：flex-1 吃掉中间剩余宽度 */}
 			<div
 				ref={(el) => {

@@ -14,6 +14,15 @@ const api = vi.hoisted(() => ({ platform: "linux", saveUiState: vi.fn(async () =
 vi.mock("../../api", () => ({ getPi: () => api }));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("./UpdateButton", () => ({ UpdateButton: () => null }));
+vi.mock("../session-search/SessionSearchDialog", () => ({
+	SessionSearchDialog: ({ onClose }: { onClose: () => void }) => (
+		<div role="dialog">
+			<button type="button" onClick={onClose}>
+				close search
+			</button>
+		</div>
+	),
+}));
 
 const sessions = ["a", "b"].map(
 	(id) =>
@@ -71,6 +80,24 @@ it("频道中后台胶囊不高亮，移除当前项及最后一项不触发接�
 	expect(useSessionWorkspaceStore.getState().members).toEqual([]);
 	expect(openSession).not.toHaveBeenCalled();
 	expect(draft).not.toHaveBeenCalled();
+	expect(useChannelNavigation.getState().content).toBe("channel");
+});
+
+it("搜索紧随折叠图标，侧栏收起和频道视图中仍可打开关闭", async () => {
+	useUiPreferencesStore.setState({ sidebarCollapsed: true });
+	useChannelNavigation.getState().openChannel(target);
+	await render();
+	const toggle = host.querySelector("[data-sidebar-toggle]");
+	const search = host.querySelector<HTMLButtonElement>("[data-session-search-toggle]");
+	expect(toggle).not.toBeNull();
+	expect(search).not.toBeNull();
+	expect(toggle?.nextElementSibling?.contains(search)).toBe(true);
+	await act(() => search?.click());
+	expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+	await act(() =>
+		[...host.querySelectorAll("button")].find((button) => button.textContent === "close search")?.click(),
+	);
+	expect(host.querySelector('[role="dialog"]')).toBeNull();
 	expect(useChannelNavigation.getState().content).toBe("channel");
 });
 

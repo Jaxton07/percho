@@ -28,7 +28,14 @@ vi.mock("../../api", () => ({ getPi: () => api }));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../lib/use-edge-fade", () => ({ useEdgeFade: () => {} }));
 vi.mock("./useSidebarRenderWidth", () => ({ useSidebarRenderWidth: () => 240 }));
-vi.mock("./SidebarHeader", () => ({ SidebarHeader: () => null }));
+vi.mock("./SidebarHeader", () => ({ SidebarHeader: () => <div data-sidebar-header-fixture="" /> }));
+const channels = vi.hoisted(() => ({ available: false }));
+vi.mock("../channels/ChannelDirectory", () => ({
+	ChannelDirectory: ({ onAvailability }: { onAvailability: (value: boolean) => void }) => {
+		useLayoutEffect(() => onAvailability(channels.available), [onAvailability]);
+		return null;
+	},
+}));
 vi.mock("./SidebarFooter", () => ({ SidebarFooter: () => null }));
 vi.mock("./SidebarResizeHandle", () => ({ SidebarResizeHandle: () => null }));
 vi.mock("./AddProjectDialog", () => ({ AddProjectDialog: () => null }));
@@ -70,6 +77,7 @@ beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.useFakeTimers();
 	vi.clearAllMocks();
+	channels.available = false;
 	useSessionCatalogStore.getState().clear();
 	useRemoteConnectionStore.setState({ status: { revision: 1, state: "disconnected" } });
 	useSessionsStore.setState({ sessions: [], activeSessionId: null, newSessionDraft: null });
@@ -103,6 +111,25 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
+
+it.each([true, false])(
+	"top-level navigation shares one spacing rule with channels available=%s",
+	async (available) => {
+		channels.available = available;
+		await render(false);
+		const header = host.querySelector("[data-sidebar-header-fixture]");
+		const actions = host.querySelector("[data-sidebar-primary-actions]");
+		expect(actions).not.toBeNull();
+		expect(actions?.contains(header)).toBe(true);
+		expect(actions?.className).toContain("gap-1");
+		const bell = [...(actions?.querySelectorAll("button") ?? [])].find(
+			(button) => button.textContent === "channels.entry",
+		);
+		expect(!!bell).toBe(available);
+		if (available) expect(bell?.className).toContain("h-[34px]");
+		expect(host.querySelector("[data-sidebar-scroll-root]")?.className).toContain("pt-1");
+	},
+);
 
 it("首次展开请求 effect 运行前也不闪现加载提示", async () => {
 	let firstPaint = "";
