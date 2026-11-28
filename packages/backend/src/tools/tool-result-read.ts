@@ -1,5 +1,10 @@
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import { defineTool, type SessionEntry, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+	defineTool,
+	type SessionEntry,
+	sessionEntryToContextMessages,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 const parameters = Type.Object(
@@ -34,6 +39,7 @@ interface SavedResult {
 	entryId: string;
 	callEntryId: string;
 	message: ToolResultMessage;
+	contentMissing: boolean;
 }
 
 /** The current SDK branch is the authority, including facts before compaction. No file/path lookup. */
@@ -42,15 +48,21 @@ function savedResults(branch: SessionEntry[]): SavedResult[] {
 	const results: SavedResult[] = [];
 	for (const entry of branch) {
 		if (entry.type !== "message") continue;
-		const message = entry.message;
-		if (message.role === "assistant") {
-			for (const block of message.content) {
-				if (block.type === "toolCall") calls.set(block.id, { entryId: entry.id, name: block.name });
+		for (const message of sessionEntryToContextMessages(entry)) {
+			if (message.role === "assistant") {
+				for (const block of message.content) {
+					if (block.type === "toolCall") calls.set(block.id, { entryId: entry.id, name: block.name });
+				}
+			} else if (message.role === "toolResult") {
+				const call = calls.get(message.toolCallId);
+				if (call?.name === message.toolName)
+					results.push({
+						entryId: entry.id,
+						callEntryId: call.entryId,
+						message,
+						contentMissing: entry.message.role === "toolResult" && entry.message.content == null,
+					});
 			}
-		} else if (message.role === "toolResult") {
-			const call = calls.get(message.toolCallId);
-			if (call?.name === message.toolName)
-				results.push({ entryId: entry.id, callEntryId: call.entryId, message });
 		}
 	}
 	return results;
@@ -136,7 +148,7 @@ export function makeToolResultReadTool(): ToolDefinition<typeof parameters> {
 					text,
 					range: { offset, end, total, hasMore: end < total },
 					completeness: {
-						savedText: "complete",
+						savedText: result.contentMissing ? "missing" : "complete",
 						originalOutput:
 							details?.truncation?.truncated === true || details?.truncated === true
 								? "tool-truncated"
