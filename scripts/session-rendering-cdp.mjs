@@ -1,8 +1,12 @@
 /** Bounded CDP client used only by isolated diagnostic runners. */
 import assert from "node:assert/strict";
-export async function connect(port) {
-	const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-	const target = targets.find((t) => t.type === "page") ?? targets[0];
+export async function connect(port, { select, timeoutMs = 45000 } = {}) {
+	const targets = await (
+		await fetch(`http://127.0.0.1:${port}/json/list`, {
+			signal: AbortSignal.timeout(timeoutMs),
+		})
+	).json();
+	const target = select ? targets.find(select) : (targets.find((t) => t.type === "page") ?? targets[0]);
 	assert(target?.webSocketDebuggerUrl, "Missing CDP target");
 	const ws = new WebSocket(target.webSocketDebuggerUrl),
 		pending = new Map();
@@ -16,8 +20,26 @@ export async function connect(port) {
 		msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
 	});
 	await new Promise((r, j) => {
-		ws.addEventListener("open", r, { once: true });
-		ws.addEventListener("error", j, { once: true });
+		const timer = setTimeout(() => {
+			ws.close();
+			j(new Error("CDP connection timed out"));
+		}, timeoutMs);
+		ws.addEventListener(
+			"open",
+			() => {
+				clearTimeout(timer);
+				r();
+			},
+			{ once: true },
+		);
+		ws.addEventListener(
+			"error",
+			(error) => {
+				clearTimeout(timer);
+				j(error);
+			},
+			{ once: true },
+		);
 	});
 	ws.addEventListener("close", () => {
 		for (const p of pending.values()) {
@@ -32,7 +54,7 @@ export async function connect(port) {
 				timer = setTimeout(() => {
 					pending.delete(id);
 					reject(new Error(`CDP timeout: ${method}`));
-				}, 45000);
+				}, timeoutMs);
 			pending.set(id, { resolve, reject, timer });
 			ws.send(JSON.stringify({ id, method, params }));
 		});

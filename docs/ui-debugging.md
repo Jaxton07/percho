@@ -6,6 +6,21 @@
 
 ## 启动与确认实例
 
+macOS 上验收已有生产构建时，优先使用项目入口（启动不会自动构建）：
+
+```bash
+node scripts/desktop-verification.mjs start
+node scripts/desktop-verification.mjs status <返回的handle>
+node scripts/desktop-verification.mjs stop <返回的handle>
+```
+
+入口冻结现有 `out` 到 `.local/tmp/desktop-verification/`，用独立 DEV 外壳、私有 agent/userData
+和项目启动真实 `file://` 页面。返回 JSON 包含句柄、实际目录/端口、产物摘要、就绪状态和清理结果。
+未记录来源提交的已有产物会明确标为未知，不能据当前 HEAD 宣称最新版。页面可操作只说明基础设施就绪，
+不代表业务验收通过；启动失败也保留句柄和诊断，清理未完成时须按该句柄重试停止。
+查询和停止只接受本入口句柄，不接受外部端口/PID。已有 Dev 与正式版继续使用自己的入口。
+`npm run test:desktop-verification` 会启动并关闭真实私有 Electron，需桌面环境；这不等同安装包或其他平台验收。
+
 在仓库根目录准备 `.local/tmp/<任务>/` 存日志、截图和夹具。启动：
 
 ```bash
