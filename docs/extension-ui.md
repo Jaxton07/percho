@@ -1,10 +1,10 @@
 # pi 扩展在 Percho 中的 UI 能力
 
-本页描述**现行主会话能力**，不是待实施方案。适用于扩展兼容问题和 UI 桥接改动；SDK 行为基线为 1.5.1。
+本页描述现行GUI桥接能力，适用于扩展兼容问题和 UI 桥接改动；SDK 行为基线为 1.5.1。
 
 ## 支持与降级
 
-主会话经 `PiBackend.bindSessionExtensions` 注入 `ExtensionUIContext`，绑定 `mode:"rpc"` 并接入 onError。它表示非 TUI 宿主，不表示 Percho 使用 stdio RPC，也不保证终端组件可渲染。
+主会话与生产子会话经 `PiBackend.bindSessionExtensions` 注入 `ExtensionUIContext`，各自持有对话框，绑定 `mode:"rpc"` 并接入 onError。它表示非 TUI 宿主，不表示 Percho 使用 stdio RPC，也不保证终端组件可渲染。
 
 | 能力 | 实际行为 |
 |---|---|
@@ -19,7 +19,7 @@
 | `setStatus/setWidget/setFooter/setHeader/setTitle` 等终端展示 | no-op |
 | 工作指示器、工具展开态、补全/编辑器组件替换、原始终端输入 | 未桥接 GUI；具体返回值以 `makeUiContext` 为准 |
 
-子代理或没有注入对应回调的上下文不具备同样的交互能力；`makeUiContext()` 的缺省行为是诚实取消/无操作，不默认选第一项，不伪造用户输入。
+未注入对应回调的独立宿主不具备同样的交互能力；`makeUiContext()` 的缺省行为是诚实取消/无操作，不默认选第一项，不伪造用户输入。子会话工具继承与权限边界见[SDK集成](sdk.md#子代理开发能力与边界)。
 
 ## 链路与所有权
 

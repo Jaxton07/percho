@@ -111,6 +111,9 @@ function readPayload(value: unknown): UiResultPayload | null {
 				...(Array.isArray(r.tools) && r.tools.every((tool) => typeof tool === "string")
 					? { tools: [...r.tools] }
 					: {}),
+				...(Array.isArray(r.toolRestrictions) && r.toolRestrictions.every((item) => typeof item === "string")
+					? { toolRestrictions: [...r.toolRestrictions] }
+					: {}),
 				...(typeof r.title === "string" ? { title: r.title } : {}),
 				status: r.status,
 				...(typeof r.task === "string" ? { task: r.task } : {}),

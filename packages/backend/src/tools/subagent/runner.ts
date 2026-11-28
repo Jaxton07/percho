@@ -1,11 +1,18 @@
 import { existsSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
-import type { AgentSessionEvent, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type {
+	AgentSession,
+	AgentSessionEvent,
+	InlineExtension,
+	ModelRuntime,
+} from "@earendil-works/pi-coding-agent";
 import {
 	createAgentSession,
+	createEventBus,
 	DefaultResourceLoader,
 	getAgentDir,
+	inheritExtensionTools,
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -18,6 +25,7 @@ import {
 } from "@percho/shared";
 import { makePermissionGateExtension } from "../../permissions/extension";
 import type { PermissionGate, PermissionRequestMeta } from "../../permissions/gate";
+import type { ExtensionDialogHost } from "../../session/extension-dialog-host";
 import type { SessionTraces } from "../../session/traces";
 import { makeUiContext } from "../../session/ui-context";
 import { makeWebFetchTool } from "../webfetch";
@@ -25,7 +33,7 @@ import type { SubagentDefinition } from "./agents";
 import { subagentPermissionMode } from "./policy";
 import { describeBoundaries, REPORT_GUIDE, SUBAGENT_CORE } from "./prompt";
 import { summarizeSubagentRun } from "./summary";
-import { subagentToolNames } from "./tool-names";
+import { subagentLoadout } from "./tool-names";
 
 export interface SubagentUsage {
 	input: number;
@@ -48,6 +56,7 @@ export interface SingleResult {
 	/** 子会话实际生效的思考档位（SDK 按模型能力 clamp 后的值；无模型时为 off） */
 	thinkingLevel?: string;
 	tools?: string[];
+	toolRestrictions?: string[];
 	exitCode: number;
 	status?: SubagentRunStatus;
 	summary?: SubagentRunSummary;
@@ -60,6 +69,8 @@ export interface SingleResult {
 
 export interface RunSubagentInput {
 	agent: SubagentDefinition;
+	/** Production delegates use the authenticated parent; standalone hosts retain their explicit tools. */
+	parent?: AgentSession;
 	title: string;
 	task: string;
 	cwd: string;
@@ -79,7 +90,18 @@ export interface RunSubagentDeps {
 	getSubagentThinkingLevel: (agentName: string) => Promise<string | undefined>;
 	getPermissionMode?: () => PermissionMode;
 	gate: PermissionGate;
+	createGate?: () => PermissionGate;
+	createExtensions?: (
+		sessionId: string,
+		cwd: string,
+		tools: readonly string[],
+	) => { extensions: InlineExtension[]; dispose: () => void } | undefined;
 	traces: SessionTraces;
+	bindExtensions?: (
+		session: AgentSession,
+		cwd: string,
+		onWaiting: (waiting: boolean) => void,
+	) => Promise<ExtensionDialogHost>;
 	/** 把运行中子会话事件转发给宿主；未提供时只写 trace（供非桌面宿主使用）。 */
 	onEvent?: (sessionId: string, event: AgentSessionEvent, abort: () => Promise<void>) => void;
 	registerRun?: (sessionId: string, handle: SubagentRunHandle) => void;
@@ -87,6 +109,9 @@ export interface RunSubagentDeps {
 }
 
 export interface SubagentRunHandle {
+	parentSessionId?: string;
+	dialogs?: ExtensionDialogHost;
+	gate?: PermissionGate;
 	/** 仅借用公开读取面；检视页不能创建另一个SDK运行上下文。 */
 	getSource?: () => import("../../session/read-only-view").RunningSessionSource;
 	/** 完整runner清理完成；删除必须等待，不能只等待SDK abort。 */
@@ -229,32 +254,62 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const agentDir = getAgentDir();
 	const sessionDir = join(subagentSessionsRoot(agentDir), projectSlug(input.cwd));
 	const cancellation = new AbortController();
+	const gate = deps.createGate?.() ?? deps.gate;
 	const childGateConfirm = async (title: string, message: string, meta?: PermissionRequestMeta) => {
-		const previous = new Set(deps.gate.listPending().map((request) => request.id));
-		const confirmation = deps.gate.confirm(
+		const previous = new Set(gate.listPending().map((request) => request.id));
+		const confirmation = gate.confirm(
 			`[${input.agent.name}${input.batchIndex ? ` #${input.batchIndex}` : ""}] ${title}`,
 			message,
 			meta,
 			cancellation.signal,
 		);
-		const waiting = deps.gate.listPending().some((request) => !previous.has(request.id));
+		const waiting = gate.listPending().some((request) => !previous.has(request.id));
 		if (waiting) reportStatus("waiting");
 		try {
 			return await confirmation;
 		} finally {
-			if (waiting && !cancellation.signal.aborted) reportStatus("running");
+			if (waiting && !cancellation.signal.aborted)
+				reportStatus(
+					gate.listPending().length || handle.dialogs?.listPending().length ? "waiting" : "running",
+				);
 		}
 	};
 	const childSettings = SettingsManager.create(input.cwd, agentDir, {
 		projectTrusted: input.projectTrusted,
 	});
-	const safeTools = subagentToolNames(input.agent.tools);
-	const customTools = safeTools.includes("webfetch") ? [makeWebFetchTool()] : [];
+	const { tools: safeTools, toolRestrictions } = subagentLoadout(input.parent, input.agent);
+	const parent = input.parent;
+	const parentTools = parent?.getAllTools() ?? [];
+	const boundChannels = parentTools
+		.filter((tool) => tool.sourceInfo.path === "<inline:channels>" && safeTools.includes(tool.name))
+		.map((tool) => tool.name);
+	const inheritedTools = parentTools.flatMap((tool) => {
+		if (!safeTools.includes(tool.name) || boundChannels.includes(tool.name)) return [];
+		const definition = parent?.getToolDefinition(tool.name);
+		return definition
+			? [{ definition: { ...definition, exposure: tool.exposure }, sourceInfo: tool.sourceInfo }]
+			: [];
+	});
+	const customTools = !parent && safeTools.includes("webfetch") ? [makeWebFetchTool()] : [];
 	const policy = { agentDir, deny: input.agent.deny ?? [], permissionMode: input.agent.permissionMode };
+	const sessionManager = SessionManager.create(input.cwd, sessionDir);
+	const additional = deps.createExtensions?.(sessionManager.getSessionId(), input.cwd, boundChannels);
+	const eventBus = createEventBus();
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: input.cwd,
 		agentDir,
 		settingsManager: childSettings,
+		eventBus,
+		extensionsOverride: parent
+			? (target) =>
+					inheritExtensionTools({
+						source: parent.resourceLoader.getExtensions(),
+						target,
+						tools: inheritedTools,
+						cwd: input.cwd,
+						eventBus,
+					})
+			: undefined,
 		noExtensions: true,
 		noSkills: true,
 		noPromptTemplates: true,
@@ -267,6 +322,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			...base,
 		],
 		extensionFactories: [
+			...(additional?.extensions ?? []),
 			makePermissionGateExtension(agentDir, {
 				projectRoot: input.cwd,
 				confirm: childGateConfirm,
@@ -278,7 +334,6 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	});
 	await resourceLoader.reload();
 
-	const sessionManager = SessionManager.create(input.cwd, sessionDir);
 	const { session } = await createAgentSession({
 		cwd: input.cwd,
 		agentDir,
@@ -286,11 +341,13 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		model,
 		thinkingLevel,
 		tools: safeTools,
+		excludeTools: ["subagent", "subagent_*"],
 		customTools,
 		sessionManager,
 		settingsManager: childSettings,
 		resourceLoader,
 	});
+	if (deps.createGate) gate.bindSession(session.sessionId);
 	const result: SingleResult = {
 		agent: input.agent.name,
 		title: input.title,
@@ -299,6 +356,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		// 实际生效档位（SDK clamp 后）；卡片元信息与 jsonl 的 thinking_level_change 一致
 		thinkingLevel: session.thinkingLevel,
 		tools: session.getActiveToolNames(),
+		toolRestrictions,
 		exitCode: -1,
 		status: "running",
 		index: input.batchIndex,
@@ -316,16 +374,32 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		complete = resolve;
 	});
 	const handle: SubagentRunHandle = {
+		parentSessionId: input.parent?.sessionId,
+		gate: deps.createGate ? gate : undefined,
 		completion,
 		abort: async () => {
 			aborted = true;
 			cancellation.abort();
+			handle.dialogs?.cancelPending();
 			await session.abort();
 		},
 		dispose: () => {
 			if (!disposed) {
 				disposed = true;
-				session.dispose();
+				try {
+					handle.dialogs?.dispose();
+				} finally {
+					try {
+						handle.gate?.dispose();
+					} finally {
+						try {
+							additional?.dispose();
+						} finally {
+							eventBus.clear();
+							session.dispose();
+						}
+					}
+				}
 			}
 		},
 		getBranch: () => session.sessionManager.getBranch(),
@@ -365,10 +439,22 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		deps.registerRun?.(session.sessionId, handle);
 		// Save the accepted title independently of the full task and the chosen agent definition.
 		session.setSessionName(input.title);
-		// 子会话 noExtensions（用户扩展不加载），对话框永远不被触发：makeUiContext({}) 即纯 no-op。
-		// mode 同步改 "rpc"（D9，与主会话一致）；内置权限扩展走 childGateConfirm 直通道，不经 ui.confirm。
-		await session.bindExtensions({ uiContext: makeUiContext({}), mode: "rpc" });
-		// sessionFile 已在创建时落盘；先通知父工具/UI，用户即可在首个模型事件前进入实时子会话。
+		if (deps.bindExtensions) {
+			handle.dialogs = await deps.bindExtensions(session, input.cwd, (waiting) => {
+				if (!cancellation.signal.aborted)
+					reportStatus(waiting || gate.listPending().length ? "waiting" : "running");
+			});
+		} else {
+			// A standalone host without dialogs returns SDK cancellation values, never consent.
+			await session.bindExtensions({ uiContext: makeUiContext({}), mode: "rpc" });
+		}
+		if (input.parent) {
+			session.setActiveToolsByName(
+				input.parent.getActiveToolNames().filter((name) => safeTools.includes(name)),
+			);
+			result.tools = [...new Set([...session.getActiveToolNames(), ...session.getCallableToolNames()])];
+		}
+		// Publish only the real loadout; deferred tools remain callable without being declared.
 		input.onProgress?.(result);
 		await deps.traces.start(session.sessionId, session.sessionManager.getSessionDir());
 		// expandPromptTemplates: false——子会话无任何模板/命令，任务文本以 "/" 开头也不触发命令解析

@@ -6,8 +6,9 @@ report — not this conversation.
 - Own the task end to end: read what you need, change what is required, then verify with the
   project's own checks (tests, typecheck, build) until they pass. Do not report success on
   unverified work.
-- This is not an interactive session: nobody will answer questions mid-run. When the brief is
-  ambiguous, pick the most reasonable interpretation, proceed, and state the assumption you made.
+- When the brief is ambiguous, pick the most reasonable interpretation, proceed, and state the
+  assumption you made. Required tool permissions and confirmations use the host UI; wait for the
+  real answer and respect cancellation. A tool's presence is not permission to bypass a rejection.
 - Prefer edit for targeted changes; use write only for new files or complete rewrites; never
   use bash to rewrite file contents.
 - The user or another agent may be editing the same repository concurrently. If an edit fails

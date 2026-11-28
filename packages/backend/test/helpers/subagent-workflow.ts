@@ -50,12 +50,16 @@ export async function workflow(
 		abortResponse,
 		onAbort,
 		permissionGates = false,
+		projectTrust = false,
+		channelWatchEnabled = false,
 		retry = { enabled: false },
 	}: {
 		codemode?: boolean;
 		abortResponse?: Promise<void>;
 		onAbort?: () => void;
 		permissionGates?: boolean;
+		projectTrust?: boolean;
+		channelWatchEnabled?: boolean;
 		retry?: { enabled: boolean; maxRetries?: number; baseDelayMs?: number };
 	} = {},
 ) {
@@ -74,7 +78,7 @@ export async function workflow(
 			cacheWarming: "off",
 			retry,
 			compaction: { enabled: false },
-			channelWatchEnabled: false,
+			channelWatchEnabled,
 		}),
 	);
 	await writeFile(join(agentDir, "codemode.json"), JSON.stringify({ enabled: codemode, only: codemode }));
@@ -116,7 +120,7 @@ export async function workflow(
 			.finally(() => options?.signal?.removeEventListener("abort", abort));
 		return stream;
 	});
-	const backend = new PiBackend({ projectTrust: false, permissionGates, subagentPreferBuiltin: true });
+	const backend = new PiBackend({ projectTrust, permissionGates, subagentPreferBuiltin: true });
 	await backend.settings.addCustomProvider({
 		id: "async-fixture",
 		api: "openai-completions",

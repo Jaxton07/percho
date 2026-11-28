@@ -45,6 +45,7 @@ function publicSubagentRun<T extends object>(run: T) {
 		parentSessionId: _parent,
 		report: _report,
 		error: _error,
+		toolRestrictions: _policy,
 		...rest
 	} = run as T & {
 		sessionFile?: unknown;
@@ -53,6 +54,7 @@ function publicSubagentRun<T extends object>(run: T) {
 		parentSessionId?: unknown;
 		report?: unknown;
 		error?: unknown;
+		toolRestrictions?: unknown;
 	};
 	return rest;
 }

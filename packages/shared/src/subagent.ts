@@ -44,8 +44,9 @@ export interface SubagentRunData {
 	round?: number;
 	report?: string;
 	error?: string;
-	/** Actual registered tools, available after child startup. */
+	/** Available inherited tools, rechecked against the actual child at startup. */
 	tools?: string[];
+	toolRestrictions?: string[];
 	/** 子代理名（如 reviewer / scout） */
 	agent: string;
 	/** Accepted short title for new tasks; absent in older or third-party records. */
@@ -103,6 +104,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			round?: unknown;
 			report?: unknown;
 			tools?: unknown;
+			toolRestrictions?: unknown;
 			status?: unknown;
 			summary?: unknown;
 			index?: unknown;
@@ -130,6 +132,10 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			...(error ? { error } : {}),
 			...(Array.isArray(rest.tools) && rest.tools.every((tool) => typeof tool === "string")
 				? { tools: rest.tools as string[] }
+				: {}),
+			...(Array.isArray(rest.toolRestrictions) &&
+			rest.toolRestrictions.every((item) => typeof item === "string")
+				? { toolRestrictions: rest.toolRestrictions as string[] }
 				: {}),
 			...(typeof rest.title === "string" && rest.title.length > 0 ? { title: rest.title } : {}),
 			task,
@@ -220,6 +226,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			round: r.round,
 			report: r.content,
 			tools: r.tools,
+			toolRestrictions: r.toolRestrictions,
 			title: r.title,
 			status: r.status,
 			summary: r.summary,

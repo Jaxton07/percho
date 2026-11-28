@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@percho/shared";
 import type { SubagentDefinition } from "./agents";
 import { type RunSubagentDeps, runSubagent, type SingleResult } from "./runner";
+import { subagentLoadout } from "./tool-names";
 
 type Source = Pick<UiResult, "sourceEntryId" | "rootToolCallId" | "toolCallId" | "order">;
 type PreparedTask = { agent: SubagentDefinition; title: string; task: string };
@@ -161,6 +163,7 @@ export class SubagentGroup {
 				agent: task.agent.name,
 				title: task.title,
 				task: task.task,
+				...subagentLoadout(parent, task.agent),
 				status: "queued",
 				exitCode: -1,
 				index: tasks.length > 1 ? index + 1 : undefined,
@@ -218,7 +221,8 @@ export class SubagentGroup {
 		const { call, index, input, ctx, controller } = execution;
 		const identity = call.results[index];
 		if (!identity?.shortId) throw new Error("Missing subagent identity");
-		const update = (result: SingleResult) => {
+		// Progress writes the authenticated parent's facts, outside the child's extension execution scope.
+		const update = AsyncResource.bind((result: SingleResult) => {
 			call.results[index] = {
 				...result,
 				shortId: identity.shortId,
@@ -229,11 +233,12 @@ export class SubagentGroup {
 			if (result.artifactPaths.jsonlPath && !existsSync(result.artifactPaths.jsonlPath))
 				call.results[index].artifactPaths = {};
 			this.persist(call, ctx);
-		};
+		});
 		try {
 			this.persist(call, ctx);
 			const result = await runSubagent(this.deps, {
 				...input,
+				parent: this.parent(ctx),
 				cwd: ctx.cwd,
 				projectTrusted: ctx.isProjectTrusted(),
 				model: ctx.model,

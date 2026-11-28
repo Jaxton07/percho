@@ -21,6 +21,7 @@ describe("sanitizeSessionMessage", () => {
 					sessionFile: "/private/child.jsonl",
 					report: "private-report",
 					error: "private-error",
+					toolRestrictions: ["Agent deny: bash: /private/policy-scope"],
 				},
 			];
 			const result = { content: [{ type: "text" as const, text: JSON.stringify(runs) }], details: { runs } };
@@ -57,7 +58,13 @@ describe("sanitizeSessionMessage", () => {
 				const encoded = JSON.stringify(event);
 				expect(encoded).toContain("Visible title");
 				expect(encoded).toContain("A1");
-				for (const value of ["private-parent", "/private/child", "private-report", "private-error"])
+				for (const value of [
+					"private-parent",
+					"/private/child",
+					"private-report",
+					"private-error",
+					"/private/policy-scope",
+				])
 					expect(encoded).not.toContain(value);
 			}
 		},

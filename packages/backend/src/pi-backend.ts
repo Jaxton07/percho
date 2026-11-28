@@ -172,7 +172,7 @@ import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
 import { readChannelWatchEnabled, writeChannelWatchEnabled } from "./tools/channel-watch";
 import { ChannelBackendHost } from "./tools/channels/backend-host";
-import { makeChannelsExtension } from "./tools/channels/extension";
+import { type ChannelsExtensionOptions, makeChannelsExtension } from "./tools/channels/extension";
 import { ChannelPostRejectedError } from "./tools/channels/post-rejected";
 import { resolveChannelProject } from "./tools/channels/project";
 import { ChannelDatabaseService, ChannelService } from "./tools/channels/service";
@@ -1086,7 +1086,11 @@ export class PiBackend {
 			revision: this.interactionRevision,
 			permissions: this.getPendingPermissionRequests(),
 			dialogs: [
-				...new Set([...this.registry.list().map((entry) => entry.dialogs), ...this.constructionDialogs]),
+				...new Set([
+					...this.registry.list().map((entry) => entry.dialogs),
+					...this.constructionDialogs,
+					...Array.from(this.runningSubagents.values()).flatMap((run) => (run.dialogs ? [run.dialogs] : [])),
+				]),
 			].flatMap((host) => host.listPending()),
 			trust: this.trustGate.listPending(),
 		};
@@ -1324,6 +1328,25 @@ export class PiBackend {
 		});
 	}
 
+	private channelExtensionOptions(
+		cwd: string,
+		modeRef?: PermissionModeRef,
+	): Pick<ChannelsExtensionOptions, "agentDir" | "cwd" | "projectRoot" | "service" | "authorizeRoot"> {
+		return {
+			agentDir: getAgentDir(),
+			cwd,
+			projectRoot: modeRef ? this.channelRoots.get(modeRef) : undefined,
+			service: async (readOnly) => {
+				const bound = modeRef ? this.channelRoots.get(modeRef) : undefined;
+				if (bound && (await resolveChannelProject(cwd, bound)) !== bound)
+					throw new Error("Channel project root changed");
+				return this.channelService(cwd, bound, readOnly);
+			},
+			authorizeRoot: async (root, ctx) =>
+				this.trustStore.get(root) ?? (root === resolve(ctx.cwd) && ctx.isProjectTrusted()),
+		};
+	}
+
 	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + todo + subagent */
 	private buildCustomTools(
 		gate: PermissionGate,
@@ -1339,12 +1362,17 @@ export class PiBackend {
 		tools.push(
 			makeShowImageTool((owner, file) => {
 				const entry = this.registry.get(owner);
-				if (!entry || entry.readOnly || entry.modeRef !== modeRef || entry.session.sessionFile !== file)
-					throw new Error("Image owner is not the current writable SDK session");
-				const lease = this.media.lease(
-					owner,
-					() => !this.stopping && this.registry.get(owner) === entry && !this.sessionDisposals.has(entry),
-				);
+				const child = this.runningSubagents.get(owner);
+				const parent = child?.parentSessionId ? this.registry.get(child.parentSessionId) : undefined;
+				let alive: () => boolean;
+				if (child && parent?.modeRef === modeRef && child.getSource?.().sessionFile === file) {
+					alive = () => this.runningSubagents.get(owner) === child && !this.deletingSessions.has(owner);
+				} else {
+					if (!entry || entry.readOnly || entry.modeRef !== modeRef || entry.session.sessionFile !== file)
+						throw new Error("Image owner is not the current writable SDK session");
+					alive = () => this.registry.get(owner) === entry && !this.sessionDisposals.has(entry);
+				}
+				const lease = this.media.lease(owner, () => !this.stopping && alive());
 				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
 			}),
 		);
@@ -1355,8 +1383,35 @@ export class PiBackend {
 				getSubagentModel: (agentName) => this.modelPrefs.getSubagentModel(agentName),
 				getSubagentThinkingLevel: (agentName) => this.modelPrefs.getSubagentThinking(agentName),
 				gate,
+				createGate: () => this.createPermissionGate(),
+				createExtensions: (sessionId, cwd, names) => {
+					let cleanup: (() => void) | undefined;
+					const extensions = [
+						makeUiResultsExtension({
+							isAlive: (id) => id === sessionId && this.runningSubagents.has(id),
+							onError: (source, error) => log.warn("subagent UI result append failed", source, error),
+						}),
+					];
+					if (names.length)
+						extensions.push(
+							makeChannelsExtension({
+								...this.channelExtensionOptions(cwd, modeRef),
+								isSessionAlive: (id) => !this.stopping && id === sessionId && this.runningSubagents.has(id),
+								onSnapshot: (id, entries) => this.channelSubs.reportEntries(id, entries),
+								onSessionCleanup: (dispose) => {
+									cleanup = dispose;
+								},
+							}),
+						);
+					return {
+						extensions,
+						dispose: () => cleanup?.(),
+					};
+				},
 				getPermissionMode,
 				traces: this.traces,
+				bindExtensions: (session, cwd, onWaiting) =>
+					this.bindSessionExtensions(session, session.sessionId, cwd, onWaiting),
 				registerRun: (id, handle) => {
 					this.assertRunning();
 					if (this.deletingSessions.has(id)) throw new Error("Session deletion is in progress");
@@ -1467,19 +1522,7 @@ export class PiBackend {
 		);
 		factories.push(
 			makeChannelsExtension({
-				agentDir: getAgentDir(),
-				cwd,
-				projectRoot: modeRef ? this.channelRoots.get(modeRef) : undefined,
-				service: async (readOnly) => {
-					const bound = modeRef ? this.channelRoots.get(modeRef) : undefined;
-					if (bound && (await resolveChannelProject(cwd, bound)) !== bound)
-						throw new Error("Channel project root changed");
-					return this.channelService(cwd, bound, readOnly);
-				},
-				authorizeRoot: async (root, ctx) => {
-					const decision = this.trustStore.get(root);
-					return decision ?? (root === resolve(ctx.cwd) && ctx.isProjectTrusted());
-				},
+				...this.channelExtensionOptions(cwd, modeRef),
 				onSnapshot: (sessionId, entries) => {
 					if (this.registry.get(sessionId)?.modeRef !== modeRef) return;
 					this.channelSubs.reportEntries(sessionId, entries);
@@ -1531,16 +1574,23 @@ export class PiBackend {
 	/**
 	 * 扩展绑定（无条件，与权限门逃生舱解耦）：对话框宿主 + mode "rpc"（官方半可用语义，
 	 * D9：hasUI=true + 对话框可用 + TUI 专属明确降级）+ onError 接 log/trace。
-	 * 子代理 runner 不走这里（子会话用 makeUiContext({}) 纯 no-op）。
+	 * 子代理复用此桥接，但保持自己的会话身份与对话框生命周期。
 	 */
 	private async bindSessionExtensions(
 		session: AgentSession,
 		sessionId: string,
 		cwd: string,
+		onDialogState?: (waiting: boolean) => void,
 	): Promise<ExtensionDialogHost> {
 		const dialogs = new ExtensionDialogHost({
-			onRequest: (req) => this.publishInteraction(this.extensionDialogRequestEmitter, { ...req, cwd }),
-			onResolved: (result) => this.publishInteraction(this.extensionDialogResolvedEmitter, result),
+			onRequest: (req) => {
+				onDialogState?.(true);
+				this.publishInteraction(this.extensionDialogRequestEmitter, { ...req, cwd });
+			},
+			onResolved: (result) => {
+				onDialogState?.(dialogs.listPending().length > 0);
+				this.publishInteraction(this.extensionDialogResolvedEmitter, result);
+			},
 		});
 		dialogs.bind(sessionId, cwd);
 		this.constructionDialogs.add(dialogs);
@@ -2236,10 +2286,7 @@ export class PiBackend {
 			else this.wakePauses.delete(identity.id);
 		}
 		this.assertRunning();
-		const gate = new PermissionGate(
-			(req) => this.publishInteraction(this.permissionEmitter, req),
-			(result) => this.publishInteraction(this.permissionResolvedEmitter, result),
-		);
+		const gate = this.createPermissionGate();
 		this.constructionGates.add(gate);
 		const modeRef: PermissionModeRef = { current: initialPermission };
 		if (channelRoot) this.channelRoots.set(modeRef, channelRoot);
@@ -3235,10 +3282,22 @@ export class PiBackend {
 		}));
 	}
 
-	/** 全部未决权限请求的只读快照（LAN Observer 等被动观察者用）。 */
+	private createPermissionGate(): PermissionGate {
+		return new PermissionGate(
+			(req) => this.publishInteraction(this.permissionEmitter, req),
+			(result) => this.publishInteraction(this.permissionResolvedEmitter, result),
+		);
+	}
+	private activePermissionGates(): PermissionGate[] {
+		return [
+			...this.registry.list().map((entry) => entry.gate),
+			...Array.from(this.runningSubagents.values()).flatMap((run) => (run.gate ? [run.gate] : [])),
+		];
+	}
+
 	/** 全部未决权限请求快照（含 requestId；LAN 观察/远程应答与桌面共用） */
 	getPendingPermissionRequests(): PermissionRequest[] {
-		return this.registry.list().flatMap(({ gate }) => gate.listPending());
+		return this.activePermissionGates().flatMap((gate) => gate.listPending());
 	}
 
 	/** 当前模型上下文使用情况；刚压缩后 tokens 未知（null），会话无模型时 percent 为 null */
@@ -3930,6 +3989,7 @@ export class PiBackend {
 	/** renderer 应答扩展对话框（requestId 含 sessionId 全局唯一；非本宿主实例静默忽略，仿 respondPermission 遍历） */
 	respondExtensionDialog(requestId: string, answer: ExtensionDialogRespond): void {
 		for (const dialogs of this.constructionDialogs) dialogs.respond(requestId, answer);
+		for (const run of this.runningSubagents.values()) run.dialogs?.respond(requestId, answer);
 		for (const { dialogs } of this.registry.list()) {
 			dialogs.respond(requestId, answer);
 		}
@@ -3940,20 +4000,23 @@ export class PiBackend {
 			// 持久化决策（仅内置权限扩展的请求带 meta）：
 			// allowDir → 根加入 workspaces.json（本次与后续均按界内处置）；
 			// allowAlways → 模式键记入当前项目的 allowed[]（跨会话生效）
-			for (const { gate } of this.registry.list()) {
+			for (const gate of this.activePermissionGates()) {
 				const req = gate.getRequest(requestId);
 				if (!req) continue;
 				// 先放行 agent 再持久化（D3）：持久化失败（如 workspaces.json 损坏拒写）只丢记忆不挂会话，
 				// log.error 留痕——fail-open 与 enabled=false 整体放行的既有语义一致
 				gate.respond(requestId, answer);
-				const entry = this.registry.get(gate.getSessionId());
-				if (entry) {
+				const owner = gate.getSessionId();
+				const cwd =
+					this.registry.get(owner)?.cwd ??
+					this.runningSubagents.get(owner)?.getSource?.().sessionManager.getCwd();
+				if (cwd) {
 					try {
 						const agentDir = getAgentDir();
 						if (answer === "allowDir" && req.meta?.suggestDir) {
-							addWorkspaceRoot(agentDir, entry.cwd, req.meta.suggestDir);
+							addWorkspaceRoot(agentDir, cwd, req.meta.suggestDir);
 						} else if (answer === "allowAlways" && req.meta) {
-							addAllowedPattern(agentDir, entry.cwd, req.title);
+							addAllowedPattern(agentDir, cwd, req.title);
 						}
 					} catch (err) {
 						log.error("权限决策持久化失败（agent 已放行，本次决策不记忆）", requestId, err);
@@ -3963,7 +4026,7 @@ export class PiBackend {
 			}
 			return;
 		}
-		for (const { gate } of this.registry.list()) {
+		for (const gate of this.activePermissionGates()) {
 			if (!gate.getRequest(requestId)) continue;
 			gate.respond(requestId, answer);
 		}

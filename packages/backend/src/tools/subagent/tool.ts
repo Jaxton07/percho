@@ -8,7 +8,6 @@ import { type Static, Type } from "typebox";
 import { DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
 import type { SubagentGroup } from "./group";
 import type { SingleResult } from "./runner";
-import { subagentToolNames } from "./tool-names";
 
 const MAX_TASKS = 8;
 const MAX_TITLE_LENGTH = 80;
@@ -96,7 +95,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
 		description:
-			"Delegate one self-contained task to an isolated subagent with its own context window. It can read\nand edit files, run commands and tests, and fetch docs. It cannot see this conversation, cannot\nspawn further subagents, cannot commit or push, and cannot change Percho's own configuration.\n\nUse it for work you can specify with a clear acceptance criterion: multi-file implementation or\nrefactor, fixing a failing suite, investigating an unfamiliar area. Do not delegate a single file\nread or a one-line answer — do that yourself.\n\nWrite the brief as if to a capable engineer who just joined: the goal, relevant paths, constraints,\nthe acceptance criteria, and what you already know. Anything you omit will be rediscovered at extra\ncost.\n\n{title, task, agent?} runs one task. Every item in tasks also requires its own title and task. {tasks:[...]} runs independent tasks in parallel (up to 8, 4 at a\ntime); creation returns immediately with parent-local short ids; at most four tasks execute across this entire parent session. Omit `agent` to use the built-in subagent.\n\nReturns acceptance, never a completion claim. Use subagent_status to read state and the final report or subagent_cancel to cancel. The user can open the actual transcript from the card. Directed continuation and explicit waiting are not yet supported.\n\nSpecify agent only for a custom definition. Bash is not path-restricted except for the git allowlist and text-level Percho state protection. Write scope is not enforced. Agent deny, the git allowlist, and read-only <agentDir> always apply, including fullAccess and permissions.json disabled; boundaries can only be tightened.",
+			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, commit or push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most eight items per call and four active tasks across this entire parent. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Directed continuation and explicit waiting are not yet supported.\n\nThe default child inherits the parent's current active/callable tools, including custom and MCP tools; the entire subagent management family is excluded, including composition and search. Custom agent tool lists and deny rules only reduce the loadout. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. Git allowlists, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.",
 		parameters: subagentParams,
 		execute: async (
 			toolCallId,
@@ -158,7 +157,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 							.map(
 								(result) =>
 									`${result.shortId}: ${result.title} — accepted (${result.status}), not a completion report. ` +
-									`Configured tool allowance: ${subagentToolNames(definitions.find((item) => item.agent.name === result.agent)?.agent.tools ?? []).join(", ")}; fixed built-in child tools, not full parent-tool inheritance. Effective registered tools are reported by subagent_status after startup. Use subagent_status to inspect or subagent_cancel to stop.`,
+									`Effective tool allowance: ${result.tools?.join(", ")}; ${result.toolRestrictions?.join("; ")}. Rechecked at child startup; runtime permissions and project trust still apply. Use subagent_status to inspect or subagent_cancel to stop.`,
 							)
 							.join("\n"),
 					},

@@ -342,7 +342,7 @@ test("the acceptance capability summary excludes the whole management family jus
 			c.messages.some((m) => m.role === "toolResult" && m.toolName === "subagent"),
 		);
 		const result = next?.messages.find((m) => m.role === "toolResult" && m.toolName === "subagent");
-		expect(JSON.stringify(result)).toContain("Configured tool allowance: read;");
+		expect(JSON.stringify(result)).toContain("Effective tool allowance: read;");
 		await expect.poll(() => f.requests.some((c) => lastUser(c).includes("CHILD_TASK"))).toBe(true);
 		const child = f.requests.find((c) => lastUser(c).includes("CHILD_TASK"));
 		expect(
