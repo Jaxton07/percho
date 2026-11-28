@@ -1,5 +1,10 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import type { InlineExtension } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionContext,
+	InlineExtension,
+	ToolCallEvent,
+	ToolCallEventResult,
+} from "@earendil-works/pi-coding-agent";
 import type { PermissionMode } from "@percho/shared";
 import { createLogger } from "../log";
 import { createWorkspacesLoader, suggestRootCandidate } from "../project/workspace-store";
@@ -74,7 +79,11 @@ export function makePermissionGateExtension(
 			const loadConfig = createPermissionConfigLoader(agentDir);
 			const loadWorkspaces = createWorkspacesLoader(agentDir);
 			const audit = new PermissionAuditLog(permissionAuditPath(agentDir));
-			pi.on("tool_call", async (event, ctx) => {
+			const checkCall = async (
+				event: ToolCallEvent,
+				ctx: ExtensionContext,
+				confirmed?: { action: PermissionAction; boundary?: PermissionAuditEntry["boundary"] },
+			): Promise<ToolCallEventResult | undefined> => {
 				const input = (event.input ?? {}) as Record<string, unknown>;
 				const matchText = matchTextFor(event.toolName, input);
 				if (options?.subagentPolicy) {
@@ -176,6 +185,16 @@ export function makePermissionGateExtension(
 					}
 				}
 
+				if (
+					confirmed &&
+					action === "deny" &&
+					!fullAccess &&
+					(confirmed.action !== "deny" || confirmed.boundary !== boundary)
+				)
+					return {
+						block: true,
+						reason: `Blocked by current permission boundary (${event.toolName}); restrictions changed while confirmation was pending.`,
+					};
 				if (action === "allow") return;
 
 				// 项目级记忆（allowAlways 持久化）：ask 可被覆盖，deny 已在上面返回；
@@ -205,6 +224,9 @@ export function makePermissionGateExtension(
 					return;
 				}
 
+				// The one-call approval covers its original conditions; new restrictions above still invalidate it.
+				if (confirmed) return;
+
 				// 标题 = 记忆模式键。bash 用命中危险段（allowAlways 按标题记忆 = 会话白名单，
 				// 直接拿整串会导致 cd* 之类前缀入白名单，后续链式命令被误放行）
 				const title = bashResult
@@ -225,13 +247,16 @@ export function makePermissionGateExtension(
 				} catch (err) {
 					log.warn("confirm failed, blocking tool call", event.toolName, err);
 				}
-				if (allowed) return;
+				if (allowed) {
+					return checkCall(event, ctx, { action, boundary });
+				}
 				log.info("tool blocked by user", event.toolName, { matchText });
 				return {
 					block: true,
 					reason: `User denied this ${event.toolName} call (${title}). Do not retry the same action; ask the user or find another approach.`,
 				};
-			});
+			};
+			pi.on("tool_call", (event, ctx) => checkCall(event, ctx));
 		},
 	};
 }

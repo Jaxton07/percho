@@ -75,6 +75,7 @@ export interface SingleResult {
 }
 
 export interface RunSubagentInput {
+	checkToolCall?: (toolName: string) => void;
 	agent: SubagentDefinition;
 	/** Production delegates use the authenticated parent; standalone hosts retain their explicit tools. */
 	parent?: AgentSession;
@@ -116,6 +117,7 @@ function parentMessage(message: SubagentInputMessage) {
 }
 
 export interface RunSubagentDeps {
+	checkParent?: (parent: AgentSession) => void;
 	getModelRuntime: () => Promise<ModelRuntime>;
 	/** 设置页的 per-agent 覆盖；无配置时返回 undefined 并继续走 frontmatter / 父模型。 */
 	getSubagentModel: (agentName: string) => Promise<string | undefined>;
@@ -380,6 +382,21 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 				getMode: () =>
 					subagentPermissionMode(deps.getPermissionMode?.() ?? "default", input.agent.permissionMode),
 			}),
+			{
+				name: "subagent-owner",
+				factory: (pi) => {
+					pi.on("tool_call", (event) => {
+						try {
+							input.checkToolCall?.(event.toolName);
+						} catch (error) {
+							return {
+								block: true,
+								reason: diagnosticText(error instanceof Error ? error.message : String(error), 1000).text,
+							};
+						}
+					});
+				},
+			},
 		],
 	});
 	await resourceLoader.reload();

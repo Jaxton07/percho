@@ -1,7 +1,41 @@
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import type { SessionMeta } from "@percho/shared";
 // @ts-expect-error Node requires the extension for source workers.
 import { catalogFingerprint } from "./catalog-summary.ts";
+
+/** Synchronous append boundaries must check the real source without loading or migrating its history. */
+export function readSessionIdentitySync(path: string) {
+	const file = openSync(path, "r");
+	try {
+		const before = fstatSync(file, { bigint: true });
+		const buffer = Buffer.alloc(64 * 1024);
+		let length = 0,
+			end = -1;
+		while (length < buffer.length && end < 0) {
+			const count = readSync(file, buffer, length, Math.min(4096, buffer.length - length), length);
+			if (!count) break;
+			length += count;
+			end = buffer.subarray(0, length).indexOf(10);
+		}
+		if (end < 0) throw new Error("Session source header is incomplete");
+		const header = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, end)));
+		if (header?.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string")
+			throw new Error("Session source header is invalid");
+		const after = fstatSync(file, { bigint: true }),
+			current = statSync(path, { bigint: true });
+		if (
+			before.size !== after.size ||
+			before.mtimeNs !== after.mtimeNs ||
+			after.dev !== current.dev ||
+			after.ino !== current.ino
+		)
+			throw new Error("Session source changed during identity check");
+		return { sessionId: header.id as string, cwd: header.cwd as string, dev: after.dev, ino: after.ino };
+	} finally {
+		closeSync(file);
+	}
+}
 
 export async function readSessionHeader(
 	path: string,

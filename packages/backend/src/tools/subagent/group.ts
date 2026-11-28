@@ -17,6 +17,7 @@ import {
 	type UiResult,
 	uiResultEntries,
 } from "@percho/shared";
+import { readSessionIdentitySync } from "../../session/session-header";
 import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
 import { diagnosticText } from "./observation";
 import { type SubagentReportRef, SubagentReports, subagentReportKey } from "./reports";
@@ -55,6 +56,7 @@ export class SubagentGroup {
 	private append?: (type: string, data: unknown) => void;
 	private reports?: SubagentReports;
 	private boundParent?: AgentSession;
+	private sourceFile?: { path: string; dev: bigint; ino: bigint };
 	private directory?: { cwd: string; dev: bigint; ino: bigint };
 	private readonly pendingReturns = new Map<string, SubagentReportRef>();
 	private returnTimer?: ReturnType<typeof setTimeout>;
@@ -94,7 +96,10 @@ export class SubagentGroup {
 		this.reports.installStreamObserver(await this.deps.getModelRuntime());
 	}
 	bindHost(append: (type: string, data: unknown) => void): void {
-		this.append = append;
+		this.append = (type, data) => {
+			this.checkSourceFile();
+			append(type, data);
+		};
 	}
 	clearSources(): void {
 		this.sources.clear();
@@ -108,6 +113,11 @@ export class SubagentGroup {
 			onError: (error: unknown) => void;
 		},
 	) {}
+	private reportError(error: unknown): void {
+		this.deps.onError(
+			new Error(diagnosticText(error instanceof Error ? error.message : String(error), 1000).text),
+		);
+	}
 
 	private stageReturn(execution: Execution): void {
 		if (this.closing || execution.generation !== this.stopGeneration || !execution.terminal) return;
@@ -130,9 +140,7 @@ export class SubagentGroup {
 			this.returnTimer = undefined;
 			void this.returnReports().catch((error) => {
 				this.pauseReturn("unavailable", [...this.pendingReturns.values()], error);
-				this.deps.onError(
-					new Error(diagnosticText(error instanceof Error ? error.message : String(error), 1000).text),
-				);
+				this.reportError(error);
 			});
 		}, 0);
 		this.returnTimer.unref();
@@ -142,15 +150,19 @@ export class SubagentGroup {
 		this.returnPaused = true;
 		this.reports?.clearPending();
 		if (this.parentId) this.deps.onReturnBlocked?.(this.parentId);
-		this.append?.("percho-subagent-return-paused", {
-			version: 1,
-			reason,
-			refs,
-			timestamp: Date.now(),
-			...(error
-				? { error: diagnosticText(error instanceof Error ? error.message : String(error), 1000).text }
-				: {}),
-		});
+		try {
+			this.append?.("percho-subagent-return-paused", {
+				version: 1,
+				reason,
+				refs,
+				timestamp: Date.now(),
+				...(error
+					? { error: diagnosticText(error instanceof Error ? error.message : String(error), 1000).text }
+					: {}),
+			});
+		} catch (failure) {
+			this.reportError(failure);
+		}
 	}
 	private canReturn(parent: AgentSession): boolean {
 		if (this.closing || this.returnPaused || this.deps.canNotify?.(parent) === false || !this.directory)
@@ -162,6 +174,7 @@ export class SubagentGroup {
 			directory.ino !== this.directory.ino
 		)
 			throw new Error("Delegation project directory identity changed");
+		this.checkSourceFile();
 		return true;
 	}
 	private returnItems(parent: AgentSession) {
@@ -265,7 +278,7 @@ export class SubagentGroup {
 
 	/** Source authentication and nesting are owned by the existing UI-result extension. */
 	noteCall(source: Source, append: (type: string, data: unknown) => void): void {
-		this.append = append;
+		this.bindHost(append);
 		this.sources.set(source.toolCallId, source);
 	}
 
@@ -278,6 +291,29 @@ export class SubagentGroup {
 			throw new Error("Subagent source does not belong to this parent");
 		this.parentId = id;
 		return parent;
+	}
+	private checkedParent(ctx: ExtensionContext): AgentSession {
+		const parent = this.parent(ctx);
+		this.deps.checkParent?.(parent);
+		this.captureDirectory(ctx.cwd);
+		this.checkSourceFile();
+		return parent;
+	}
+	private checkSourceFile(): void {
+		const parent = this.boundParent ?? (this.parentId ? this.deps.parent(this.parentId) : undefined),
+			path = parent?.sessionFile;
+		if (!parent || !path) throw new Error("Subagent parent source is unavailable");
+		const identity = readSessionIdentitySync(path);
+		if (
+			identity.sessionId !== parent.sessionId ||
+			identity.cwd !== parent.sessionManager.getCwd() ||
+			(this.sourceFile &&
+				(this.sourceFile.path !== path ||
+					this.sourceFile.dev !== identity.dev ||
+					this.sourceFile.ino !== identity.ino))
+		)
+			throw new Error("Subagent parent source identity changed");
+		this.sourceFile = { path, dev: identity.dev, ino: identity.ino };
 	}
 
 	private snapshots(parent: AgentSession) {
@@ -404,8 +440,7 @@ export class SubagentGroup {
 		if (this.closing) throw new Error("Subagent parent is closing");
 		const stopGeneration = this.stopGeneration;
 		const targetStop = this.targetStops.get(shortId);
-		const parent = this.parent(ctx);
-		this.captureDirectory(ctx.cwd);
+		const parent = this.checkedParent(ctx);
 		const run = this.inspect(ctx, shortId)[0];
 		if (!run?.round || !run.title) throw new Error("Subagent has no resumable identity");
 		if (run.status === "aborted" || run.status === "cancelling")
@@ -547,8 +582,7 @@ export class SubagentGroup {
 
 	accept(ctx: ExtensionContext, callId: string, tasks: PreparedTask[]): SingleResult[] {
 		if (this.closing) throw new Error("Subagent parent is closing");
-		const parent = this.parent(ctx);
-		this.captureDirectory(ctx.cwd);
+		const parent = this.checkedParent(ctx);
 		const source = this.sources.get(callId);
 		if (!source) throw new Error("Subagent call has no authenticated SDK source");
 		const previous = this.snapshots(parent).find(
@@ -648,19 +682,33 @@ export class SubagentGroup {
 			};
 			if (result.artifactPaths.jsonlPath && !existsSync(result.artifactPaths.jsonlPath))
 				call.results[index].artifactPaths = {};
-			this.persist(call, ctx);
+			try {
+				this.persist(call, ctx);
+			} catch (error) {
+				// Parent fact failures must not interrupt the child's own SDK message persistence.
+				this.reportError(error);
+			}
 		});
 		try {
 			this.persist(call, ctx);
+			const parent = this.checkedParent(ctx);
 			const result = await runSubagent(this.deps, {
 				...input,
+				checkToolCall: (name) => {
+					controller.signal.throwIfAborted();
+					const owner = this.checkedParent(ctx);
+					if (!owner.sessionManager.getBranch().some((entry) => entry.id === call.source.sourceEntryId))
+						throw new Error("Subagent source branch is no longer current");
+					if (![...owner.getActiveToolNames(), ...owner.getCallableToolNames()].includes(name))
+						throw new Error(`Parent no longer allows tool ${name}`);
+				},
 				sessionFile: execution.sessionFile,
 				childSessionId: identity.childSessionId,
 				message: execution.message,
 				onReady: (send) => {
 					execution.send = send;
 				},
-				parent: this.parent(ctx),
+				parent,
 				cwd: ctx.cwd,
 				projectTrusted: ctx.isProjectTrusted(),
 				model: ctx.model,
@@ -687,7 +735,7 @@ export class SubagentGroup {
 			try {
 				this.persist(call, ctx);
 			} catch (error) {
-				this.deps.onError(error);
+				this.reportError(error);
 			}
 			execution.terminal = structuredClone(call.results[index]);
 			this.stageReturn(execution);
@@ -746,6 +794,6 @@ export class SubagentGroup {
 		return this.shutdownPromise;
 	}
 	dispose(): void {
-		void this.shutdown().catch(this.deps.onError);
+		void this.shutdown().catch((error) => this.reportError(error));
 	}
 }

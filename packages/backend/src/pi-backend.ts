@@ -1381,8 +1381,29 @@ export class PiBackend {
 		);
 		tools.push(makeShowChartTool(), makeTodoTool());
 		if (preferBuiltin) {
+			const parentProblem = (parent: AgentSession): string | undefined => {
+				const entry = this.registry.get(parent.sessionId);
+				if (
+					!entry ||
+					entry.session !== parent ||
+					entry.modeRef !== modeRef ||
+					entry.readOnly ||
+					this.stopping ||
+					this.sessionDisposals.has(entry) ||
+					this.deletingSessions.has(parent.sessionId) ||
+					this.archiveFrozen.has(entry) ||
+					this.projectDeletion?.isDeleting(entry.cwd)
+				)
+					return "Subagent parent owner is unavailable";
+				if (!parent.settingsManager.isProjectTrusted() || this.trustStore.get(entry.cwd) === false)
+					return "Subagent project trust was revoked; explicit authorization is required";
+			};
 			const deps = {
 				getModelRuntime: () => this.getModelRuntime(),
+				checkParent: (parent: AgentSession) => {
+					const problem = parentProblem(parent);
+					if (problem) throw new Error(problem);
+				},
 				getSubagentModel: (agentName) => this.modelPrefs.getSubagentModel(agentName),
 				getSubagentThinkingLevel: (agentName) => this.modelPrefs.getSubagentThinking(agentName),
 				gate,
@@ -1440,23 +1461,12 @@ export class PiBackend {
 						level: "warning",
 					}),
 				canNotify: (session) => {
-					const entry = this.registry.get(session.sessionId);
 					return (
-						!!entry &&
-						entry.modeRef === modeRef &&
-						entry.session === session &&
-						!entry.readOnly &&
-						!this.stopping &&
-						!this.sessionDisposals.has(entry) &&
-						!this.deletingSessions.has(session.sessionId) &&
-						!this.archiveFrozen.has(entry) &&
-						!this.projectDeletion?.isDeleting(entry.cwd) &&
+						!parentProblem(session) &&
 						!this.pendingControls.has(session.sessionId) &&
 						!this.wakePauses.has(session.sessionId) &&
 						!session.compactionPause &&
 						!session.isCompacting &&
-						session.settingsManager.isProjectTrusted() &&
-						this.trustStore.get(entry.cwd) !== false &&
 						(!session.sessionFile || !this.fileOperations.has(session.sessionFile))
 					);
 				},
