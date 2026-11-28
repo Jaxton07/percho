@@ -191,6 +191,7 @@ import type { SubagentRunHandle } from "./tools/subagent/runner";
 import { makeSubagentControlTools } from "./tools/subagent/tool";
 import { makeTodoTool } from "./tools/todo";
 import { makeTodoReminderExtension } from "./tools/todo-reminder";
+import { makeToolResultReadTool } from "./tools/tool-result-read";
 import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 
@@ -1378,7 +1379,7 @@ export class PiBackend {
 				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
 			}),
 		);
-		tools.push(makeShowChartTool(), makeTodoTool());
+		tools.push(makeShowChartTool(), makeTodoTool(), makeToolResultReadTool());
 		if (preferBuiltin) {
 			const parentProblem = (parent: AgentSession): string | undefined => {
 				const entry = this.registry.get(parent.sessionId);
