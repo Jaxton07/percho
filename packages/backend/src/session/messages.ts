@@ -13,6 +13,7 @@ import {
 	type SessionMessage,
 	type SessionToolCall,
 } from "@percho/shared";
+import { hasSavedResultRead } from "../tools/tool-result-read";
 import { projectUiResults } from "./ui-result-history";
 
 /**
@@ -359,6 +360,7 @@ export function toSessionMessages(
 				const tool = raw.toolCallId ? toolById.get(raw.toolCallId) : undefined;
 				if (tool) {
 					tool.output = blockText(raw.content);
+					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;
 					if (tool.name === "show_chart") {
 						delete tool.chart;

@@ -1,7 +1,9 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { SessionEvent } from "@percho/shared";
 import { expect, test, vi } from "vitest";
+import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitize";
 import { PiBackend } from "../src/pi-backend";
 import { callReply, lastUserIndex, latch, reply, textReply, workflow } from "./helpers/subagent-workflow";
 
@@ -545,6 +547,82 @@ test("saved multi-block, empty, media and failed results retain their boundaries
 			expect((await app.invoke("tool_result_read", args)).isError).toBe(true);
 		}
 	} finally {
+		await app.close();
+	}
+});
+
+test("saved-result reads cannot export internal source identities through LAN live or history wrappers", async () => {
+	const app = await readerWorkflow();
+	const events: SessionEvent[] = [];
+	const off = app.backend.onEvent((_id, event) => {
+		events.push(event);
+	});
+	try {
+		await writeFile(join(app.cwd, "lan.txt"), "Actual saved source");
+		const original = await app.invoke("read", { path: "lan.txt" });
+		const raw = await app.invoke("tool_result_read", { toolCallId: original.toolCallId });
+		const source = (raw.details as { source: { entryId: string; callEntryId: string } }).source;
+		const end = events.find(
+			(event) => event.type === "tool_execution_end" && event.toolCallId === raw.toolCallId,
+		);
+		expect(end).toBeDefined();
+		const history = (await app.backend.getSessionMessages(app.session.sessionId)).map(sanitizeSessionMessage);
+		const outputs = history
+			.filter((message) => message.role === "assistant")
+			.flatMap((message) => message.tools)
+			.filter((tool) => tool.name === "tool_result_read");
+		for (const encoded of [
+			JSON.stringify(sanitizeSessionEvent(end as SessionEvent)),
+			JSON.stringify(outputs),
+		]) {
+			expect(encoded).not.toContain(source.entryId);
+			expect(encoded).not.toContain(source.callEntryId);
+		}
+		expect(JSON.stringify(raw)).toContain(source.entryId);
+	} finally {
+		off();
+		await app.close();
+	}
+});
+
+test("actual nested reader output uses the same LAN boundary without parsing the codemode script", async () => {
+	const app = await readerWorkflow(async (app) => {
+		await writeFile(join(app.agentDir, "codemode.json"), JSON.stringify({ enabled: true, only: false }));
+	});
+	const events: SessionEvent[] = [];
+	const off = app.backend.onEvent((_id, event) => {
+		events.push(event);
+	});
+	try {
+		await writeFile(join(app.cwd, "nested-lan.txt"), "Saved nested source");
+		const original = await app.invoke("read", { path: "nested-lan.txt" });
+		const lines = (await readFile(app.session.sessionFile as string, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		const source = lines.find(
+			(entry) =>
+				entry.type === "message" &&
+				entry.message.role === "toolResult" &&
+				entry.message.toolCallId === original.toolCallId,
+		);
+		const outer = await app.invoke("codemode", {
+			code: `text(await tools.tool_result_read({toolCallId:${JSON.stringify(original.toolCallId)},length:4}));`,
+		});
+		expect(JSON.stringify(outer)).toContain(source.id);
+		const end = events.find(
+			(event) => event.type === "tool_execution_end" && event.toolCallId === outer.toolCallId,
+		);
+		expect(end).toBeDefined();
+		expect(JSON.stringify(sanitizeSessionEvent(end as SessionEvent))).not.toContain(source.id);
+		const history = (await app.backend.getSessionMessages(app.session.sessionId)).map(sanitizeSessionMessage);
+		const tools = history
+			.filter((message) => message.role === "assistant")
+			.flatMap((message) => message.tools);
+		expect(JSON.stringify(tools.filter((tool) => tool.name === "codemode"))).not.toContain(source.id);
+		expect(tools.find((tool) => tool.name === "read")?.output).toBe("Saved nested source");
+	} finally {
+		off();
 		await app.close();
 	}
 });

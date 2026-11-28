@@ -42,6 +42,17 @@ interface SavedResult {
 	contentMissing: boolean;
 }
 
+/** Codemode retains actual nested call names even when only a text fragment is emitted. */
+export function hasSavedResultRead(toolName: string | undefined, details: unknown): boolean {
+	if (toolName === "tool_result_read") return true;
+	if (toolName !== "codemode" || !details || typeof details !== "object") return false;
+	const calls = (details as { calls?: unknown }).calls;
+	return (
+		Array.isArray(calls) &&
+		calls.some((call) => call && typeof call === "object" && call.name === "tool_result_read")
+	);
+}
+
 /** The current SDK branch is the authority, including facts before compaction. No file/path lookup. */
 function savedResults(branch: SessionEntry[]): SavedResult[] {
 	const calls = new Map<string, { entryId: string; name: string }>();

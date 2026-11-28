@@ -7,6 +7,7 @@ import {
 	type SessionMessage,
 	SUBAGENT_REPORT_CUSTOM_TYPE,
 } from "@percho/shared";
+import { hasSavedResultRead } from "../tools/tool-result-read";
 
 /**
  * LAN 白名单投影（spec §5.5）：剥除手机端不需要且敏感的字段——
@@ -127,6 +128,13 @@ function publicControlText(text: string): string {
 function sanitizeContentBlocks(content: unknown): unknown {
 	if (!Array.isArray(content)) return content;
 	return content.map((block: unknown) => {
+		if (
+			block &&
+			typeof block === "object" &&
+			(block as { type?: string; name?: string }).type === "toolCall" &&
+			(block as { name?: string }).name === "tool_result_read"
+		)
+			return { ...block, arguments: {} };
 		if (block && typeof block === "object" && (block as { type?: string }).type === "image") {
 			return { type: "image", ...PLACEHOLDER_IMAGE };
 		}
@@ -165,6 +173,13 @@ function sanitizeAgentMessage(message: unknown, toolName?: string): unknown {
 	if (Array.isArray(out?.content ?? m.content))
 		set("content", sanitizeContentBlocks(out?.content ?? m.content));
 	if (m.details) set("details", sanitizeDetails(m.details));
+	// A bounded fragment may be partial JSON or another reader's output. It cannot be
+	// safely redacted by parsing its text; saved-result access is full-session only.
+	if (hasSavedResultRead(typeof m.toolName === "string" ? m.toolName : toolName, m.details)) {
+		set("content", []);
+		set("details", undefined);
+		set("structuredContent", undefined);
+	}
 	if (
 		SUBAGENT_CONTROLS.has(typeof m.toolName === "string" ? m.toolName : (toolName ?? "")) &&
 		Array.isArray(m.content)
@@ -192,8 +207,12 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 		const { sourceText: _st, ...rest } = message;
 		return {
 			...rest,
-			tools: rest.tools.map(({ chart: _chart, ...tool }) =>
-				SUBAGENT_CONTROLS.has(tool.name) ? { ...tool, output: publicControlText(tool.output) } : tool,
+			tools: rest.tools.map(({ chart: _chart, fullSessionOnly, ...tool }) =>
+				fullSessionOnly || tool.name === "tool_result_read"
+					? { ...tool, args: "{}", output: "" }
+					: SUBAGENT_CONTROLS.has(tool.name)
+						? { ...tool, output: publicControlText(tool.output) }
+						: tool,
 			),
 			images: placeholderImages(message.images),
 		};
@@ -217,6 +236,8 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 
 /** SSE event 帧 sanitize；返回 null = 丢弃该帧（非白名单类型）。 */
 export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
+	if (event.type === "tool_execution_start" && event.toolName === "tool_result_read")
+		return { ...event, args: {} };
 	if (event.type === "subagent_update") return { ...event, runs: event.runs.map(publicSubagentRun) };
 	if (!FORWARDABLE_EVENTS.has(event.type)) return null;
 	if (event.type === "subagent_mutex") {
