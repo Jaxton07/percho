@@ -147,18 +147,24 @@ it.each([
 			offChannels = backend.onChannelSubscriptionsChanged((snapshot) => topics.push(snapshot.topics));
 			let calls = 0;
 			const reminders: unknown[][] = [];
-			session.agent.streamFunction = async (_model, context) => {
+			vi.spyOn(ModelRuntime.prototype, "streamSimple").mockImplementation((_model, context) => {
 				expect(context.messages.some((m) => m.role === "custom" && m.customType === "percho-ui-result")).toBe(
 					false,
 				);
-				reminders.push(
-					context.messages.filter((m) =>
-						JSON.stringify(m).includes(
-							"The conversation history was compacted. Continue working on this task list:",
+				const latestUser = context.messages.findLast((message) => message.role === "user");
+				const automatic =
+					calls !== 2 &&
+					latestUser &&
+					JSON.stringify(latestUser.content).includes("Delegated round reports (");
+				if (!automatic)
+					reminders.push(
+						context.messages.filter((m) =>
+							JSON.stringify(m).includes(
+								"The conversation history was compacted. Continue working on this task list:",
+							),
 						),
-					),
-				);
-				const n = calls++;
+					);
+				const n = automatic ? -1 : calls++;
 				const content: AssistantMessage["content"] =
 					n === 0
 						? [
@@ -215,7 +221,7 @@ throw new Error("after");`,
 												},
 											},
 										]
-									: [{ type: "text", text: "done" }];
+									: [{ type: "text", text: automatic ? "owned report received" : "done" }];
 				const message = response(content);
 				const stream = createAssistantMessageEventStream();
 				if (streaming) stream.push({ type: "start", partial: { ...message, content: [] } });
@@ -229,8 +235,7 @@ throw new Error("after");`,
 					});
 				stream.push({ type: "done", reason: message.stopReason, message });
 				return stream;
-			};
-			const parentStream = session.agent.streamFunction;
+			});
 			await session.prompt("do tasks");
 			expect(calls).toBe(3);
 			expect(session.messages).toEqual(
@@ -314,7 +319,6 @@ throw new Error("after");`,
 			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual([]);
 			expect(calls).toBe(3);
 			const reopened = currentSession();
-			reopened.agent.streamFunction = parentStream;
 			await reopened.prompt("new tasks after compacted clear");
 			expect(reminders[3]).toEqual([]);
 			expect(await backend.getTodos(meta.sessionId)).toEqual([
@@ -324,7 +328,6 @@ throw new Error("after");`,
 			await connection.client.invoke("closeSession", { sessionId: meta.sessionId });
 			await connection.client.invoke("openSession", { filePath: file });
 			const restored = currentSession();
-			restored.agent.streamFunction = parentStream;
 			await restored.prompt("continue after compaction");
 			expect(reminders[5]).toHaveLength(1);
 			expect(JSON.stringify(reminders[5])).toContain("after reopen");

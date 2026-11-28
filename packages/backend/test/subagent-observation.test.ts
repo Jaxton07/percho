@@ -2,10 +2,21 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context, ToolResultMessage } from "@earendil-works/pi-ai";
 import { expect, test } from "vitest";
-import { callReply, lastUser, latch, reply, textReply, workflow } from "./helpers/subagent-workflow";
+import {
+	callReply,
+	isParentReport,
+	lastUser,
+	lastUserIndex,
+	latch,
+	reply,
+	textReply,
+	workflow,
+} from "./helpers/subagent-workflow";
 
 const child = (context: Context, marker: string) =>
-	context.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(marker));
+	context.messages.some(
+		(m) => m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes(marker),
+	);
 
 test.each(["bounded", "retry"])(
 	"%s diagnostics use actual recent events and do not declare a quiet child dead",
@@ -35,7 +46,7 @@ test.each(["bounded", "retry"])(
 					await release.promise;
 					return textReply("Still a report, not a goal-completion protocol");
 				}
-				const index = context.messages.findLastIndex((m) => m.role === "user");
+				const index = lastUserIndex(context);
 				const result = context.messages.slice(index + 1).find((m) => m.role === "toolResult") as
 					| ToolResultMessage
 					| undefined;
@@ -87,16 +98,18 @@ test.each(["filter", "error", "stop"])(
 	"an %s before successful report handling does not record delivery, and explicit waiting can retry",
 	async (failure) => {
 		const entered = latch(),
-			release = latch();
+			release = latch(),
+			childRelease = latch();
 		let childRequests = 0;
 		const seen: boolean[] = [];
 		const app = await workflow(async (context) => {
 			if (child(context, "CHILD_DELIVERY")) {
 				childRequests++;
+				await childRelease.promise;
 				return textReply("Actual child report");
 			}
 			const index = context.messages.findLastIndex(
-				(m) => m.role === "user" && JSON.stringify(m.content).includes("OBS_"),
+				(m) => m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes("OBS_"),
 			);
 			const command = JSON.stringify(context.messages[index].content);
 			const tool = context.messages.slice(index + 1).find((m) => m.role === "toolResult") as
@@ -124,7 +137,7 @@ test.each(["filter", "error", "stop"])(
 			}
 			return command.includes("OBS_CREATE")
 				? callReply("subagent", { title: "Delivery target", task: "CHILD_DELIVERY" })
-				: callReply("subagent_wait", { ids: ["A1"], timeoutMs: 0 });
+				: callReply("subagent_wait", { ids: ["A1"], timeoutMs: 1000 });
 		});
 		try {
 			if (failure === "filter") {
@@ -135,10 +148,18 @@ test.each(["filter", "error", "stop"])(
 				);
 			}
 			const parent = await app.create();
+			app.backend.onEvent((id, event) => {
+				if (
+					id === parent.sessionId &&
+					event.type === "tool_execution_start" &&
+					event.toolName === "subagent_wait"
+				)
+					childRelease.resolve();
+			});
 			await app.run(parent.sessionId, "OBS_CREATE");
 			await expect
 				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
-				.toBe("done");
+				.toBe("running");
 			const pending = app.run(parent.sessionId, "OBS_FIRST");
 			await entered.promise;
 			if (failure === "stop") {
@@ -164,6 +185,7 @@ test.each(["filter", "error", "stop"])(
 			).toMatchObject([{ shortId: "A1", round: 1 }]);
 			if (failure === "filter") expect(seen[0]).toBe(false);
 		} finally {
+			childRelease.resolve();
 			release.resolve();
 			await app.close();
 		}
@@ -185,7 +207,7 @@ test("bounded all-wait reports timeout, waits for both rounds, and rereads compl
 			return textReply(lastUser(context).includes("first") ? "First real report" : "Second real report");
 		}
 		const index = context.messages.findLastIndex(
-			(m) => m.role === "user" && JSON.stringify(m.content).includes("OBS_"),
+			(m) => m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes("OBS_"),
 		);
 		const command = JSON.stringify(context.messages[index].content);
 		const result = context.messages.slice(index + 1).find((m) => m.role === "toolResult") as
@@ -300,7 +322,7 @@ test("stopping the parent interrupts its wait and settles the entire group witho
 			await release.promise;
 			return textReply("Late report");
 		}
-		const index = context.messages.findLastIndex((m) => m.role === "user");
+		const index = lastUserIndex(context);
 		if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 			return textReply("Parent free");
 		return lastUser(context).includes("OBS_STOP_WAIT")
@@ -433,7 +455,7 @@ test("status observes real child activity and distinct usage without exposing pr
 				};
 				return message;
 			}
-			const index = context.messages.findLastIndex((m) => m.role === "user");
+			const index = lastUserIndex(context);
 			const tool = context.messages.slice(index + 1).find((m) => m.role === "toolResult") as
 				| ToolResultMessage
 				| undefined;

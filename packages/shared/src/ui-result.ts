@@ -113,6 +113,7 @@ function readPayload(value: unknown): UiResultPayload | null {
 				...(typeof r.parentSessionId === "string" ? { parentSessionId: r.parentSessionId } : {}),
 				...(typeof r.childSessionId === "string" ? { childSessionId: r.childSessionId } : {}),
 				...(typeof r.round === "number" ? { round: r.round } : {}),
+				...(r.cancellation === "user" || r.cancellation === "parent" ? { cancellation: r.cancellation } : {}),
 				...(typeof r.report === "string" ? { report: r.report } : {}),
 				...(typeof r.error === "string" ? { error: r.error } : {}),
 				...(Array.isArray(r.tools) && r.tools.every((tool) => typeof tool === "string")

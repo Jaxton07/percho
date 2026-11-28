@@ -10,6 +10,7 @@ export interface SubagentRunSummary {
 }
 
 export const SUBAGENT_REPORT_CUSTOM_TYPE = "percho-subagent-report";
+export const SUBAGENT_REPORT_BLOCKED_NOTICE = "subagent-report-delivery-paused";
 
 export type SubagentRunStatus =
 	| "queued"
@@ -111,6 +112,7 @@ export function subagentUiStatus(status: SubagentRunStatus): Exclude<SubagentRun
 
 /** 子代理运行结果（扩展 subagent 工具 details 提取，独立消息展示用） */
 export interface SubagentRunData {
+	cancellation?: "user" | "parent";
 	activity?: SubagentActivity;
 	usage?: SubagentObservedUsage;
 	/** Only built-in accepted delegations have control identities; legacy results do not. */
@@ -179,6 +181,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			parentSessionId?: unknown;
 			childSessionId?: unknown;
 			round?: unknown;
+			cancellation?: unknown;
 			report?: unknown;
 			tools?: unknown;
 			activity?: unknown;
@@ -212,6 +215,9 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			...(typeof rest.parentSessionId === "string" ? { parentSessionId: rest.parentSessionId } : {}),
 			...(typeof rest.childSessionId === "string" ? { childSessionId: rest.childSessionId } : {}),
 			...(typeof rest.round === "number" ? { round: rest.round } : {}),
+			...(rest.cancellation === "user" || rest.cancellation === "parent"
+				? { cancellation: rest.cancellation }
+				: {}),
 			...(typeof rest.report === "string" ? { report: rest.report } : {}),
 			...(error ? { error } : {}),
 			...(Array.isArray(rest.tools) && rest.tools.every((tool) => typeof tool === "string")
@@ -328,6 +334,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			parentSessionId: r.parentSessionId,
 			childSessionId: r.childSessionId,
 			round: r.round,
+			cancellation: r.cancellation,
 			report: r.content,
 			tools: r.tools,
 			toolRestrictions: r.toolRestrictions,

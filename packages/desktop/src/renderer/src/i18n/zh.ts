@@ -451,6 +451,9 @@ export const zh = {
 		max: "最大",
 	},
 	channelWake: { continued: "因频道 {topics} 新消息自动继续" },
+	subagentReturn: {
+		paused: "子代理报告暂未送达，自动回流已暂停；结果仍可查看。检查会话状态后，发送消息或明确重试可继续。",
+	},
 	channelWakePause: {
 		stopped: "频道自动继续已暂停：任务已停止。",
 		protection: "频道自动继续已暂停：需要处理保护状态。",

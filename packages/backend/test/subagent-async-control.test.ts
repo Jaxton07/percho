@@ -35,7 +35,7 @@ test("owned status preserves a normal blocked report, sources, and numbering aft
 		const run = status.transcript.subagents?.[0];
 		expect(run).toMatchObject({ status: "done", title: "独立标题", shortId: "A1" });
 		expect(await readFile(run?.sessionFile ?? "", "utf8")).toContain("独立标题");
-		expect(await f.backend.closeSession(parent.sessionId)).toEqual({ closed: true });
+		await expect.poll(() => f.backend.closeSession(parent.sessionId)).toEqual({ closed: true });
 		await f.backend.openSession(parent.sessionFile ?? "");
 		expect(f.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]).toMatchObject({
 			shortId: "A1",
@@ -166,6 +166,10 @@ test("another parent and a recalled source cannot control an old short id; numbe
 			.toBe("done");
 		const foreign = await f.run(second.sessionId, "STATUS FOREIGN");
 		expect(JSON.stringify(foreign)).toContain("Unknown subagent A1 in this parent and branch");
+		await expect
+			.poll(async () => await readFile(first.sessionFile as string, "utf8"))
+			.toContain("percho-subagent-delivery");
+		await expect.poll(() => f.backend.getSessionBaseline(first.sessionId).transcript.agentActive).toBe(false);
 		await f.backend.recallMessage(first.sessionId, { text: "CREATE FIRST" });
 		const old = await f.run(first.sessionId, "STATUS OLD BRANCH");
 		expect(JSON.stringify(old)).toContain("Unknown subagent A1 in this parent and branch");

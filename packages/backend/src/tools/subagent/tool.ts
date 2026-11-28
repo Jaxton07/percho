@@ -222,7 +222,7 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 			name: "subagent_cancel",
 			label: "Cancel subagent",
 			description:
-				"Cancel only the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. It does not cancel siblings or restart the model.",
+				"Cancel only the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
 			annotations: { readOnlyHint: false, destructiveHint: true },
 			parameters: Type.Object({ id: Type.String({ description: "Parent-local short id such as A1" }) }),
 			execute: async (_id, params, _signal, _update, ctx) => {

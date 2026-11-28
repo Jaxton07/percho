@@ -1,10 +1,16 @@
 import { AsyncResource } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { existsSync, statSync } from "node:fs";
+import type {
+	AgentActivityOutcome,
+	AgentSession,
+	BoundaryResult,
+	ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import {
 	extractSubagentRuns,
 	isActiveSubagent,
+	readUiResultEntry,
 	type SubagentRunData,
 	UI_RESULT_CUSTOM_TYPE,
 	UI_RESULT_VERSION,
@@ -12,7 +18,8 @@ import {
 	uiResultEntries,
 } from "@percho/shared";
 import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
-import { type SubagentReportRef, SubagentReports } from "./reports";
+import { diagnosticText } from "./observation";
+import { type SubagentReportRef, SubagentReports, subagentReportKey } from "./reports";
 import { type RunSubagentDeps, runSubagent, type SingleResult, type SubagentInputMessage } from "./runner";
 import { subagentLoadout } from "./tool-names";
 
@@ -28,6 +35,7 @@ type Execution = {
 	completion: Promise<void>;
 	complete: () => void;
 	terminal?: SingleResult;
+	generation: number;
 	sessionFile?: string;
 	message?: SubagentInputMessage;
 	send?: (message: SubagentInputMessage) => Promise<void>;
@@ -46,7 +54,14 @@ export class SubagentGroup {
 	private shutdownPromise?: Promise<void>;
 	private append?: (type: string, data: unknown) => void;
 	private reports?: SubagentReports;
+	private boundParent?: AgentSession;
+	private directory?: { cwd: string; dev: bigint; ino: bigint };
+	private readonly pendingReturns = new Map<string, SubagentReportRef>();
+	private returnTimer?: ReturnType<typeof setTimeout>;
+	private returning = false;
+	private returnPaused = false;
 	async bindSession(parent: AgentSession): Promise<void> {
+		this.boundParent = parent;
 		this.parentId = parent.sessionId;
 		this.reports = new SubagentReports(parent, {
 			append: (type, data) => {
@@ -54,6 +69,9 @@ export class SubagentGroup {
 				this.append(type, data);
 			},
 			epoch: () => this.stopGeneration,
+			onUndelivered: (refs) => {
+				this.pauseReturn("filtered", refs);
+			},
 			valid: (ref) =>
 				this.snapshots(parent).some(
 					(record) =>
@@ -84,10 +102,166 @@ export class SubagentGroup {
 	constructor(
 		private readonly deps: RunSubagentDeps & {
 			parent: (sessionId: string) => AgentSession;
+			canNotify?: (session: AgentSession) => boolean;
+			onReturnBlocked?: (sessionId: string) => void;
 			onSnapshot?: (sessionId: string, runs: SubagentRunData[]) => void;
 			onError: (error: unknown) => void;
 		},
 	) {}
+
+	private stageReturn(execution: Execution): void {
+		if (this.closing || execution.generation !== this.stopGeneration || !execution.terminal) return;
+		const run = extractSubagentRuns({ results: [execution.terminal] })?.[0];
+		if (!run?.shortId || !run.round) return;
+		const ref: SubagentReportRef = {
+			shortId: run.shortId,
+			round: run.round,
+			childSessionId: run.childSessionId,
+			sourceEntryId: execution.call.source.sourceEntryId,
+			toolCallId: execution.call.source.toolCallId,
+		};
+		this.pendingReturns.set(subagentReportKey(ref), ref);
+		this.scheduleReturn();
+	}
+	private scheduleReturn(): void {
+		if (this.closing || this.returnPaused || this.returning || this.returnTimer || !this.pendingReturns.size)
+			return;
+		this.returnTimer = setTimeout(() => {
+			this.returnTimer = undefined;
+			void this.returnReports().catch((error) => {
+				this.pauseReturn("unavailable", [...this.pendingReturns.values()], error);
+				this.deps.onError(
+					new Error(diagnosticText(error instanceof Error ? error.message : String(error), 1000).text),
+				);
+			});
+		}, 0);
+		this.returnTimer.unref();
+	}
+	private pauseReturn(reason: "filtered" | "unavailable", refs: SubagentReportRef[], error?: unknown): void {
+		if (this.returnPaused || this.closing) return;
+		this.returnPaused = true;
+		this.reports?.clearPending();
+		if (this.parentId) this.deps.onReturnBlocked?.(this.parentId);
+		this.append?.("percho-subagent-return-paused", {
+			version: 1,
+			reason,
+			refs,
+			timestamp: Date.now(),
+			...(error
+				? { error: diagnosticText(error instanceof Error ? error.message : String(error), 1000).text }
+				: {}),
+		});
+	}
+	private canReturn(parent: AgentSession): boolean {
+		if (this.closing || this.returnPaused || this.deps.canNotify?.(parent) === false || !this.directory)
+			return false;
+		const directory = statSync(this.directory.cwd, { bigint: true });
+		if (
+			!directory.isDirectory() ||
+			directory.dev !== this.directory.dev ||
+			directory.ino !== this.directory.ino
+		)
+			throw new Error("Delegation project directory identity changed");
+		return true;
+	}
+	private returnItems(parent: AgentSession) {
+		const delivered = this.reports?.delivered();
+		for (const ref of this.pendingReturns.values())
+			if (delivered?.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
+		const owned = this.snapshots(parent);
+		// Latest cards describe the current round. Read older terminal rounds from the same SDK branch.
+		const records = parent.sessionManager.getBranch().map(readUiResultEntry).reverse();
+		return [...this.pendingReturns.values()]
+			.sort((a, b) => Number(a.shortId.slice(1)) - Number(b.shortId.slice(1)) || a.round - b.round)
+			.flatMap((ref) => {
+				if (
+					!owned.some(
+						(record) =>
+							record.data.sourceEntryId === ref.sourceEntryId && record.data.toolCallId === ref.toolCallId,
+					)
+				)
+					return [];
+				const run = records
+					.flatMap((record) =>
+						record?.sourceEntryId === ref.sourceEntryId &&
+						record.toolCallId === ref.toolCallId &&
+						record.payload.kind === "subagent"
+							? record.payload.runs
+							: [],
+					)
+					.find(
+						(run) =>
+							run.shortId === ref.shortId &&
+							run.round === ref.round &&
+							run.childSessionId === ref.childSessionId &&
+							run.parentSessionId === parent.sessionId &&
+							!isActiveSubagent(run.status),
+					);
+				return run ? [{ run, ref }] : [];
+			});
+	}
+	atBoundary(outcome: AgentActivityOutcome): BoundaryResult | undefined {
+		const parent = this.boundParent;
+		if (outcome !== "completed" || !parent || !this.reports || !this.canReturn(parent)) return;
+		const message = this.reports.prepare(this.returnItems(parent), "automatic");
+		if (message) return { entries: [{ type: "custom_message", ...message }], continue: true };
+	}
+	parentSettled(aborted: boolean): void {
+		const last = this.boundParent?.messages.findLast((message) => message.role === "assistant");
+		if (aborted || last?.stopReason === "error") {
+			if (!aborted && this.returning) {
+				this.pauseReturn("unavailable", [...this.pendingReturns.values()], last?.errorMessage);
+				return;
+			}
+			this.returnPaused = true;
+			this.reports?.clearPending();
+			return;
+		}
+		this.scheduleReturn();
+	}
+	resumeParent(): void {
+		this.returnPaused = false;
+		this.scheduleReturn();
+	}
+	private async returnReports(): Promise<void> {
+		const parent = this.boundParent;
+		if (!parent || !this.reports || !parent.isIdle || !this.canReturn(parent)) return;
+		const items = this.returnItems(parent);
+		if (!items.length) return;
+		const lease = parent.tryAcquireIdleLease({ cancelCacheWarming: true });
+		if (!lease) {
+			this.returnTimer = setTimeout(() => {
+				this.returnTimer = undefined;
+				this.scheduleReturn();
+			}, 250);
+			this.returnTimer.unref();
+			return;
+		}
+		this.returning = true;
+		// No await between the lease release and SDK's synchronous admission of this real task.
+		lease.release();
+		try {
+			await this.reports.queue(items, "automatic");
+			const delivered = this.reports.delivered();
+			for (const ref of this.pendingReturns.values())
+				if (delivered.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
+			if (items.some((item) => !delivered.has(subagentReportKey(item.ref))))
+				this.pauseReturn(
+					"unavailable",
+					items.map((item) => item.ref),
+				);
+		} catch (error) {
+			this.pauseReturn(
+				"unavailable",
+				items.map((item) => item.ref),
+				error,
+			);
+			throw error;
+		} finally {
+			this.returning = false;
+			this.scheduleReturn();
+		}
+	}
 
 	/** Source authentication and nesting are owned by the existing UI-result extension. */
 	noteCall(source: Source, append: (type: string, data: unknown) => void): void {
@@ -231,6 +405,7 @@ export class SubagentGroup {
 		const stopGeneration = this.stopGeneration;
 		const targetStop = this.targetStops.get(shortId);
 		const parent = this.parent(ctx);
+		this.captureDirectory(ctx.cwd);
 		const run = this.inspect(ctx, shortId)[0];
 		if (!run?.round || !run.title) throw new Error("Subagent has no resumable identity");
 		if (run.status === "aborted" || run.status === "cancelling")
@@ -341,7 +516,16 @@ export class SubagentGroup {
 		const completion = new Promise<void>((done) => {
 			complete = done;
 		});
-		return { call, index, input, ctx, controller: new AbortController(), completion, complete };
+		return {
+			call,
+			index,
+			input,
+			ctx,
+			controller: new AbortController(),
+			completion,
+			complete,
+			generation: this.stopGeneration,
+		};
 	}
 
 	private persist(call: Call, ctx: ExtensionContext): void {
@@ -364,6 +548,7 @@ export class SubagentGroup {
 	accept(ctx: ExtensionContext, callId: string, tasks: PreparedTask[]): SingleResult[] {
 		if (this.closing) throw new Error("Subagent parent is closing");
 		const parent = this.parent(ctx);
+		this.captureDirectory(ctx.cwd);
 		const source = this.sources.get(callId);
 		if (!source) throw new Error("Subagent call has no authenticated SDK source");
 		const previous = this.snapshots(parent).find(
@@ -415,9 +600,23 @@ export class SubagentGroup {
 		queueMicrotask(() => this.drain());
 		return accepted;
 	}
+	private captureDirectory(cwd: string): void {
+		const directory = statSync(cwd, { bigint: true });
+		if (
+			this.directory &&
+			(this.directory.cwd !== cwd ||
+				this.directory.dev !== directory.dev ||
+				this.directory.ino !== directory.ino)
+		)
+			throw new Error("Delegation project directory identity changed");
+		this.directory = { cwd, dev: directory.dev, ino: directory.ino };
+	}
 
 	hasActive(): boolean {
-		return this.executions.size > 0;
+		if (this.executions.size > 0 || this.returning) return true;
+		if (!this.returnTimer) return false;
+		const delivered = this.reports?.delivered();
+		return [...this.pendingReturns.keys()].some((key) => !delivered?.has(key));
 	}
 
 	private drain(): void {
@@ -491,6 +690,7 @@ export class SubagentGroup {
 				this.deps.onError(error);
 			}
 			execution.terminal = structuredClone(call.results[index]);
+			this.stageReturn(execution);
 			execution.complete();
 			this.drain();
 		}
@@ -510,6 +710,7 @@ export class SubagentGroup {
 		call.results[index] = {
 			...(call.results[index] as SingleResult),
 			status: queued ? "aborted" : "cancelling",
+			cancellation: "parent",
 			exitCode: 1,
 		};
 		if (queued) {
@@ -520,12 +721,16 @@ export class SubagentGroup {
 		}
 		try {
 			this.persist(call, ctx);
+			if (queued) this.stageReturn(execution);
 		} finally {
 			await execution.completion;
 		}
 	}
 	async stopAll(): Promise<void> {
 		this.stopGeneration++;
+		if (this.returnTimer) clearTimeout(this.returnTimer);
+		this.returnTimer = undefined;
+		this.pendingReturns.clear();
 		this.reports?.clearPending();
 		const results = await Promise.allSettled(
 			[...this.executions.values()].map((execution) => this.stopExecution(execution)),

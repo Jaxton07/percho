@@ -29,6 +29,7 @@ export function observeSubagent(run: SubagentRunData) {
 		agent: run.agent,
 		title: run.title === undefined ? undefined : diagnosticText(run.title).text,
 		status: run.status,
+		cancellation: run.cancellation,
 		model: run.model,
 		thinkingLevel: run.thinkingLevel,
 		tools: run.tools,

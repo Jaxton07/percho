@@ -49,6 +49,7 @@ export interface SubagentUsage {
 }
 
 export interface SingleResult {
+	cancellation?: "user" | "parent";
 	activity?: SubagentActivity;
 	childSessionId?: string;
 	shortId?: string;
@@ -148,7 +149,7 @@ export interface SubagentRunHandle {
 	getSource?: () => import("../../session/read-only-view").RunningSessionSource;
 	/** 完整runner清理完成；删除必须等待，不能只等待SDK abort。 */
 	completion?: Promise<void>;
-	abort: () => Promise<void>;
+	abort: (by?: "user" | "parent") => Promise<void>;
 	dispose: () => void;
 	getBranch: () => ReturnType<SessionManager["getBranch"]>;
 }
@@ -449,7 +450,8 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		parentSessionId: input.parent?.sessionId,
 		gate: deps.createGate ? gate : undefined,
 		completion,
-		abort: async () => {
+		abort: async (by = "parent") => {
+			result.cancellation ??= by;
 			aborted = true;
 			cancellation.abort();
 			handle.dialogs?.cancelPending();

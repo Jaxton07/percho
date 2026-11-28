@@ -470,6 +470,10 @@ export const en: Messages = {
 		max: "Max",
 	},
 	channelWake: { continued: "Automatically continued due to new messages in channel {topics}" },
+	subagentReturn: {
+		paused:
+			"Subagent report delivery paused. Results remain available. Check the session, then send a message or explicitly retry to continue.",
+	},
 	channelWakePause: {
 		stopped: "Channel auto-continue paused: the task was stopped.",
 		protection: "Channel auto-continue paused: a protection needs attention.",

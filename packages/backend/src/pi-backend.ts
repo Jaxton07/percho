@@ -82,6 +82,7 @@ import {
 	REMOTE_DAILY_UNAVAILABLE,
 	readComposerDocument,
 	reduceTaskRun,
+	SUBAGENT_REPORT_BLOCKED_NOTICE,
 	type TaskRunState,
 	type TodoItem,
 	todosFromBranch,
@@ -186,6 +187,7 @@ import { makeShowImageTool } from "./tools/show-image";
 import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
 import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
+import { makeSubagentReportsExtension } from "./tools/subagent/reports";
 import type { SubagentRunHandle } from "./tools/subagent/runner";
 import { makeSubagentControlTools } from "./tools/subagent/tool";
 import { makeTodoTool } from "./tools/todo";
@@ -604,6 +606,7 @@ export class PiBackend {
 
 	private resumeChannelWake(entry: RegisteredSession): Promise<void> {
 		const id = entry.session.sessionId;
+		this.subagentGroups.get(entry.modeRef)?.resumeParent();
 		if (!this.wakePauses.has(id) && !this.pendingControls.has(id)) return Promise.resolve();
 		// Input is already admitted. A metadata write failure must not invite resending executed work.
 		return this.saveWakePause(id, entry.session.sessionFile, null).catch((error) => {
@@ -1429,6 +1432,34 @@ export class PiBackend {
 			} satisfies import("./tools/subagent/runner").RunSubagentDeps;
 			const group = new SubagentGroup({
 				...deps,
+				onReturnBlocked: (sessionId) =>
+					this.extensionNotifyEmitter.emit({
+						sessionId,
+						extensionPath: "<inline:subagent-reports>",
+						message: SUBAGENT_REPORT_BLOCKED_NOTICE,
+						level: "warning",
+					}),
+				canNotify: (session) => {
+					const entry = this.registry.get(session.sessionId);
+					return (
+						!!entry &&
+						entry.modeRef === modeRef &&
+						entry.session === session &&
+						!entry.readOnly &&
+						!this.stopping &&
+						!this.sessionDisposals.has(entry) &&
+						!this.deletingSessions.has(session.sessionId) &&
+						!this.archiveFrozen.has(entry) &&
+						!this.projectDeletion?.isDeleting(entry.cwd) &&
+						!this.pendingControls.has(session.sessionId) &&
+						!this.wakePauses.has(session.sessionId) &&
+						!session.compactionPause &&
+						!session.isCompacting &&
+						session.settingsManager.isProjectTrusted() &&
+						this.trustStore.get(entry.cwd) !== false &&
+						(!session.sessionFile || !this.fileOperations.has(session.sessionFile))
+					);
+				},
 				parent: (id) => {
 					// Existing owned delegations may append cleanup facts during the shutdown fence.
 					const entry = this.registry.get(id);
@@ -1570,6 +1601,9 @@ export class PiBackend {
 			}),
 		);
 		// todo-reminder 最后：compaction 后恢复注入的任务列表不被上游折叠
+		factories.push(
+			makeSubagentReportsExtension(() => (modeRef ? this.subagentGroups.get(modeRef) : undefined)),
+		);
 		factories.push(makeTodoReminderExtension());
 		return factories;
 	}
@@ -3159,7 +3193,7 @@ export class PiBackend {
 	async abort(sessionId: string): Promise<void> {
 		const child = this.runningSubagents.get(sessionId);
 		if (child) {
-			await child.abort();
+			await child.abort("user");
 			return;
 		}
 		const entry = this.registry.get(sessionId);

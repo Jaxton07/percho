@@ -1,6 +1,7 @@
-import type { SessionEvent, TrustRequest } from "@percho/shared";
+import { type SessionEvent, SUBAGENT_REPORT_BLOCKED_NOTICE, type TrustRequest } from "@percho/shared";
 import { useEffect } from "react";
 import { subscribeExecutionEnvironments } from "../environment-api";
+import { translate, useI18nStore } from "../i18n";
 import { useChannelNavigation } from "../stores/channel-navigation";
 import { useDraftStore, withDraftText } from "../stores/drafts";
 import { EventConflator } from "../stores/event-conflator";
@@ -74,6 +75,16 @@ export function useSessionEventBridge({
 				});
 			});
 			const offNotify = pi.onExtensionNotify((event) => {
+				if (
+					event.message === SUBAGENT_REPORT_BLOCKED_NOTICE &&
+					event.extensionPath === "<inline:subagent-reports>"
+				) {
+					pushExtensionToast(
+						event.level,
+						translate(useI18nStore.getState().language, "subagentReturn.paused"),
+					);
+					return;
+				}
 				pushExtensionToast(event.level, event.message, event.extensionPath || undefined);
 			});
 			const offEditorText = pi.onExtensionEditorText((event) => {

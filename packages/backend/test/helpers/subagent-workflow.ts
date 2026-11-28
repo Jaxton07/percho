@@ -38,8 +38,17 @@ export function reply(content: AssistantMessage["content"], aborted = false): As
 export const textReply = (text: string) => reply([{ type: "text", text }]);
 export const callReply = (name: string, args: object, id = name) =>
 	reply([{ type: "toolCall", id, name, arguments: args }]);
+export const isParentReport = (message: Context["messages"][number]) =>
+	message.role === "user" &&
+	(typeof message.content === "string"
+		? message.content.startsWith("Delegated round reports (")
+		: message.content.some(
+				(block) => block.type === "text" && block.text.startsWith("Delegated round reports ("),
+			));
+export const lastUserIndex = (context: Context) =>
+	context.messages.findLastIndex((message) => message.role === "user" && !isParentReport(message));
 export function lastUser(context: Context): string {
-	return JSON.stringify(context.messages.findLast((message) => message.role === "user")?.content);
+	return JSON.stringify(context.messages[lastUserIndex(context)]?.content);
 }
 
 /** Real production backend/SDK/files. Only the external model transport is replaced. */

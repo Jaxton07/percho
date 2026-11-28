@@ -2,11 +2,21 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context, ToolResultMessage } from "@earendil-works/pi-ai";
 import { expect, test } from "vitest";
-import { callReply, lastUser, latch, textReply, workflow } from "./helpers/subagent-workflow";
+import {
+	callReply,
+	isParentReport,
+	lastUser,
+	lastUserIndex,
+	latch,
+	textReply,
+	workflow,
+} from "./helpers/subagent-workflow";
 
 const contains = (context: Context, text: string) => JSON.stringify(context.messages).includes(text);
 const userContains = (context: Context, text: string) =>
-	context.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes(text));
+	context.messages.some(
+		(m) => m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes(text),
+	);
 
 test("continuing a failed round preserves its partial tool result without replaying the tool or old model request", async () => {
 	let reads = 0;
@@ -18,7 +28,7 @@ test("continuing a failed round preserves its partial tool result without replay
 			reads++;
 			return callReply("read", { path: "partial.txt" });
 		}
-		const index = context.messages.findLastIndex((m) => m.role === "user");
+		const index = lastUserIndex(context);
 		if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 			return textReply("Parent free");
 		return lastUser(context).includes("RESUME_PARTIAL")
@@ -68,7 +78,7 @@ test("a resumed round waiting for a slot does not claim the previous round's com
 			return context.messages.some((m) => m.role === "toolResult")
 				? textReply("First report")
 				: callReply("bash", { command: "printf queue-probe" });
-		const index = context.messages.findLastIndex((m) => m.role === "user");
+		const index = lastUserIndex(context);
 		if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 			return textReply("Parent free");
 		if (lastUser(context).includes("FILL_SLOTS"))
@@ -105,7 +115,7 @@ test("a resumed round waiting for a slot does not claim the previous round's com
 test("a foreign child header is rejected before SDK migration can rewrite the file", async () => {
 	const app = await workflow((context) => {
 		if (userContains(context, "CHILD_HEADER")) return textReply("Original report");
-		const index = context.messages.findLastIndex((m) => m.role === "user");
+		const index = lastUserIndex(context);
 		if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 			return textReply("Parent free");
 		return lastUser(context).includes("RESUME_HEADER")
@@ -141,7 +151,7 @@ test("a targeted cancel wins against a continuation still discovering its defini
 	const app = await workflow(
 		(context) => {
 			if (userContains(context, "CHILD_CANCEL_RACE")) return textReply("Original child report");
-			const index = context.messages.findLastIndex((m) => m.role === "user");
+			const index = lastUserIndex(context);
 			if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 				return textReply("Parent free");
 			return callReply("codemode", {
@@ -173,7 +183,7 @@ test("continuation confirms a newly discovered trusted project definition before
 			if (contains(context, "NEW_PROJECT_INSTRUCTIONS")) receivedNewInstructions = true;
 			return textReply("Child report");
 		}
-		const index = context.messages.findLastIndex((m) => m.role === "user");
+		const index = lastUserIndex(context);
 		if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 			return textReply("Parent free");
 		return lastUser(context).includes("CONTINUE_PROJECT")
@@ -218,7 +228,8 @@ test.each([false, true])(
 		const app = await workflow((context) => {
 			if (
 				context.messages.some(
-					(m) => m.role === "user" && JSON.stringify(m.content).includes("CHILD_ORIGINAL"),
+					(m) =>
+						m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes("CHILD_ORIGINAL"),
 				)
 			) {
 				if (contains(context, "CHILD_FOLLOWUP")) return textReply("Second child report");
@@ -271,8 +282,10 @@ test.each([false, true])(
 			expect(initialReads).toBe(1);
 			const request = app.requests.find(
 				(c) =>
-					c.messages.some((m) => m.role === "user" && JSON.stringify(m.content).includes("CHILD_ORIGINAL")) &&
-					contains(c, "CHILD_FOLLOWUP"),
+					c.messages.some(
+						(m) =>
+							m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes("CHILD_ORIGINAL"),
+					) && contains(c, "CHILD_FOLLOWUP"),
 			);
 			expect(JSON.stringify(request?.messages)).toContain("Original read receipt");
 			expect(JSON.stringify(request?.messages)).toContain("First child report");
@@ -312,7 +325,7 @@ test("two accepted messages steer only their target after its real permission-bl
 			}
 			const command = lastUser(context).match(/SEND_(FIRST|SECOND)/)?.[1];
 			if (command) {
-				const index = context.messages.findLastIndex((m) => m.role === "user");
+				const index = lastUserIndex(context);
 				const result = context.messages.slice(index + 1).find((m) => m.role === "toolResult");
 				if (result) {
 					receipts.push(result as ToolResultMessage);
@@ -400,7 +413,7 @@ test("an idle continuation rechecks the tightened parent permission with the sam
 					: callReply("read", { path: "protected.txt" });
 			}
 			const follow = lastUser(context).includes("TIGHTEN_AND_CONTINUE");
-			const index = context.messages.findLastIndex((m) => m.role === "user");
+			const index = lastUserIndex(context);
 			if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 				return textReply("Parent idle");
 			return follow
@@ -454,7 +467,7 @@ test("stopped and foreign delegations reject messages without creating another c
 			await release.promise;
 			return textReply("Late child");
 		}
-		const index = context.messages.findLastIndex((m) => m.role === "user");
+		const index = lastUserIndex(context);
 		control = context.messages.slice(index + 1).find((m) => m.role === "toolResult") as
 			| ToolResultMessage
 			| undefined;
