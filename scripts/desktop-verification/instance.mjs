@@ -1,33 +1,30 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import {
-	cp,
-	lstat,
-	mkdir,
-	open,
-	readdir,
-	readFile,
-	realpath,
-	rename,
-	symlink,
-	writeFile,
-} from "node:fs/promises";
-import { createServer } from "node:net";
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, open, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { desktopShellBundle, prepareDesktopShell } from "../desktop-shell.mjs";
 import { retireMacApplication } from "../macos-app-cleanup.mjs";
 import { cleanOwnedGroup } from "../performance/process.mjs";
 import { connect } from "../session-rendering-cdp.mjs";
+import {
+	defaultRepo,
+	freezeOutput,
+	outputDigest,
+	pageUrl,
+	validateMode,
+	verificationBase,
+	withOutputLock,
+} from "./artifacts.mjs";
 import { diagnosticUrl } from "./diagnostic-url.mjs";
+import { privateEnvironment } from "./environment.mjs";
+import { availablePort } from "./ports.mjs";
+import { readPreparation } from "./prepare.mjs";
 
 const execAsync = promisify(execFile);
 const exec = (command, args, options) => execAsync(command, args, { timeout: 3000, ...options });
-const defaultRepo = resolve(import.meta.dirname, "../..");
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const base = (repo) => join(repo, ".local/tmp/desktop-verification");
 
 async function save(state) {
 	const file = join(state.directory, "instance.json");
@@ -36,7 +33,7 @@ async function save(state) {
 }
 async function load(handle, repo) {
 	assert.match(handle ?? "", /^[a-f0-9-]{36}$/, "Unknown instance handle");
-	const directory = join(base(repo), handle);
+	const directory = join(verificationBase(repo), handle);
 	assert.equal(await realpath(directory), directory, "Instance directory changed ownership");
 	const state = JSON.parse(await readFile(join(directory, "instance.json"), "utf8"));
 	assert.equal(state.handle, handle);
@@ -47,18 +44,8 @@ async function load(handle, repo) {
 	return state;
 }
 
-async function availablePort() {
-	const server = createServer();
-	return new Promise((resolvePort, reject) => {
-		server.once("error", reject);
-		server.listen(0, "127.0.0.1", () => {
-			const { port } = server.address();
-			server.close(() => resolvePort(port));
-		});
-	});
-}
-
-async function processes(state) {
+async function processes(state, service = false) {
+	const target = service ? state.server : state;
 	const { stdout } = await exec("/bin/ps", ["-axo", "pid=,pgid=,stat=,command="], {
 		maxBuffer: 4 * 1024 * 1024,
 	});
@@ -69,17 +56,22 @@ async function processes(state) {
 			const [, pid, group, stat, command] = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/) ?? [];
 			return { pid: Number(pid), group: Number(group), stat, command };
 		})
-		.filter((p) => p.group === state.pid && !p.stat.startsWith("Z"));
-	const leader = members.find((p) => p.pid === state.pid);
+		.filter((p) => p.group === target.pid && !p.stat.startsWith("Z"));
+	const leader = members.find((p) => p.pid === target.pid);
 	if (leader) {
 		assert(
-			leader.command.startsWith(`${state.executable} ${state.host} `) &&
-				leader.command.includes(`--user-data-dir=${join(state.directory, "user-data")}`),
+			service
+				? leader.command ===
+						`${process.execPath} ${resolve(import.meta.dirname, "dev-server.mjs")} ${state.repo} ${state.directory} ${state.handle}`
+				: leader.command.startsWith(`${state.executable} ${state.host} `) &&
+						leader.command.includes(`--user-data-dir=${join(state.directory, "user-data")}`),
 			"Process group changed ownership; refusing control",
 		);
-		if (state.processStart) {
-			const { stdout } = await exec("/bin/ps", ["-p", String(state.pid), "-o", "lstart="], { timeout: 3000 });
-			assert.equal(stdout.trim(), state.processStart, "Process birth changed; refusing control");
+		if (target.processStart) {
+			const { stdout } = await exec("/bin/ps", ["-p", String(target.pid), "-o", "lstart="], {
+				timeout: 3000,
+			});
+			assert.equal(stdout.trim(), target.processStart, "Process birth changed; refusing control");
 		}
 	} else
 		for (const member of members) {
@@ -111,7 +103,8 @@ async function mainConnection(state) {
 	try {
 		const identity = await client.eval(`(()=>{const e=${electron};return {
 			pid:process.pid,owner:process.env.PERCHO_VERIFY_OWNER,agentDir:process.env.PI_CODING_AGENT_DIR,
-			userData:e.app.getPath('userData'),appPath:e.app.getAppPath(),exe:e.app.getPath('exe'),argv:process.argv
+			userData:e.app.getPath('userData'),appPath:e.app.getAppPath(),exe:e.app.getPath('exe'),argv:process.argv,
+			rendererUrl:process.env.ELECTRON_RENDERER_URL??null
 		}})()`);
 		assert.equal(identity.pid, state.pid);
 		assert.equal(identity.owner, state.handle);
@@ -119,6 +112,7 @@ async function mainConnection(state) {
 		assert.equal(identity.exe, state.executable);
 		assert.equal(identity.agentDir, state.agentDir);
 		assert.equal(identity.userData, state.userDataDir);
+		assert.equal(identity.rendererUrl, state.mode === "development" ? pageUrl(state) : null);
 		assert(identity.argv.includes(`--user-data-dir=${join(state.directory, "user-data")}`));
 		return { client, identity };
 	} catch (error) {
@@ -128,8 +122,15 @@ async function mainConnection(state) {
 }
 
 async function pageConnection(state) {
+	if (state.mode === "development") {
+		assert(
+			(await processes(state, true)).some((p) => p.pid === state.server.pid),
+			"Development server exited",
+		);
+		await listener(state.server.port, state.server.pid);
+	}
 	await listener(state.cdpPort, state.pid);
-	const url = pathToFileURL(join(state.host, "out/renderer/index.html")).href;
+	const url = pageUrl(state);
 	const client = await connect(state.cdpPort, {
 		select: (t) => t.type === "page" && t.url.split(/[?#]/)[0] === url,
 		timeoutMs: 3000,
@@ -145,33 +146,83 @@ async function pageConnection(state) {
 	}
 }
 
-async function hashTree(directory, hash = createHash("sha256"), prefix = "") {
-	for (const name of (await readdir(directory)).sort()) {
-		const path = join(directory, name);
-		const stat = await lstat(path);
-		assert(!stat.isSymbolicLink(), "Built output must not contain symlinks");
-		if (stat.isDirectory()) await hashTree(path, hash, `${prefix}${name}/`);
-		else {
-			hash.update(`${prefix}${name}\0`);
-			hash.update(await readFile(path));
-		}
+async function startDevelopmentServer(state, env, signal) {
+	signal.throwIfAborted();
+	const log = await open(join(state.directory, "development.log"), "wx", 0o600);
+	let child;
+	try {
+		child = spawn(
+			process.execPath,
+			[resolve(import.meta.dirname, "dev-server.mjs"), state.repo, state.directory, state.handle],
+			{
+				cwd: join(state.directory, "project"),
+				env,
+				detached: true,
+				stdio: ["ignore", log.fd, log.fd, "ipc"],
+			},
+		);
+		state.server = { pid: child.pid };
+		const message = await new Promise((resolveMessage, reject) => {
+			const finish = (error, value) => {
+				child.off("message", onMessage);
+				child.off("error", onError);
+				child.off("exit", onExit);
+				signal.removeEventListener("abort", onAbort);
+				error ? reject(error) : resolveMessage(value);
+			};
+			const onMessage = (value) => finish(null, value);
+			const onError = (error) => finish(error);
+			const onExit = (code) => finish(new Error(`Development server exited (${code}); see development.log`));
+			const onAbort = () => finish(signal.reason);
+			child.once("message", onMessage);
+			child.once("error", onError);
+			child.once("exit", onExit);
+			signal.addEventListener("abort", onAbort, { once: true });
+			if (signal.aborted) onAbort();
+		});
+		assert(
+			Number.isInteger(message.port) && message.port > 0 && message.port < 65536,
+			"Invalid development port",
+		);
+		state.server.port = message.port;
+		state.server.processStart = (
+			await exec("/bin/ps", ["-p", String(child.pid), "-o", "lstart="])
+		).stdout.trim();
+		await listener(message.port, child.pid);
+	} finally {
+		if (child?.connected) child.disconnect();
+		child?.unref();
+		await log.close();
 	}
-	return hash;
 }
 
-export async function start({ repo = defaultRepo, timeoutMs = 90000, signal } = {}) {
+export async function start({
+	repo = defaultRepo,
+	mode = "production-file",
+	preparation,
+	timeoutMs = 90000,
+	signal,
+} = {}) {
 	assert.equal(process.platform, "darwin", "Private desktop verification currently supports macOS only");
+	validateMode(mode);
 	repo = await realpath(repo);
+	assert(mode !== "development" || preparation, "Development mode requires successful preparation");
+	const prepared = preparation ? await readPreparation(preparation, { repo }) : undefined;
+	if (prepared) {
+		assert(prepared.ok && prepared.phase === "prepared", "Start requires successful preparation");
+		assert.equal(prepared.mode, mode, "Preparation mode mismatch");
+	}
 	assert(Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 120000, "Invalid startup timeout");
 	const handle = randomUUID();
-	const directory = join(base(repo), handle);
+	const directory = join(verificationBase(repo), handle);
 	await mkdir(directory, { recursive: true, mode: 0o700 });
 	assert.equal(await realpath(directory), directory);
 	const state = {
 		version: 1,
 		handle,
 		directory,
-		mode: "production-file",
+		mode,
+		repo,
 		phase: "preparing",
 		ok: false,
 		business: "not-checked",
@@ -189,28 +240,16 @@ export async function start({ repo = defaultRepo, timeoutMs = 90000, signal } = 
 	let child;
 	try {
 		deadlineSignal.throwIfAborted();
-		const output = join(repo, "packages/desktop/out");
-		await Promise.all(
-			["main/index.js", "preload/index.cjs", "renderer/index.html"].map((file) =>
-				readFile(join(output, file)),
-			),
-		).catch((error) => {
-			if (error.code === "ENOENT")
-				throw new Error("Missing built output; run npm run build explicitly before starting");
-			throw error;
-		});
-		const before = (await hashTree(output)).digest("hex");
-		await mkdir(state.host);
-		for (const part of ["out", "build", "resources"])
-			await cp(join(repo, "packages/desktop", part), join(state.host, part), { recursive: true });
-		const sha256 = (await hashTree(join(state.host, "out"))).digest("hex");
-		assert.equal(sha256, before, "Built output changed while freezing; prepare again");
-		state.build = {
-			sha256,
-			sourceCommit: null,
-			source: output,
-			note: "Frozen existing output; source revision not attested",
-		};
+		if (prepared) {
+			assert.equal(await outputDigest(prepared.host), prepared.build.sha256, "Prepared output changed");
+			await cp(prepared.host, state.host, { recursive: true });
+			assert.equal(
+				await outputDigest(state.host),
+				prepared.build.sha256,
+				"Prepared output changed while copying",
+			);
+			state.build = prepared.build;
+		} else state.build = await withOutputLock(repo, () => freezeOutput(repo, state.host));
 		await writeFile(
 			join(state.host, "package.json"),
 			JSON.stringify({
@@ -221,28 +260,24 @@ export async function start({ repo = defaultRepo, timeoutMs = 90000, signal } = 
 			}),
 		);
 		await symlink(join(repo, "packages/desktop/node_modules"), join(state.host, "node_modules"), "dir");
-		for (const name of ["home", "tmp", "config", "cache", "data", "project", "shell"])
-			await mkdir(join(directory, name), { mode: 0o700 });
+		const env = await privateEnvironment(directory);
+		for (const name of ["project", "shell"]) await mkdir(join(directory, name), { mode: 0o700 });
 		// Do not seed storage markers: the real startup controller initializes this absent agent root.
 		Object.assign(state, await prepareDesktopShell(join(directory, "shell"), { signal: deadlineSignal }));
+		Object.assign(env, {
+			PERCHO_AGENT_DIR: state.agentDir,
+			PERCHO_VERIFY_OWNER: handle,
+		});
+		if (mode === "development") {
+			state.phase = "development-server";
+			await startDevelopmentServer(state, env, deadlineSignal);
+			env.ELECTRON_RENDERER_URL = pageUrl(state);
+			await save(state);
+		}
 		state.cdpPort = await availablePort();
 		do {
 			state.inspectPort = await availablePort();
 		} while (state.inspectPort === state.cdpPort);
-		const env = Object.fromEntries(
-			["PATH", "LANG", "LC_ALL", "LC_CTYPE"].filter((k) => process.env[k]).map((k) => [k, process.env[k]]),
-		);
-		Object.assign(env, {
-			HOME: join(directory, "home"),
-			TMPDIR: join(directory, "tmp"),
-			TMP: join(directory, "tmp"),
-			TEMP: join(directory, "tmp"),
-			XDG_CONFIG_HOME: join(directory, "config"),
-			XDG_CACHE_HOME: join(directory, "cache"),
-			XDG_DATA_HOME: join(directory, "data"),
-			PERCHO_AGENT_DIR: state.agentDir,
-			PERCHO_VERIFY_OWNER: handle,
-		});
 		const log = await open(join(directory, "desktop.log"), "wx", 0o600);
 		try {
 			child = spawn(
@@ -312,7 +347,7 @@ export async function start({ repo = defaultRepo, timeoutMs = 90000, signal } = 
 		return state;
 	} catch (error) {
 		state.ok = false;
-		state.failure = { phase: state.phase, message: error.message };
+		state.failure = { phase: state.phase, message: error.message, code: error.code };
 		await cleanup(state);
 		state.phase = "failed";
 		await save(state);
@@ -326,6 +361,11 @@ async function cleanup(state) {
 	const errors = [];
 	try {
 		if (state.pid && (await processes(state)).length) await cleanOwnedGroup({ pid: state.pid });
+	} catch (error) {
+		errors.push(error.message);
+	}
+	try {
+		if (state.server?.pid && (await processes(state, true)).length) await cleanOwnedGroup(state.server);
 	} catch (error) {
 		errors.push(error.message);
 	}

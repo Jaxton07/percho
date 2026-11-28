@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pageUrl } from "./artifacts.mjs";
 import { diagnosticUrl } from "./diagnostic-url.mjs";
 import { openPage, readInstance, stop } from "./instance.mjs";
 
@@ -56,7 +56,7 @@ function captureDiagnostics(client) {
 }
 
 async function ready(client, state, signal) {
-	const url = pathToFileURL(join(state.host, "out/renderer/index.html")).href;
+	const url = pageUrl(state);
 	for (;;) {
 		signal.throwIfAborted();
 		const page =
@@ -239,11 +239,7 @@ export async function check(handle, options = {}, { signal } = {}) {
 		const after = (await client.send("Page.getFrameTree")).frameTree.frame;
 		record.document.screenshotLoaderId = after.loaderId;
 		assert(current.loaderId === after.loaderId && !loading, "Document changed during screenshot");
-		assert.equal(
-			after.url.split(/[?#]/)[0],
-			pathToFileURL(join(state.host, "out/renderer/index.html")).href,
-			"Page changed during screenshot",
-		);
+		assert.equal(after.url.split(/[?#]/)[0], pageUrl(state), "Page changed during screenshot");
 		cancelled.throwIfAborted();
 		record.screenshot = join(directory, `${evidence}.png`);
 		await writeFile(record.screenshot, Buffer.from(shot.data, "base64"), { mode: 0o600, flag: "wx" });

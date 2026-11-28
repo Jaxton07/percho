@@ -6,17 +6,35 @@
 
 ## 启动与确认实例
 
-macOS 上验收已有生产构建时，优先使用项目入口（启动不会自动构建）：
+macOS 上优先使用项目入口。构建与启动分开，先明确准备，再用返回的准备句柄启动：
 
 ```bash
-node scripts/desktop-verification.mjs start
+node scripts/desktop-verification.mjs prepare
+node scripts/desktop-verification.mjs prepared <返回的preparation>
+node scripts/desktop-verification.mjs start '{"preparation":"<返回的preparation>"}'
 node scripts/desktop-verification.mjs status <返回的handle>
 node scripts/desktop-verification.mjs stop <返回的handle>
 ```
 
-入口冻结现有 `out` 到 `.local/tmp/desktop-verification/`，用独立 DEV 外壳、私有 agent/userData
-和项目启动真实 `file://` 页面。返回 JSON 包含句柄、实际目录/端口、产物摘要、就绪状态和清理结果。
-未记录来源提交的已有产物会明确标为未知，不能据当前 HEAD 宣称最新版。页面可操作只说明基础设施就绪，
+`prepare` 执行真实 `npm run build`，成功后在同一输出锁内冻结产物；失败保留实际退出码、日志路径和失败阶段，不能拿旧产物继续。
+`start` 不构建；不传准备句柄时只冻结已有输出，并明确标记未经本入口构建。准备与实例各有独立目录，
+已运行实例不读取公共 `out`，后续准备不会改写它的版本证据。输出摘要可与准备结果核对，来源提交仍标为未知，不能据当前 HEAD 宣称最新版。
+同一仓库的入口准备和旧输出冻结共用最小互斥，冲突返回 busy；它不控制入口之外的手工构建。进程被强杀留下的 `output.lock` 不会自动抢占，须核对其中的 owner 后再清理。
+
+两种模式都用独立 DEV 外壳、私有 agent/userData 和项目。默认 `production-file` 启动冻结的真实 `file://` 页面；
+开发模式显式选择，不会互相回退：
+
+```bash
+node scripts/desktop-verification.mjs prepare '{"mode":"development"}'
+node scripts/desktop-verification.mjs start '{"mode":"development","preparation":"<返回的preparation>"}'
+```
+
+开发模式使用该次冻结的主进程和 preload，renderer 由当前源码的独立 Vite 服务提供（包括热更新）；不宣称整个页面由产物摘要固定。
+服务只监听随机本机端口，缓存和环境文件目录也在实例私有目录。状态、检查与停止都核对服务和 Electron 的实际归属，停止同时关闭两者。
+修改主进程或 preload 后应重新准备并启动，不依赖 renderer 热更新。
+
+返回 JSON 包含模式、句柄、实际目录/端口、产物摘要、就绪状态和清理结果。准备默认10分钟、启动90秒、页面检查30秒，
+可分别通过对应操作的 `timeoutMs` 调整（上限15分钟、120秒、90秒）。页面可操作只说明基础设施就绪，
 不代表业务验收通过；启动失败也保留句柄和诊断，清理未完成时须按该句柄重试停止。
 查询和停止只接受本入口句柄，不接受外部端口/PID。已有 Dev 与正式版继续使用自己的入口。
 `npm run test:desktop-verification` 会启动并关闭真实私有 Electron，需桌面环境；这不等同安装包或其他平台验收。

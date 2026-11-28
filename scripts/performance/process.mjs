@@ -95,12 +95,19 @@ export async function runProcess({
 		} catch (cleanupError) {
 			failure = Object.assign(
 				new Error(`${failure ? `${failure.message}; ` : ""}cleanup failed: ${cleanupError.message}`),
-				{ cleanupResult: { completed: false, kind: "command", errors: [cleanupError.message] } },
+				{
+					cleanupResult: {
+						completed: false,
+						kind: "command",
+						pid: child.pid,
+						errors: [cleanupError.message],
+					},
+				},
 			);
 		} finally {
 			await log.close();
 		}
 	}
-	if (failure) throw failure;
+	if (failure) throw Object.assign(failure, { commandResult: result });
 	return result;
 }
