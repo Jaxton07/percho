@@ -1189,6 +1189,7 @@ export async function synchronizeEnvironmentSessions(
 							...(previous ?? { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] }),
 							streaming: null,
 							agentActive: summary.streaming,
+							subagents: summary.subagents,
 							compacting: summary.compacting,
 							compactionPause: summary.compactionPause ?? null,
 							channelWakePause: summary.channelWakePause ?? null,

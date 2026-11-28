@@ -70,6 +70,7 @@ function stubSession() {
 			return () => listeners.delete(fn);
 		},
 		setSessionName: () => undefined,
+		getActiveToolNames: () => ["read"],
 		bindExtensions: async () => undefined,
 		prompt: async () => {
 			for (const fn of listeners) fn({ type: "agent_settled", aborted: false });

@@ -7,6 +7,9 @@ import { Tooltip } from "../ui/Tooltip";
 const STATUS_KEYS = {
 	running: "message.subagent.running",
 	queued: "message.subagent.queued",
+	starting: "message.subagent.starting",
+	cancelling: "message.subagent.cancelling",
+	interrupted: "message.subagent.interrupted",
 	done: "message.subagent.done",
 	error: "message.subagent.failed",
 	aborted: "message.subagent.aborted",
@@ -20,8 +23,12 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 
 	// runner 创建会话文件后即回填 sessionFile；运行中同样允许打开只读检视页。
 	const clickable = run.sessionFile != null;
-	const statusLabel = t(STATUS_KEYS[run.status]);
-	const label = run.title || `${t("message.subagent.worker")} ${index}`;
+	const statusLabel = t(
+		run.shortId && run.status === "done" ? "message.subagent.finished" : STATUS_KEYS[run.status],
+	);
+	const label = run.title
+		? `${run.shortId ? `${run.shortId} · ` : ""}${run.title}`
+		: `${t("message.subagent.worker")} ${index}`;
 
 	const button = (
 		<button

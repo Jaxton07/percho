@@ -1,0 +1,136 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import {
+	type AssistantMessage,
+	type Context,
+	createAssistantMessageEventStream,
+} from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { expect, vi } from "vitest";
+import { PiBackend } from "../../src/pi-backend";
+
+export function latch() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+export function reply(content: AssistantMessage["content"], aborted = false): AssistantMessage {
+	return {
+		role: "assistant",
+		api: "openai-completions",
+		provider: "async-fixture",
+		model: "fixture",
+		timestamp: Date.now(),
+		stopReason: aborted ? "aborted" : content.some((b) => b.type === "toolCall") ? "toolUse" : "stop",
+		content,
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	};
+}
+export const textReply = (text: string) => reply([{ type: "text", text }]);
+export const callReply = (name: string, args: object, id = name) =>
+	reply([{ type: "toolCall", id, name, arguments: args }]);
+export function lastUser(context: Context): string {
+	return JSON.stringify(context.messages.findLast((message) => message.role === "user")?.content);
+}
+
+/** Real production backend/SDK/files. Only the external model transport is replaced. */
+export async function workflow(
+	answer: (context: Context, signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>,
+	{
+		codemode = false,
+		abortResponse,
+		onAbort,
+	}: {
+		codemode?: boolean;
+		abortResponse?: Promise<void>;
+		onAbort?: () => void;
+	} = {},
+) {
+	const base = resolve("../../.local/tmp/subagent-async");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "case-"));
+	const cwd = join(root, "project"),
+		agentDir = join(root, "agent");
+	await mkdir(cwd);
+	await mkdir(agentDir);
+	vi.stubEnv("HOME", root);
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	await writeFile(
+		join(agentDir, "settings.json"),
+		JSON.stringify({
+			cacheWarming: "off",
+			retry: { enabled: false },
+			compaction: { enabled: false },
+			channelWatchEnabled: false,
+		}),
+	);
+	await writeFile(join(agentDir, "codemode.json"), JSON.stringify({ enabled: codemode, only: codemode }));
+	const requests: Context[] = [];
+	vi.spyOn(ModelRuntime.prototype, "streamSimple").mockImplementation((_model, context, options) => {
+		requests.push(structuredClone(context));
+		const stream = createAssistantMessageEventStream();
+		let finished = false;
+		const finish = (message: AssistantMessage) => {
+			if (finished) return;
+			finished = true;
+			stream.push({
+				type: "done",
+				reason:
+					message.stopReason === "toolUse"
+						? "toolUse"
+						: message.stopReason === "aborted"
+							? "aborted"
+							: "stop",
+				message,
+			});
+		};
+		const abort = () => {
+			onAbort?.();
+			if (abortResponse) void abortResponse.then(() => finish(reply([], true)));
+			else finish(reply([], true));
+		};
+		options?.signal?.addEventListener("abort", abort, { once: true });
+		void Promise.resolve(answer(context, options?.signal))
+			.then(finish)
+			.finally(() => options?.signal?.removeEventListener("abort", abort));
+		return stream;
+	});
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false, subagentPreferBuiltin: true });
+	await backend.settings.addCustomProvider({
+		id: "async-fixture",
+		api: "openai-completions",
+		baseUrl: "https://example.invalid",
+		apiKey: "private-fixture",
+		models: [{ id: "fixture", contextWindow: 128000, maxTokens: 1024 }],
+	});
+	return {
+		backend,
+		cwd,
+		agentDir,
+		requests,
+		create: () => backend.createSession({ cwd, provider: "async-fixture", modelId: "fixture" }),
+		async run(id: string, text: string) {
+			await backend.prompt(id, text);
+			await expect
+				.poll(() => backend.getLoadedSessions().find((s) => s.meta.sessionId === id)?.streaming)
+				.toBe(false);
+			return backend.getSessionBaseline(id);
+		},
+		async close() {
+			for (const loaded of backend.getLoadedSessions()) await backend.abort(loaded.meta.sessionId);
+			backend.dispose();
+			vi.restoreAllMocks();
+			vi.unstubAllEnvs();
+			await rm(root, { recursive: true, force: true });
+		},
+	};
+}

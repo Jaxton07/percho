@@ -525,6 +525,7 @@ export type SessionEvent =
 	  })
 	| SubagentMutexEvent
 	| StreamGuardTrippedEvent
+	| { type: "subagent_update"; runs: SubagentRunData[] }
 	| { type: "channel_wake_pause"; pause: ChannelWakePause | null };
 
 /** 渲染进程收到的统一事件包络 */
@@ -563,6 +564,7 @@ export interface SessionBaseline {
 	permissionMode: PermissionMode;
 }
 export interface LoadedSessionSummary {
+	subagents?: SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
 	compactionPause?: import("@earendil-works/pi-coding-agent").CompactionPause | null;
 	sequence: number;

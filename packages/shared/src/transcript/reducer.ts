@@ -295,6 +295,7 @@ export const REDUCED_EVENT_TYPES = [
 	"summarization_retry_attempt_start",
 	"summarization_retry_finished",
 	"subagent_mutex",
+	"subagent_update",
 	"auto_retry_start",
 	"auto_retry_end",
 	"stream_guard_tripped",
@@ -306,8 +307,31 @@ export type ReducedEventTypeName = (typeof REDUCED_EVENT_TYPES)[number];
  * pi 事件 → UI 状态 reducer。
  * 事件经 IPC 原样转发（AgentSessionEvent），本函数纯函数化应用。
  */
+export function applySubagentSnapshot(
+	state: SessionTranscriptState,
+	runs: import("../subagent").SubagentRunData[],
+): SessionTranscriptState {
+	const current = new Map(runs.filter((run) => run.shortId).map((run) => [run.shortId, run]));
+	const update = (run: SubagentRunUi): SubagentRunUi => {
+		const next = run.shortId && current.get(run.shortId);
+		return next ? { ...run, ...next, status: subagentUiStatus(next.status) } : run;
+	};
+	return {
+		...state,
+		subagents: runs,
+		messages: state.messages.map((message) =>
+			message.kind === "subagent" ? { ...message, runs: message.runs.map(update) } : message,
+		),
+		streaming: state.streaming
+			? { ...state.streaming, subagentRuns: state.streaming.subagentRuns.map(update) }
+			: null,
+	};
+}
+
 export function reduceEvent(state: SessionTranscriptState, event: SessionEvent): SessionTranscriptState {
 	switch (event.type) {
+		case "subagent_update":
+			return applySubagentSnapshot(state, event.runs);
 		case "stream_guard_tripped": {
 			// 熔断显形：warning 卡（含 verdict detail）；同轮 pending 的 LLM 错误卡不再落（熔断卡是唯一解释）
 			// 先 finalize 再落卡——熔断发生在流式中途（message_update 触发），partial 正文必须先固化在卡前
@@ -652,6 +676,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			if (!streaming) return next;
 			const extracted = extractSubagentRuns(
 				(event.result as { details?: unknown } | null | undefined)?.details,
+			)?.map(
+				(run) => state.subagents?.find((current) => run.shortId && current.shortId === run.shortId) ?? run,
 			);
 			const placement = streaming.subagentByToolCallId[event.toolCallId];
 			if (placement !== undefined || (extracted && extracted.length > 0)) {

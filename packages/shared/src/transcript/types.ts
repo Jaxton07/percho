@@ -21,12 +21,13 @@ export interface RetryInfo {
 
 /** 子代理运行（UI 态：流式期 running，固化后 done/error） */
 export interface SubagentRunUi {
+	shortId?: string;
 	/** 本地稳定标识（React key 用） */
 	key: string;
 	agent: string;
 	title?: string;
 	task?: string;
-	status: "running" | "done" | "error" | "queued" | "aborted";
+	status: "running" | "done" | "error" | "queued" | "aborted" | "starting" | "cancelling" | "interrupted";
 	summary?: SubagentRunSummary;
 	index?: number;
 	model?: string;
@@ -190,6 +191,8 @@ export interface StreamingState {
 export type SessionPhase = "idle" | "streaming" | "awaiting_permission";
 
 export interface SessionTranscriptState {
+	/** Authoritative owned delegations; independent of the parent's SDK streaming state. */
+	subagents?: import("../subagent").SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
 	/** 缺省为完整历史；分页元数据仅由同源baseline/历史页推进。 */
 	history?: SessionHistoryWindow;

@@ -67,6 +67,7 @@ import type {
 	TrustResolved,
 } from "@percho/shared";
 import {
+	applySubagentSnapshot,
 	COLLABORATION_CHANNELS,
 	type ComposerDocument,
 	composerDocumentFromText,
@@ -183,8 +184,10 @@ import { makeEvapExtension, reportEvapBatch } from "./tools/context-evaporation"
 import { makeShowChartTool } from "./tools/show-chart";
 import { makeShowImageTool } from "./tools/show-image";
 import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
+import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
 import type { SubagentRunHandle } from "./tools/subagent/runner";
+import { makeSubagentControlTools } from "./tools/subagent/tool";
 import { makeTodoTool } from "./tools/todo";
 import { makeTodoReminderExtension } from "./tools/todo-reminder";
 import { makeUiResultsExtension } from "./tools/ui-results";
@@ -370,7 +373,10 @@ export class PiBackend {
 			if (!entry.readOnly) attempt(() => entry.session.clearQueue());
 		}
 		this.shutdownAborts = Promise.allSettled(
-			this.registry.list().map((entry) => Promise.resolve().then(() => entry.session.abort())),
+			this.registry.list().flatMap((entry) => {
+				const group = this.subagentGroups.get(entry.modeRef);
+				return [Promise.resolve().then(() => entry.session.abort()), ...(group ? [group.shutdown()] : [])];
+			}),
 		);
 	}
 	/** Remote host awaits SDK shutdown before disposing contexts. Failures retain host ownership. */
@@ -865,6 +871,7 @@ export class PiBackend {
 				if (this.projectLeases.has(id)) return false;
 				const entry = this.registry.get(id);
 				if (!entry || entry.readOnly) return false;
+				if (this.hasActiveSubagents(entry)) return true;
 				const lease = entry.session.tryAcquireIdleLease();
 				if (!lease) return true;
 				lease.release();
@@ -920,7 +927,7 @@ export class PiBackend {
 				const pending = this.getPendingInteractions();
 				const entry = this.registry.get(id);
 				return (
-					!!(entry && this.sessionDisposals.has(entry)) ||
+					!!(entry && (this.sessionDisposals.has(entry) || this.hasActiveSubagents(entry))) ||
 					this.constructionGates.size > 0 ||
 					pending.permissions.some((p) => p.sessionId === id) ||
 					pending.dialogs.some((p) => p.sessionId === id)
@@ -1343,30 +1350,42 @@ export class PiBackend {
 		);
 		tools.push(makeShowChartTool(), makeTodoTool());
 		if (preferBuiltin) {
-			tools.push(
-				makeSubagentTool({
-					getModelRuntime: () => this.getModelRuntime(),
-					getSubagentModel: (agentName) => this.modelPrefs.getSubagentModel(agentName),
-					getSubagentThinkingLevel: (agentName) => this.modelPrefs.getSubagentThinking(agentName),
-					gate,
-					getPermissionMode,
-					traces: this.traces,
-					registerRun: (id, handle) => {
-						this.assertRunning();
-						if (this.deletingSessions.has(id)) throw new Error("Session deletion is in progress");
-						this.runningSubagents.set(id, handle);
-					},
-					unregisterRun: (id) => {
-						this.runningSubagents.delete(id);
-						if (!this.registry.has(id)) {
-							this.liveTranscripts.delete(id);
-							this.streamGuard.cleanup(id);
-							this.eventRates.delete(id);
-						}
-					},
-					onEvent: (sessionId, event, abort) => this.emitSubagentEvent(sessionId, event, abort),
-				}),
-			);
+			const deps = {
+				getModelRuntime: () => this.getModelRuntime(),
+				getSubagentModel: (agentName) => this.modelPrefs.getSubagentModel(agentName),
+				getSubagentThinkingLevel: (agentName) => this.modelPrefs.getSubagentThinking(agentName),
+				gate,
+				getPermissionMode,
+				traces: this.traces,
+				registerRun: (id, handle) => {
+					this.assertRunning();
+					if (this.deletingSessions.has(id)) throw new Error("Session deletion is in progress");
+					this.runningSubagents.set(id, handle);
+				},
+				unregisterRun: (id) => {
+					this.runningSubagents.delete(id);
+					if (!this.registry.has(id)) {
+						this.liveTranscripts.delete(id);
+						this.streamGuard.cleanup(id);
+						this.eventRates.delete(id);
+					}
+				},
+				onEvent: (sessionId, event, abort) => this.emitSubagentEvent(sessionId, event, abort),
+			} satisfies import("./tools/subagent/runner").RunSubagentDeps;
+			const group = new SubagentGroup({
+				...deps,
+				parent: (id) => {
+					// Existing owned delegations may append cleanup facts during the shutdown fence.
+					const entry = this.registry.get(id);
+					if (!entry || entry.readOnly || entry.modeRef !== modeRef || this.sessionDisposals.has(entry))
+						throw new Error("Subagent parent owner is unavailable");
+					return entry.session;
+				},
+				onSnapshot: (id, runs) => this.emitEvent(id, { type: "subagent_update", runs }),
+				onError: (error) => log.warn("subagent facts could not be saved", error),
+			});
+			this.subagentGroups.set(modeRef, group);
+			tools.push(makeSubagentTool({ group }), ...makeSubagentControlTools(group));
 		}
 		return tools;
 	}
@@ -1484,6 +1503,12 @@ export class PiBackend {
 		);
 		factories.push(
 			makeUiResultsExtension({
+				onTurnBoundary: () => {
+					if (modeRef) this.subagentGroups.get(modeRef)?.clearSources();
+				},
+				onSubagentCall: (source, _ctx, append) => {
+					if (modeRef) this.subagentGroups.get(modeRef)?.noteCall(source, append);
+				},
 				isAlive: (sessionId) => {
 					const entry = this.registry.get(sessionId);
 					return modeRef !== undefined && entry?.modeRef === modeRef && !entry.readOnly;
@@ -1564,6 +1589,10 @@ export class PiBackend {
 	}
 
 	private readonly runningSubagents = new Map<string, SubagentRunHandle>();
+	private readonly subagentGroups = new WeakMap<PermissionModeRef, SubagentGroup>();
+	private hasActiveSubagents(entry: RegisteredSession): boolean {
+		return this.subagentGroups.get(entry.modeRef)?.hasActive() ?? false;
+	}
 	private viewedSubagentId: string | undefined;
 
 	setViewedSubagent(sessionId?: string): void {
@@ -1656,6 +1685,7 @@ export class PiBackend {
 	}
 	getLoadedSessions(): import("@percho/shared").LoadedSessionSummary[] {
 		return this.registry.list().map((entry) => ({
+			subagents: entry.readOnly ? undefined : this.subagentGroups.get(entry.modeRef)?.snapshot(entry.session),
 			meta: this.catalogMeta(this.registry.toMeta(entry)),
 			sequence: this.getSessionEventSequence(entry.session.sessionId),
 			followUpQueue: entry.session.getFollowUpMessages().map(composerQueueText),
@@ -1678,7 +1708,7 @@ export class PiBackend {
 		let window: SelectedHistory | undefined;
 		const live = this.liveTranscripts.get(sessionId) ?? new LiveTranscript();
 		const endProjection = measureSessionSwitch("historyProjection");
-		const transcript = live.snapshot(
+		let transcript = live.snapshot(
 			source?.branch ?? this.sessionBranch(entry),
 			{
 				ownerSessionId: entry.session.sessionId,
@@ -1712,6 +1742,9 @@ export class PiBackend {
 				: undefined,
 		);
 		endProjection();
+		const group = this.subagentGroups.get(entry.modeRef);
+		if (group && !entry.readOnly)
+			transcript = applySubagentSnapshot(transcript, group.snapshot(entry.session));
 		if (window) transcript.history = window.history;
 		const baseline: import("@percho/shared").SessionBaseline = {
 			hydrationToken: this.historyToken(entry.modeRef),
@@ -1819,6 +1852,7 @@ export class PiBackend {
 			options.recordTrace !== false &&
 			event.type !== "subagent_mutex" &&
 			event.type !== "stream_guard_tripped" &&
+			event.type !== "subagent_update" &&
 			event.type !== "channel_wake_pause"
 		)
 			this.traces.record(sessionId, event);
@@ -2585,7 +2619,7 @@ export class PiBackend {
 		if (intent === "gc" && entry.session.pendingMessageCount > 0) {
 			return { closed: false };
 		}
-		if (entry.session.isStreaming) {
+		if (entry.session.isStreaming || this.hasActiveSubagents(entry)) {
 			// 等审批也在此列（实测 isStreaming 两态都为 true）：用户切走/自动卸载都不能把这一轮掐掉
 			log.warn("closeSession ignored: streaming", sessionId);
 			return { closed: false };
@@ -2606,6 +2640,7 @@ export class PiBackend {
 
 	/** Registered-session-only auxiliary groups; conflict cleanup must not touch holder ids. */
 	private beforeSessionShutdown(entry: RegisteredSession, strict = false): void {
+		this.subagentGroups.get(entry.modeRef)?.dispose();
 		this.mcpOwners.get(entry.modeRef)?.close();
 		this.sourceSnapshots.release(this.sourceOwner(entry));
 		if (!entry.readOnly) this.media.closeOwner(entry.session.sessionId, entry.modeRef);
@@ -2823,6 +2858,7 @@ export class PiBackend {
 		if (expectedEntry && currentEntry && currentEntry !== expectedEntry)
 			throw new Error("Session owner changed");
 		const entry = currentEntry ?? expectedEntry;
+		if (entry) await this.subagentGroups.get(entry.modeRef)?.stopAll();
 		if (entry && this.archiveFrozen.has(entry)) throw new Error("Archive cleanup is pending");
 		const disposal = entry && this.sessionDisposals.get(entry);
 		if (disposal) await disposal;
@@ -3084,7 +3120,13 @@ export class PiBackend {
 		});
 		entry.gate.cancelPending();
 		entry.dialogs.cancelPending();
-		await Promise.all([entry.session.abort(), saved]);
+		const stopped = await Promise.allSettled([
+			entry.session.abort(),
+			this.subagentGroups.get(entry.modeRef)?.stopAll(),
+			saved,
+		]);
+		const failures = stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+		if (failures.length) throw new AggregateError(failures, "Session stop did not complete cleanly");
 	}
 
 	/** LAN 远程写端点前置检查（registry 直查，无磁盘 IO）。 */
@@ -3536,7 +3578,7 @@ export class PiBackend {
 	async forkSession(sessionId: string, ref: { entryId?: string; text?: string }): Promise<SessionMeta> {
 		const entry = this.requireWritable(sessionId);
 		await this.assertDailyAllowed(entry.cwd);
-		if (entry.session.isStreaming || entry.session.isCompacting) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
 			throw new Error("Cannot fork while the agent is running or context is compacting");
 		}
 		const sourceManager = entry.session.sessionManager;
@@ -3586,7 +3628,7 @@ export class PiBackend {
 		ref: { entryId?: string; text?: string; timestamp?: number },
 	): Promise<{ text: string; images: ImageInput[]; document?: ComposerDocument }> {
 		const entry = this.requireWritable(sessionId);
-		if (entry.session.isStreaming || entry.session.isCompacting) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
 			throw new Error("Cannot recall while the agent is running or context is compacting");
 		}
 		const sm = entry.session.sessionManager;

@@ -25,6 +25,7 @@ import type { SubagentDefinition } from "./agents";
 import { subagentPermissionMode } from "./policy";
 import { describeBoundaries, REPORT_GUIDE, SUBAGENT_CORE } from "./prompt";
 import { summarizeSubagentRun } from "./summary";
+import { subagentToolNames } from "./tool-names";
 
 export interface SubagentUsage {
 	input: number;
@@ -36,6 +37,9 @@ export interface SubagentUsage {
 }
 
 export interface SingleResult {
+	shortId?: string;
+	parentSessionId?: string;
+	round?: number;
 	agent: string;
 	/** New requests carry a validated title; older saved results may not have one. */
 	title?: string;
@@ -43,6 +47,7 @@ export interface SingleResult {
 	model?: string;
 	/** 子会话实际生效的思考档位（SDK 按模型能力 clamp 后的值；无模型时为 off） */
 	thinkingLevel?: string;
+	tools?: string[];
 	exitCode: number;
 	status?: SubagentRunStatus;
 	summary?: SubagentRunSummary;
@@ -234,7 +239,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const childSettings = SettingsManager.create(input.cwd, agentDir, {
 		projectTrusted: input.projectTrusted,
 	});
-	const safeTools = input.agent.tools.filter((name) => name !== "subagent" && !name.startsWith("subagent_"));
+	const safeTools = subagentToolNames(input.agent.tools);
 	const customTools = safeTools.includes("webfetch") ? [makeWebFetchTool()] : [];
 	const policy = { agentDir, deny: input.agent.deny ?? [], permissionMode: input.agent.permissionMode };
 	const resourceLoader = new DefaultResourceLoader({
@@ -284,6 +289,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		model: modelLabel(session.model),
 		// 实际生效档位（SDK clamp 后）；卡片元信息与 jsonl 的 thinking_level_change 一致
 		thinkingLevel: session.thinkingLevel,
+		tools: session.getActiveToolNames(),
 		exitCode: -1,
 		status: "running",
 		index: input.batchIndex,
@@ -315,6 +321,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	let settled = false;
 	let failure: string | undefined;
 	let unsubscribeEvents: (() => void) | undefined;
+	let publishedFile = false;
 	// 等待 agent_settled 而非 agent_end：SDK 运行主体的 finally 保证已启动运行最终 settled
 	// （正常结束 / 异常逃逸 / abort）都触发；agent_end 在 overflow 重试（willRetry）或异常时不算终结。
 	const endPromise = new Promise<void>((resolve) => {
@@ -322,6 +329,10 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			deps.traces.record(session.sessionId, event);
 			deps.onEvent?.(session.sessionId, event, handle.abort);
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
+			if (!publishedFile && session.sessionFile && existsSync(session.sessionFile)) {
+				publishedFile = true;
+				input.onProgress?.(result);
+			}
 			if (event.type === "agent_settled") {
 				settled = true;
 				resolve();

@@ -8,6 +8,60 @@ import { describe, expect, it } from "vitest";
 import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitize";
 
 describe("sanitizeSessionMessage", () => {
+	it.each(["subagent_status", "subagent_cancel"])(
+		"%s的真实控制结果不旁带内部归属、路径与报告",
+		(toolName) => {
+			const runs = [
+				{
+					agent: "worker",
+					shortId: "A1",
+					title: "Visible title",
+					status: "done" as const,
+					parentSessionId: "private-parent",
+					sessionFile: "/private/child.jsonl",
+					report: "private-report",
+					error: "private-error",
+				},
+			];
+			const result = { content: [{ type: "text" as const, text: JSON.stringify(runs) }], details: { runs } };
+			const message = {
+				role: "toolResult",
+				toolName,
+				toolCallId: "control",
+				...result,
+				isError: false,
+				timestamp: 1,
+			};
+			const end = sanitizeSessionEvent({
+				type: "tool_execution_end",
+				toolName,
+				toolCallId: "control",
+				result,
+				isError: false,
+			});
+			const turn = sanitizeSessionEvent({
+				type: "turn_end",
+				message: { role: "assistant", content: [], timestamp: 1 } as never,
+				toolResults: [message] as never,
+			});
+			const settled = sanitizeSessionEvent({ type: "agent_end", messages: [message] as never });
+			const history = sanitizeSessionMessage({
+				role: "assistant",
+				text: "",
+				thinking: "",
+				images: [],
+				timestamp: 1,
+				tools: [{ id: "control", name: toolName, args: "{}", output: JSON.stringify(runs), isError: false }],
+			});
+			for (const event of [end, turn, settled, history]) {
+				const encoded = JSON.stringify(event);
+				expect(encoded).toContain("Visible title");
+				expect(encoded).toContain("A1");
+				for (const value of ["private-parent", "/private/child", "private-report", "private-error"])
+					expect(encoded).not.toContain(value);
+			}
+		},
+	);
 	it.each(["user", "image"] as const)("%s中的内联/引用混合只保留占位，不泄露来源、entry或摘要", (role) => {
 		const reference = {
 			kind: "reference" as const,
@@ -150,6 +204,9 @@ describe("sanitizeSessionMessage", () => {
 			runs: [
 				{
 					agent: "scout",
+					parentSessionId: "private-parent",
+					report: "private-full-report",
+					error: "private-diagnostic",
 					task: "调研",
 					status: "done",
 					model: "deepseek",
@@ -167,6 +224,7 @@ describe("sanitizeSessionMessage", () => {
 		expect(run).toMatchObject({ agent: "scout", task: "调研", tokens: 123 });
 		expect(run && "sessionFile" in run).toBe(false);
 		expect(run && "artifactsDir" in run).toBe(false);
+		for (const field of ["parentSessionId", "report", "error"]) expect(run && field in run).toBe(false);
 	});
 
 	it("keeps compaction divider as-is (no local paths to strip)", () => {

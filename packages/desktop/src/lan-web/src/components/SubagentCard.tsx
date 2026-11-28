@@ -7,13 +7,25 @@ export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
 	return (
 		<div className="agent-box">
 			{runs.map((run) => {
-				const state = ({ running: "run", queued: "", aborted: "", error: "bad", done: "ok" } as const)[
-					run.status
-				];
+				const state = (
+					{
+						running: "run",
+						starting: "run",
+						cancelling: "run",
+						interrupted: "bad",
+						queued: "",
+						aborted: "",
+						error: "bad",
+						done: "ok",
+					} as const
+				)[run.status];
 				const statusLabel = t(
 					(
 						{
 							running: "subagent.running",
+							starting: "subagent.starting",
+							cancelling: "subagent.cancelling",
+							interrupted: "subagent.interrupted",
 							queued: "subagent.queued",
 							aborted: "subagent.aborted",
 							error: "subagent.failed",

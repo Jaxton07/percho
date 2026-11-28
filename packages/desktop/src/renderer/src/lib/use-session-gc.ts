@@ -26,6 +26,7 @@ function entryOf(sessionId: string): SessionGcEntry | undefined {
 	if (!entry) return undefined;
 	return {
 		agentActive: entry.agentActive,
+		subagents: entry.subagents,
 		pendingPermissions: entry.pendingPermissions,
 		pendingDialogs: entry.pendingDialogs,
 		unseenCompletion: entry.unseenCompletion,

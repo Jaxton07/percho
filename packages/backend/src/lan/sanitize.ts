@@ -37,6 +37,26 @@ function placeholderImages(images: unknown): { data: string; mimeType: string }[
 	return images.map(() => ({ ...PLACEHOLDER_IMAGE }));
 }
 
+function publicSubagentRun<T extends object>(run: T) {
+	const {
+		sessionFile: _file,
+		artifactsDir: _dir,
+		artifactPaths: _paths,
+		parentSessionId: _parent,
+		report: _report,
+		error: _error,
+		...rest
+	} = run as T & {
+		sessionFile?: unknown;
+		artifactsDir?: unknown;
+		artifactPaths?: unknown;
+		parentSessionId?: unknown;
+		report?: unknown;
+		error?: unknown;
+	};
+	return rest;
+}
+
 /** 剥离 details 中的图片与本地路径（show_image 的 images/paths、subagent 的 sessionFile/artifactsDir）。 */
 function sanitizeDetails(details: unknown): unknown {
 	if (!details || typeof details !== "object") return details;
@@ -60,12 +80,31 @@ function sanitizeDetails(details: unknown): unknown {
 			"results",
 			d.results.map((run: unknown) => {
 				if (!run || typeof run !== "object") return run;
-				const { sessionFile: _sf, artifactsDir: _ad, ...rest } = run as Record<string, unknown>;
-				return rest;
+				return publicSubagentRun(run);
 			}),
 		);
 	}
+	if (Array.isArray(d.runs))
+		set(
+			"runs",
+			d.runs.map((run) => (run && typeof run === "object" ? publicSubagentRun(run) : run)),
+		);
 	return out ?? details;
+}
+
+const SUBAGENT_CONTROLS = new Set(["subagent_status", "subagent_cancel"]);
+
+/** These controls serialize their structured runs into model text too. Legacy plain errors stay readable. */
+function publicControlText(text: string): string {
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		return text;
+	}
+	return Array.isArray(value)
+		? JSON.stringify(value.map((run) => (run && typeof run === "object" ? publicSubagentRun(run) : run)))
+		: text;
 }
 
 /** content 块数组中的 image 块替换为占位（保数量），其余原样。 */
@@ -80,7 +119,7 @@ function sanitizeContentBlocks(content: unknown): unknown {
 }
 
 /** pi AgentMessage（user/assistant/toolResult/custom）递归 sanitize；非对象原样返回。 */
-function sanitizeAgentMessage(message: unknown): unknown {
+function sanitizeAgentMessage(message: unknown, toolName?: string): unknown {
 	if (!message || typeof message !== "object") return message;
 	const m = message as Record<string, unknown>;
 	let out: Record<string, unknown> | null = null;
@@ -102,6 +141,18 @@ function sanitizeAgentMessage(message: unknown): unknown {
 	if (Array.isArray(out?.content ?? m.content))
 		set("content", sanitizeContentBlocks(out?.content ?? m.content));
 	if (m.details) set("details", sanitizeDetails(m.details));
+	if (
+		SUBAGENT_CONTROLS.has(typeof m.toolName === "string" ? m.toolName : (toolName ?? "")) &&
+		Array.isArray(m.content)
+	)
+		set(
+			"content",
+			m.content.map((block) =>
+				block?.type === "text" && typeof block.text === "string"
+					? { ...block, text: publicControlText(block.text) }
+					: block,
+			),
+		);
 	return out ?? message;
 }
 
@@ -117,7 +168,9 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 		const { sourceText: _st, ...rest } = message;
 		return {
 			...rest,
-			tools: rest.tools.map(({ chart: _chart, ...tool }) => tool),
+			tools: rest.tools.map(({ chart: _chart, ...tool }) =>
+				SUBAGENT_CONTROLS.has(tool.name) ? { ...tool, output: publicControlText(tool.output) } : tool,
+			),
 			images: placeholderImages(message.images),
 		};
 	}
@@ -134,15 +187,13 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 	// subagent 结果消息：剥本地路径
 	return {
 		...message,
-		runs: message.runs.map((run) => {
-			const { sessionFile: _sf, artifactsDir: _ad, ...rest } = run;
-			return rest;
-		}),
+		runs: message.runs.map(publicSubagentRun),
 	};
 }
 
 /** SSE event 帧 sanitize；返回 null = 丢弃该帧（非白名单类型）。 */
 export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
+	if (event.type === "subagent_update") return { ...event, runs: event.runs.map(publicSubagentRun) };
 	if (!FORWARDABLE_EVENTS.has(event.type)) return null;
 	if (event.type === "subagent_mutex") {
 		return { ...event, extensionPath: "" };
@@ -174,11 +225,11 @@ export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
 	}
 	if (event.type === "tool_execution_end") {
 		// result 为工具结果对象（{content, details}）：图片/路径在 details 内
-		const result = sanitizeAgentMessage(event.result);
+		const result = sanitizeAgentMessage(event.result, event.toolName);
 		return result === event.result ? event : { ...event, result };
 	}
 	if (event.type === "tool_execution_update") {
-		const partialResult = sanitizeAgentMessage(event.partialResult);
+		const partialResult = sanitizeAgentMessage(event.partialResult, event.toolName);
 		return partialResult === event.partialResult ? event : { ...event, partialResult };
 	}
 	return event;

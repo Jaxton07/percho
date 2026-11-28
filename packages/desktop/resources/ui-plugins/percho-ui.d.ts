@@ -118,11 +118,12 @@ declare module "@percho/plugin-api" {
 	}
 
 	export interface SubagentRunUi {
+		shortId?: string;
 		title?: string;
 		key: string;
 		agent: string;
 		task?: string;
-		status: "running" | "done" | "error" | "queued" | "aborted";
+		status: "running" | "done" | "error" | "queued" | "aborted" | "starting" | "cancelling" | "interrupted";
 		summary?: SubagentRunSummary;
 		index?: number;
 		model?: string;

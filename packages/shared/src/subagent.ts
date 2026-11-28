@@ -9,16 +9,34 @@ export interface SubagentRunSummary {
 	durationMs: number;
 }
 
-export type SubagentRunStatus = "queued" | "running" | "done" | "failed" | "aborted";
+export type SubagentRunStatus =
+	| "queued"
+	| "starting"
+	| "running"
+	| "cancelling"
+	| "done"
+	| "failed"
+	| "aborted"
+	| "interrupted";
 
-export function subagentUiStatus(
-	status: SubagentRunStatus,
-): "queued" | "running" | "done" | "error" | "aborted" {
+export function isActiveSubagent(status: SubagentRunStatus): boolean {
+	return status === "queued" || status === "starting" || status === "running" || status === "cancelling";
+}
+
+export function subagentUiStatus(status: SubagentRunStatus): Exclude<SubagentRunStatus, "failed"> | "error" {
 	return status === "failed" ? "error" : status;
 }
 
 /** 子代理运行结果（扩展 subagent 工具 details 提取，独立消息展示用） */
 export interface SubagentRunData {
+	/** Only built-in accepted delegations have control identities; legacy results do not. */
+	shortId?: string;
+	parentSessionId?: string;
+	round?: number;
+	report?: string;
+	error?: string;
+	/** Actual registered tools, available after child startup. */
+	tools?: string[];
 	/** 子代理名（如 reviewer / scout） */
 	agent: string;
 	/** Accepted short title for new tasks; absent in older or third-party records. */
@@ -71,6 +89,11 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 	const pushRun = (
 		agent: unknown,
 		rest: {
+			shortId?: unknown;
+			parentSessionId?: unknown;
+			round?: unknown;
+			report?: unknown;
+			tools?: unknown;
 			status?: unknown;
 			summary?: unknown;
 			index?: unknown;
@@ -91,6 +114,14 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		const error = typeof rest.error === "string" && rest.error.length > 0 ? rest.error : undefined;
 		runs.push({
 			agent,
+			...(typeof rest.shortId === "string" ? { shortId: rest.shortId } : {}),
+			...(typeof rest.parentSessionId === "string" ? { parentSessionId: rest.parentSessionId } : {}),
+			...(typeof rest.round === "number" ? { round: rest.round } : {}),
+			...(typeof rest.report === "string" ? { report: rest.report } : {}),
+			...(error ? { error } : {}),
+			...(Array.isArray(rest.tools) && rest.tools.every((tool) => typeof tool === "string")
+				? { tools: rest.tools as string[] }
+				: {}),
 			...(typeof rest.title === "string" && rest.title.length > 0 ? { title: rest.title } : {}),
 			task,
 			status:
@@ -98,7 +129,10 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 				rest.status === "failed" ||
 				rest.status === "aborted" ||
 				rest.status === "queued" ||
-				rest.status === "running"
+				rest.status === "running" ||
+				rest.status === "starting" ||
+				rest.status === "cancelling" ||
+				rest.status === "interrupted"
 					? rest.status
 					: (exitCode != null && exitCode !== 0) || error
 						? "failed"
@@ -170,6 +204,11 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		const exitCode = typeof r.exitCode === "number" ? r.exitCode : undefined;
 		const error = typeof r.error === "string" && r.error.length > 0 ? r.error : undefined;
 		pushRun(agent ?? sessionFile ?? "subagent", {
+			shortId: r.shortId,
+			parentSessionId: r.parentSessionId,
+			round: r.round,
+			report: r.content,
+			tools: r.tools,
 			title: r.title,
 			status: r.status,
 			summary: r.summary,

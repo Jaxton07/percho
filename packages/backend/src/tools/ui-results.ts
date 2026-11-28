@@ -1,8 +1,14 @@
-import type { InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { extractUiResult, UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION, type UiResult } from "@percho/shared";
 
 /** Capture UI-only snapshots at the actual nested tool boundary, before codemode returns. */
 export function makeUiResultsExtension(options: {
+	onTurnBoundary?: () => void;
+	onSubagentCall?: (
+		source: Pick<UiResult, "sourceEntryId" | "rootToolCallId" | "toolCallId" | "order">,
+		ctx: ExtensionContext,
+		append: (type: string, data: unknown) => void,
+	) => void;
 	isAlive: (sessionId: string) => boolean;
 	onError: (
 		source: { sessionId: string; toolCallId: string; kind: UiResult["payload"]["kind"] },
@@ -17,6 +23,7 @@ export function makeUiResultsExtension(options: {
 			const finished = new Set<string>();
 			let closed = false;
 			const clear = () => {
+				options.onTurnBoundary?.();
 				calls.clear();
 				nextOrder.clear();
 				finished.clear();
@@ -35,26 +42,31 @@ export function makeUiResultsExtension(options: {
 					const order = nextOrder.get(parent.rootToolCallId) ?? 0;
 					nextOrder.set(parent.rootToolCallId, order + 1);
 					calls.set(event.toolCallId, { ...parent, order });
-					return;
-				}
-				if (event.toolName !== "codemode" && event.toolName !== "todo") return;
-				const branch = ctx.sessionManager.getBranch();
-				const source = [...branch]
-					.reverse()
-					.find((entry) => entry.type === "message" && entry.message.role === "assistant");
-				if (
-					source?.type === "message" &&
-					source.message.role === "assistant" &&
-					source.message.content.some(
-						(block) =>
-							block.type === "toolCall" && block.id === event.toolCallId && block.name === event.toolName,
+				} else {
+					if (!["codemode", "todo", "subagent"].includes(event.toolName)) return;
+					const source = ctx.sessionManager
+						.getBranch()
+						.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+					if (
+						source?.type !== "message" ||
+						source.message.role !== "assistant" ||
+						!source.message.content.some(
+							(block) =>
+								block.type === "toolCall" && block.id === event.toolCallId && block.name === event.toolName,
+						)
 					)
-				)
+						return;
 					calls.set(event.toolCallId, {
 						sourceEntryId: source.id,
 						rootToolCallId: event.toolCallId,
 						order: 0,
 					});
+				}
+				const call = calls.get(event.toolCallId);
+				if (call && event.toolName === "subagent")
+					options.onSubagentCall?.({ ...call, toolCallId: event.toolCallId }, ctx, (type, data) =>
+						pi.appendEntry(type, data),
+					);
 			});
 			pi.on("tool_execution_end", (event, ctx) => {
 				const sessionId = ctx.sessionManager.getSessionId();
@@ -65,7 +77,7 @@ export function makeUiResultsExtension(options: {
 				if (
 					!payload ||
 					(payload.kind === "subagent" &&
-						payload.runs.some((run) => run.status === "queued" || run.status === "running"))
+						payload.runs.some((run) => run.shortId || run.status === "queued" || run.status === "running"))
 				)
 					return;
 				finished.add(event.toolCallId);

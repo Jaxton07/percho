@@ -189,6 +189,7 @@
 	background-color: var(--color-subagent-err);
 }
 
+.subagent-cap[data-state="interrupted"],
 .subagent-cap[data-state="aborted"] {
 	width: 6px;
 	height: 6px;
@@ -209,6 +210,7 @@
 
 .subagent-cap[data-state="done"] .subagent-dots,
 .subagent-cap[data-state="error"] .subagent-dots,
+.subagent-cap[data-state="interrupted"] .subagent-dots,
 .subagent-cap[data-state="aborted"] .subagent-dots {
 	opacity: 0;
 }
@@ -232,6 +234,7 @@
 /* 终态点仍留在 DOM 里完成淡出，但不再跑无限动画；持久化的历史卡片尤其需要 */
 .subagent-cap[data-state="done"] .subagent-dots i,
 .subagent-cap[data-state="error"] .subagent-dots i,
+.subagent-cap[data-state="interrupted"] .subagent-dots i,
 .subagent-cap[data-state="aborted"] .subagent-dots i {
 	animation-play-state: paused;
 }

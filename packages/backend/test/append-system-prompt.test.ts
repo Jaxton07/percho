@@ -94,6 +94,7 @@ async function childLoader(trusted: boolean) {
 		messages: [],
 		sessionManager: { getSessionDir: () => join(root, "child-session") },
 		setSessionName: () => {},
+		getActiveToolNames: () => ["read"],
 		bindExtensions: async () => {},
 		subscribe: (listener: (event: AgentSessionEvent) => void) => {
 			listeners.add(listener);

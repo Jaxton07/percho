@@ -1,3 +1,5 @@
+import { isActiveSubagent, type SubagentRunData } from "@percho/shared";
+
 /**
  * 会话内存驻留策略（**纯函数**：不 import React、不调 IPC、不读时钟——`now` 由调用方传入）。
  *
@@ -15,6 +17,7 @@
 
 /** transcript 里与本策略有关的子集（`useTranscriptStore.bySession[sid]`） */
 export interface SessionGcEntry {
+	subagents?: SubagentRunData[];
 	/** agent 正在跑（含等审批：审批阻塞发生在 run 内部，isStreaming 两态都为 true） */
 	agentActive: boolean;
 	/** 未决权限请求队列 */
@@ -98,6 +101,7 @@ export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefin
 	if (!entry) return false;
 	return (
 		entry.agentActive ||
+		(entry.subagents?.some((run) => isActiveSubagent(run.status)) ?? false) ||
 		entry.compacting ||
 		entry.unseenCompletion ||
 		entry.pendingPermissions.length > 0 ||

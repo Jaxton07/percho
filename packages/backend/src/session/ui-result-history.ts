@@ -93,6 +93,17 @@ export function projectUiResults(
 		const direct = directResults.get(message.entryId);
 		const source = direct && sources.get(direct.source);
 		if (!direct || !source || !last.has(direct.source)) continue;
+		if (
+			records.some(
+				(record) =>
+					record.data.sourceEntryId === direct.source &&
+					record.data.toolCallId === direct.call &&
+					record.data.payload.kind === "subagent",
+			)
+		) {
+			moved.add(message);
+			continue;
+		}
 		source.displays.push({ position: source.calls.get(direct.call) ?? 0, order: 0, message });
 		moved.add(message);
 	}

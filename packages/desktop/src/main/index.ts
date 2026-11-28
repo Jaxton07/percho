@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
 import { app, Menu, nativeTheme, net, protocol, screen, shell } from "electron";
 import { releaseChannel } from "./app-identity";
+import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
@@ -112,11 +113,14 @@ app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") app.quit();
 });
 
-app.once("before-quit", () => {
-	// 真正退出统一放行；重复退出事件不能重复清理资源。
+installAppShutdown(app, async () => {
 	windowLifecycle.markQuitting();
-	void lanObserver?.stop();
-	void remoteConnectionManager.shutdown();
-	backend?.dispose();
 	uiPluginsManager?.disposeWatcher();
+	const results = await Promise.allSettled([
+		backend?.shutdown(),
+		lanObserver?.stop(),
+		remoteConnectionManager.shutdown(),
+	]);
+	for (const result of results)
+		if (result.status === "rejected") log.warn("quit cleanup failed", result.reason);
 });

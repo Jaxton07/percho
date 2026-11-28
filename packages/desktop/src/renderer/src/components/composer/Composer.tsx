@@ -2,6 +2,7 @@ import type { ComposerDocument, ImageInput } from "@percho/shared";
 import {
 	environmentEntityRef,
 	environmentKey,
+	isActiveSubagent,
 	LOCAL_ENVIRONMENT,
 	normalizeComposerDocument,
 	sameEnvironment,
@@ -74,6 +75,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		(s) => selectTranscript(s, activeSessionId).extensionPrefillSource,
 	);
 	const agentActive = useTranscriptStore((s) => selectTranscript(s, activeSessionId).agentActive);
+	const subagentsActive = useTranscriptStore(
+		(s) =>
+			selectTranscript(s, activeSessionId).subagents?.some((run) => isActiveSubagent(run.status)) ?? false,
+	);
 	/** 图片门控数据源：当前生效模型（会话覆写 ?? 全局默认 → models 表解析，useActiveModelInfo 收拢点） */
 	const activeModelInfo = useActiveModelInfo();
 	/** 当前模型是否支持图片输入；fail-open：模型未知/字段缺省一律按支持，只拦 imageInput === false */
@@ -527,7 +532,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
 							<ModelPicker />
 						</div>
-						{isStreaming && !hasContent ? (
+						{(isStreaming || subagentsActive) && !hasContent ? (
 							<button
 								type="button"
 								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"

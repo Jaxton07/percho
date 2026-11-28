@@ -53,7 +53,16 @@ export function extractUiResult(
 	return null;
 }
 
-const TERMINAL_STATUSES: readonly SubagentRunStatus[] = ["done", "failed", "aborted"];
+const SUBAGENT_STATUSES: readonly SubagentRunStatus[] = [
+	"queued",
+	"starting",
+	"running",
+	"cancelling",
+	"done",
+	"failed",
+	"aborted",
+	"interrupted",
+];
 function readSummary(value: unknown): SubagentRunSummary | undefined {
 	if (!value || typeof value !== "object") return;
 	const s = value as SubagentRunSummary;
@@ -88,10 +97,18 @@ function readPayload(value: unknown): UiResultPayload | null {
 		for (const raw of p.runs) {
 			if (!raw || typeof raw !== "object") return null;
 			const r = raw as SubagentRunData;
-			if (typeof r.agent !== "string" || !TERMINAL_STATUSES.includes(r.status)) return null;
+			if (typeof r.agent !== "string" || !SUBAGENT_STATUSES.includes(r.status)) return null;
 			const summary = readSummary(r.summary);
 			runs.push({
 				agent: r.agent,
+				...(typeof r.shortId === "string" ? { shortId: r.shortId } : {}),
+				...(typeof r.parentSessionId === "string" ? { parentSessionId: r.parentSessionId } : {}),
+				...(typeof r.round === "number" ? { round: r.round } : {}),
+				...(typeof r.report === "string" ? { report: r.report } : {}),
+				...(typeof r.error === "string" ? { error: r.error } : {}),
+				...(Array.isArray(r.tools) && r.tools.every((tool) => typeof tool === "string")
+					? { tools: [...r.tools] }
+					: {}),
 				...(typeof r.title === "string" ? { title: r.title } : {}),
 				status: r.status,
 				...(typeof r.task === "string" ? { task: r.task } : {}),
@@ -159,7 +176,7 @@ export function readUiResultEntry(entry: unknown): UiResult | null {
 /** Only accept records attached to a real tool call on the supplied authoritative branch. */
 export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
 	const calls = new Map<string, Map<string, string>>();
-	const seen = new Set<string>();
+	const positions = new Map<string, number>();
 	const result: Array<{ entryId: string; data: UiResult }> = [];
 	for (const raw of entries) {
 		const e = raw as { id?: string; type?: string; message?: { role?: string; content?: unknown } };
@@ -176,13 +193,23 @@ export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: s
 		if (
 			nested
 				? rootName !== "codemode" || !data.toolCallId.startsWith(`${data.rootToolCallId}/`)
-				: rootName !== "todo" || data.payload.kind !== "todo"
+				: !(
+						(rootName === "todo" && data.payload.kind === "todo") ||
+						(rootName === "subagent" && data.payload.kind === "subagent")
+					)
 		)
 			continue;
 		const key = `${data.sourceEntryId}:${data.toolCallId}`;
-		if (seen.has(key)) continue;
-		seen.add(key);
-		result.push({ entryId: (raw as { id: string }).id, data });
+		const record = { entryId: (raw as { id: string }).id, data };
+		const previous = positions.get(key);
+		if (previous !== undefined) {
+			// Async delegations append new snapshots of the same accepted call. Other payloads stay one-shot.
+			if (data.payload.kind === "subagent" && data.payload.runs.every((run) => run.shortId))
+				result[previous] = record;
+		} else {
+			positions.set(key, result.length);
+			result.push(record);
+		}
 	}
 	return result;
 }
