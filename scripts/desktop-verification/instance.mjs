@@ -21,6 +21,7 @@ import { desktopShellBundle, prepareDesktopShell } from "../desktop-shell.mjs";
 import { retireMacApplication } from "../macos-app-cleanup.mjs";
 import { cleanOwnedGroup } from "../performance/process.mjs";
 import { connect } from "../session-rendering-cdp.mjs";
+import { diagnosticUrl } from "./diagnostic-url.mjs";
 
 const execAsync = promisify(execFile);
 const exec = (command, args, options) => execAsync(command, args, { timeout: 3000, ...options });
@@ -137,7 +138,7 @@ async function pageConnection(state) {
 		const page = await client.eval(`({url:location.href,
 			ready:document.documentElement?.dataset.appReady==='true',splash:!!document.querySelector('#splash')})`);
 		assert.equal(page.url.split(/[?#]/)[0], url, "Page changed ownership");
-		return { client, page };
+		return { client, page: { ...page, ...diagnosticUrl(page.url) } };
 	} catch (error) {
 		client.close();
 		throw error;
@@ -358,6 +359,21 @@ export async function status(handle, { repo = defaultRepo } = {}) {
 		} finally {
 			renderer.client.close();
 		}
+	} finally {
+		main.client.close();
+	}
+}
+
+export async function readInstance(handle, { repo = defaultRepo } = {}) {
+	return load(handle, await realpath(repo));
+}
+
+/** Only returns a connection after rechecking OS, main, storage and exact page ownership. */
+export async function openPage(handle, options) {
+	const state = await readInstance(handle, options);
+	const main = await mainConnection(state);
+	try {
+		return { state, identity: main.identity, ...(await pageConnection(state)) };
 	} finally {
 		main.client.close();
 	}

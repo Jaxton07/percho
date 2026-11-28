@@ -21,6 +21,27 @@ node scripts/desktop-verification.mjs stop <返回的handle>
 查询和停止只接受本入口句柄，不接受外部端口/PID。已有 Dev 与正式版继续使用自己的入口。
 `npm run test:desktop-verification` 会启动并关闭真实私有 Electron，需桌面环境；这不等同安装包或其他平台验收。
 
+对该句柄检查、截图和读取证据：
+
+```bash
+node scripts/desktop-verification.mjs check <handle> '{"reload":true,"viewport":{"width":720,"height":650},"theme":"dark","reducedMotion":true,"expression":"({title:document.title})"}'
+node scripts/desktop-verification.mjs read <handle> <返回的evidence> 0 8000
+```
+
+`check` 会重新核对所属页面；`reload` 等待新文档加载及真实可操作状态。`expression` 在该页面执行并等待异步结果，
+只有显式返回 `{pass:true/false}` 才形成业务通过/失败结论，抛错记为业务失败。每次检查用 CDP 截图，返回本地 PNG 路径。
+可选 `commands` 是最多 20 个 `{method,params}`，先于最终断言执行；仅支持 CDP `Input` 的输入/鼠标/键盘/触摸/滚动命令
+和 `Runtime.evaluate`，不会接管外部目标。异步求值统一等待完成，不重试交互。
+
+`theme` 设置颜色媒体偏好，实际页面主题、媒体偏好、视口及减少动画状态分别记录；显式选定主题的产品状态可能优先于媒体偏好。
+网络证据来自本次检查启用的 CDP Network，控制台/异常也仅记录本次捕获范围；不覆盖连接前启动，不凭空列表宣称无外联。
+每类诊断最多 128 项，URL 最多 512 字符，记录截断/省略；不采集请求头、响应正文、控制台参数或异常正文。
+检查表达式主动返回的数据仍属于调用者选定的私有测试内容，勿返回凭据。
+
+`read` 按 Unicode 字符偏移分段，默认 8000、最多 16000，返回 `next/hasMore`，停止后证据仍可读；不重跑检查。
+证据内容超过上限会明确截断求值结果，不伪装完整。业务失败仍保留截图并允许查询/关闭；检查截止、取消或 CDP 请求超时则关闭自己，
+避免未结束的交互继续运行。若清理失败，结果如实保留清理状态，仍应按句柄处理。
+
 在仓库根目录准备 `.local/tmp/<任务>/` 存日志、截图和夹具。启动：
 
 ```bash

@@ -53,7 +53,7 @@ export async function connect(port, { select, timeoutMs = 45000 } = {}) {
 			const id = ++sequence,
 				timer = setTimeout(() => {
 					pending.delete(id);
-					reject(new Error(`CDP timeout: ${method}`));
+					reject(Object.assign(new Error(`CDP timeout: ${method}`), { code: "CDP_TIMEOUT" }));
 				}, timeoutMs);
 			pending.set(id, { resolve, reject, timer });
 			ws.send(JSON.stringify({ id, method, params }));
