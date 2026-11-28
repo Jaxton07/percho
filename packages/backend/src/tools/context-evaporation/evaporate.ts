@@ -1,16 +1,5 @@
-/**
- * 蒸发核心（纯函数，零 SDK/零仓库 import，除同目录 types/estimate）。
- *
- * 职责：wire 消息 → 四级水位线决策（决策单调持久化）→ 新 wire。
- * 规则唯一权威 spec §3-§7；决策状态机与 scripts/replay-evaporation.mts 的
- * simSession（mono 变体）逐字节同构——常量、批停机、保护区、oldest-first 大跳
- * 全部按 replay 口径移植，离线调参结论因此对线上实现成立（arch §9）。
- *
- * 约束：
- * - 本模块绝不 throw（非法 part 形态一律视为不可蒸发跳过）；调用方（extension.ts）
- *   另有全量 try/catch 兜底。
- * - 未蒸发消息保持对象身份；有蒸发时返回新数组，不改入参。
- * - 决策 Map 只升不降（full→snip→stub）；stub/snip 文本 = part 的纯函数。
+/** 历史蒸发纯函数，仅供 replay-evaporation.mts --core 离线对照；产品不挂载。
+ * 保持旧算法的单调决策和不修改输入语义，不能将回放估算解释为当前产品行为。
  */
 
 import { createHash } from "node:crypto";

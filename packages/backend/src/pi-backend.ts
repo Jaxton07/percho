@@ -181,7 +181,6 @@ import type { ChannelNotificationSnapshotEntry } from "./tools/channels/types";
 import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
-import { makeEvapExtension, reportEvapBatch } from "./tools/context-evaporation";
 import { makeShowChartTool } from "./tools/show-chart";
 import { makeShowImageTool } from "./tools/show-image";
 import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
@@ -1497,16 +1496,7 @@ export class PiBackend {
 		);
 	}
 
-	/**
-	 * 内置扩展随资源加载器注册（inline factory，不受项目信任影响）。注册序即
-	 * context 钩子链序（V2 冒烟实证）：权限门控（无 context 钩子）→ 视觉代理
-	 * （image→文本，先文本化）→ 上下文蒸发（基于文本化内容做蒸发决策，
-	 * 需保住视觉代理的替换）→ todo-reminder（恢复注入最后，不被压）。
-	 * 权限门控受 permissionGates/permissionExtension 开关控制（permissionGates=false
-	 * 时 confirm 恒 false，不能注册）；视觉代理 handler 实时读配置，设置页保存后立即
-	 * 生效；上下文蒸发默认开启（缺省 mode=evaporation），设置页可切 off，切换 ≤2s
-	 * 生效免重开会话；subagent 子会话不加载本工厂——noExtensions，见 runner.ts）。
-	 */
+	/** 内置宿主扩展随资源加载器注册；请求压缩策略与摘要输入护栏保持独立职责。 */
 	private buildExtensionFactories(
 		cwd: string,
 		confirm: PermissionConfirm | undefined,
@@ -1514,13 +1504,11 @@ export class PiBackend {
 	): Array<
 		| ReturnType<typeof makeTodoReminderExtension>
 		| ReturnType<typeof makeChannelsExtension>
-		| ReturnType<typeof makeEvapExtension>
 		| ReturnType<typeof makeCompactionGuardExtension>
 	> {
 		const factories: Array<
 			| ReturnType<typeof makeTodoReminderExtension>
 			| ReturnType<typeof makeChannelsExtension>
-			| ReturnType<typeof makeEvapExtension>
 			| ReturnType<typeof makeCompactionGuardExtension>
 		> = [];
 		factories.push((pi) => {
@@ -1538,19 +1526,6 @@ export class PiBackend {
 				}),
 			);
 		}
-		// 上下文蒸发（默认开启：缺省 mode=evaporation；钩子实时读派生 mode，
-		// 设置页切换后 ≤2s 生效，无需重开会话）。
-		// 批次上报双通道：log（快速 grep）+ trace_custom 行（灰度分析脚本直读，
-		// reducer 未知类型 no-op，replay-trace.mts 重放安全）
-		factories.push(
-			makeEvapExtension({
-				agentDir: getAgentDir(),
-				reporter: (sessionId, batch) => {
-					reportEvapBatch(sessionId, batch);
-					this.traces.recordCustom(sessionId, "evap_batch", batch);
-				},
-			}),
-		);
 		// 摘要输入限制与观测。主动压缩在 wireSession 绑定的请求策略中，不在 settled 启动。
 		// 观测双通道：log（快速 grep）+ trace_custom `compaction_guard` 行（reducer 未知类型 no-op）
 		factories.push(

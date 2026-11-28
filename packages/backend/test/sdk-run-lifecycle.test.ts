@@ -37,8 +37,6 @@ import type { RegisteredSession, SessionRegistry } from "../src/session/registry
 import { emitSessionShutdown } from "../src/session/shutdown";
 import { beginSessionSwitchProbe, finishSessionSwitchProbe } from "../src/session/switch-diagnostics";
 import { createCompactionRequestPolicy } from "../src/tools/compaction-guard/request-policy";
-import { makeEvapExtension } from "../src/tools/context-evaporation/extension";
-import { DEFAULT_EVAP_CONFIG } from "../src/tools/context-evaporation/types";
 
 const roots: string[] = [];
 const sessions: AgentSession[] = [];
@@ -821,53 +819,6 @@ describe("SDK 1.5.1 real offline run lifecycle", () => {
 		} finally {
 			await backend.dispose();
 		}
-	});
-
-	it("applies evaporation to the actual request without changing persisted tool history", async () => {
-		const f = await fixture(({ agentDir }) => [
-			makeEvapExtension({
-				agentDir,
-				getConfig: () => ({ ...DEFAULT_EVAP_CONFIG, budgetTokens: 4000, protectionTokens: 100 }),
-				reporter: () => {},
-			}),
-		]);
-		const sm = f.session.sessionManager;
-		const original = Array.from({ length: 20 }, (_, i) => `${i} ${"a".repeat(30)}`).join("\n");
-		sm.appendMessage({ role: "user", content: "read the fixture", timestamp: 1 });
-		sm.appendMessage({
-			role: "assistant",
-			api: model.api,
-			provider: model.provider,
-			model: model.id,
-			timestamp: 2,
-			stopReason: "toolUse",
-			content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "fixture.txt" } }],
-			usage: {
-				input: 3900,
-				output: 1,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 3901,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-		});
-		sm.appendMessage({
-			role: "toolResult",
-			toolCallId: "read-1",
-			toolName: "read",
-			content: [{ type: "text", text: original }],
-			isError: false,
-			timestamp: 3,
-		});
-		f.session.refreshContext();
-		await f.session.bindExtensions({ mode: "rpc" });
-		await f.session.prompt(`continue ${"background ".repeat(100)}`);
-		expect(JSON.stringify(f.requests[0])).toContain("输出已淘汰");
-		expect(JSON.stringify(f.requests[0])).not.toContain(JSON.stringify(original));
-		expect(JSON.stringify(sm.getBranch())).toContain(JSON.stringify(original));
-		expect(JSON.stringify(SessionManager.open(f.session.sessionFile as string).getBranch())).toContain(
-			JSON.stringify(original),
-		);
 	});
 
 	it("manual retry reuses the accepted skill snapshot without adding a user message or reading the deleted resource", async () => {
