@@ -28,8 +28,9 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function save(state) {
 	const file = join(state.directory, "instance.json");
-	await writeFile(`${file}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
-	await rename(`${file}.tmp`, file);
+	const temporary = `${file}.${randomUUID()}.tmp`;
+	await writeFile(temporary, JSON.stringify(state, null, 2), { mode: 0o600, flag: "wx" });
+	await rename(temporary, file);
 }
 async function load(handle, repo) {
 	assert.match(handle ?? "", /^[a-f0-9-]{36}$/, "Unknown instance handle");
@@ -138,7 +139,9 @@ async function pageConnection(state) {
 	try {
 		const page = await client.eval(`({url:location.href,
 			ready:document.documentElement?.dataset.appReady==='true',splash:!!document.querySelector('#splash')})`);
-		assert.equal(page.url.split(/[?#]/)[0], url, "Page changed ownership");
+		if (page.url === "about:blank" && !page.ready && !page.splash)
+			throw Object.assign(new Error("Owned page document is still loading"), { code: "DOCUMENT_LOADING" });
+		assert(page.url.split(/[?#]/)[0] === url, "Page changed ownership");
 		return { client, page: { ...page, ...diagnosticUrl(page.url) } };
 	} catch (error) {
 		client.close();
@@ -383,23 +386,69 @@ async function cleanup(state) {
 
 export async function status(handle, { repo = defaultRepo } = {}) {
 	const state = await load(handle, await realpath(repo));
-	if (!state.pid) return state;
-	if (!(await processes(state)).length)
-		return { ...state, phase: state.phase === "failed" ? "failed" : "stopped" };
-	const main = await mainConnection(state);
+	const desktop = state.pid ? await processes(state) : [];
+	const service = state.server?.pid ? await processes(state, true) : [];
+	const desktopRunning = desktop.some((process) => process.pid === state.pid);
+	const serverRunning = service.some((process) => process.pid === state.server.pid);
+	const remaining = [
+		...desktop.map(({ pid }) => ({ kind: "desktop", pid })),
+		...service.map(({ pid }) => ({ kind: "development-server", pid })),
+	];
+	if (
+		(!desktopRunning && remaining.length) ||
+		(state.mode === "development" && desktopRunning && !serverRunning)
+	)
+		return { ...state, ok: false, phase: "partial", remaining, page: undefined, identity: undefined };
+	if (!desktopRunning)
+		return state.pid
+			? {
+					...state,
+					phase: state.phase === "failed" ? "failed" : "stopped",
+					page: undefined,
+					identity: undefined,
+				}
+			: state;
+	let main;
 	try {
-		const renderer = await pageConnection(state);
-		try {
-			return {
-				...state,
-				identity: main.identity,
-				page: renderer.page,
-				phase: renderer.page.ready && !renderer.page.splash ? "ready" : "renderer",
-			};
-		} finally {
-			renderer.client.close();
-		}
+		main = await mainConnection(state);
+	} catch (error) {
+		if (error.code !== "CDP_TIMEOUT" && error.name !== "TimeoutError") throw error;
+		return {
+			...state,
+			ok: false,
+			phase: "unresponsive",
+			remaining,
+			page: undefined,
+			identity: undefined,
+			failure: { phase: "backend", code: "CDP_TIMEOUT", message: "Owned main inspector is unresponsive" },
+		};
+	}
+	let renderer;
+	try {
+		renderer = await pageConnection(state);
+		return {
+			...state,
+			identity: main.identity,
+			page: renderer.page,
+			phase: renderer.page.ready && !renderer.page.splash ? "ready" : "renderer",
+		};
+	} catch (error) {
+		if (/ownership|birth|refusing control/i.test(error.message)) throw error;
+		return {
+			...state,
+			ok: false,
+			phase: "page-error",
+			identity: main.identity,
+			page: undefined,
+			remaining,
+			failure: {
+				phase: "renderer",
+				code: error.code === "CDP_TIMEOUT" ? "CDP_TIMEOUT" : "PAGE_UNAVAILABLE",
+				message: "Owned renderer is unavailable or on another document",
+			},
+		};
 	} finally {
+		renderer?.client.close();
 		main.client.close();
 	}
 }

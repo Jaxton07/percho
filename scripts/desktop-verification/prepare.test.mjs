@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { cleanOwnedGroup } from "../performance/process.mjs";
 import { start, stop } from "./instance.mjs";
 import { prepare, readPreparation } from "./prepare.mjs";
+import { finishCleanup } from "./test-cleanup.mjs";
 
 const exec = promisify(execFile);
 const repo = resolve(import.meta.dirname, "../..");
@@ -98,9 +99,15 @@ server.listen(0,'127.0.0.1',()=>console.log('HOLD '+server.address().port));`);
 		}
 		assert.equal(settled, false);
 	} finally {
-		if (port) await fetch(`http://127.0.0.1:${port}/release`);
-		const failed = await first;
-		assert.equal(failed.command.result.code, 17);
+		await finishCleanup([
+			async () => {
+				if (port) await fetch(`http://127.0.0.1:${port}/release`);
+			},
+			async () => {
+				const failed = await first;
+				assert.equal(failed.command.result.code, 17);
+			},
+		]);
 	}
 	await assert.rejects(stat(join(base, "output.lock")), { code: "ENOENT" });
 });
@@ -167,6 +174,6 @@ test("an OS cleanup failure keeps the public output locked while an actual build
 		assert.equal(next.phase, "busy", "A live old build must not overlap the next preparation");
 	} finally {
 		process.kill = kill;
-		for (const pid of groups) await cleanOwnedGroup({ pid });
+		await finishCleanup([...groups].map((pid) => () => cleanOwnedGroup({ pid })));
 	}
 });

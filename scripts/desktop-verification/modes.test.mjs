@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { check } from "./check.mjs";
 import { start, status, stop } from "./instance.mjs";
 import { prepare } from "./prepare.mjs";
+import { finishCleanup } from "./test-cleanup.mjs";
 
 test("explicit file and live-development modes use their prepared artifacts and keep other owned instances intact", {
 	skip: process.platform !== "darwin",
@@ -68,6 +69,10 @@ return {pass:storage.phase==='launching'&&storage.target===${JSON.stringify(inst
 		await assert.rejects(fetch(`http://127.0.0.1:${dev.server.port}/`));
 		assert.equal((await status(file.handle)).phase, "ready");
 	} finally {
-		for (const instance of instances) assert.equal((await stop(instance.handle)).cleanup.completed, true);
+		await finishCleanup(
+			instances.map(
+				(instance) => async () => assert.equal((await stop(instance.handle)).cleanup.completed, true),
+			),
+		);
 	}
 });

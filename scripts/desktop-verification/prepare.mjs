@@ -46,6 +46,7 @@ export async function prepare({
 	try {
 		await withOutputLock(repo, async () => {
 			const env = await privateEnvironment(directory);
+			env.npm_config_update_notifier = "false";
 			result.command.result = await runProcess({
 				command: result.command.executable,
 				args: result.command.args,

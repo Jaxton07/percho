@@ -37,6 +37,9 @@ node scripts/desktop-verification.mjs start '{"mode":"development","preparation"
 可分别通过对应操作的 `timeoutMs` 调整（上限15分钟、120秒、90秒）。页面可操作只说明基础设施就绪，
 不代表业务验收通过；启动失败也保留句柄和诊断，清理未完成时须按该句柄重试停止。
 查询和停止只接受本入口句柄，不接受外部端口/PID。已有 Dev 与正式版继续使用自己的入口。
+主进程退出后 Vite 可能仍运行；`partial` 会列出仍存活的本次资源。`unresponsive` 表示主进程归属可核对但检查超时，
+`page-error` 表示已核对主进程而页面不可验证。这些查询不沿用旧的页面就绪信息；按同一句柄停止并核对 `cleanup.completed`。
+启动时目标列表可能已报告预期地址，而执行上下文仍处于 `about:blank`，须在启动截止内等实际地址与就绪条件全部满足。
 `npm run test:desktop-verification` 会启动并关闭真实私有 Electron，需桌面环境；这不等同安装包或其他平台验收。
 
 对该句柄检查、截图和读取证据：

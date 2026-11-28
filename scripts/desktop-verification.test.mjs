@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { start, stop } from "./desktop-verification/instance.mjs";
+import { finishCleanup } from "./desktop-verification/test-cleanup.mjs";
 
 const exec = promisify(execFile);
 const repo = resolve(import.meta.dirname, "..");
@@ -25,7 +26,6 @@ test("private production desktop is usable, queryable and stopped by its handle"
 }, async () => {
 	let instance;
 	let existing;
-	let suspended = false;
 	try {
 		existing = await command("start");
 		assert.equal(existing.ok, true);
@@ -59,14 +59,14 @@ test("private production desktop is usable, queryable and stopped by its handle"
 		assert.equal(preserved.page.url, existing.page.url);
 		// A hung owned main process must not make its inspector a prerequisite for cleanup.
 		process.kill(existing.pid, "SIGSTOP");
-		suspended = true;
 		const hung = await command("stop", existing.handle);
 		assert.equal(hung.cleanup?.completed, true);
-		suspended = false;
 	} finally {
-		if (suspended) process.kill(existing.pid, "SIGCONT");
-		if (instance?.handle) await command("stop", instance.handle);
-		if (existing?.handle) await command("stop", existing.handle);
+		await finishCleanup(
+			[instance, existing].map((instance) => async () => {
+				if (instance?.handle) assert.equal((await command("stop", instance.handle)).cleanup.completed, true);
+			}),
+		);
 	}
 });
 
