@@ -36,7 +36,17 @@ interface SubagentRunUi {
 	key: string;
 	agent: string;
 	task?: string;
-	status: "running" | "done" | "error" | "queued" | "aborted" | "starting" | "cancelling" | "interrupted";
+	status:
+		| "running"
+		| "done"
+		| "error"
+		| "queued"
+		| "aborted"
+		| "starting"
+		| "cancelling"
+		| "interrupted"
+		| "waiting"
+		| "retrying";
 	summary?: SubagentRunSummary;
 	index?: number;
 	model?: string;

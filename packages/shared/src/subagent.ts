@@ -13,6 +13,8 @@ export type SubagentRunStatus =
 	| "queued"
 	| "starting"
 	| "running"
+	| "waiting"
+	| "retrying"
 	| "cancelling"
 	| "done"
 	| "failed"
@@ -20,7 +22,14 @@ export type SubagentRunStatus =
 	| "interrupted";
 
 export function isActiveSubagent(status: SubagentRunStatus): boolean {
-	return status === "queued" || status === "starting" || status === "running" || status === "cancelling";
+	return (
+		status === "queued" ||
+		status === "starting" ||
+		status === "running" ||
+		status === "cancelling" ||
+		status === "waiting" ||
+		status === "retrying"
+	);
 }
 
 export function subagentUiStatus(status: SubagentRunStatus): Exclude<SubagentRunStatus, "failed"> | "error" {
@@ -131,6 +140,8 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 				rest.status === "queued" ||
 				rest.status === "running" ||
 				rest.status === "starting" ||
+				rest.status === "waiting" ||
+				rest.status === "retrying" ||
 				rest.status === "cancelling" ||
 				rest.status === "interrupted"
 					? rest.status

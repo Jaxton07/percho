@@ -10,6 +10,8 @@ export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
 				const state = (
 					{
 						running: "run",
+						waiting: "",
+						retrying: "run",
 						starting: "run",
 						cancelling: "run",
 						interrupted: "bad",
@@ -23,6 +25,8 @@ export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
 					(
 						{
 							running: "subagent.running",
+							waiting: "subagent.waiting",
+							retrying: "subagent.retrying",
 							starting: "subagent.starting",
 							cancelling: "subagent.cancelling",
 							interrupted: "subagent.interrupted",

@@ -49,10 +49,14 @@ export async function workflow(
 		codemode = false,
 		abortResponse,
 		onAbort,
+		permissionGates = false,
+		retry = { enabled: false },
 	}: {
 		codemode?: boolean;
 		abortResponse?: Promise<void>;
 		onAbort?: () => void;
+		permissionGates?: boolean;
+		retry?: { enabled: boolean; maxRetries?: number; baseDelayMs?: number };
 	} = {},
 ) {
 	const base = resolve("../../.local/tmp/subagent-async");
@@ -68,7 +72,7 @@ export async function workflow(
 		join(agentDir, "settings.json"),
 		JSON.stringify({
 			cacheWarming: "off",
-			retry: { enabled: false },
+			retry,
 			compaction: { enabled: false },
 			channelWatchEnabled: false,
 		}),
@@ -76,12 +80,15 @@ export async function workflow(
 	await writeFile(join(agentDir, "codemode.json"), JSON.stringify({ enabled: codemode, only: codemode }));
 	const requests: Context[] = [];
 	vi.spyOn(ModelRuntime.prototype, "streamSimple").mockImplementation((_model, context, options) => {
-		requests.push(structuredClone(context));
 		const stream = createAssistantMessageEventStream();
 		let finished = false;
 		const finish = (message: AssistantMessage) => {
 			if (finished) return;
 			finished = true;
+			if (message.stopReason === "error") {
+				stream.push({ type: "error", reason: "error", error: message });
+				return;
+			}
 			stream.push({
 				type: "done",
 				reason:
@@ -93,6 +100,11 @@ export async function workflow(
 				message,
 			});
 		};
+		if (options?.signal?.aborted) {
+			finish(reply([], true));
+			return stream;
+		}
+		requests.push(structuredClone(context));
 		const abort = () => {
 			onAbort?.();
 			if (abortResponse) void abortResponse.then(() => finish(reply([], true)));
@@ -104,7 +116,7 @@ export async function workflow(
 			.finally(() => options?.signal?.removeEventListener("abort", abort));
 		return stream;
 	});
-	const backend = new PiBackend({ projectTrust: false, permissionGates: false, subagentPreferBuiltin: true });
+	const backend = new PiBackend({ projectTrust: false, permissionGates, subagentPreferBuiltin: true });
 	await backend.settings.addCustomProvider({
 		id: "async-fixture",
 		api: "openai-completions",

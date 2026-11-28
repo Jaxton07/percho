@@ -229,13 +229,22 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const agentDir = getAgentDir();
 	const sessionDir = join(subagentSessionsRoot(agentDir), projectSlug(input.cwd));
 	const cancellation = new AbortController();
-	const childGateConfirm = (title: string, message: string, meta?: PermissionRequestMeta) =>
-		deps.gate.confirm(
+	const childGateConfirm = async (title: string, message: string, meta?: PermissionRequestMeta) => {
+		const previous = new Set(deps.gate.listPending().map((request) => request.id));
+		const confirmation = deps.gate.confirm(
 			`[${input.agent.name}${input.batchIndex ? ` #${input.batchIndex}` : ""}] ${title}`,
 			message,
 			meta,
 			cancellation.signal,
 		);
+		const waiting = deps.gate.listPending().some((request) => !previous.has(request.id));
+		if (waiting) reportStatus("waiting");
+		try {
+			return await confirmation;
+		} finally {
+			if (waiting && !cancellation.signal.aborted) reportStatus("running");
+		}
+	};
 	const childSettings = SettingsManager.create(input.cwd, agentDir, {
 		projectTrusted: input.projectTrusted,
 	});
@@ -297,6 +306,10 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		artifactPaths: { jsonlPath: session.sessionFile },
 	};
 	let aborted = false;
+	const reportStatus = (status: SubagentRunStatus) => {
+		result.status = status;
+		input.onProgress?.(result);
+	};
 	let disposed = false;
 	let complete!: () => void;
 	const completion = new Promise<void>((resolve) => {
@@ -329,6 +342,8 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			deps.traces.record(session.sessionId, event);
 			deps.onEvent?.(session.sessionId, event, handle.abort);
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
+			if (event.type === "auto_retry_start") reportStatus("retrying");
+			if (event.type === "auto_retry_end" && !cancellation.signal.aborted) reportStatus("running");
 			if (!publishedFile && session.sessionFile && existsSync(session.sessionFile)) {
 				publishedFile = true;
 				input.onProgress?.(result);

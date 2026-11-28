@@ -57,6 +57,8 @@ const SUBAGENT_STATUSES: readonly SubagentRunStatus[] = [
 	"queued",
 	"starting",
 	"running",
+	"waiting",
+	"retrying",
 	"cancelling",
 	"done",
 	"failed",

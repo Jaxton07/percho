@@ -602,6 +602,9 @@ export const en: Messages = {
 		imageLoadError: "Image failed to load",
 		subagent: {
 			worker: "Worker",
+			panelTitle: "Subagents",
+			waiting: "Awaiting confirmation",
+			retrying: "Retrying",
 			starting: "Starting",
 			cancelling: "Cancelling",
 			interrupted: "Interrupted",

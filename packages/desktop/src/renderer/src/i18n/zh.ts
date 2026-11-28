@@ -580,6 +580,9 @@ export const zh = {
 		imageLoadError: "图片加载失败",
 		subagent: {
 			worker: "Worker",
+			panelTitle: "子代理",
+			waiting: "等待确认",
+			retrying: "正在重试",
 			starting: "启动中",
 			cancelling: "正在中止",
 			interrupted: "已中断",
