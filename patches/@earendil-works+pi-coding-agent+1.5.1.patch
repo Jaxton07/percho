@@ -1763,7 +1763,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
          commit: () => {
              if (state !== "loading")
                  return;
-@@ -460,6 +532,51 @@
+@@ -460,6 +532,52 @@
                  unsubscribe();
              clearPending();
          },
@@ -1811,11 +1811,12 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
 +    }
 +    return {
 +        ...target,
-+        extensions: [...target.extensions, ...[...copies.values()].filter((copy) => copy.tools.size || copy.handlers.size)],
++        // Host permission/owner gates run after awaited inherited authorization hooks.
++        extensions: [...[...copies.values()].filter((copy) => copy.tools.size || copy.handlers.size), ...target.extensions],
      };
  }
  function isCurrentCacheToken(cacheToken) {
-@@ -707,4 +824,4 @@
+@@ -707,4 +825,4 @@
      }
      return loadExtensions(allPaths, resolvedCwd, eventBus);
  }
