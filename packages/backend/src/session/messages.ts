@@ -358,8 +358,9 @@ export function toSessionMessages(
 				if (tool) {
 					tool.output = blockText(raw.content);
 					tool.isError = raw.isError === true;
-					if (tool.name === "show_chart" && !tool.isError) {
-						const chart = readChartDetails(raw.details);
+					if (tool.name === "show_chart") {
+						delete tool.chart;
+						const chart = !tool.isError ? readChartDetails(raw.details) : null;
 						if (chart) tool.chart = chart;
 					}
 					// 工具执行结束时刻（entry 自带；轮次计时 deriveTurnTimings 的历史回放数据源）

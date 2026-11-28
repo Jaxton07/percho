@@ -1,12 +1,6 @@
-import type { ChartResult } from "@percho/shared";
+import { assertRenderablePieTotal, type ChartResult } from "@percho/shared";
 import { BarChart, LineChart, PieChart, ScatterChart } from "echarts/charts";
-import {
-	AriaComponent,
-	GridComponent,
-	LegendComponent,
-	TitleComponent,
-	TooltipComponent,
-} from "echarts/components";
+import { AriaComponent, GridComponent, TooltipComponent } from "echarts/components";
 import { init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { chartPalettes } from "./palettes";
@@ -16,10 +10,8 @@ use([
 	BarChart,
 	PieChart,
 	ScatterChart,
-	TitleComponent,
 	GridComponent,
 	TooltipComponent,
-	LegendComponent,
 	AriaComponent,
 	CanvasRenderer,
 ]);
@@ -52,7 +44,6 @@ export function mountChart(element: HTMLElement, result: ChartResult, options: M
 	const style = () => ({
 		font: fontSize(),
 		faint: color("--color-ink-faint"),
-		dim: color("--color-ink-dim"),
 		text: color("--color-ink-2"),
 		rule: color("--color-rule"),
 		surface: color("--color-surface"),
@@ -76,7 +67,6 @@ export function mountChart(element: HTMLElement, result: ChartResult, options: M
 						splitLine: { lineStyle: { color: s.rule } },
 					}
 				: undefined,
-			legend: { textStyle: { color: s.dim, fontSize: s.font } },
 			tooltip: { backgroundColor: s.surface, textStyle: { color: s.text, fontSize: s.font } },
 		};
 	};
@@ -122,6 +112,52 @@ export function mountChart(element: HTMLElement, result: ChartResult, options: M
 			.filter(Boolean)
 			.join("\n");
 	};
+	let selected = { ...result.option.legend?.selected, ...options.selected };
+	const visible = (name: string) => !Object.hasOwn(selected, name) || selected[name] !== false;
+	const seriesOptions = () => {
+		const colors = palette();
+		return result.option.series.map(({ color: seriesColor, ...series }, index) => {
+			const baseColor = series.itemStyle?.color ?? seriesColor ?? colors[index % colors.length];
+			if (series.type === "pie") {
+				assertRenderablePieTotal(
+					series.data.reduce((sum, item) => (visible(item.name) ? sum + item.value : sum), 0),
+				);
+			}
+			const data =
+				series.type === "pie"
+					? series.data
+							.map((item, i) => ({
+								...item,
+								itemStyle: {
+									...item.itemStyle,
+									color:
+										item.itemStyle?.color ??
+										series.itemStyle?.color ??
+										seriesColor ??
+										colors[i % colors.length],
+								},
+							}))
+							.filter((item) => visible(item.name))
+					: visible(series.name)
+						? series.data
+						: [];
+			return {
+				...series,
+				data,
+				itemStyle: { ...series.itemStyle, color: baseColor },
+				...(series.type === "line"
+					? {
+							showSymbol: false,
+							connectNulls: false,
+							lineStyle: { color: series.lineStyle?.color ?? baseColor, ...series.lineStyle },
+						}
+					: {}),
+				...(series.type === "pie"
+					? { stillShowZeroSum: false, label: { show: false }, labelLine: { show: false } }
+					: {}),
+			};
+		});
+	};
 	const axis = { axisLine: { show: false }, axisTick: { show: false }, axisLabel: { hideOverlap: true } };
 	try {
 		chart.setOption({
@@ -129,12 +165,6 @@ export function mountChart(element: HTMLElement, result: ChartResult, options: M
 			...theme(),
 			aria: { enabled: true },
 			grid: { left: 12, right: 18, top: 30, bottom: 45, outerBoundsMode: "same" },
-			legend: {
-				...theme().legend,
-				show: false,
-				bottom: 0,
-				selected: { ...result.option.legend?.selected, ...options.selected },
-			},
 			...(result.option.xAxis
 				? {
 						xAxis: {
@@ -155,17 +185,7 @@ export function mountChart(element: HTMLElement, result: ChartResult, options: M
 						},
 					}
 				: {}),
-			series: result.option.series.map(({ color: seriesColor, ...series }) => ({
-				...series,
-				...(series.type === "line" ? { showSymbol: false, connectNulls: false } : {}),
-				...(series.type === "pie"
-					? { stillShowZeroSum: false, label: { show: false }, labelLine: { show: false } }
-					: {}),
-				...(seriesColor ? { itemStyle: { color: seriesColor, ...series.itemStyle } } : {}),
-				...(seriesColor && series.type === "line"
-					? { lineStyle: { color: seriesColor, ...series.lineStyle } }
-					: {}),
-			})),
+			series: seriesOptions(),
 			tooltip: {
 				...theme().tooltip,
 				trigger:
@@ -184,8 +204,10 @@ export function mountChart(element: HTMLElement, result: ChartResult, options: M
 	return {
 		resize: () => chart.resize(),
 		dispose: () => chart.dispose(),
-		updateTheme: () => chart.setOption(theme()),
-		setSelection: (selected: Record<string, boolean>) =>
-			chart.setOption({ legend: { selected: { ...selected } } }),
+		updateTheme: () => chart.setOption({ ...theme(), series: seriesOptions() }),
+		setSelection: (next: Record<string, boolean>) => {
+			selected = { ...next };
+			chart.setOption({ series: seriesOptions() });
+		},
 	};
 }

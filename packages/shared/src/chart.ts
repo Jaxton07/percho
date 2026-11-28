@@ -88,58 +88,69 @@ export const CHART_OPTION_GUIDE = [
 	`title fields: ${CHART_FIELDS.title.join(", ")}; both are optional text.`,
 	`xAxis/yAxis fields: ${CHART_FIELDS.axis.join(", ")}. type is category (data: text array, no min/max) or value (optional finite min/max, min < max). name is optional text supplying the unit/axis description.`,
 	`series fields: ${CHART_FIELDS.series.join(", ")}. name is nonblank unique text. line/bar data are finite numbers or null gaps, aligned with one category and one value axis; scatter data are finite [x,y] pairs with two value axes; pie data are named nonnegative values, one series and no axes. Numeric strings are not converted.`,
-	`pie item fields: ${CHART_FIELDS.pieItem.join(", ")}. name is nonblank unique text, value is a finite nonnegative number.`,
+	`pie item fields: ${CHART_FIELDS.pieItem.join(", ")}. name is nonblank unique text, value is a finite nonnegative number; both the total and the initially visible total must be finite and, when positive, large enough for finite drawing angles; unrenderable totals are rejected without rescaling the original values.`,
 	"Only line supports smooth:boolean and lineStyle; only bar supports barWidth: nonnegative pixels or 0-100% text; only pie supports radius: nonnegative pixels, 0-100% text, or an inner/outer pair. pie/scatter dimensions are exactly two text labels; only scatter supports nonnegative symbolSize.",
-	`itemStyle fields: ${CHART_FIELDS.itemStyle.join(", ")}; lineStyle fields: ${CHART_FIELDS.lineStyle.join(", ")}. Colors use hex/rgb(a)/hsl(a) or basic CSS names, widths are nonnegative finite numbers, opacity is 0-1, line type is solid/dashed/dotted. option.color is a nonempty color array, at most ${CHART_LIMITS.maxSeries} entries. Explicit colors override the preset.`,
+	`itemStyle fields: ${CHART_FIELDS.itemStyle.join(", ")}; lineStyle fields: ${CHART_FIELDS.lineStyle.join(", ")}. Colors use #rgb/#rgba/#rrggbb/#rrggbbaa, basic CSS names, or comma-separated rgb/rgba/hsl/hsla with exactly 3/4 finite decimal components (RGB components are decimal numbers with a leading digit or percentages, alpha may be a percentage; HSL hue is a number and saturation/lightness are percentages). Widths are nonnegative finite numbers, opacity is 0-1, line type is solid/dashed/dotted. option.color is a nonempty color array, at most ${CHART_LIMITS.maxSeries} entries. Explicit colors override the preset.`,
 	`legend fields: ${CHART_FIELDS.legend.join(", ")}. selected maps existing series names (pie: category names) to booleans; it sets initial visibility.`,
 	"No tooltip, grid, graphic, toolbox, dataset, callback, function, HTML renderer, link or external-resource fields. The app supplies tooltip presentation. Empty/all-missing data and zero-total pie are successful no-data results.",
 ].join(" ");
 
 // Bound traversal before serialization, including malformed historical payloads.
 function budget(value: unknown): void {
-	const encoder = new TextEncoder();
 	let bytes = 0,
 		nodes = 0;
-	const add = (s: string) => {
-		bytes += encoder.encode(s).length;
+	const add = (count: number) => {
+		bytes += count;
 		if (bytes > MAX_BYTES) throw new Error(`chart exceeds ${MAX_BYTES} UTF-8 bytes`);
+	};
+	const addString = (value: string) => {
+		if (value.length > MAX_BYTES) throw new Error(`chart exceeds ${MAX_BYTES} UTF-8 bytes`);
+		const json = JSON.stringify(value);
+		let count = json.length;
+		for (let i = 0; i < json.length; i++) {
+			const code = json.charCodeAt(i);
+			if (code >= 0xd800 && code <= 0xdbff) {
+				count += 2;
+				i++;
+			} else if (code >= 0x800) count += 2;
+			else if (code >= 0x80) count++;
+		}
+		add(count);
 	};
 	function visit(v: unknown, depth: number): void {
 		if (++nodes > CHART_LIMITS.maxNodes || depth > CHART_LIMITS.maxDepth)
 			throw new Error("chart exceeds structure budget");
 		if (v === null || typeof v === "boolean" || typeof v === "number") {
 			if (typeof v === "number" && !Number.isFinite(v)) throw new Error("numbers must be finite");
-			add(JSON.stringify(v));
+			add(JSON.stringify(v).length);
 			return;
 		}
 		if (typeof v === "string") {
-			if (v.length > MAX_BYTES) throw new Error(`chart exceeds ${MAX_BYTES} UTF-8 bytes`);
-			add(JSON.stringify(v));
+			addString(v);
 			return;
 		}
 		if (!v || typeof v !== "object") throw new Error("chart must contain only JSON values");
 		if (Array.isArray(v)) {
 			if (v.length > MAX_POINTS) throw new Error(`chart array exceeds ${MAX_POINTS} items`);
-			add("[");
+			add(1);
 			for (let i = 0; i < v.length; i++) {
-				if (i) add(",");
+				if (i) add(1);
 				visit(v[i], depth + 1);
 			}
-			add("]");
+			add(1);
 			return;
 		}
 		if (Object.getPrototypeOf(v) !== Object.prototype) throw new Error("chart must contain plain objects");
 		const keys = Object.keys(v);
 		if (keys.length > MAX_POINTS) throw new Error("chart object exceeds structure budget");
-		add("{");
+		add(1);
 		for (const [i, key] of keys.entries()) {
-			if (i) add(",");
-			if (key.length > MAX_BYTES) throw new Error(`chart exceeds ${MAX_BYTES} UTF-8 bytes`);
-			add(JSON.stringify(key));
-			add(":");
+			if (i) add(1);
+			addString(key);
+			add(1);
 			visit((v as Record<string, unknown>)[key], depth + 1);
 		}
-		add("}");
+		add(1);
 	}
 	visit(value, 0);
 }
@@ -168,12 +179,35 @@ function finite(value: unknown, path: string): void {
 	if (typeof value !== "number" || !Number.isFinite(value))
 		throw new Error(`${path} must be a finite number`);
 }
+function functionalColor(value: string): boolean {
+	const match = /^(rgb|rgba|hsl|hsla)\((.*)\)$/i.exec(value);
+	if (!match || match[1] === undefined || match[2] === undefined) return false;
+	const kind = match[1].toLowerCase();
+	const parts = match[2].split(",").map((part) => part.trim());
+	if (parts.length !== (kind.endsWith("a") ? 4 : 3)) return false;
+	return parts.every((part, i) => {
+		if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(part)) return false;
+		if (kind.startsWith("rgb") && i < 3 && !part.endsWith("%") && /^[+-]?\./.test(part)) return false;
+		if (
+			kind.startsWith("hsl") &&
+			((i === 0 && part.endsWith("%")) || (i > 0 && i < 3 && !part.endsWith("%")))
+		)
+			return false;
+		return Number.isFinite(Number.parseFloat(part));
+	});
+}
+export function assertRenderablePieTotal(total: number): void {
+	if (!Number.isFinite(total)) throw new Error("pie total cannot be calculated: sum exceeds finite range");
+	// ECharts divides a full-circle angle by the total before multiplying each value.
+	if (total > 0 && !Number.isFinite((2 * Math.PI) / total))
+		throw new Error("pie total cannot be calculated: total is too small for finite drawing angles");
+}
 function color(value: unknown, path: string): void {
 	if (
 		typeof value !== "string" ||
 		!(
 			/^(#[\da-f]{3,4}|#[\da-f]{6}|#[\da-f]{8})$/i.test(value) ||
-			/^(?:rgb|rgba|hsl|hsla)\(\s*[\d.% ,+-]+\)$/i.test(value) ||
+			functionalColor(value) ||
 			/^(?:transparent|black|white|red|green|blue|yellow|orange|purple|pink|gray|grey|cyan|magenta|navy|teal|lime|maroon|olive|silver|aqua|fuchsia)$/i.test(
 				value,
 			)
@@ -298,6 +332,7 @@ export function validateChartRequest(input: unknown): ChartResult {
 		}
 		if (s.type === "pie") {
 			if (option.series.length !== 1 || x || y) throw new Error("pie requires one series and no axes");
+			let total = 0;
 			for (const [j, v] of s.data.entries()) {
 				const p = `${path}.data[${j}]`;
 				const item = object(v, p, CHART_FIELDS.pieItem);
@@ -306,8 +341,10 @@ export function validateChartRequest(input: unknown): ChartResult {
 				categories.add(n);
 				finite(item.value, `${p}.value`);
 				if ((item.value as number) < 0) throw new Error(`${p}.value must be nonnegative`);
+				total += item.value as number;
 				if (item.itemStyle !== undefined) style(item.itemStyle, `${p}.itemStyle`);
 			}
+			assertRenderablePieTotal(total);
 		} else if (s.type === "scatter") {
 			if (x?.type !== "value" || y?.type !== "value") throw new Error("scatter requires two value axes");
 			for (const [j, v] of s.data.entries()) {
@@ -339,6 +376,12 @@ export function validateChartRequest(input: unknown): ChartResult {
 			]);
 			for (const v of Object.values(selected))
 				if (typeof v !== "boolean") throw new Error("legend.selected values must be boolean");
+			if (type === "pie") {
+				const { data } = option.series[0] as { data: { name: string; value: number }[] };
+				assertRenderablePieTotal(
+					data.reduce((sum, item) => (selected[item.name] === false ? sum : sum + item.value), 0),
+				);
+			}
 		}
 	}
 	return {

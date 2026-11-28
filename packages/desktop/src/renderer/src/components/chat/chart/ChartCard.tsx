@@ -1,5 +1,5 @@
 import { type ChartResult, chartHasData } from "@percho/shared";
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../../i18n";
 import { useEdgeFade } from "../../../lib/use-edge-fade";
@@ -26,15 +26,29 @@ function ChartCanvas({
 	const handle = useRef<Handle | null>(null);
 	const selectedRef = useRef(selected);
 	selectedRef.current = selected;
-	const [failed, setFailed] = useState(false);
+	const [failedView, setFailedView] = useState<{ chart: ChartResult; selected: Selection } | null>(null);
+	const failed = failedView !== null && failedView.chart === chart && failedView.selected === selected;
+	const draw = useCallback(
+		(operation: () => void) => {
+			try {
+				operation();
+			} catch {
+				setFailedView({ chart, selected: selectedRef.current });
+			}
+		},
+		[chart],
+	);
 	useEffect(() => {
 		const target = element.current;
-		if (!target) return;
-		setFailed(false);
+		if (!target || failed) return;
 		let active = true;
-		const observer = new ResizeObserver(() => handle.current?.resize());
+		const observer = new ResizeObserver(() => {
+			if (active) draw(() => handle.current?.resize());
+		});
 		observer.observe(target);
-		const themeObserver = new MutationObserver(() => handle.current?.updateTheme());
+		const themeObserver = new MutationObserver(() => {
+			if (active) draw(() => handle.current?.updateTheme());
+		});
 		themeObserver.observe(document.documentElement, {
 			attributes: true,
 			attributeFilter: ["data-theme", "style", "class"],
@@ -42,14 +56,12 @@ function ChartCanvas({
 		void loadChartEngine().then(
 			({ mountChart }) => {
 				if (!active) return;
-				try {
+				draw(() => {
 					handle.current = mountChart(target, chart, { selected: selectedRef.current, visiblePercentLabel });
-				} catch {
-					if (active) setFailed(true);
-				}
+				});
 			},
 			() => {
-				if (active) setFailed(true);
+				if (active) setFailedView({ chart, selected: selectedRef.current });
 			},
 		);
 		return () => {
@@ -59,10 +71,10 @@ function ChartCanvas({
 			handle.current?.dispose();
 			handle.current = null;
 		};
-	}, [chart, visiblePercentLabel]);
+	}, [chart, draw, failed, visiblePercentLabel]);
 	useEffect(() => {
-		handle.current?.setSelection(selected);
-	}, [selected]);
+		draw(() => handle.current?.setSelection(selected));
+	}, [draw, selected]);
 	return (
 		<>
 			{failed && <p className="py-12 text-center text-ui-13 text-ink-dim">{t("tool.chart.displayError")}</p>}
@@ -154,7 +166,7 @@ function Action({
 				onMouseLeave={() => setHint(false)}
 				onFocus={() => setHint(true)}
 				onBlur={() => setHint(false)}
-				className="rounded-md p-2 text-ink-faint hover:bg-hover hover:text-ink-2 focus-visible:outline focus-visible:outline-2"
+				className="shrink-0 rounded-md p-2 text-ink-faint hover:bg-hover hover:text-ink-2 focus-visible:outline focus-visible:outline-2"
 			>
 				{children}
 			</button>
@@ -233,10 +245,10 @@ function Enlarged({
 				role="dialog"
 				aria-modal="true"
 				aria-label={t("tool.chart.expand")}
-				className="w-full max-w-5xl rounded-xl bg-surface p-5 shadow-pop"
+				className="max-h-[calc(100dvh-2rem)] min-h-0 w-full max-w-5xl overflow-y-auto rounded-xl bg-surface p-5 shadow-pop"
 			>
-				<div className="flex items-center justify-between">
-					<h2 className="text-ui-14 font-medium text-ink-2">
+				<div className="sticky top-0 z-10 flex min-w-0 items-start justify-between gap-2 bg-surface">
+					<h2 className="min-w-0 flex-1 line-clamp-2 break-words text-ui-14 font-medium text-ink-2">
 						{chart.option.title?.text || t("tool.names.show_chart")}
 					</h2>
 					<Action buttonRef={close} label={t("tool.chart.close")} onClick={onClose}>
@@ -244,7 +256,7 @@ function Enlarged({
 					</Action>
 				</div>
 				{chart.option.title?.subtext && (
-					<p className="text-ui-11 text-ink-dim">{chart.option.title.subtext}</p>
+					<p className="line-clamp-3 break-words text-ui-11 text-ink-dim">{chart.option.title.subtext}</p>
 				)}
 				<ChartCanvas chart={chart} selected={selected} large />
 				<Legend chart={chart} selected={selected} onSelectionChange={onSelectionChange} />
@@ -264,8 +276,8 @@ function Configuration({ json }: { json: string }) {
 	);
 }
 
-function chartJson(chart: ChartResult): string {
-	return JSON.stringify({ option: chart.option, palette: chart.palette }, null, 2);
+function chartJson(chart: ChartResult, formatted = true): string {
+	return JSON.stringify({ option: chart.option, palette: chart.palette }, null, formatted ? 2 : undefined);
 }
 
 export const ChartCard = memo(
@@ -346,7 +358,7 @@ export const ChartCard = memo(
 					</div>
 				</header>
 				{chart.option.title?.subtext && (
-					<p className="text-ui-11 text-ink-dim">{chart.option.title.subtext}</p>
+					<p className="line-clamp-3 break-words text-ui-11 text-ink-dim">{chart.option.title.subtext}</p>
 				)}
 				{feedback && (
 					<p role="status" className="text-ui-11 text-ink-dim">
@@ -375,5 +387,6 @@ export const ChartCard = memo(
 			</section>
 		);
 	},
-	(previous, next) => previous.chart === next.chart || chartJson(previous.chart) === chartJson(next.chart),
+	(previous, next) =>
+		previous.chart === next.chart || chartJson(previous.chart, false) === chartJson(next.chart, false),
 );

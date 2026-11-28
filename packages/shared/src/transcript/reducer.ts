@@ -55,19 +55,31 @@ function patchStreamingTool(
 	return tools.map((t) => (t.id === toolCallId ? patch(t) : t));
 }
 
+// 两份结果均已校验，只在当前调用的成功状态中复用同内容的引用。
+function reuseChart(tool: UIToolCall, chart: UIToolCall["chart"]): UIToolCall["chart"] {
+	return tool.state === "done" && tool.chart && chart && JSON.stringify(tool.chart) === JSON.stringify(chart)
+		? tool.chart
+		: chart;
+}
+
 function applyChartToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
 	if (!result || typeof result !== "object") return state;
 	const raw = result as { toolCallId?: unknown; isError?: unknown; details?: unknown };
 	if (typeof raw.toolCallId !== "string") return state;
 	const chart = raw.isError === false ? readChartDetails(raw.details) : null;
-	return withStreaming(state, (streaming) => ({
-		...streaming,
-		tools: patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
+	return withStreaming(state, (streaming) => {
+		let changed = false;
+		const tools = patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
 			if (tool.name !== "show_chart" || (raw.isError !== true && raw.isError !== false)) return tool;
+			const nextChart = reuseChart(tool, chart ?? undefined);
+			const nextState = raw.isError ? "error" : "done";
+			if (tool.state === nextState && tool.chart === nextChart) return tool;
+			changed = true;
 			const { chart: _previous, ...rest } = tool;
-			return { ...rest, state: raw.isError === true ? "error" : "done", ...(chart ? { chart } : {}) };
-		}),
-	}));
+			return { ...rest, state: nextState, ...(nextChart ? { chart: nextChart } : {}) };
+		});
+		return changed ? { ...streaming, tools } : streaming;
+	});
 }
 
 /** message_update 二级分派：流式容器内文本/思考/工具调用增量（无容器分支由 withStreaming 守卫） */
@@ -602,7 +614,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				// 执行结束时刻（轮次计时 deriveTurnTimings 的结束分量）
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
-				...(event.toolName === "show_chart" ? { chart: chart ?? undefined } : {}),
+				...(event.toolName === "show_chart" ? { chart: reuseChart(t, chart ?? undefined) } : {}),
 			}));
 			// show_image：图片先入 pendingImages 缓冲，turn_end 固化时排在 assistant 消息之后
 			const shown = event.toolName === "show_image" && !event.isError ? extractShowImage(event.result) : null;

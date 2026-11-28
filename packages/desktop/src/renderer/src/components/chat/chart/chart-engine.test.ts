@@ -40,6 +40,151 @@ const result: ChartResult = {
 };
 
 describe("chart engine", () => {
+	it("renders reserved series names safely through selection and restoration", async () => {
+		const core = await import("echarts/core");
+		let instance: ReturnType<typeof core.init> | undefined;
+		const original = core.init;
+		vi.spyOn(core, "init").mockImplementation((...args) => (instance = original(...args)));
+		const chart: ChartResult = {
+			...result,
+			option: {
+				...result.option,
+				series: [
+					{ type: "bar", name: "hasOwnProperty", data: [4, 5] },
+					{ type: "bar", name: "__proto__", data: [6, 7] },
+				],
+			},
+		};
+		const snapshot = JSON.stringify(chart);
+		const handle = mountChart(document.createElement("div"), chart, { visiblePercentLabel: "Visible share" });
+		const svg = () => instance?.renderToSVGString() ?? "";
+		const all = svg();
+		handle.setSelection(JSON.parse('{"hasOwnProperty":false,"__proto__":false}'));
+		expect(svg()).not.toBe(all);
+		handle.setSelection(JSON.parse('{"__proto__":true,"hasOwnProperty":true}'));
+		expect(svg()).toContain('fill="#F777AD"');
+		expect(svg()).toContain('fill="#A18AFF"');
+		expect(JSON.stringify(chart)).toBe(snapshot);
+		handle.dispose();
+		vi.restoreAllMocks();
+	});
+
+	it("keeps a same-named pie category independent and fixes colors across selection and theme", async () => {
+		const core = await import("echarts/core");
+		let instance: ReturnType<typeof core.init> | undefined;
+		const original = core.init;
+		vi.spyOn(core, "init").mockImplementation((...args) => (instance = original(...args)));
+		document.documentElement.dataset.theme = "light";
+		const chart: ChartResult = {
+			version: 1,
+			palette: "sky",
+			option: {
+				legend: { selected: { A: false } },
+				series: [
+					{
+						type: "pie",
+						name: "A",
+						data: [
+							{ name: "A", value: 3 },
+							{ name: "B", value: 7 },
+						],
+					},
+				],
+			},
+		};
+		const snapshot = JSON.stringify(chart);
+		const handle = mountChart(document.createElement("div"), chart, { visiblePercentLabel: "Visible share" });
+		const svg = () => (instance?.renderToSVGString() ?? "").toLowerCase();
+		expect(svg()).toContain("#20bfc1");
+		expect(svg()).not.toContain("#518eff");
+		handle.setSelection({ A: true });
+		expect(svg()).toContain("#518eff");
+		expect(svg()).toContain("#20bfc1");
+		handle.setSelection({ A: false });
+		document.documentElement.dataset.theme = "dark";
+		handle.updateTheme();
+		expect(svg()).toContain("#46d8d2");
+		expect(svg()).not.toContain("#83acff");
+		expect(JSON.stringify(chart)).toBe(snapshot);
+		handle.dispose();
+		vi.restoreAllMocks();
+	});
+	it("renders reserved pie categories with explicit colors and actual tooltip percentages", async () => {
+		const core = await import("echarts/core");
+		let instance: ReturnType<typeof core.init> | undefined;
+		const original = core.init;
+		vi.spyOn(core, "init").mockImplementation((...args) => (instance = original(...args)));
+		const chart: ChartResult = {
+			version: 1,
+			palette: "sky",
+			option: {
+				series: [
+					{
+						type: "pie",
+						name: "hasOwnProperty",
+						itemStyle: { color: "#123456" },
+						data: [
+							{ name: "hasOwnProperty", value: 3, itemStyle: { color: "#abcdef" } },
+							{ name: "__proto__", value: 7 },
+						],
+					},
+				],
+			},
+		};
+		const snapshot = JSON.stringify(chart);
+		const handle = mountChart(document.createElement("div"), chart, { visiblePercentLabel: "Visible share" });
+		const svg = () => (instance?.renderToSVGString() ?? "").toLowerCase();
+		expect(svg()).toContain("#abcdef");
+		expect(svg()).toContain("#123456");
+		// ECharts' public SVG label formatter exposes its calculated percentages in SSR.
+		instance?.setOption({ series: [{ label: { show: true, formatter: "{b}: {d}%" } }] });
+		expect(svg()).toContain("__proto__: 70%");
+		handle.setSelection(JSON.parse('{"hasOwnProperty":false}'));
+		expect(svg()).not.toContain("#abcdef");
+		expect(svg()).toContain("#123456");
+		instance?.setOption({ series: [{ label: { show: true, formatter: "{b}: {d}%" } }] });
+		expect(svg()).toContain("__proto__: 100%");
+		handle.setSelection(JSON.parse('{"hasOwnProperty":true,"__proto__":false}'));
+		expect(svg()).toContain("#abcdef");
+		expect(svg()).not.toContain("#123456");
+		expect(JSON.stringify(chart)).toBe(snapshot);
+		handle.dispose();
+		vi.restoreAllMocks();
+	});
+
+	it("rejects an unrenderable temporary pie selection without poisoning restoration", async () => {
+		const core = await import("echarts/core");
+		let instance: ReturnType<typeof core.init> | undefined;
+		const original = core.init;
+		vi.spyOn(core, "init").mockImplementation((...args) => (instance = original(...args)));
+		const chart: ChartResult = {
+			version: 1,
+			palette: "sky",
+			option: {
+				series: [
+					{
+						type: "pie",
+						name: "P",
+						data: [
+							{ name: "Big", value: 1 },
+							{ name: "Tiny A", value: Number.MIN_VALUE },
+							{ name: "Tiny B", value: Number.MIN_VALUE },
+						],
+					},
+				],
+			},
+		};
+		const snapshot = JSON.stringify(chart);
+		const handle = mountChart(document.createElement("div"), chart, { visiblePercentLabel: "Visible share" });
+		expect(() => handle.setSelection({ Big: false })).toThrow(/pie.*total/i);
+		handle.setSelection({ Big: true });
+		instance?.setOption({ series: [{ label: { show: true, formatter: "{b}: {d}%" } }] });
+		expect(instance?.renderToSVGString()).toContain("Big: 100%");
+		expect(JSON.stringify(chart)).toBe(snapshot);
+		handle.dispose();
+		vi.restoreAllMocks();
+	});
+
 	it("keeps the approved pie presentation uncluttered without changing its data", async () => {
 		const core = await import("echarts/core");
 		let instance: ReturnType<typeof core.init> | undefined;
@@ -72,7 +217,7 @@ describe("chart engine", () => {
 		if (!series) throw new Error("Missing pie series");
 		expect(series.label.show).toBe(false);
 		expect(series.labelLine.show).toBe(false);
-		expect(series.data).toEqual(data);
+		expect(series.data).toMatchObject(data);
 		expect(instance?.renderToSVGString()).not.toContain(">Direct<");
 		handle.dispose();
 		vi.restoreAllMocks();
@@ -118,7 +263,7 @@ describe("chart engine", () => {
 			selected: { one: false },
 			visiblePercentLabel: "Visible share",
 		});
-		expect((instance?.getOption().legend as { show: boolean }[] | undefined)?.[0]?.show).toBe(false);
+		expect((instance?.getOption().series as { data: unknown[] }[] | undefined)?.[0]?.data).toEqual([]);
 		expect(instance?.getOption().color).toEqual([
 			"#F777AD",
 			"#A18AFF",
@@ -138,15 +283,10 @@ describe("chart engine", () => {
 			"#70DFCA",
 			"#FFB39D",
 		]);
-		expect(
-			(instance?.getOption().legend as { selected: Record<string, boolean> }[] | undefined)?.[0]?.selected
-				.one,
-		).toBe(false);
+		expect((instance?.getOption().series as { data: unknown[] }[] | undefined)?.[0]?.data).toEqual([]);
 		handle.setSelection({ one: true, two: false });
-		expect(
-			(instance?.getOption().legend as { selected: Record<string, boolean> }[] | undefined)?.[0]?.selected
-				.two,
-		).toBe(false);
+		expect((instance?.getOption().series as { data: unknown[] }[] | undefined)?.[1]?.data).toEqual([]);
+		expect((instance?.getOption().series as { data: unknown[] }[] | undefined)?.[0]?.data).toEqual([0, null]);
 		expect(result.option.legend).toBeUndefined();
 		handle.dispose();
 		vi.restoreAllMocks();

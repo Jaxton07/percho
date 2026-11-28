@@ -1,7 +1,7 @@
 import { type AgentSessionEvent, emptyTranscript, reduceEvent, validateChartRequest } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 import { slimBulkyEvent } from "../src/session/event-slim";
-import { toSessionMessages } from "../src/session/messages";
+import { toBranchSessionMessages, toSessionMessages } from "../src/session/messages";
 
 const chart = validateChartRequest({
 	option: {
@@ -109,6 +109,84 @@ describe("chart compatibility", () => {
 				);
 				expect(next.streaming?.tools[0]?.chart).toBeUndefined();
 			}
+		}
+	});
+	it("完整分支后续无效或失败结果清除旧图，合法结果可恢复", () => {
+		const invalid = [
+			{ details: { chart: { ...chart, version: 9 } }, isError: false },
+			{ details: {}, isError: false },
+			{
+				details: { chart: { ...chart, option: { ...chart.option, tooltip: { formatter: "unsafe" } } } },
+				isError: false,
+			},
+			{ details: { chart }, isError: true },
+		];
+		for (const bad of invalid) {
+			const good = { role: "toolResult", toolCallId: "c", isError: false, details: { chart }, content: [] };
+			const raw = [
+				{ role: "assistant", content: [{ type: "toolCall", id: "c", name: "show_chart", arguments: {} }] },
+				good,
+				{ role: "toolResult", toolCallId: "c", content: [], ...bad },
+			];
+			const branch = (messages: typeof raw) =>
+				messages.map((message, index) => ({
+					type: "message",
+					id: `${index}`,
+					parentId: index ? `${index - 1}` : null,
+					timestamp: new Date(0).toISOString(),
+					message,
+				})) as unknown as Parameters<typeof toBranchSessionMessages>[0];
+			const tools = (messages: typeof raw) =>
+				toBranchSessionMessages(branch(messages)).flatMap((m) => (m.role === "assistant" ? m.tools : []));
+			expect(tools(raw)[0]?.chart).toBeUndefined();
+			expect(tools([...raw, good])[0]?.chart).toEqual(chart);
+		}
+	});
+	it("相同成功终态复用图表和工具引用，变化或失败不复用", () => {
+		const result = {
+			role: "toolResult",
+			toolCallId: "c",
+			toolName: "show_chart",
+			isError: false,
+			content: [],
+			details: { chart },
+		};
+		const end = event("tool_execution_end", {
+			toolCallId: "c",
+			toolName: "show_chart",
+			isError: false,
+			result,
+		});
+		for (const hasEnd of [true, false]) {
+			let state = hasEnd ? reduceEvent(started(), end) : started();
+			const endedTool = state.streaming?.tools[0];
+			state = reduceEvent(state, event("message_start", { message: result }));
+			if (hasEnd) expect(state.streaming?.tools[0]).toBe(endedTool);
+			const tool = state.streaming?.tools[0];
+			if (!hasEnd) {
+				const lateEnd = reduceEvent(state, end);
+				expect(lateEnd.streaming?.tools[0]?.chart).toBe(tool?.chart);
+			}
+			const repeated = reduceEvent(state, event("message_start", { message: structuredClone(result) }));
+			expect(repeated.streaming?.tools[0]).toBe(tool);
+			const final = reduceEvent(
+				repeated,
+				event("turn_end", { message: { role: "assistant" }, toolResults: [structuredClone(result)] }),
+			);
+			const assistant = final.messages.find((m) => m.kind === "assistant" && m.tools.length);
+			expect(assistant?.kind === "assistant" && assistant.tools[0]).toBe(tool);
+			const changedChart = validateChartRequest({
+				option: { ...chart.option, series: [{ type: "line", name: "series", data: [1] }] },
+			});
+			const changed = reduceEvent(
+				state,
+				event("message_start", { message: { ...result, details: { chart: changedChart } } }),
+			);
+			expect(changed.streaming?.tools[0]?.chart).not.toBe(tool?.chart);
+			expect(changed.streaming?.tools[0]?.chart).toEqual(changedChart);
+			const failed = reduceEvent(state, event("message_start", { message: { ...result, isError: true } }));
+			expect(failed.streaming?.tools[0]?.chart).toBeUndefined();
+			expect(failed.streaming?.tools[0]).not.toBe(tool);
 		}
 	});
 	it("未知与损坏历史仅降级图表，邻接正文保留", () => {

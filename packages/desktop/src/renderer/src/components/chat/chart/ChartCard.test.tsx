@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { validateChartRequest } from "@percho/shared";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ChartCard } from "./ChartCard";
@@ -29,7 +29,7 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
-async function render() {
+async function render(children: ReactNode = <ChartCard chart={chart} />) {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -41,13 +41,49 @@ async function render() {
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
-	await act(async () => root.render(<ChartCard chart={chart} />));
+	await act(async () => root.render(children));
 }
 function button(label: string): HTMLButtonElement {
 	const el = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 	if (!el) throw new Error(`missing ${label}`);
 	return el;
 }
+it("keeps renderer selection failures local and releases the failed instance", async () => {
+	const dispose = vi.fn();
+	vi.mocked(mountChart).mockImplementationOnce(() => ({
+		resize() {},
+		updateTheme() {},
+		setSelection() {
+			throw new Error("renderer selection failed");
+		},
+		dispose,
+	}));
+	await render(
+		<>
+			<ChartCard chart={chart} />
+			<p>Neighboring message</p>
+		</>,
+	);
+	await act(async () => host.querySelector<HTMLButtonElement>("button[aria-pressed]")?.click());
+	expect(host.textContent).toContain("tool.chart.displayError");
+	expect(host.textContent).toContain("Neighboring message");
+	expect(dispose).toHaveBeenCalledTimes(1);
+	await act(async () => host.querySelector<HTMLButtonElement>("button[aria-pressed]")?.click());
+	expect(host.textContent).not.toContain("tool.chart.displayError");
+	expect(host.querySelector('[role="img"]')).not.toBeNull();
+	const next = { ...chart, option: { ...chart.option, title: { text: "Next chart" } } };
+	await act(async () =>
+		root.render(
+			<>
+				<ChartCard chart={next} />
+				<p>Neighboring message</p>
+			</>,
+		),
+	);
+	expect(host.textContent).not.toContain("tool.chart.displayError");
+	expect(host.querySelector('[role="img"]')).not.toBeNull();
+});
+
 it("provides a keyboard-operable legend shared with the enlarged view", async () => {
 	await render();
 	const legend = host.querySelector<HTMLButtonElement>("button[aria-pressed]");
