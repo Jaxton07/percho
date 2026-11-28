@@ -905,7 +905,7 @@ describe("transcript reducer", () => {
 		expect(state.followUpQueue).toEqual([]);
 	});
 
-	it("show_image：tool_execution_end 缓冲图片，turn_end 排在 assistant 之后", () => {
+	it("show_image：结束时按原工具位置把图片放在后续正文之前", () => {
 		let state = emptyTranscript();
 		state = reduceEvent(state, ev("agent_start"));
 		state = reduceEvent(state, {
@@ -945,13 +945,14 @@ describe("transcript reducer", () => {
 		expect(state.streaming?.pendingImages).toHaveLength(1);
 		expect(state.streaming?.tools[0]?.state).toBe("done");
 
-		// turn_end 固化：assistant 在前、图片在后（与历史回放顺序一致）
+		// 工具在正文前：结束后保留元数据 → 图片 → 正文，与历史回放一致。
 		state = reduceEvent(state, {
 			type: "message_update",
 			assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "这是两张图" },
 		} as unknown as AgentSessionEvent);
 		state = reduceEvent(state, ev("turn_end"));
-		expect(state.messages.map((m) => m.kind)).toEqual(["assistant", "image"]);
+		expect(state.messages.map((m) => m.kind)).toEqual(["assistant", "image", "assistant"]);
+		expect(state.messages[2]).toMatchObject({ text: "这是两张图", tools: [], generation: null });
 		expect(state.messages[1]).toMatchObject({
 			kind: "image",
 			images: [

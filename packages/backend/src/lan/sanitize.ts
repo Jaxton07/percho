@@ -147,6 +147,11 @@ export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
 	if (event.type === "subagent_mutex") {
 		return { ...event, extensionPath: "" };
 	}
+	if (event.type === "message_end") {
+		// Only assistant roots/body are needed before execution; do not duplicate tool results.
+		if (event.message.role !== "assistant") return null;
+		return { ...event, message: sanitizeAgentMessage(event.message) as typeof event.message };
+	}
 	if (event.type === "message_start" || event.type === "message_update") {
 		return { ...event, message: sanitizeAgentMessage(event.message) as typeof event.message };
 	}

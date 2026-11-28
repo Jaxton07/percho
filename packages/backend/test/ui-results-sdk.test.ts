@@ -4,6 +4,7 @@ import { type AssistantMessage, createAssistantMessageEventStream, type Model } 
 import { ModelRuntime, ProjectTrustStore, SessionManager } from "@earendil-works/pi-coding-agent";
 import { emptyTranscript, reduceEvent, uiResultEntries } from "@percho/shared";
 import { expect, it, vi } from "vitest";
+import { sanitizeSessionEvent } from "../src/lan/sanitize";
 import type { SessionRegistry } from "../src/session/registry";
 import { runtimeLoopback } from "./helpers/runtime-loopback";
 
@@ -68,9 +69,13 @@ function response(content: AssistantMessage["content"]): AssistantMessage {
 	};
 }
 
-it.each([false, true])(
-	"真实 codemode 混用结果与频道，外层失败后实时和重开一致（only=%s）",
-	async (only) => {
+it.each([
+	{ only: false, streaming: true },
+	{ only: true, streaming: true },
+	{ only: true, streaming: false },
+])(
+	"真实 codemode 混用结果与频道（only=$only, streaming=$streaming）",
+	async ({ only, streaming }) => {
 		const base = resolve("../../.local/tmp/ui-results-sdk");
 		mkdirSync(base, { recursive: true });
 		const root = mkdtempSync(join(base, "run-"));
@@ -131,9 +136,13 @@ it.each([false, true])(
 			const session = currentSession();
 			session.setActiveToolsByName([...session.getActiveToolNames(), "codemode", "todo"]);
 			let live = emptyTranscript();
+			let lan = emptyTranscript();
 			const topics: string[][] = [];
 			offLive = backend.onEvent((id, event) => {
-				if (id === meta.sessionId) live = reduceEvent(live, event);
+				if (id !== meta.sessionId) return;
+				live = reduceEvent(live, event);
+				const safe = sanitizeSessionEvent(event);
+				if (safe) lan = reduceEvent(lan, safe);
 			});
 			offChannels = backend.onChannelSubscriptionsChanged((snapshot) => topics.push(snapshot.topics));
 			let calls = 0;
@@ -182,6 +191,7 @@ await tools.channel_manage({action:"unsubscribe",topic:"ui-results"});
 throw new Error("after");`,
 										},
 									},
+									{ type: "text", text: "same-round body" },
 								]
 							: n === 3
 								? [
@@ -208,14 +218,15 @@ throw new Error("after");`,
 									: [{ type: "text", text: "done" }];
 				const message = response(content);
 				const stream = createAssistantMessageEventStream();
-				stream.push({ type: "start", partial: { ...message, content: [] } });
-				message.content.forEach((block, contentIndex) => {
-					if (block.type === "text")
-						stream.push({ type: "text_delta", contentIndex, delta: block.text, partial: message });
-					if (block.type !== "toolCall") return;
-					stream.push({ type: "toolcall_start", contentIndex, partial: message });
-					stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: message });
-				});
+				if (streaming) stream.push({ type: "start", partial: { ...message, content: [] } });
+				if (streaming)
+					message.content.forEach((block, contentIndex) => {
+						if (block.type === "text")
+							stream.push({ type: "text_delta", contentIndex, delta: block.text, partial: message });
+						if (block.type !== "toolCall") return;
+						stream.push({ type: "toolcall_start", contentIndex, partial: message });
+						stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: message });
+					});
 				stream.push({ type: "done", reason: message.stopReason, message });
 				return stream;
 			};
@@ -246,9 +257,20 @@ throw new Error("after");`,
 			expect(await backend.getTodos(meta.sessionId)).toEqual([]);
 			expect(live.messages.filter((m) => m.kind === "subagent")).toHaveLength(1);
 			expect(live.messages.filter((m) => m.kind === "image")).toHaveLength(1);
+			for (const transcript of [live, lan]) {
+				const order = transcript.messages.map((m) => (m.kind === "assistant" ? m.text : m.kind));
+				expect(order.indexOf("image")).toBeLessThan(order.indexOf("same-round body"));
+				expect(order.indexOf("subagent")).toBeLessThan(order.indexOf("same-round body"));
+			}
 			expect(
 				live.messages.flatMap((m) => (m.kind === "assistant" ? m.tools : [])).filter((t) => t.chart),
 			).toHaveLength(1);
+			expect(lan.messages.filter((m) => m.kind === "assistant" && m.text === "done")).toHaveLength(1);
+			expect(lan.messages.filter((m) => m.kind === "subagent")).toHaveLength(1);
+			expect(lan.messages.filter((m) => m.kind === "image")).toHaveLength(1);
+			expect(
+				lan.messages.flatMap((m) => (m.kind === "assistant" ? m.tools.filter((t) => t.chart) : [])),
+			).toEqual([]);
 			expect(topics.some((t) => t.includes("ui-results"))).toBe(true);
 			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual([]);
 			expect(readFileSync(file, "utf8")).not.toContain(png.toString("base64"));

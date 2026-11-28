@@ -388,7 +388,7 @@ export function toSessionMessages(
 						}
 					}
 					// subagent：details 带 results/sessionFile → 独立子代理消息（结构检测，不依赖工具名）
-					if (!tool.isError) {
+					if (!tool.isError || tool.name === "subagent") {
 						const runs = extractSubagentRuns(raw.details);
 						if (runs) {
 							out.push({

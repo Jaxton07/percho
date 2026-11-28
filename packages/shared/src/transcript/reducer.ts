@@ -16,6 +16,7 @@ import {
 	newMessageId,
 	newToolKey,
 	parseArgs,
+	splitStreamingResults,
 	toolNameFromPartial,
 	updateThinkingActivity,
 	updateToolActivity,
@@ -183,60 +184,68 @@ function applyAssistantMessageUpdate(streaming: StreamingState, e: AssistantStre
 }
 
 function finalizeStreaming(state: SessionTranscriptState, response?: unknown): SessionTranscriptState {
-	const { streaming, messages } = state;
+	const { streaming } = state;
 	if (!streaming) return state;
 	const hasResponse = (response as { role?: unknown } | undefined)?.role === "assistant";
-	const generation = modelGenerationStats(response);
-	// 子代理运行：排在 assistant 消息之后落地（对齐历史回放顺序）
-	const subagents: UIMessage[] =
-		streaming.subagentRuns.length > 0
-			? [
-					{
-						kind: "subagent",
-						id: newMessageId(),
-						runs: streaming.subagentRuns,
-						timestamp: Date.now(),
-					},
-				]
-			: [];
-	// show_image 缓冲图片：排在 assistant 消息之后落地（对齐历史回放的 toolResult 顺序）
-	const images: UIMessage[] = streaming.pendingImages.map((img) => ({
-		kind: "image",
-		id: newMessageId(),
-		images: img.images,
-		paths: img.paths,
-		...(img.toolCallId ? { toolCallId: img.toolCallId } : {}),
-		timestamp: Date.now(),
-	}));
-	const hasContent = streaming.text.length > 0 || streaming.thinking.length > 0 || streaming.tools.length > 0;
-	// 真实空回复也保留统计载体；未知用量不能被悄悄跳过，否则会把部分请求误算成整轮。
-	if (!hasContent && !hasResponse) {
-		return images.length > 0 || subagents.length > 0
-			? { ...state, messages: [...messages, ...subagents, ...images], streaming: null }
-			: { ...state, streaming: null };
-	}
-	// 正文后到达的工具（同 turn 内 text→toolCall 交错，如“任务完成，清空列表”+todo clear）：
-	// 拆成独立 meta 消息排在正文消息之后——否则渲染时会被倒挂到正文上方并进前一个折叠组（时序反转）。
-	// thinking 恒归正文前组（provider 的 thinking 块总在 text 之前）；与 backend 历史回放的拆分保持一致
+	const generation = hasResponse ? modelGenerationStats(response) : undefined;
+	const messages = [...state.messages];
+	const split = splitStreamingResults(streaming);
+	const runsMessage = (runs: SubagentRunUi[]): UIMessage[] =>
+		runs.length ? [{ kind: "subagent", id: newMessageId(), runs, timestamp: Date.now() }] : [];
+	const imageMessages = (images: StreamingState["pendingImages"]): UIMessage[] =>
+		images.map(({ images, paths, toolCallId }) => ({
+			kind: "image",
+			id: newMessageId(),
+			images,
+			paths,
+			toolCallId,
+			timestamp: Date.now(),
+		}));
+	const before = [...runsMessage(split.beforeRuns), ...imageMessages(split.beforeImages)];
+	const after = [...runsMessage(split.afterRuns), ...imageMessages(split.afterImages)];
 	const textIdx = streaming.textBlockIndex;
 	const postTools = textIdx == null ? [] : streaming.tools.filter((t) => (t.blockIndex ?? 0) > textIdx);
 	const preTools =
 		textIdx == null ? streaming.tools : streaming.tools.filter((t) => (t.blockIndex ?? 0) < textIdx);
-	const assistantMessages: UIMessage[] = [];
-	if (streaming.text || streaming.thinking || preTools.length > 0 || hasResponse) {
-		assistantMessages.push({
-			kind: "assistant",
-			// 复用流式容器预生成的 id（key 稳定 → 不 remount，见 StreamingState.id 注释）
-			id: streaming.id,
-			...(generation ? { generation } : {}),
-			text: streaming.text,
-			thinking: streaming.thinking,
-			tools: preTools,
-			timestamp: Date.now(),
-		});
-	}
-	if (postTools.length > 0) {
-		assistantMessages.push({
+	const hasMain = streaming.text || streaming.thinking || preTools.length || hasResponse;
+	if (hasMain) {
+		if (streaming.text && before.length) {
+			const hasMeta = streaming.thinking.length > 0 || preTools.length > 0;
+			if (hasMeta)
+				messages.push({
+					kind: "assistant",
+					id: `${streaming.id}:meta`,
+					text: "",
+					thinking: streaming.thinking,
+					tools: preTools,
+					...(generation ? { generation } : {}),
+					timestamp: Date.now(),
+				});
+			messages.push(...before);
+			messages.push({
+				kind: "assistant",
+				id: streaming.id,
+				text: streaming.text,
+				thinking: "",
+				tools: [],
+				...(hasMeta ? { generation: null } : generation ? { generation } : {}),
+				timestamp: Date.now(),
+			});
+		} else {
+			messages.push({
+				kind: "assistant",
+				id: streaming.id,
+				text: streaming.text,
+				thinking: streaming.thinking,
+				tools: preTools,
+				...(generation ? { generation } : {}),
+				timestamp: Date.now(),
+			});
+			messages.push(...before);
+		}
+	} else messages.push(...before);
+	if (postTools.length)
+		messages.push({
 			kind: "assistant",
 			id: newMessageId(),
 			text: "",
@@ -245,12 +254,8 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 			generation: null,
 			timestamp: Date.now(),
 		});
-	}
-	return {
-		...state,
-		messages: [...messages, ...assistantMessages, ...subagents, ...images],
-		streaming: null,
-	};
+	messages.push(...after);
+	return { ...state, messages, streaming: null };
 }
 
 /** 错误卡落地 + 清 pending（agent_end 最终失败 / agent_settled 竞底 / guard trip 共用） */
@@ -277,6 +282,7 @@ export const REDUCED_EVENT_TYPES = [
 	"turn_end",
 	"message_start",
 	"message_update",
+	"message_end",
 	"tool_execution_start",
 	"tool_execution_update",
 	"tool_execution_end",
@@ -357,6 +363,41 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				phase: "streaming",
 				streaming: emptyStreaming(),
 			};
+		}
+		case "message_end": {
+			// Providers may emit only a final snapshot, or leave a partial tool slot unfinished.
+			// Bind roots before tool execution so nested displays never depend on text deltas.
+			const message = event.message;
+			if (message.role === "toolResult") return applyChartToolResult(state, message);
+			if (message.role !== "assistant") return state;
+			return withStreaming(state, (streaming) => {
+				const tools = [...streaming.tools];
+				message.content.forEach((block, blockIndex) => {
+					if (block.type !== "toolCall") return;
+					const index = tools.findIndex(
+						(tool) => tool.id === block.id || (!tool.id && tool.blockIndex === blockIndex),
+					);
+					if (
+						index < 0 &&
+						(streaming.subagentByToolCallId[block.id] || streaming.finishedToolCallIds?.includes(block.id))
+					)
+						return;
+					const fields = { id: block.id, name: block.name, args: parseArgs(block.arguments), blockIndex };
+					const existing = tools[index];
+					if (existing) tools[index] = { ...existing, ...fields };
+					else tools.push({ ...fields, key: newToolKey(), output: "", state: "running" });
+				});
+				const textBlockIndex = message.content.findIndex((block) => block.type === "text" && !!block.text);
+				return {
+					...streaming,
+					text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(""),
+					thinking: message.content
+						.flatMap((block) => (block.type === "thinking" ? [block.thinking] : []))
+						.join(""),
+					textBlockIndex: textBlockIndex < 0 ? null : textBlockIndex,
+					tools: tools.sort((a, b) => (a.blockIndex ?? 0) - (b.blockIndex ?? 0)),
+				};
+			});
 		}
 		case "message_start": {
 			if (event.message.role === "toolResult") return applyChartToolResult(state, event.message);
@@ -470,6 +511,9 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				if (runInputs.length > 0) {
 					if (streaming.subagentByToolCallId[event.toolCallId]) return streaming;
 					const start = streaming.subagentRuns.length;
+					const [position] = imagePosition(streaming.tools, event.toolCallId);
+					const callOrder = Object.keys(streaming.subagentByToolCallId).length;
+					const blockIndex = position === Number.MAX_SAFE_INTEGER ? undefined : position;
 					const runs: SubagentRunUi[] = runInputs.map((input, index) => ({
 						key: `${event.toolCallId}:${index}`,
 						agent: typeof input.agent === "string" && input.agent.length > 0 ? input.agent : "worker",
@@ -491,7 +535,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						subagentRuns: [...streaming.subagentRuns, ...runs],
 						subagentByToolCallId: {
 							...streaming.subagentByToolCallId,
-							[event.toolCallId]: { start, count: runs.length, blockIndex: removedTool?.blockIndex },
+							[event.toolCallId]: { start, count: runs.length, blockIndex, callOrder },
 						},
 					};
 				}
@@ -528,6 +572,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				};
 			});
 		case "tool_execution_update":
+			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) return state;
 			return withStreaming(state, (streaming) => {
 				const delta = extractExecutionDelta(event.partialResult);
 				const placement = streaming.subagentByToolCallId[event.toolCallId];
@@ -627,7 +672,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 								task: placeholder.task,
 								status: event.isError ? ("error" as const) : ("done" as const),
 							}));
-				// 终态不再是活跃调用；结果数量变化时同步调整后续调用的区间。
+				// 终态保留布局来源，但不再接受进度；数量变化时同步调整其他调用的区间。
+				const [position] = imagePosition(streaming.tools, event.toolCallId);
 				const subagentByToolCallId = Object.fromEntries(
 					Object.entries(streaming.subagentByToolCallId)
 						.filter(([id]) => id !== event.toolCallId)
@@ -638,6 +684,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 								: other,
 						]),
 				);
+				subagentByToolCallId[event.toolCallId] = {
+					start,
+					count: runs.length,
+					blockIndex: placement?.blockIndex ?? (position === Number.MAX_SAFE_INTEGER ? undefined : position),
+					callOrder: placement?.callOrder ?? Object.keys(subagentByToolCallId).length,
+				};
 				// ticker 摘条（兑底分支同 spec §9.0）：start 未建占位时工具仍在折叠区/activity 里
 				const endedTool = streaming.tools.find((t) => t.id === event.toolCallId);
 				const activity =
@@ -678,7 +730,14 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 					tools,
 					pendingImages:
 						shown && !streaming.pendingImages.some((image) => image.toolCallId === event.toolCallId)
-							? [...streaming.pendingImages, { ...shown, toolCallId: event.toolCallId }].sort((a, b) => {
+							? [
+									...streaming.pendingImages,
+									{
+										...shown,
+										toolCallId: event.toolCallId,
+										blockIndex: imagePosition(tools, event.toolCallId)[0],
+									},
+								].sort((a, b) => {
 									const [aRoot, aNested] = imagePosition(tools, a.toolCallId);
 									const [bRoot, bNested] = imagePosition(tools, b.toolCallId);
 									return aRoot - bRoot || aNested - bNested;

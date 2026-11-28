@@ -10,6 +10,7 @@ import { extractTodos, type TodoItem } from "./todo";
 
 /** UI-only results. These custom entries never become model messages. */
 export const UI_RESULT_CUSTOM_TYPE = "percho-ui-result";
+export const UI_RESULT_VERSION = 1;
 export type UiResultPayload =
 	| { kind: "subagent"; runs: SubagentRunData[] }
 	| { kind: "todo"; todos: TodoItem[] }
@@ -17,7 +18,7 @@ export type UiResultPayload =
 	| { kind: "chart"; chart: ChartResult };
 
 export interface UiResult {
-	version: 1;
+	version: typeof UI_RESULT_VERSION;
 	sourceEntryId: string;
 	rootToolCallId: string;
 	toolCallId: string;
@@ -122,7 +123,7 @@ export function readUiResult(value: unknown): UiResult | null {
 	if (!value || typeof value !== "object") return null;
 	const r = value as UiResult;
 	if (
-		r.version !== 1 ||
+		r.version !== UI_RESULT_VERSION ||
 		typeof r.sourceEntryId !== "string" ||
 		!r.sourceEntryId ||
 		typeof r.rootToolCallId !== "string" ||
@@ -137,7 +138,7 @@ export function readUiResult(value: unknown): UiResult | null {
 	const payload = readPayload(r.payload);
 	return payload
 		? {
-				version: 1,
+				version: UI_RESULT_VERSION,
 				sourceEntryId: r.sourceEntryId,
 				rootToolCallId: r.rootToolCallId,
 				toolCallId: r.toolCallId,
@@ -157,18 +158,16 @@ export function readUiResultEntry(entry: unknown): UiResult | null {
 /** Only accept records attached to a real tool call on the supplied authoritative branch. */
 export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
 	const calls = new Map<string, Map<string, string>>();
-	for (const raw of entries) {
-		const e = raw as { id?: string; type?: string; message?: { role?: string; content?: unknown } };
-		if (e.type !== "message" || !e.id || e.message?.role !== "assistant" || !Array.isArray(e.message.content))
-			continue;
-		calls.set(
-			e.id,
-			new Map(e.message.content.filter((b) => b.type === "toolCall").map((b) => [b.id, b.name])),
-		);
-	}
 	const seen = new Set<string>();
 	const result: Array<{ entryId: string; data: UiResult }> = [];
 	for (const raw of entries) {
+		const e = raw as { id?: string; type?: string; message?: { role?: string; content?: unknown } };
+		if (e.type === "message" && e.id && e.message?.role === "assistant" && Array.isArray(e.message.content)) {
+			calls.set(
+				e.id,
+				new Map(e.message.content.filter((b) => b?.type === "toolCall").map((b) => [b.id, b.name])),
+			);
+		}
 		const data = readUiResultEntry(raw);
 		if (!data) continue;
 		const rootName = calls.get(data.sourceEntryId)?.get(data.rootToolCallId);

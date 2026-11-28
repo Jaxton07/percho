@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
 import type { SessionMediaJob, SessionMediaPreview, SessionMediaTransaction } from "@percho/shared";
-import { UI_RESULT_CUSTOM_TYPE } from "@percho/shared";
+import { UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION } from "@percho/shared";
 
 const QUEUE_LIMIT = 4;
 const HISTORY_LIMIT = 32;
@@ -205,6 +205,7 @@ export class SessionMediaMaintenanceJobs {
 					file: job.sessionFile,
 					currentVersion: CURRENT_SESSION_VERSION,
 					uiResultCustomType: UI_RESULT_CUSTOM_TYPE,
+					uiResultVersion: UI_RESULT_VERSION,
 				},
 				execArgv: location.endsWith(".ts") ? ["--experimental-strip-types"] : [],
 				resourceLimits: { maxOldGenerationSizeMb: 384 },

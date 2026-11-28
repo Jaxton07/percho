@@ -1,5 +1,5 @@
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import { extractUiResult, UI_RESULT_CUSTOM_TYPE, type UiResult } from "@percho/shared";
+import { extractUiResult, UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION, type UiResult } from "@percho/shared";
 
 /** Capture UI-only snapshots at the actual nested tool boundary, before codemode returns. */
 export function makeUiResultsExtension(options: {
@@ -70,7 +70,7 @@ export function makeUiResultsExtension(options: {
 					return;
 				finished.add(event.toolCallId);
 				const data: UiResult = {
-					version: 1,
+					version: UI_RESULT_VERSION,
 					...call,
 					toolCallId: event.toolCallId,
 					timestamp: Date.now(),

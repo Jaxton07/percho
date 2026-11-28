@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { UI_RESULT_CUSTOM_TYPE } from "@percho/shared";
+import { UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION } from "@percho/shared";
 
 /** 一个调用只启动一个worker，收到结果后仍等待实际退出才释放槽位。 */
 export function runMaintenanceWorker<T>(
@@ -20,7 +20,7 @@ export function runMaintenanceWorker<T>(
 		options.workerPath ?? (existsSync(source) ? source : join(directory, "session-media-worker.mjs"));
 	return new Promise((resolve, reject) => {
 		const worker = new Worker(path, {
-			workerData: { ...data, uiResultCustomType: UI_RESULT_CUSTOM_TYPE },
+			workerData: { ...data, uiResultCustomType: UI_RESULT_CUSTOM_TYPE, uiResultVersion: UI_RESULT_VERSION },
 			execArgv: path.endsWith(".ts") ? ["--experimental-strip-types"] : [],
 			resourceLimits: { maxOldGenerationSizeMb: 384 },
 		});
