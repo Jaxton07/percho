@@ -63,6 +63,27 @@ node scripts/desktop-verification.mjs read <handle> <返回的evidence> 0 8000
 证据内容超过上限会明确截断求值结果，不伪装完整。业务失败仍保留截图并允许查询/关闭；检查截止、取消或 CDP 请求超时则关闭自己，
 避免未结束的交互继续运行。若清理失败，结果如实保留清理状态，仍应按句柄处理。
 
+脚本直接复用同一入口，业务断言自行给出；不必重写外壳、端口、就绪和停止：
+
+```js
+import { start, stop } from "./scripts/desktop-verification/instance.mjs";
+import { check, readEvidence } from "./scripts/desktop-verification/check.mjs";
+const instance = await start(); // 只使用已有输出；更新源码后先显式 prepare
+try {
+  if (!instance.ok) throw new Error(JSON.stringify(instance.failure));
+  const result = await check(instance.handle, { expression: "({pass:document.title.length>0})" });
+  console.log(result, await readEvidence(instance.handle, result.evidence));
+} finally {
+  console.log(await stop(instance.handle)); // 核对 cleanup.completed，失败时保留句柄重试
+}
+```
+
+完整图表业务示例：`node scripts/desktop-verification/chart-example.mjs`。它只创建自己的生产file实例和随机本机模型HTTP替身，
+经真实SDK调用show_chart、读取真实会话文件、核验三根柱子的实际像素比例及图例点击，并关闭会话、重载页面、从搜索重开磁盘历史。
+工具返回、保存、绘制分别验证；故意发送的混合类型四柱请求被拒绝，业务断言应失败，但仍保留真实截图与诊断。
+最终JSON分别报告业务、证据引用和清理；证据可分段重读且停止后仍保留。脚本不构建、不收费、不复制凭据，
+使用已有输出时仍只承诺该副本的摘要，不宣称对应当前源码、安装包/asar或其他平台原生通过。
+
 在仓库根目录准备 `.local/tmp/<任务>/` 存日志、截图和夹具。启动：
 
 ```bash
