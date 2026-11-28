@@ -24,6 +24,7 @@ export interface SubagentRunUi {
 	/** 本地稳定标识（React key 用） */
 	key: string;
 	agent: string;
+	title?: string;
 	task?: string;
 	status: "running" | "done" | "error" | "queued" | "aborted";
 	summary?: SubagentRunSummary;

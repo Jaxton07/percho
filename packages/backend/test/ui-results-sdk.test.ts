@@ -181,7 +181,7 @@ it.each([
 											code: `
 await tools.todo({todos:[{content:"one",status:"pending"}]});
 await tools.todo({todos:[]});
-await tools.subagent({task:"report"});
+await tools.subagent({title:"Report findings",task:"report"});
 await tools.show_chart({option:{series:[{type:"pie",name:"s",data:[{name:"a",value:1}]}]}});
 await tools.show_image({paths:[${JSON.stringify(join(cwd, "fixture.png"))}]});
 await tools.channel_manage({action:"create",topic:"ui-results"});
@@ -252,12 +252,15 @@ throw new Error("after");`,
 			expect(records[2].payload).toEqual({ kind: "todo", todos: [] });
 			expect(records[3].payload).toMatchObject({
 				kind: "subagent",
-				runs: [{ agent: "worker", status: "done" }],
+				runs: [{ agent: "worker", title: "Report findings", status: "done" }],
 			});
 			expect(await backend.getTodos(meta.sessionId)).toEqual([]);
 			expect(live.messages.filter((m) => m.kind === "subagent")).toHaveLength(1);
 			expect(live.messages.filter((m) => m.kind === "image")).toHaveLength(1);
 			for (const transcript of [live, lan]) {
+				expect(transcript.messages.filter((m) => m.kind === "subagent")).toMatchObject([
+					{ runs: [{ title: "Report findings" }] },
+				]);
 				const order = transcript.messages.map((m) => (m.kind === "assistant" ? m.text : m.kind));
 				expect(order.indexOf("image")).toBeLessThan(order.indexOf("same-round body"));
 				expect(order.indexOf("subagent")).toBeLessThan(order.indexOf("same-round body"));
@@ -287,6 +290,9 @@ throw new Error("after");`,
 			});
 			expect(baseline.transcript.todos).toEqual([]);
 			expect(baseline.transcript.messages.filter((m) => m.kind === "subagent")).toHaveLength(1);
+			expect(baseline.transcript.messages.filter((m) => m.kind === "subagent")).toMatchObject([
+				{ runs: [{ title: "Report findings" }] },
+			]);
 			const images = baseline.transcript.messages.filter((m) => m.kind === "image");
 			expect(images).toHaveLength(1);
 			const image = images[0].images[0];

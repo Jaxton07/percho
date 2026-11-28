@@ -118,6 +118,7 @@ declare module "@percho/plugin-api" {
 	}
 
 	export interface SubagentRunUi {
+		title?: string;
 		key: string;
 		agent: string;
 		task?: string;

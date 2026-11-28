@@ -496,8 +496,9 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				const startArgs = (event.args ?? {}) as {
 					action?: unknown;
 					agent?: unknown;
+					title?: unknown;
 					task?: unknown;
-					tasks?: Array<{ agent?: unknown; task?: unknown }>;
+					tasks?: Array<{ agent?: unknown; title?: unknown; task?: unknown }>;
 				};
 				const parallelTasks = Array.isArray(startArgs.tasks) ? startArgs.tasks : [];
 				const runInputs =
@@ -505,7 +506,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						? parallelTasks.length
 							? parallelTasks
 							: typeof startArgs.task === "string" || typeof startArgs.agent === "string"
-								? [{ agent: startArgs.agent, task: startArgs.task }]
+								? [{ agent: startArgs.agent, title: startArgs.title, task: startArgs.task }]
 								: []
 						: [];
 				if (runInputs.length > 0) {
@@ -517,6 +518,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 					const runs: SubagentRunUi[] = runInputs.map((input, index) => ({
 						key: `${event.toolCallId}:${index}`,
 						agent: typeof input.agent === "string" && input.agent.length > 0 ? input.agent : "worker",
+						title: typeof input.title === "string" && input.title.length > 0 ? input.title : undefined,
 						task: typeof input.task === "string" && input.task.length > 0 ? input.task : undefined,
 						status: "queued",
 						index: runInputs.length > 1 ? index + 1 : undefined,
@@ -669,6 +671,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						: placeholders.map((placeholder) => ({
 								key: placeholder.key,
 								agent: placeholder.agent,
+								title: placeholder.title,
 								task: placeholder.task,
 								status: event.isError ? ("error" as const) : ("done" as const),
 							}));

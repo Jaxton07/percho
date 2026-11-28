@@ -92,6 +92,7 @@ function readPayload(value: unknown): UiResultPayload | null {
 			const summary = readSummary(r.summary);
 			runs.push({
 				agent: r.agent,
+				...(typeof r.title === "string" ? { title: r.title } : {}),
 				status: r.status,
 				...(typeof r.task === "string" ? { task: r.task } : {}),
 				...(typeof r.index === "number" ? { index: r.index } : {}),

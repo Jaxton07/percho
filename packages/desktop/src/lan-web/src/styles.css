@@ -986,6 +986,11 @@ body {
 	font-weight: 600;
 	flex: none;
 }
+.agent-name.has-title {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
 .agent-task {
 	font-size: 11.5px;
 	color: var(--faint);

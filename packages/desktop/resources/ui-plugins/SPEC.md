@@ -31,6 +31,7 @@ interface SubagentRunSummary {
 }
 
 interface SubagentRunUi {
+	title?: string;
 	key: string;
 	agent: string;
 	task?: string;

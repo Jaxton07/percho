@@ -21,6 +21,8 @@ export function subagentUiStatus(
 export interface SubagentRunData {
 	/** 子代理名（如 reviewer / scout） */
 	agent: string;
+	/** Accepted short title for new tasks; absent in older or third-party records. */
+	title?: string;
 	task?: string;
 	status: SubagentRunStatus;
 	summary?: SubagentRunSummary;
@@ -73,6 +75,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			summary?: unknown;
 			index?: unknown;
 			task?: unknown;
+			title?: unknown;
 			model?: unknown;
 			thinkingLevel?: unknown;
 			exitCode?: unknown;
@@ -88,6 +91,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		const error = typeof rest.error === "string" && rest.error.length > 0 ? rest.error : undefined;
 		runs.push({
 			agent,
+			...(typeof rest.title === "string" && rest.title.length > 0 ? { title: rest.title } : {}),
 			task,
 			status:
 				rest.status === "done" ||
@@ -166,6 +170,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		const exitCode = typeof r.exitCode === "number" ? r.exitCode : undefined;
 		const error = typeof r.error === "string" && r.error.length > 0 ? r.error : undefined;
 		pushRun(agent ?? sessionFile ?? "subagent", {
+			title: r.title,
 			status: r.status,
 			summary: r.summary,
 			index: r.index,

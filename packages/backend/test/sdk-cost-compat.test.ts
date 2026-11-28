@@ -107,7 +107,14 @@ describe("SDK 实报费用", () => {
 					gate,
 					traces,
 				},
-				{ agent: { ...agent, tools: ["read"] }, task: "Read fixture", cwd, projectTrusted: true, model },
+				{
+					agent: { ...agent, tools: ["read"] },
+					title: "Read fixture",
+					task: "Read fixture",
+					cwd,
+					projectTrusted: true,
+					model,
+				},
 			);
 			expect(result.status).toBe("done");
 			expect(call).toBe(2);

@@ -85,7 +85,11 @@ const model = createServer(async (request, response) => {
 				{ name: probe, arguments: {} },
 				{
 					name: "subagent",
-					arguments: { agent: "remote-worker", task: "Read the remote rules file and report" },
+					arguments: {
+						agent: "remote-worker",
+						title: "Read remote rules",
+						task: "Read the remote rules file and report",
+					},
 				},
 			];
 		}

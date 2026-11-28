@@ -120,6 +120,7 @@ async function childLoader(trusted: boolean) {
 		{
 			cwd,
 			projectTrusted: trusted,
+			title: "Check project instructions",
 			task: "check append system prompt",
 			agent: { name: "scout", description: "test", source: "user", tools: [], systemPrompt: AGENT },
 		},

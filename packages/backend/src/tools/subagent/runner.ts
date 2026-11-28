@@ -37,6 +37,8 @@ export interface SubagentUsage {
 
 export interface SingleResult {
 	agent: string;
+	/** New requests carry a validated title; older saved results may not have one. */
+	title?: string;
 	task: string;
 	model?: string;
 	/** 子会话实际生效的思考档位（SDK 按模型能力 clamp 后的值；无模型时为 off） */
@@ -53,6 +55,7 @@ export interface SingleResult {
 
 export interface RunSubagentInput {
 	agent: SubagentDefinition;
+	title: string;
 	task: string;
 	cwd: string;
 	/** 父会话的项目信任态（子会话 SettingsManager 对齐，不硬编码 trusted） */
@@ -146,14 +149,6 @@ export function resolveSubagentThinkingLevel(
 	frontmatter: ThinkingLevel | undefined,
 ): ThinkingLevel | undefined {
 	return isThinkingLevel(preference) ? preference : frontmatter;
-}
-
-/** 子会话标题对齐主会话命名：任务首行，最多 30 字；加 agent 前缀方便快速检视。 */
-export function subagentSessionName(agent: string, task: string, batchIndex?: number): string {
-	const identity = batchIndex === undefined ? agent : `${agent} #${batchIndex}`;
-	const firstLine = (task.trim().split("\n")[0] ?? "").trim();
-	const title = firstLine.length > 30 ? `${firstLine.slice(0, 30)}…` : firstLine;
-	return title ? `${identity}: ${title}` : identity;
 }
 
 function assistantText(session: { messages: readonly unknown[] }): string {
@@ -284,6 +279,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	});
 	const result: SingleResult = {
 		agent: input.agent.name,
+		title: input.title,
 		task: input.task,
 		model: modelLabel(session.model),
 		// 实际生效档位（SDK clamp 后）；卡片元信息与 jsonl 的 thinking_level_change 一致
@@ -341,8 +337,8 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	}
 	try {
 		deps.registerRun?.(session.sessionId, handle);
-		// 子会话没有主会话的 message_start 自动命名器；创建后立即把任务首行写进自己的 jsonl。
-		session.setSessionName(subagentSessionName(input.agent.name, input.task, input.batchIndex));
+		// Save the accepted title independently of the full task and the chosen agent definition.
+		session.setSessionName(input.title);
 		// 子会话 noExtensions（用户扩展不加载），对话框永远不被触发：makeUiContext({}) 即纯 no-op。
 		// mode 同步改 "rpc"（D9，与主会话一致）；内置权限扩展走 childGateConfirm 直通道，不经 ui.confirm。
 		await session.bindExtensions({ uiContext: makeUiContext({}), mode: "rpc" });

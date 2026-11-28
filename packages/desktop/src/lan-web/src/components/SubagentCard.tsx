@@ -28,9 +28,9 @@ export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
 							aria-label={statusLabel}
 							className={`pulse-dot sm ${state === "run" ? "violet" : state === "bad" ? "bad" : ""}`}
 						/>
-						<span className="agent-name">
-							{run.agent.charAt(0).toUpperCase() + run.agent.slice(1)}
-							{run.index != null ? ` #${run.index}` : ""}
+						<span className={`agent-name${run.title ? " has-title" : ""}`}>
+							{run.title ||
+								`${run.agent.charAt(0).toUpperCase() + run.agent.slice(1)}${run.index != null ? ` #${run.index}` : ""}`}
 						</span>
 						{run.task && <span className="agent-task">{run.task}</span>}
 					</div>

@@ -2,6 +2,7 @@ import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useSessionsStore } from "../../stores/sessions";
 import type { SubagentRunUi } from "../../stores/transcript";
+import { Tooltip } from "../ui/Tooltip";
 
 const STATUS_KEYS = {
 	running: "message.subagent.running",
@@ -20,29 +21,30 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 	// runner 创建会话文件后即回填 sessionFile；运行中同样允许打开只读检视页。
 	const clickable = run.sessionFile != null;
 	const statusLabel = t(STATUS_KEYS[run.status]);
-	const label = `${t("message.subagent.worker")} ${index}`;
+	const label = run.title || `${t("message.subagent.worker")} ${index}`;
 
-	return (
+	const button = (
 		<button
 			type="button"
 			disabled={!clickable}
+			aria-label={run.title ? `${label} · ${statusLabel}` : undefined}
 			// 推入过渡：子代理页从右向左滑入（父页同时向左滑出，见 lib/session-page-slide.ts）
 			onClick={() => {
 				if (!clickable || !run.sessionFile) return;
 				void withSessionSlide("push", () => openSubagentSession(run.sessionFile as string));
 			}}
-			className={`flex w-fit items-center gap-2.5 py-1 text-left ${
+			className={`flex w-fit min-w-0 max-w-full items-center gap-2.5 py-1 text-left ${
 				clickable ? "cursor-pointer rounded-md hover:bg-hover" : "cursor-default"
 			} px-1.5 transition-colors`}
 		>
-			<span className="truncate text-ui-13 font-semibold text-ink">{label}</span>
-			<span className="subagent-slot">
+			<span className="min-w-0 truncate text-ui-13 font-semibold text-ink">{label}</span>
+			<span className="subagent-slot shrink-0">
 				<span
 					className="subagent-cap"
 					data-state={run.status}
 					role="img"
 					aria-label={statusLabel}
-					title={`${label} · ${statusLabel}`}
+					title={run.title ? undefined : `${label} · ${statusLabel}`}
 				>
 					<span className="subagent-dots" aria-hidden="true">
 						<i />
@@ -53,14 +55,23 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 			</span>
 		</button>
 	);
+	return run.title ? (
+		<Tooltip label={run.title} multiline className="max-w-full">
+			{button}
+		</Tooltip>
+	) : (
+		button
+	);
 }
 
 /** subagent 独立行：子代理调用结果（工作中/完成/失败 + 点击打开子会话），不进工具折叠区 */
 export function SubagentRunCard({ runs }: { runs: SubagentRunUi[] }) {
 	return (
-		<div className="mt-1">
+		<div className="mt-1 min-w-0">
 			{runs.map((run, i) => (
-				<SubagentRunRow key={run.key} run={run} index={i + 1} />
+				<div key={run.key} className="min-w-0">
+					<SubagentRunRow run={run} index={i + 1} />
+				</div>
 			))}
 		</div>
 	);

@@ -16,8 +16,16 @@ import { runSubagent, type SingleResult, type SubagentRunHandle } from "./runner
 const MAX_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 const MAX_CONTENT = 50_000;
+const MAX_TITLE_LENGTH = 80;
+const titleSchema = Type.String({
+	minLength: 1,
+	maxLength: MAX_TITLE_LENGTH,
+	pattern: "^[^\\r\\n\\u2028\\u2029]*\\S[^\\r\\n\\u2028\\u2029]*$",
+	description: `Short task title: nonblank single line, 1-${MAX_TITLE_LENGTH} Unicode characters; surrounding whitespace is trimmed.`,
+});
 
 const taskSchema = Type.Object({
+	title: titleSchema,
 	agent: Type.Optional(Type.String({ minLength: 1, description: "Custom agent name; defaults to worker" })),
 	task: Type.String({ minLength: 1, description: "Self-contained task for the subagent" }),
 });
@@ -30,6 +38,7 @@ const taskSchema = Type.Object({
  * single / parallel 的互斥约束因此下沉到 execute 运行时校验。
  */
 export const subagentParams = Type.Object({
+	title: Type.Optional(titleSchema),
 	agent: Type.Optional(
 		Type.String({ minLength: 1, description: "Custom agent name; defaults to worker (single run)" }),
 	),
@@ -40,7 +49,7 @@ export const subagentParams = Type.Object({
 		Type.Array(taskSchema, {
 			minItems: 1,
 			maxItems: MAX_TASKS,
-			description: `Parallel runs (up to ${MAX_TASKS} tasks); mutually exclusive with agent/task`,
+			description: `Parallel runs (up to ${MAX_TASKS} tasks), each with title and task; mutually exclusive with title/agent/task`,
 		}),
 	),
 	confirmProjectAgents: Type.Optional(Type.Boolean()),
@@ -67,6 +76,17 @@ interface SubagentDetails {
 
 function truncate(text: string): string {
 	return text.length <= MAX_CONTENT ? text : `${text.slice(0, MAX_CONTENT)}\n[truncated]`;
+}
+
+function taskTitle(value: unknown): string {
+	if (
+		typeof value !== "string" ||
+		!value.trim() ||
+		Array.from(value).length > MAX_TITLE_LENGTH ||
+		/[\r\n\u2028\u2029]/.test(value)
+	)
+		throw new Error(`title must be a nonblank single line of 1-${MAX_TITLE_LENGTH} Unicode characters`);
+	return value.trim();
 }
 
 function partialResult(
@@ -117,7 +137,13 @@ function contentForResults(results: SingleResult[], mode: SubagentDetails["mode"
 				...(files.length > 15 ? [`... ${files.length - 15} more files`] : []),
 				`Duration: ${summary?.durationMs ?? 0} ms; tokens: ${result.usage.totalTokens.tokens}`,
 			].join("\n");
-			return `${mode === "parallel" ? `## ${index + 1}. ${result.agent}\n` : ""}${diagnostic ? `${diagnostic}\n` : ""}${truncate(result.content ?? "")}\n\n${facts}`;
+			const heading =
+				mode === "parallel"
+					? `## ${index + 1}. ${result.title ?? result.agent}\n`
+					: result.title
+						? `## ${result.title}\n`
+						: "";
+			return `${heading}${diagnostic ? `${diagnostic}\n` : ""}${truncate(result.content ?? "")}\n\n${facts}`;
 		})
 		.join("\n\n");
 }
@@ -166,7 +192,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
 		description:
-			"Delegate one self-contained task to an isolated subagent with its own context window. It can read\nand edit files, run commands and tests, and fetch docs. It cannot see this conversation, cannot\nspawn further subagents, cannot commit or push, and cannot change Percho's own configuration.\n\nUse it for work you can specify with a clear acceptance criterion: multi-file implementation or\nrefactor, fixing a failing suite, investigating an unfamiliar area. Do not delegate a single file\nread or a one-line answer — do that yourself.\n\nWrite the brief as if to a capable engineer who just joined: the goal, relevant paths, constraints,\nthe acceptance criteria, and what you already know. Anything you omit will be rediscovered at extra\ncost.\n\n{task, agent?} runs one task. {tasks:[...]} runs independent tasks in parallel (up to 8, 4 at a\ntime); the call returns after all of them finish. Omit `agent` to use the built-in subagent.\n\nReturns its final report plus machine-derived facts (files changed, duration, tokens). The full\ntranscript is not returned — the user can open it from the card. Runs are one-shot: to continue the\nwork, dispatch again with the new information.\n\nSpecify agent only for a custom definition. Bash is not path-restricted except for the git allowlist and text-level Percho state protection. Write scope is not enforced. Agent deny, the git allowlist, and read-only <agentDir> always apply, including fullAccess and permissions.json disabled; boundaries can only be tightened.",
+			"Delegate one self-contained task to an isolated subagent with its own context window. It can read\nand edit files, run commands and tests, and fetch docs. It cannot see this conversation, cannot\nspawn further subagents, cannot commit or push, and cannot change Percho's own configuration.\n\nUse it for work you can specify with a clear acceptance criterion: multi-file implementation or\nrefactor, fixing a failing suite, investigating an unfamiliar area. Do not delegate a single file\nread or a one-line answer — do that yourself.\n\nWrite the brief as if to a capable engineer who just joined: the goal, relevant paths, constraints,\nthe acceptance criteria, and what you already know. Anything you omit will be rediscovered at extra\ncost.\n\n{title, task, agent?} runs one task. Every item in tasks also requires its own title and task. {tasks:[...]} runs independent tasks in parallel (up to 8, 4 at a\ntime); the call returns after all of them finish. Omit `agent` to use the built-in subagent.\n\nReturns its final report plus machine-derived facts (files changed, duration, tokens). The full\ntranscript is not returned — the user can open it from the card. Runs are one-shot: to continue the\nwork, dispatch again with the new information.\n\nSpecify agent only for a custom definition. Bash is not path-restricted except for the git allowlist and text-level Percho state protection. Write scope is not enforced. Agent deny, the git allowlist, and read-only <agentDir> always apply, including fullAccess and permissions.json disabled; boundaries can only be tightened.",
 		parameters: subagentParams,
 		execute: async (
 			toolCallId,
@@ -179,15 +205,27 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 			const params = rawParams as Static<typeof subagentParams>;
 			// 原 Union 的互斥约束运行时兜底：tasks 非空 → parallel，否则 agent+task 必填
 			const parallelTasks = params.tasks?.length ? params.tasks : undefined;
+			if (
+				parallelTasks &&
+				(params.title !== undefined || params.task !== undefined || params.agent !== undefined)
+			)
+				throw new Error(
+					"tasks is mutually exclusive with title, task and agent; give each item its own title and task",
+				);
 			let tasks: Array<Static<typeof taskSchema>>;
 			if (parallelTasks) {
 				tasks = parallelTasks;
 			} else {
+				if (params.title === undefined)
+					throw new Error('Missing "title": provide a short title separately from task');
 				if (!params.task) {
-					throw new Error('Missing "task": pass { task } for one run or { tasks: [...] } for parallel');
+					throw new Error(
+						'Missing "task": pass { title, task } for one run or { tasks: [{title, task}, ...] } for parallel',
+					);
 				}
-				tasks = [{ agent: params.agent, task: params.task }];
+				tasks = [{ title: params.title, agent: params.agent, task: params.task }];
 			}
+			tasks = tasks.map((task) => ({ ...task, title: taskTitle(task.title) }));
 			const mode: SubagentDetails["mode"] = parallelTasks ? "parallel" : "single";
 			const shouldConfirm = params.confirmProjectAgents !== false;
 			const projectTrusted = ctx.isProjectTrusted();
@@ -206,6 +244,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 			// 固定槽位：结果按请求顺序归位（完成顺序不定），模型看到的结果顺序与请求一致
 			const slots: SingleResult[] = definitions.map(({ agent, task }, index) => ({
 				agent: agent.name,
+				title: task.title,
 				task: task.task,
 				status: "queued",
 				exitCode: -1,
@@ -223,6 +262,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 				try {
 					result = await runSubagent(deps, {
 						agent,
+						title: task.title,
 						task: task.task,
 						cwd,
 						projectTrusted,
@@ -237,6 +277,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 				} catch (error) {
 					result = {
 						agent: agent.name,
+						title: task.title,
 						task: task.task,
 						exitCode: 1,
 						status: signal?.aborted ? "aborted" : "failed",
