@@ -12,6 +12,7 @@ import {
 	uiResultEntries,
 } from "@percho/shared";
 import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
+import { type SubagentReportRef, SubagentReports } from "./reports";
 import { type RunSubagentDeps, runSubagent, type SingleResult, type SubagentInputMessage } from "./runner";
 import { subagentLoadout } from "./tool-names";
 
@@ -26,6 +27,7 @@ type Execution = {
 	controller: AbortController;
 	completion: Promise<void>;
 	complete: () => void;
+	terminal?: SingleResult;
 	sessionFile?: string;
 	message?: SubagentInputMessage;
 	send?: (message: SubagentInputMessage) => Promise<void>;
@@ -43,6 +45,39 @@ export class SubagentGroup {
 	private readonly targetStops = new Map<string, number>();
 	private shutdownPromise?: Promise<void>;
 	private append?: (type: string, data: unknown) => void;
+	private reports?: SubagentReports;
+	async bindSession(parent: AgentSession): Promise<void> {
+		this.parentId = parent.sessionId;
+		this.reports = new SubagentReports(parent, {
+			append: (type, data) => {
+				if (!this.append) throw new Error("Subagent persistence host is unavailable");
+				this.append(type, data);
+			},
+			epoch: () => this.stopGeneration,
+			valid: (ref) =>
+				this.snapshots(parent).some(
+					(record) =>
+						record.data.sourceEntryId === ref.sourceEntryId &&
+						record.data.toolCallId === ref.toolCallId &&
+						record.data.payload.kind === "subagent" &&
+						record.data.payload.runs.some(
+							(run) =>
+								run.shortId === ref.shortId &&
+								run.childSessionId === ref.childSessionId &&
+								(run.round ?? 0) >= ref.round,
+						),
+				),
+		});
+		const transform = parent.agent.transformContext;
+		parent.agent.transformContext = async (messages, signal) => {
+			const result = transform ? await transform(messages, signal) : messages;
+			return signal?.aborted || this.closed ? result : (this.reports?.observe(result) ?? result);
+		};
+		this.reports.installStreamObserver(await this.deps.getModelRuntime());
+	}
+	bindHost(append: (type: string, data: unknown) => void): void {
+		this.append = append;
+	}
 	clearSources(): void {
 		this.sources.clear();
 	}
@@ -105,6 +140,90 @@ export class SubagentGroup {
 		const run = runs.find((run) => run.shortId === shortId);
 		if (!run) throw new Error(`Unknown subagent ${shortId} in this parent and branch`);
 		return [run];
+	}
+
+	async wait(
+		ctx: ExtensionContext,
+		ids: string[],
+		mode: "any" | "all",
+		timeoutMs: number,
+		signal?: AbortSignal,
+	) {
+		if (signal?.aborted) throw new Error("Subagent wait cancelled");
+		const targets = [...new Set(ids)].map((id) => this.inspect(ctx, id)[0] as SubagentRunData);
+		const finished = new Map<string, SubagentRunData>();
+		const watches = targets.map((target) => {
+			const execution = this.executions.get(target.shortId as string);
+			if (!execution) {
+				finished.set(target.shortId as string, target);
+				return Promise.resolve();
+			}
+			return execution.completion.then(() => {
+				const run = execution.terminal && extractSubagentRuns({ results: [execution.terminal] })?.[0];
+				if (!run) throw new Error("Subagent ended without a readable terminal fact");
+				finished.set(target.shortId as string, run);
+			});
+		});
+		let timedOut = false;
+		const enough = () => (mode === "all" ? finished.size === targets.length : finished.size > 0);
+		if (!enough()) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let abort: (() => void) | undefined;
+			try {
+				await Promise.race([
+					mode === "all" ? Promise.all(watches) : Promise.race(watches),
+					new Promise<void>((resolve, reject) => {
+						timer = setTimeout(() => {
+							timedOut = true;
+							resolve();
+						}, timeoutMs);
+						abort = () => reject(new Error("Subagent wait cancelled"));
+						signal?.addEventListener("abort", abort, { once: true });
+						if (signal?.aborted) abort();
+					}),
+				]);
+			} finally {
+				if (timer) clearTimeout(timer);
+				if (abort) signal?.removeEventListener("abort", abort);
+			}
+		}
+		if (signal?.aborted) throw new Error("Subagent wait cancelled");
+		const result = {
+			completed: targets.flatMap((target) =>
+				finished.has(target.shortId as string)
+					? [finished.get(target.shortId as string) as SubagentRunData]
+					: [],
+			),
+			pending: targets.flatMap((target) =>
+				finished.has(target.shortId as string) ? [] : this.inspect(ctx, target.shortId),
+			),
+			timedOut: timedOut && !enough(),
+		};
+		if (result.completed.length) {
+			if (!this.reports) throw new Error("Subagent report host is unavailable");
+			const parent = this.parent(ctx);
+			await this.reports.queue(
+				result.completed.map((run) => {
+					const record = this.snapshots(parent).find(
+						(record) =>
+							record.data.payload.kind === "subagent" &&
+							record.data.payload.runs.some((item) => item.shortId === run.shortId),
+					);
+					if (!record || !run.shortId || !run.round)
+						throw new Error("Subagent report source is no longer current");
+					const ref: SubagentReportRef = {
+						shortId: run.shortId,
+						round: run.round,
+						childSessionId: run.childSessionId,
+						sourceEntryId: record.data.sourceEntryId,
+						toolCallId: record.data.toolCallId,
+					};
+					return { run, ref };
+				}),
+				"wait",
+			);
+		}
+		return result;
 	}
 
 	async send(ctx: ExtensionContext, shortId: string, text: string) {
@@ -170,6 +289,7 @@ export class SubagentGroup {
 				summary: undefined,
 				model: undefined,
 				thinkingLevel: undefined,
+				activity: undefined,
 				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: { tokens: 0 } },
 				...subagentLoadout(parent, agent),
 				exitCode: -1,
@@ -206,11 +326,11 @@ export class SubagentGroup {
 			exitCode: run.exitCode ?? -1,
 			artifactPaths: { jsonlPath: run.sessionFile },
 			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				cost: 0,
+				input: run.usage?.input ?? 0,
+				output: run.usage?.output ?? 0,
+				cacheRead: run.usage?.cacheRead ?? 0,
+				cacheWrite: run.usage?.cacheWrite ?? 0,
+				cost: run.usage?.estimatedCostUsd ?? 0,
 				totalTokens: { tokens: run.tokens ?? 0 },
 			},
 		};
@@ -370,6 +490,7 @@ export class SubagentGroup {
 			} catch (error) {
 				this.deps.onError(error);
 			}
+			execution.terminal = structuredClone(call.results[index]);
 			execution.complete();
 			this.drain();
 		}
@@ -394,6 +515,7 @@ export class SubagentGroup {
 		if (queued) {
 			const id = call.results[index]?.shortId;
 			if (id) this.executions.delete(id);
+			execution.terminal = structuredClone(call.results[index]);
 			execution.complete();
 		}
 		try {
@@ -404,6 +526,7 @@ export class SubagentGroup {
 	}
 	async stopAll(): Promise<void> {
 		this.stopGeneration++;
+		this.reports?.clearPending();
 		const results = await Promise.allSettled(
 			[...this.executions.values()].map((execution) => this.stopExecution(execution)),
 		);

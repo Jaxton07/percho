@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitize";
 
 describe("sanitizeSessionMessage", () => {
-	it.each(["subagent_status", "subagent_cancel"])(
+	it.each(["subagent_status", "subagent_cancel", "subagent_wait"])(
 		"%s的真实控制结果不旁带内部归属、路径与报告",
 		(toolName) => {
 			const runs = [
@@ -22,9 +22,26 @@ describe("sanitizeSessionMessage", () => {
 					report: "private-report",
 					error: "private-error",
 					toolRestrictions: ["Agent deny: bash: /private/policy-scope"],
+					reportSource: { sessionFile: "/private/report-source" },
+					activity: {
+						scope: "current-round",
+						lastActivityAt: 1,
+						truncated: false,
+						events: [{ at: 1, event: "visible_reply", text: "private-activity" }],
+					},
+					summary: {
+						commands: [{ command: "read /private/command-path", isError: false }],
+						changedFiles: [],
+						failedCommands: 0,
+						durationMs: 1,
+					},
 				},
 			];
-			const result = { content: [{ type: "text" as const, text: JSON.stringify(runs) }], details: { runs } };
+			const body = toolName === "subagent_wait" ? { completed: runs, pending: [], timedOut: false } : runs;
+			const result = {
+				content: [{ type: "text" as const, text: JSON.stringify(body) }],
+				details: toolName === "subagent_wait" ? body : { runs },
+			};
 			const message = {
 				role: "toolResult",
 				toolName,
@@ -52,7 +69,7 @@ describe("sanitizeSessionMessage", () => {
 				thinking: "",
 				images: [],
 				timestamp: 1,
-				tools: [{ id: "control", name: toolName, args: "{}", output: JSON.stringify(runs), isError: false }],
+				tools: [{ id: "control", name: toolName, args: "{}", output: JSON.stringify(body), isError: false }],
 			});
 			for (const event of [end, turn, settled, history]) {
 				const encoded = JSON.stringify(event);
@@ -64,11 +81,32 @@ describe("sanitizeSessionMessage", () => {
 					"private-report",
 					"private-error",
 					"/private/policy-scope",
+					"/private/report-source",
+					"private-activity",
+					"/private/command-path",
 				])
 					expect(encoded).not.toContain(value);
 			}
 		},
 	);
+	it("不透传内部模型报告消息及回执身份", () => {
+		const message = {
+			role: "custom",
+			customType: "percho-subagent-report",
+			content: [{ type: "text", text: "private-report /private/source" }],
+			display: false,
+			details: { receiptId: "private-receipt", refs: [{ shortId: "A1", childSessionId: "private-child" }] },
+			timestamp: 1,
+		};
+		for (const event of [
+			{ type: "message_start", message },
+			{ type: "agent_end", messages: [message] },
+		]) {
+			const out = JSON.stringify(sanitizeSessionEvent(event as SessionEvent));
+			for (const value of ["private-report", "/private/source", "private-receipt", "private-child"])
+				expect(out).not.toContain(value);
+		}
+	});
 	it.each(["user", "image"] as const)("%s中的内联/引用混合只保留占位，不泄露来源、entry或摘要", (role) => {
 		const reference = {
 			kind: "reference" as const,

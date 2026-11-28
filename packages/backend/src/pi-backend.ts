@@ -1546,6 +1546,9 @@ export class PiBackend {
 		);
 		factories.push(
 			makeUiResultsExtension({
+				onHost: (append) => {
+					if (modeRef) this.subagentGroups.get(modeRef)?.bindHost(append);
+				},
 				onTurnBoundary: () => {
 					if (modeRef) this.subagentGroups.get(modeRef)?.clearSources();
 				},
@@ -2330,6 +2333,7 @@ export class PiBackend {
 			candidate = session;
 			checkBackgroundProject();
 			this.installChannelContextObserver(session);
+			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
 			this.assertRunning();

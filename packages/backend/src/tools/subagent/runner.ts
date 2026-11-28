@@ -20,6 +20,7 @@ import {
 import {
 	isThinkingLevel,
 	type PermissionMode,
+	type SubagentActivity,
 	type SubagentRunStatus,
 	type SubagentRunSummary,
 	type ThinkingLevel,
@@ -32,6 +33,7 @@ import type { SessionTraces } from "../../session/traces";
 import { makeUiContext } from "../../session/ui-context";
 import { makeWebFetchTool } from "../webfetch";
 import type { SubagentDefinition } from "./agents";
+import { diagnosticText } from "./observation";
 import { subagentPermissionMode } from "./policy";
 import { describeBoundaries, REPORT_GUIDE, SUBAGENT_CORE } from "./prompt";
 import { summarizeSubagentRun } from "./summary";
@@ -47,6 +49,7 @@ export interface SubagentUsage {
 }
 
 export interface SingleResult {
+	activity?: SubagentActivity;
 	childSessionId?: string;
 	shortId?: string;
 	parentSessionId?: string;
@@ -395,6 +398,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	});
 	if (deps.createGate) gate.bindSession(session.sessionId);
 	const result: SingleResult = {
+		activity: { scope: "current-round", lastActivityAt: startedAt, truncated: false, events: [] },
 		childSessionId: session.sessionId,
 		agent: input.agent.name,
 		title: input.title,
@@ -411,8 +415,29 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		artifactPaths: { jsonlPath: session.sessionFile },
 	};
 	let aborted = false;
+	const activity = result.activity as SubagentActivity;
+	const recordActivity = (
+		event: string,
+		detail: { tool?: string; text?: string; isError?: boolean } = {},
+	) => {
+		const text = detail.text ? diagnosticText(detail.text) : undefined;
+		activity.lastActivityAt = Date.now();
+		activity.events.push({
+			at: activity.lastActivityAt,
+			event,
+			...(detail.tool ? { tool: detail.tool } : {}),
+			...(text ? { text: text.text } : {}),
+			...(detail.isError !== undefined ? { isError: detail.isError } : {}),
+		});
+		if (activity.events.length > 20) {
+			activity.events.shift();
+			activity.truncated = true;
+		}
+		if (text?.truncated) activity.truncated = true;
+	};
 	const reportStatus = (status: SubagentRunStatus) => {
 		result.status = status;
+		recordActivity(status);
 		input.onProgress?.(result);
 	};
 	let disposed = false;
@@ -463,6 +488,30 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			deps.traces.record(session.sessionId, event);
 			deps.onEvent?.(session.sessionId, event, handle.abort);
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
+			let observed = false;
+			if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+				recordActivity(event.type, {
+					tool: event.toolName,
+					...(event.type === "tool_execution_end" ? { isError: event.isError } : {}),
+				});
+				observed = true;
+			}
+			if (event.type === "message_end" && event.message.role === "assistant") {
+				const text = assistantText({ messages: [event.message] });
+				if (text) {
+					recordActivity("visible_reply", { text });
+					observed = true;
+				}
+			}
+			if (event.type === "auto_retry_start") {
+				recordActivity(event.type, { text: event.errorMessage });
+				observed = true;
+			}
+			if (event.type === "auto_retry_end" || event.type === "agent_settled") {
+				recordActivity(event.type);
+				observed = true;
+			}
+			if (observed) input.onProgress?.(result);
 			if (event.type === "auto_retry_start") reportStatus("retrying");
 			if (event.type === "auto_retry_end" && !cancellation.signal.aborted) reportStatus("running");
 			if (!publishedFile && session.sessionFile && existsSync(session.sessionFile)) {
@@ -559,6 +608,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	if (aborted || input.signal?.aborted) result.status = "aborted";
 	result.exitCode = result.status === "done" ? 0 : 1;
 	if (failure && !result.error) result.error = failure;
+	recordActivity(result.status ?? "failed", result.error ? { text: result.error } : {});
 	// totalTokens 从未上报时回落 input+output（卡片 tokens 展示用）
 	if (result.usage.totalTokens.tokens === 0) {
 		result.usage.totalTokens.tokens = result.usage.input + result.usage.output;

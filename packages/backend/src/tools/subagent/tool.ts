@@ -2,6 +2,7 @@ import { type AgentToolResult, defineTool, type ToolDefinition } from "@earendil
 import { type Static, Type } from "typebox";
 import { confirmProjectAgents, DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
 import type { SubagentGroup } from "./group";
+import { observeSubagent } from "./observation";
 import type { SingleResult } from "./runner";
 
 const MAX_TASKS = 8;
@@ -74,7 +75,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
 		description:
-			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, commit or push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most eight items per call and four active tasks across this entire parent. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Use subagent_send to send directed information or continue the same idle child context. Explicit waiting is not yet supported.\n\nThe default child inherits the parent's current active/callable tools, including custom and MCP tools; the entire subagent management family is excluded, including composition and search. Custom agent tool lists and deny rules only reduce the loadout. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. Git allowlists, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.",
+			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, commit or push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most eight items per call and four active tasks across this entire parent. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Use subagent_send to send directed information or continue the same idle child context. Use subagent_wait for bounded any/all waiting and terminal reports; timeout does not cancel children.\n\nThe default child inherits the parent's current active/callable tools, including custom and MCP tools; the entire subagent management family is excluded, including composition and search. Custom agent tool lists and deny rules only reduce the loadout. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. Git allowlists, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.",
 		parameters: subagentParams,
 		execute: async (
 			toolCallId,
@@ -150,6 +151,43 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[] {
 	return [
 		defineTool({
+			name: "subagent_wait",
+			label: "Wait for subagents",
+			description:
+				"Wait for any (default) or all specified owned child rounds, for at most 60 seconds. Duplicate ids count once. Timeout only returns actual pending states; it does not fail, cancel or restart children. Machine done is not proof of achieving the goal; read the report separately.",
+			annotations: { readOnlyHint: true, destructiveHint: false },
+			parameters: Type.Object({
+				ids: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 64 }),
+				mode: Type.Optional(Type.Union([Type.Literal("any"), Type.Literal("all")])),
+				timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 60000 })),
+			}),
+			execute: async (_id, params, signal, _update, ctx) => {
+				const result = await group.wait(
+					ctx,
+					params.ids,
+					params.mode ?? "any",
+					params.timeoutMs ?? 10000,
+					signal,
+				);
+				const details = {
+					...result,
+					completed: result.completed.map(observeSubagent),
+					pending: result.pending.map(observeSubagent),
+				};
+				const text = {
+					...details,
+					completed: details.completed.map((run) => ({
+						shortId: run.shortId,
+						round: run.round,
+						status: run.status,
+					})),
+					reports:
+						"Terminal reports are attached separately at the next safe SDK context boundary; this result is not a goal-completion claim.",
+				};
+				return { content: [{ type: "text", text: JSON.stringify(text) }], details };
+			},
+		}),
+		defineTool({
 			name: "subagent_send",
 			label: "Message subagent",
 			description:
@@ -176,7 +214,7 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 				id: Type.Optional(Type.String({ description: "Parent-local short id such as A1; omit to list" })),
 			}),
 			execute: async (_id, params, _signal, _update, ctx) => {
-				const runs = group.inspect(ctx, params.id);
+				const runs = group.inspect(ctx, params.id).map(observeSubagent);
 				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
 			},
 		}),
@@ -188,7 +226,7 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 			annotations: { readOnlyHint: false, destructiveHint: true },
 			parameters: Type.Object({ id: Type.String({ description: "Parent-local short id such as A1" }) }),
 			execute: async (_id, params, _signal, _update, ctx) => {
-				const runs = await group.cancel(ctx, params.id);
+				const runs = (await group.cancel(ctx, params.id)).map(observeSubagent);
 				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
 			},
 		}),

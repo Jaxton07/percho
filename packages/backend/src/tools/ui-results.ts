@@ -9,6 +9,7 @@ import {
 
 /** Capture UI-only snapshots at the actual nested tool boundary, before codemode returns. */
 export function makeUiResultsExtension(options: {
+	onHost?: (append: (type: string, data: unknown) => void) => void;
 	onTurnBoundary?: () => void;
 	onSubagentCall?: (
 		source: Pick<UiResult, "sourceEntryId" | "rootToolCallId" | "toolCallId" | "order">,
@@ -24,6 +25,9 @@ export function makeUiResultsExtension(options: {
 	return {
 		name: "ui-results",
 		factory: (pi) => {
+			pi.on("session_start", () => {
+				options.onHost?.((type, data) => pi.appendEntry(type, data));
+			});
 			const calls = new Map<string, { sourceEntryId: string; rootToolCallId: string; order: number }>();
 			const nextOrder = new Map<string, number>();
 			const finished = new Set<string>();

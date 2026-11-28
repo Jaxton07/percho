@@ -9,6 +9,8 @@ export interface SubagentRunSummary {
 	durationMs: number;
 }
 
+export const SUBAGENT_REPORT_CUSTOM_TYPE = "percho-subagent-report";
+
 export type SubagentRunStatus =
 	| "queued"
 	| "starting"
@@ -20,6 +22,77 @@ export type SubagentRunStatus =
 	| "failed"
 	| "aborted"
 	| "interrupted";
+
+export interface SubagentActivity {
+	scope: "current-round";
+	lastActivityAt: number;
+	truncated: boolean;
+	events: Array<{ at: number; event: string; tool?: string; text?: string; isError?: boolean }>;
+}
+export interface SubagentObservedUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	contextPeak: number;
+	estimatedCostUsd: number;
+}
+export function readSubagentActivity(value: unknown): SubagentActivity | undefined {
+	const a = value as SubagentActivity | undefined;
+	if (
+		a?.scope !== "current-round" ||
+		typeof a.lastActivityAt !== "number" ||
+		!Number.isFinite(a.lastActivityAt) ||
+		!Array.isArray(a.events) ||
+		a.events.length > 20
+	)
+		return;
+	if (
+		!a.events.every(
+			(e) =>
+				e &&
+				typeof e.at === "number" &&
+				Number.isFinite(e.at) &&
+				typeof e.event === "string" &&
+				(e.tool === undefined || typeof e.tool === "string") &&
+				(e.text === undefined || typeof e.text === "string") &&
+				(e.isError === undefined || typeof e.isError === "boolean"),
+		)
+	)
+		return;
+	return {
+		scope: "current-round",
+		lastActivityAt: a.lastActivityAt,
+		truncated:
+			a.truncated === true ||
+			a.events.some((e) => e.event.length > 80 || (e.tool?.length ?? 0) > 120 || (e.text?.length ?? 0) > 400),
+		events: a.events.map((e) => ({
+			at: e.at,
+			event: e.event.slice(0, 80),
+			...(e.tool ? { tool: e.tool.slice(0, 120) } : {}),
+			...(e.text ? { text: e.text.slice(0, 400) } : {}),
+			...(typeof e.isError === "boolean" ? { isError: e.isError } : {}),
+		})),
+	};
+}
+export function readSubagentObservedUsage(value: unknown): SubagentObservedUsage | undefined {
+	const u = value as SubagentObservedUsage | undefined;
+	if (
+		!u ||
+		![u.input, u.output, u.cacheRead, u.cacheWrite, u.contextPeak, u.estimatedCostUsd].every(
+			(n) => typeof n === "number" && Number.isFinite(n) && n >= 0,
+		)
+	)
+		return;
+	return {
+		input: u.input,
+		output: u.output,
+		cacheRead: u.cacheRead,
+		cacheWrite: u.cacheWrite,
+		contextPeak: u.contextPeak,
+		estimatedCostUsd: u.estimatedCostUsd,
+	};
+}
 
 export function isActiveSubagent(status: SubagentRunStatus): boolean {
 	return (
@@ -38,6 +111,8 @@ export function subagentUiStatus(status: SubagentRunStatus): Exclude<SubagentRun
 
 /** 子代理运行结果（扩展 subagent 工具 details 提取，独立消息展示用） */
 export interface SubagentRunData {
+	activity?: SubagentActivity;
+	usage?: SubagentObservedUsage;
 	/** Only built-in accepted delegations have control identities; legacy results do not. */
 	shortId?: string;
 	parentSessionId?: string;
@@ -106,6 +181,8 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			round?: unknown;
 			report?: unknown;
 			tools?: unknown;
+			activity?: unknown;
+			usage?: unknown;
 			toolRestrictions?: unknown;
 			status?: unknown;
 			summary?: unknown;
@@ -125,8 +202,12 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		const task = typeof rest.task === "string" && rest.task.length > 0 ? rest.task : undefined;
 		const exitCode = typeof rest.exitCode === "number" ? rest.exitCode : undefined;
 		const error = typeof rest.error === "string" && rest.error.length > 0 ? rest.error : undefined;
+		const activity = readSubagentActivity(rest.activity),
+			usage = readSubagentObservedUsage(rest.usage);
 		runs.push({
 			agent,
+			...(activity ? { activity } : {}),
+			...(usage ? { usage } : {}),
 			...(typeof rest.shortId === "string" ? { shortId: rest.shortId } : {}),
 			...(typeof rest.parentSessionId === "string" ? { parentSessionId: rest.parentSessionId } : {}),
 			...(typeof rest.childSessionId === "string" ? { childSessionId: rest.childSessionId } : {}),
@@ -209,7 +290,15 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		if (!agent && !sessionFile) continue;
 		const artifactPaths = r.artifactPaths as { jsonlPath?: unknown } | undefined;
 		const usage = r.usage as
-			| { totalTokens?: { tokens?: unknown }; tokens?: unknown; input?: unknown; output?: unknown }
+			| {
+					totalTokens?: { tokens?: unknown };
+					tokens?: unknown;
+					input?: unknown;
+					output?: unknown;
+					cacheRead?: unknown;
+					cacheWrite?: unknown;
+					cost?: unknown;
+			  }
 			| undefined;
 		const progress = r.progressSummary as { tokens?: unknown } | undefined;
 		const totalTokens = r.totalTokens as { tokens?: unknown } | undefined;
@@ -224,6 +313,17 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		const exitCode = typeof r.exitCode === "number" ? r.exitCode : undefined;
 		const error = typeof r.error === "string" && r.error.length > 0 ? r.error : undefined;
 		pushRun(agent ?? sessionFile ?? "subagent", {
+			activity: r.activity,
+			usage: usage
+				? {
+						input: usage.input,
+						output: usage.output,
+						cacheRead: usage.cacheRead,
+						cacheWrite: usage.cacheWrite,
+						contextPeak: usage.totalTokens?.tokens,
+						estimatedCostUsd: usage.cost,
+					}
+				: undefined,
 			shortId: r.shortId,
 			parentSessionId: r.parentSessionId,
 			childSessionId: r.childSessionId,

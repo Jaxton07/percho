@@ -2,6 +2,8 @@ import { type ChartResult, readChartDetails } from "./chart";
 import { type DisplayImage, displayImagesFromDetails } from "./display-image";
 import {
 	extractSubagentRuns,
+	readSubagentActivity,
+	readSubagentObservedUsage,
 	type SubagentRunData,
 	type SubagentRunStatus,
 	type SubagentRunSummary,
@@ -101,8 +103,12 @@ function readPayload(value: unknown): UiResultPayload | null {
 			const r = raw as SubagentRunData;
 			if (typeof r.agent !== "string" || !SUBAGENT_STATUSES.includes(r.status)) return null;
 			const summary = readSummary(r.summary);
+			const activity = readSubagentActivity(r.activity),
+				usage = readSubagentObservedUsage(r.usage);
 			runs.push({
 				agent: r.agent,
+				...(activity ? { activity } : {}),
+				...(usage ? { usage } : {}),
 				...(typeof r.shortId === "string" ? { shortId: r.shortId } : {}),
 				...(typeof r.parentSessionId === "string" ? { parentSessionId: r.parentSessionId } : {}),
 				...(typeof r.childSessionId === "string" ? { childSessionId: r.childSessionId } : {}),

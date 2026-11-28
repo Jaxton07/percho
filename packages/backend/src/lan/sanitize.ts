@@ -5,6 +5,7 @@ import {
 	readComposerDocument,
 	type SessionEvent,
 	type SessionMessage,
+	SUBAGENT_REPORT_CUSTOM_TYPE,
 } from "@percho/shared";
 
 /**
@@ -46,6 +47,10 @@ function publicSubagentRun<T extends object>(run: T) {
 		report: _report,
 		error: _error,
 		toolRestrictions: _policy,
+		reportSource: _source,
+		activity: _activity,
+		summary: _summary,
+		childSessionId: _child,
 		...rest
 	} = run as T & {
 		sessionFile?: unknown;
@@ -55,6 +60,10 @@ function publicSubagentRun<T extends object>(run: T) {
 		report?: unknown;
 		error?: unknown;
 		toolRestrictions?: unknown;
+		reportSource?: unknown;
+		activity?: unknown;
+		summary?: unknown;
+		childSessionId?: unknown;
 	};
 	return rest;
 }
@@ -86,15 +95,18 @@ function sanitizeDetails(details: unknown): unknown {
 			}),
 		);
 	}
-	if (Array.isArray(d.runs))
-		set(
-			"runs",
-			d.runs.map((run) => (run && typeof run === "object" ? publicSubagentRun(run) : run)),
-		);
+	for (const field of ["runs", "completed", "pending"]) {
+		const runs = d[field];
+		if (Array.isArray(runs))
+			set(
+				field,
+				runs.map((run) => (run && typeof run === "object" ? publicSubagentRun(run) : run)),
+			);
+	}
 	return out ?? details;
 }
 
-const SUBAGENT_CONTROLS = new Set(["subagent_status", "subagent_cancel"]);
+const SUBAGENT_CONTROLS = new Set(["subagent_status", "subagent_cancel", "subagent_wait"]);
 
 /** These controls serialize their structured runs into model text too. Legacy plain errors stay readable. */
 function publicControlText(text: string): string {
@@ -106,7 +118,9 @@ function publicControlText(text: string): string {
 	}
 	return Array.isArray(value)
 		? JSON.stringify(value.map((run) => (run && typeof run === "object" ? publicSubagentRun(run) : run)))
-		: text;
+		: value && typeof value === "object"
+			? JSON.stringify(sanitizeDetails(value))
+			: text;
 }
 
 /** content 块数组中的 image 块替换为占位（保数量），其余原样。 */
@@ -124,6 +138,14 @@ function sanitizeContentBlocks(content: unknown): unknown {
 function sanitizeAgentMessage(message: unknown, toolName?: string): unknown {
 	if (!message || typeof message !== "object") return message;
 	const m = message as Record<string, unknown>;
+	if (m.role === "custom" && m.customType === SUBAGENT_REPORT_CUSTOM_TYPE)
+		return {
+			role: "custom",
+			customType: SUBAGENT_REPORT_CUSTOM_TYPE,
+			content: [],
+			display: false,
+			timestamp: m.timestamp,
+		};
 	let out: Record<string, unknown> | null = null;
 	const set = (key: string, value: unknown) => {
 		if (!out) out = { ...m };
