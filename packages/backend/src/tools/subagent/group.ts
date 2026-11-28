@@ -1,4 +1,5 @@
 import { AsyncResource } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { AgentSession, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -10,8 +11,8 @@ import {
 	type UiResult,
 	uiResultEntries,
 } from "@percho/shared";
-import type { SubagentDefinition } from "./agents";
-import { type RunSubagentDeps, runSubagent, type SingleResult } from "./runner";
+import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
+import { type RunSubagentDeps, runSubagent, type SingleResult, type SubagentInputMessage } from "./runner";
 import { subagentLoadout } from "./tool-names";
 
 type Source = Pick<UiResult, "sourceEntryId" | "rootToolCallId" | "toolCallId" | "order">;
@@ -25,6 +26,9 @@ type Execution = {
 	controller: AbortController;
 	completion: Promise<void>;
 	complete: () => void;
+	sessionFile?: string;
+	message?: SubagentInputMessage;
+	send?: (message: SubagentInputMessage) => Promise<void>;
 };
 
 /** One writable parent owns one scheduler. Durable facts live only in that parent's SDK entries. */
@@ -35,6 +39,8 @@ export class SubagentGroup {
 	private parentId?: string;
 	private closed = false;
 	private closing = false;
+	private stopGeneration = 0;
+	private readonly targetStops = new Map<string, number>();
 	private shutdownPromise?: Promise<void>;
 	private append?: (type: string, data: unknown) => void;
 	clearSources(): void {
@@ -101,6 +107,123 @@ export class SubagentGroup {
 		return [run];
 	}
 
+	async send(ctx: ExtensionContext, shortId: string, text: string) {
+		if (this.closing) throw new Error("Subagent parent is closing");
+		const stopGeneration = this.stopGeneration;
+		const targetStop = this.targetStops.get(shortId);
+		const parent = this.parent(ctx);
+		const run = this.inspect(ctx, shortId)[0];
+		if (!run?.round || !run.title) throw new Error("Subagent has no resumable identity");
+		if (run.status === "aborted" || run.status === "cancelling")
+			throw new Error("Stopped delegations cannot be resumed; create a new delegation explicitly");
+		const active = this.executions.get(shortId);
+		const message: SubagentInputMessage = {
+			receiptId: randomUUID(),
+			parentSessionId: parent.sessionId,
+			shortId,
+			round: active ? run.round : run.round + 1,
+			text,
+		};
+		if (active) {
+			if (!active.send) throw new Error("Subagent has not started; retry when it is running");
+			await active.send(message);
+		} else {
+			if (!run.sessionFile || !existsSync(run.sessionFile))
+				throw new Error("Saved child context is unavailable; not restarted");
+			const record = this.snapshots(parent).find(
+				(record) =>
+					record.data.payload.kind === "subagent" &&
+					record.data.payload.runs.some((item) => item.shortId === shortId),
+			);
+			if (record?.data.payload.kind !== "subagent") throw new Error("Subagent source is unavailable");
+			const agents = await discoverAgents(ctx.cwd, { projectTrusted: ctx.isProjectTrusted() });
+			const agent = findAgent(agents, run.agent);
+			await confirmProjectAgents(ctx, true, [agent]);
+			// A prior await may have raced another send or cancellation. Do not create two prompts.
+			if (
+				this.closing ||
+				this.stopGeneration !== stopGeneration ||
+				this.targetStops.get(shortId) !== targetStop ||
+				this.executions.has(shortId) ||
+				this.inspect(ctx, shortId)[0]?.round !== run.round ||
+				this.inspect(ctx, shortId)[0]?.status !== run.status
+			)
+				throw new Error("Subagent changed while preparing continuation; retry");
+			// Reuse the current call object when a sibling still writes its snapshot.
+			const sibling = [...this.executions.values()].find(
+				(execution) =>
+					execution.call.source.sourceEntryId === record.data.sourceEntryId &&
+					execution.call.source.toolCallId === record.data.toolCallId,
+			);
+			const call: Call = sibling?.call ?? {
+				source: record.data,
+				results: record.data.payload.runs.map((item) => this.savedResult(item)),
+			};
+			const index = call.results.findIndex((item) => item.shortId === shortId);
+			const previous = call.results[index] as SingleResult;
+			call.results[index] = {
+				...this.savedResult(run),
+				round: message.round,
+				status: "queued",
+				content: undefined,
+				error: undefined,
+				summary: undefined,
+				model: undefined,
+				thinkingLevel: undefined,
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: { tokens: 0 } },
+				...subagentLoadout(parent, agent),
+				exitCode: -1,
+			};
+			const execution: Execution = {
+				...this.prepareExecution(call, index, { agent, title: run.title, task: run.task ?? "" }, ctx),
+				sessionFile: run.sessionFile,
+				message,
+			};
+			this.executions.set(shortId, execution);
+			try {
+				this.persist(call, ctx);
+			} catch (error) {
+				this.executions.delete(shortId);
+				call.results[index] = previous;
+				throw error;
+			}
+			queueMicrotask(() => this.drain());
+		}
+		return {
+			id: shortId,
+			round: message.round,
+			receiptId: message.receiptId,
+			delivery: "accepted",
+			mode: active ? "steer" : "continue",
+		};
+	}
+
+	private savedResult(run: SubagentRunData): SingleResult {
+		return {
+			...run,
+			task: run.task ?? "",
+			content: run.report,
+			exitCode: run.exitCode ?? -1,
+			artifactPaths: { jsonlPath: run.sessionFile },
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				cost: 0,
+				totalTokens: { tokens: run.tokens ?? 0 },
+			},
+		};
+	}
+
+	private prepareExecution(call: Call, index: number, input: PreparedTask, ctx: ExtensionContext): Execution {
+		let complete!: () => void;
+		const completion = new Promise<void>((done) => {
+			complete = done;
+		});
+		return { call, index, input, ctx, controller: new AbortController(), completion, complete };
+	}
+
 	private persist(call: Call, ctx: ExtensionContext): void {
 		const parent = this.parent(ctx);
 		if (!parent.sessionManager.getBranch().some((entry) => entry.id === call.source.sourceEntryId))
@@ -127,21 +250,7 @@ export class SubagentGroup {
 			(record) => record.data.sourceEntryId === source.sourceEntryId && record.data.toolCallId === callId,
 		);
 		if (previous?.data.payload.kind === "subagent")
-			return previous.data.payload.runs.map((run) => ({
-				...run,
-				content: run.report,
-				exitCode: run.exitCode ?? -1,
-				artifactPaths: { jsonlPath: run.sessionFile },
-				usage: {
-					input: 0,
-					output: 0,
-					cacheRead: 0,
-					cacheWrite: 0,
-					cost: 0,
-					totalTokens: { tokens: run.tokens ?? 0 },
-				},
-				task: run.task ?? "",
-			}));
+			return previous.data.payload.runs.map((run) => this.savedResult(run));
 		const ids = parent.sessionManager.getEntries().flatMap((entry) => {
 			if (entry.type !== "custom" || entry.customType !== UI_RESULT_CUSTOM_TYPE) return [];
 			const data = entry.data as UiResult;
@@ -172,21 +281,9 @@ export class SubagentGroup {
 			})),
 		};
 		for (const [index, input] of tasks.entries()) {
-			let complete!: () => void;
-			const completion = new Promise<void>((done) => {
-				complete = done;
-			});
 			const result = call.results[index];
 			if (!result?.shortId) throw new Error("Missing subagent slot");
-			this.executions.set(result.shortId, {
-				call,
-				index,
-				input,
-				ctx,
-				controller: new AbortController(),
-				completion,
-				complete,
-			});
+			this.executions.set(result.shortId, this.prepareExecution(call, index, input, ctx));
 		}
 		try {
 			this.persist(call, ctx);
@@ -238,6 +335,12 @@ export class SubagentGroup {
 			this.persist(call, ctx);
 			const result = await runSubagent(this.deps, {
 				...input,
+				sessionFile: execution.sessionFile,
+				childSessionId: identity.childSessionId,
+				message: execution.message,
+				onReady: (send) => {
+					execution.send = send;
+				},
 				parent: this.parent(ctx),
 				cwd: ctx.cwd,
 				projectTrusted: ctx.isProjectTrusted(),
@@ -274,6 +377,7 @@ export class SubagentGroup {
 
 	async cancel(ctx: ExtensionContext, shortId: string): Promise<SubagentRunData[]> {
 		this.inspect(ctx, shortId);
+		this.targetStops.set(shortId, (this.targetStops.get(shortId) ?? 0) + 1);
 		const execution = this.executions.get(shortId);
 		if (execution) await this.stopExecution(execution);
 		return this.inspect(ctx, shortId);
@@ -299,6 +403,7 @@ export class SubagentGroup {
 		}
 	}
 	async stopAll(): Promise<void> {
+		this.stopGeneration++;
 		const results = await Promise.allSettled(
 			[...this.executions.values()].map((execution) => this.stopExecution(execution)),
 		);

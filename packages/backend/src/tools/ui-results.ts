@@ -1,5 +1,11 @@
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { extractUiResult, UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION, type UiResult } from "@percho/shared";
+import {
+	extractUiResult,
+	isSubagentToolName,
+	UI_RESULT_CUSTOM_TYPE,
+	UI_RESULT_VERSION,
+	type UiResult,
+} from "@percho/shared";
 
 /** Capture UI-only snapshots at the actual nested tool boundary, before codemode returns. */
 export function makeUiResultsExtension(options: {
@@ -43,7 +49,7 @@ export function makeUiResultsExtension(options: {
 					nextOrder.set(parent.rootToolCallId, order + 1);
 					calls.set(event.toolCallId, { ...parent, order });
 				} else {
-					if (!["codemode", "todo", "subagent"].includes(event.toolName)) return;
+					if (!["codemode", "todo"].includes(event.toolName) && !isSubagentToolName(event.toolName)) return;
 					const source = ctx.sessionManager
 						.getBranch()
 						.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
@@ -63,7 +69,7 @@ export function makeUiResultsExtension(options: {
 					});
 				}
 				const call = calls.get(event.toolCallId);
-				if (call && event.toolName === "subagent")
+				if (call && isSubagentToolName(event.toolName))
 					options.onSubagentCall?.({ ...call, toolCallId: event.toolCallId }, ctx, (type, data) =>
 						pi.appendEntry(type, data),
 					);

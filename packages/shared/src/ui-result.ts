@@ -105,6 +105,7 @@ function readPayload(value: unknown): UiResultPayload | null {
 				agent: r.agent,
 				...(typeof r.shortId === "string" ? { shortId: r.shortId } : {}),
 				...(typeof r.parentSessionId === "string" ? { parentSessionId: r.parentSessionId } : {}),
+				...(typeof r.childSessionId === "string" ? { childSessionId: r.childSessionId } : {}),
 				...(typeof r.round === "number" ? { round: r.round } : {}),
 				...(typeof r.report === "string" ? { report: r.report } : {}),
 				...(typeof r.error === "string" ? { error: r.error } : {}),

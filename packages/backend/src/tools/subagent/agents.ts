@@ -1,7 +1,7 @@
 import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { isThinkingLevel, type PermissionMode, type ThinkingLevel } from "@percho/shared";
 import { isDenyPattern } from "./policy";
 
@@ -30,6 +30,25 @@ export interface DiscoverAgentsOptions {
 }
 
 export const DEFAULT_AGENT = "worker";
+
+export async function confirmProjectAgents(
+	ctx: ExtensionContext,
+	shouldConfirm: boolean,
+	agents: Array<{ name: string; source: string }>,
+): Promise<void> {
+	const projectNames = [
+		...new Set(agents.filter((agent) => agent.source === "project").map((agent) => agent.name)),
+	];
+	if (!shouldConfirm || projectNames.length === 0) return;
+	if (
+		!ctx.hasUI ||
+		!(await ctx.ui.confirm(
+			"Allow project subagent definitions?",
+			`This project provides subagent definitions: ${projectNames.join(", ")}. Their instructions will be executed in isolated sessions.`,
+		))
+	)
+		throw new Error("Project subagent definitions were not approved");
+}
 
 const BUILTIN_WORKER: SubagentDefinition = {
 	name: DEFAULT_AGENT,

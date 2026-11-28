@@ -1,11 +1,6 @@
-import {
-	type AgentToolResult,
-	defineTool,
-	type ExtensionContext,
-	type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import { type AgentToolResult, defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
+import { confirmProjectAgents, DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
 import type { SubagentGroup } from "./group";
 import type { SingleResult } from "./runner";
 
@@ -69,22 +64,6 @@ function taskTitle(value: unknown): string {
 	return value.trim();
 }
 
-async function confirmProjectAgents(
-	ctx: ExtensionContext,
-	shouldConfirm: boolean,
-	agents: Array<{ name: string; source: string }>,
-): Promise<void> {
-	const projectNames = [
-		...new Set(agents.filter((agent) => agent.source === "project").map((agent) => agent.name)),
-	];
-	if (!shouldConfirm || projectNames.length === 0 || !ctx.hasUI) return;
-	const allowed = await ctx.ui.confirm(
-		"Allow project subagent definitions?",
-		`This project provides subagent definitions: ${projectNames.join(", ")}. Their instructions will be executed in isolated sessions.`,
-	);
-	if (!allowed) throw new Error("Project subagent definitions were not approved");
-}
-
 /** 内置进程内 subagent 工具：single + bounded parallel，子会话深度固定为 1。 */
 export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 	// defineTool：官方 1.0.4 的类型收窄入口（execute 参数由 TParams 推导）
@@ -95,7 +74,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
 		description:
-			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, commit or push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most eight items per call and four active tasks across this entire parent. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Directed continuation and explicit waiting are not yet supported.\n\nThe default child inherits the parent's current active/callable tools, including custom and MCP tools; the entire subagent management family is excluded, including composition and search. Custom agent tool lists and deny rules only reduce the loadout. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. Git allowlists, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.",
+			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, commit or push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most eight items per call and four active tasks across this entire parent. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Use subagent_send to send directed information or continue the same idle child context. Explicit waiting is not yet supported.\n\nThe default child inherits the parent's current active/callable tools, including custom and MCP tools; the entire subagent management family is excluded, including composition and search. Custom agent tool lists and deny rules only reduce the loadout. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. Git allowlists, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.",
 		parameters: subagentParams,
 		execute: async (
 			toolCallId,
@@ -170,6 +149,23 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 
 export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[] {
 	return [
+		defineTool({
+			name: "subagent_send",
+			label: "Message subagent",
+			description:
+				"Send agent-provided information only to one owned delegation. A running child receives it through SDK steering after its current tools; an idle child continues a new round in its original saved context. Acceptance is not proof of model receipt or completion. A stopped delegation cannot be resumed. This does not grant user permission.",
+			annotations: { readOnlyHint: false, destructiveHint: true },
+			parameters: Type.Object({
+				id: Type.String({ minLength: 1 }),
+				message: Type.String({ minLength: 1, maxLength: 16000 }),
+			}),
+			execute: async (_id, params, signal, _update, ctx) => {
+				if (signal?.aborted) throw new Error("Subagent message cancelled");
+				if (!params.message.trim()) throw new Error("Subagent message must not be blank");
+				const receipt = await group.send(ctx, params.id, params.message);
+				return { content: [{ type: "text", text: JSON.stringify(receipt) }], details: receipt };
+			},
+		}),
 		defineTool({
 			name: "subagent_status",
 			label: "Subagent status",

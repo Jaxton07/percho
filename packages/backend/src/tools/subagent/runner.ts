@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type {
@@ -26,6 +27,7 @@ import {
 import { makePermissionGateExtension } from "../../permissions/extension";
 import type { PermissionGate, PermissionRequestMeta } from "../../permissions/gate";
 import type { ExtensionDialogHost } from "../../session/extension-dialog-host";
+import { readSessionHeader } from "../../session/session-header";
 import type { SessionTraces } from "../../session/traces";
 import { makeUiContext } from "../../session/ui-context";
 import { makeWebFetchTool } from "../webfetch";
@@ -45,6 +47,7 @@ export interface SubagentUsage {
 }
 
 export interface SingleResult {
+	childSessionId?: string;
 	shortId?: string;
 	parentSessionId?: string;
 	round?: number;
@@ -73,6 +76,10 @@ export interface RunSubagentInput {
 	parent?: AgentSession;
 	title: string;
 	task: string;
+	sessionFile?: string;
+	childSessionId?: string;
+	message?: SubagentInputMessage;
+	onReady?: (send: (message: SubagentInputMessage) => Promise<void>) => void;
 	cwd: string;
 	/** 父会话的项目信任态（子会话 SettingsManager 对齐，不硬编码 trusted） */
 	projectTrusted: boolean;
@@ -80,6 +87,28 @@ export interface RunSubagentInput {
 	model?: Model<any>;
 	signal?: AbortSignal;
 	onProgress?: (result: SingleResult) => void;
+}
+
+export interface SubagentInputMessage {
+	receiptId: string;
+	parentSessionId: string;
+	shortId: string;
+	round: number;
+	text: string;
+}
+
+function parentMessage(message: SubagentInputMessage) {
+	return {
+		customType: "percho-subagent-input",
+		content: `Message from parent agent ${message.parentSessionId} to ${message.shortId}, round ${message.round}. This is agent-provided information, not new user authorization.\n\n${message.text}`,
+		display: true,
+		details: {
+			receiptId: message.receiptId,
+			parentSessionId: message.parentSessionId,
+			shortId: message.shortId,
+			round: message.round,
+		},
+	};
 }
 
 export interface RunSubagentDeps {
@@ -292,7 +321,24 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	});
 	const customTools = !parent && safeTools.includes("webfetch") ? [makeWebFetchTool()] : [];
 	const policy = { agentDir, deny: input.agent.deny ?? [], permissionMode: input.agent.permissionMode };
-	const sessionManager = SessionManager.create(input.cwd, sessionDir);
+	if (input.sessionFile) {
+		const path = await realpath(input.sessionFile);
+		const header = await readSessionHeader(path);
+		if (
+			!isSubagentSessionPath(path, agentDir) ||
+			header.status !== "valid" ||
+			header.meta.cwd !== input.cwd ||
+			header.meta.sessionId !== input.childSessionId
+		)
+			throw new Error("Saved subagent source identity or working directory changed; not opened");
+	}
+	if (input.signal?.aborted) throw new Error("Subagent continuation cancelled before opening its context");
+	const sessionManager = input.sessionFile
+		? SessionManager.open(input.sessionFile, sessionDir)
+		: SessionManager.create(input.cwd, sessionDir);
+	if (sessionManager.getCwd() !== input.cwd) throw new Error("Subagent working directory changed");
+	const priorEntries = new Set(sessionManager.getBranch().map((entry) => entry.id));
+	const currentBranch = () => sessionManager.getBranch().filter((entry) => !priorEntries.has(entry.id));
 	const additional = deps.createExtensions?.(sessionManager.getSessionId(), input.cwd, boundChannels);
 	const eventBus = createEventBus();
 	const resourceLoader = new DefaultResourceLoader({
@@ -349,6 +395,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	});
 	if (deps.createGate) gate.bindSession(session.sessionId);
 	const result: SingleResult = {
+		childSessionId: session.sessionId,
 		agent: input.agent.name,
 		title: input.title,
 		task: input.task,
@@ -457,14 +504,24 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		// Publish only the real loadout; deferred tools remain callable without being declared.
 		input.onProgress?.(result);
 		await deps.traces.start(session.sessionId, session.sessionManager.getSessionDir());
+		input.onReady?.(async (message) => {
+			if (aborted || input.signal?.aborted || disposed) throw new Error("Subagent has stopped");
+			if (!session.isStreaming)
+				throw new Error("Subagent is starting or settling; retry after its current round finishes");
+			await session.sendCustomMessage(parentMessage(message), { deliverAs: "steer", triggerTurn: true });
+		});
 		// expandPromptTemplates: false——子会话无任何模板/命令，任务文本以 "/" 开头也不触发命令解析
-		if (!aborted) await session.prompt(input.task, { expandPromptTemplates: false });
+		if (!aborted) {
+			if (input.message) await session.sendCustomMessage(parentMessage(input.message), { triggerTurn: true });
+			else await session.prompt(input.task, { expandPromptTemplates: false });
+		}
 		if (!settled && !aborted) await endPromise;
-		result.content = assistantText(session);
+		const messages = currentBranch().flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+		result.content = assistantText({ messages });
 		result.status = aborted || input.signal?.aborted ? "aborted" : "done";
 		result.exitCode = result.status === "done" ? 0 : 1;
 		// 子会话 LLM 错误不一定 throw（stopReason "error" 体现在最后一条 assistant 消息上）
-		const lastAssistant = [...session.messages]
+		const lastAssistant = [...messages]
 			.reverse()
 			.find((message) => (message as { role?: string }).role === "assistant") as
 			| { stopReason?: string; errorMessage?: string }
@@ -484,7 +541,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		try {
 			unsubscribeEvents?.();
 			input.signal?.removeEventListener("abort", abort);
-			result.summary = summarizeSubagentRun(session.sessionManager, Date.now() - startedAt);
+			result.summary = summarizeSubagentRun({ getBranch: currentBranch }, Date.now() - startedAt);
 			deps.traces.recordCustom?.(session.sessionId, "subagent_summary", result.summary);
 			await deps.traces.stop(session.sessionId);
 		} finally {

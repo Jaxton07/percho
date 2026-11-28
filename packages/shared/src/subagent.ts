@@ -41,6 +41,7 @@ export interface SubagentRunData {
 	/** Only built-in accepted delegations have control identities; legacy results do not. */
 	shortId?: string;
 	parentSessionId?: string;
+	childSessionId?: string;
 	round?: number;
 	report?: string;
 	error?: string;
@@ -101,6 +102,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		rest: {
 			shortId?: unknown;
 			parentSessionId?: unknown;
+			childSessionId?: unknown;
 			round?: unknown;
 			report?: unknown;
 			tools?: unknown;
@@ -127,6 +129,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 			agent,
 			...(typeof rest.shortId === "string" ? { shortId: rest.shortId } : {}),
 			...(typeof rest.parentSessionId === "string" ? { parentSessionId: rest.parentSessionId } : {}),
+			...(typeof rest.childSessionId === "string" ? { childSessionId: rest.childSessionId } : {}),
 			...(typeof rest.round === "number" ? { round: rest.round } : {}),
 			...(typeof rest.report === "string" ? { report: rest.report } : {}),
 			...(error ? { error } : {}),
@@ -223,6 +226,7 @@ export function extractSubagentRuns(details: unknown): SubagentRunData[] | null 
 		pushRun(agent ?? sessionFile ?? "subagent", {
 			shortId: r.shortId,
 			parentSessionId: r.parentSessionId,
+			childSessionId: r.childSessionId,
 			round: r.round,
 			report: r.content,
 			tools: r.tools,
