@@ -13,6 +13,7 @@ import {
 	type SessionMessage,
 	type SessionToolCall,
 } from "@percho/shared";
+import { projectUiResults } from "./ui-result-history";
 
 /**
  * pi 消息 → 中立 SessionMessage 的纯函数集（历史回放 / fork / recall / 导出共用）。
@@ -233,7 +234,7 @@ export function toBranchSessionMessages(
 			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
 	}
-	const messages = toSessionMessages(raw, ownerSessionId);
+	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), branch, ownerSessionId);
 	assignEntryIds(messages, branch);
 	return messages;
 }

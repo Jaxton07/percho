@@ -38,5 +38,6 @@ export * from "./todo";
 export * from "./transcript";
 export * from "./typography";
 export * from "./ui-plugins";
+export * from "./ui-result";
 export * from "./update";
 export * from "./update-diagnostics";

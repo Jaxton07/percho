@@ -55,6 +55,16 @@ function patchStreamingTool(
 	return tools.map((t) => (t.id === toolCallId ? patch(t) : t));
 }
 
+// SDK 嵌套编号给出同一根调用内的派发位置；不用于图片所有权定位。
+function imagePosition(tools: UIToolCall[], callId: string | undefined): [number, number] {
+	const root = tools.find(
+		(t) => t.id === callId || (t.name === "codemode" && t.id && callId?.startsWith(`${t.id}/`)),
+	);
+	if (!root) return [Number.MAX_SAFE_INTEGER, 0];
+	const nested = callId === root.id ? 0 : Number(callId?.slice((root.id?.length ?? 0) + 1));
+	return [root.blockIndex ?? tools.indexOf(root), Number.isSafeInteger(nested) ? nested : 0];
+}
+
 // 两份结果均已校验，只在当前调用的成功状态中复用同内容的引用。
 function reuseChart(tool: UIToolCall, chart: UIToolCall["chart"]): UIToolCall["chart"] {
 	return tool.state === "done" && tool.chart && chart && JSON.stringify(tool.chart) === JSON.stringify(chart)
@@ -439,6 +449,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		}
 		case "tool_execution_start":
 			return withStreaming(state, (streaming) => {
+				if (streaming.finishedToolCallIds?.includes(event.toolCallId)) return streaming;
 				// subagent：单代理或 parallel tasks 都从折叠区移出建独立工作中行；
 				// management（action）/workflowScript（可能后台）/subagent_wait 不走独立行。
 				const startArgs = (event.args ?? {}) as {
@@ -484,9 +495,32 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						},
 					};
 				}
+				// 嵌套图表只有真实 codemode 根调用可提供来源；派生项仅存在于 UI。
+				const root =
+					event.toolName === "show_chart" && !streaming.tools.some((t) => t.id === event.toolCallId)
+						? streaming.tools.find(
+								(t) => t.name === "codemode" && t.id && event.toolCallId.startsWith(`${t.id}/`),
+							)
+						: undefined;
+				const tools = root
+					? [
+							...streaming.tools,
+							{
+								key: newToolKey(),
+								id: event.toolCallId,
+								name: "show_chart",
+								args: parseArgs(event.args),
+								output: "",
+								state: "running" as const,
+								blockIndex: root.blockIndex,
+							},
+						].sort(
+							(a, b) => (a.blockIndex ?? Number.MAX_SAFE_INTEGER) - (b.blockIndex ?? Number.MAX_SAFE_INTEGER),
+						)
+					: streaming.tools;
 				return {
 					...streaming,
-					tools: patchStreamingTool(streaming.tools, event.toolCallId, (t) => ({
+					tools: patchStreamingTool(tools, event.toolCallId, (t) => ({
 						...t,
 						state: "running" as const,
 						startedAt: t.startedAt ?? Date.now(),
@@ -541,6 +575,25 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				return { ...streaming, tools, rawToolOutputs, subagentRuns };
 			});
 		case "tool_execution_end": {
+			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) {
+				// 图表仍须接受权威终态撤销；不重新追加状态型结果或任务。
+				return event.toolName === "show_chart"
+					? applyChartToolResult(state, {
+							...(event.result as object),
+							toolCallId: event.toolCallId,
+							isError: event.isError,
+						})
+					: state;
+			}
+			if (state.streaming) {
+				state = {
+					...state,
+					streaming: {
+						...state.streaming,
+						finishedToolCallIds: [...(state.streaming.finishedToolCallIds ?? []), event.toolCallId],
+					},
+				};
+			}
 			// todo 工具：全量替换会话任务列表（含空数组=清空）。不随 turn_end 清理、
 			// 不被 loadHistory 重置 —— 在 streaming 守卫之前处理，容错无流式容器的情况
 			let next = state;
@@ -623,9 +676,14 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				streaming: {
 					...streaming,
 					tools,
-					pendingImages: shown
-						? [...streaming.pendingImages, { ...shown, toolCallId: event.toolCallId }]
-						: streaming.pendingImages,
+					pendingImages:
+						shown && !streaming.pendingImages.some((image) => image.toolCallId === event.toolCallId)
+							? [...streaming.pendingImages, { ...shown, toolCallId: event.toolCallId }].sort((a, b) => {
+									const [aRoot, aNested] = imagePosition(tools, a.toolCallId);
+									const [bRoot, bNested] = imagePosition(tools, b.toolCallId);
+									return aRoot - bRoot || aNested - bNested;
+								})
+							: streaming.pendingImages,
 				},
 			};
 		}

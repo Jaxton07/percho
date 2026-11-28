@@ -172,6 +172,32 @@ describe("查询路径（启动 / reload 恢复）与生命周期守卫", () => 
 		expect(topicsOf("s1")).toEqual(["alpha"]);
 	});
 
+	it("退订全部的事件不会被在途旧查询复活，查询失败也不伪造空集", async () => {
+		const dispose = initChannelSubscriptions();
+		try {
+			emit(snapshot("s1", ["alpha", "beta"], 1, 1));
+			const gate = deferred<ChannelSubscriptionsSnapshot>();
+			piMock.getChannelSubscriptions.mockReturnValueOnce(gate.promise);
+			const pending = syncActiveSession("s1");
+			emit(snapshot("s1", [], 3, 1));
+			gate.resolve(snapshot("s1", ["beta"], 2, 1));
+			await pending;
+			expect(topicsOf("s1")).toEqual([]);
+			emit(snapshot("s1", ["gamma"], 4, 1));
+			const log = vi.spyOn(console, "error").mockImplementation(() => {});
+			try {
+				piMock.getChannelSubscriptions.mockRejectedValueOnce(new Error("offline"));
+				await syncActiveSession("s1");
+				expect(topicsOf("s1")).toEqual(["gamma"]);
+				expect(log).toHaveBeenCalled();
+			} finally {
+				log.mockRestore();
+			}
+		} finally {
+			dispose();
+		}
+	});
+
 	it("查询晚于事件回来：事件的新状态胜出", async () => {
 		initChannelSubscriptions();
 		const gate = deferred<ChannelSubscriptionsSnapshot>();

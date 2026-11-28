@@ -71,7 +71,6 @@ import {
 	type ComposerDocument,
 	composerDocumentFromText,
 	composerDocumentText,
-	extractTodos,
 	formatSkillCommand,
 	isMcpReconnectable,
 	isModelVisible,
@@ -83,8 +82,8 @@ import {
 	readComposerDocument,
 	reduceTaskRun,
 	type TaskRunState,
-	TODO_TOOL_NAME,
 	type TodoItem,
+	todosFromBranch,
 } from "@percho/shared";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
@@ -188,6 +187,7 @@ import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subage
 import type { SubagentRunHandle } from "./tools/subagent/runner";
 import { makeTodoTool } from "./tools/todo";
 import { makeTodoReminderExtension } from "./tools/todo-reminder";
+import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 
 const log = createLogger("backend");
@@ -1479,6 +1479,22 @@ export class PiBackend {
 					!this.stopping && modeRef !== undefined && this.registry.get(sessionId)?.modeRef === modeRef,
 				onSessionCleanup: (cleanup) => {
 					if (modeRef) this.channelWatchCleanups.set(modeRef, cleanup);
+				},
+			}),
+		);
+		factories.push(
+			makeUiResultsExtension({
+				isAlive: (sessionId) => {
+					const entry = this.registry.get(sessionId);
+					return modeRef !== undefined && entry?.modeRef === modeRef && !entry.readOnly;
+				},
+				onError: (source, error) => {
+					log.warn("ui result append failed", source, error);
+					this.traces.recordCustom(source.sessionId, "ui_result_persistence_error", {
+						toolCallId: source.toolCallId,
+						kind: source.kind,
+						error: error instanceof Error ? error.message : String(error),
+					});
 				},
 			}),
 		);
@@ -3498,7 +3514,7 @@ export class PiBackend {
 
 	/**
 	 * 读取会话当前 todo 列表：扫**会话分支**（`getBranch()` = 权威历史，含被压缩掉的部分）
-	 * 找最后一条 todo 工具结果的 details。没有返回 []。
+	 * 读取最新成功清单（含嵌套调用快照和显式清空），兼容旧直接结果。没有返回 []。
 	 * 1.0.4 起**不能**再扫 `session.messages`：那是 `agent.state.messages` = 压缩后的请求投影，
 	 * 压缩一发生 todo 工具结果就没了（旧实现靠 todo-reminder 注入的 custom message 兜底，
 	 * 但那条只在 wire 上、不落 entry；现在 reminder 只服务模型上下文）。
@@ -3508,17 +3524,7 @@ export class PiBackend {
 		return this.readTodos(entry);
 	}
 	private readTodos(entry: RegisteredSession): TodoItem[] {
-		const branch = this.sessionBranch(entry);
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const item = branch[i];
-			if (item?.type !== "message") continue;
-			const m = item.message as RawMessage;
-			if (m.role === "toolResult" && m.toolName === TODO_TOOL_NAME && !m.isError) {
-				const todos = extractTodos(m.details);
-				if (todos) return todos;
-			}
-		}
-		return [];
+		return todosFromBranch(this.sessionBranch(entry));
 	}
 
 	/**

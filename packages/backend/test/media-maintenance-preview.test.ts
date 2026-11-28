@@ -104,6 +104,12 @@ describe("后台单文件只读整理预览", () => {
 				parentId: null,
 				message: { role: "toolResult", toolName: "show_image", details: { image } },
 			},
+			{
+				type: "custom",
+				id: "nested",
+				customType: "percho-ui-result",
+				data: { payload: { kind: "image", images: [image], paths: [] } },
+			},
 			{ type: "message", id: "user", message: { role: "user", content: [{ type: "image", ...image }] } },
 			{
 				type: "message",
@@ -127,7 +133,7 @@ describe("后台单文件只读整理预览", () => {
 		expect(done.status).toBe("completed");
 		expect(done.result).toMatchObject({
 			supported: true,
-			imageCount: 3,
+			imageCount: 4,
 			uniqueImages: 1,
 			originalImageBytes: 2048,
 			invalidLines: 1,

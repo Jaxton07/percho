@@ -217,22 +217,23 @@ async function scan(
 				if (!result.supported) result.reason = "unsupported-version";
 				return raw;
 			}
-			if (
-				!result.supported ||
-				row?.type !== "message" ||
-				row.message?.role !== "toolResult" ||
-				row.message.toolName !== "show_image" ||
-				!row.message.details ||
-				typeof row.message.details !== "object" ||
-				Array.isArray(row.message.details)
-			)
-				return raw;
+			// The isolated worker only loads Node; its caller supplies the shared custom type.
+			const details =
+				row?.type === "custom" &&
+				row.customType === workerData.uiResultCustomType &&
+				row.data?.payload?.kind === "image"
+					? row.data.payload
+					: row?.type === "message" &&
+							row.message?.role === "toolResult" &&
+							row.message.toolName === "show_image"
+						? row.message.details
+						: null;
+			if (!result.supported || !details || typeof details !== "object" || Array.isArray(details)) return raw;
 			if (!Buffer.from(text).equals(body)) {
 				result.skippedImages++;
 				return raw;
 			}
-			const details = row.message.details,
-				previousCount = result.imageCount;
+			const previousCount = result.imageCount;
 			if (Array.isArray(details.images)) {
 				const images = [];
 				for (const value of details.images) images.push(await image(value));

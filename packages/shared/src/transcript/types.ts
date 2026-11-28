@@ -161,6 +161,8 @@ export interface StreamingState {
 	text: string;
 	thinking: string;
 	tools: UIToolCall[];
+	/** 当前轮已收到终态的工具调用，用于过滤事件重放。 */
+	finishedToolCallIds?: string[];
 	/** show_image 发图缓冲：tool_execution_end 先入缓冲，turn_end 固化时排在 assistant 消息之后（与历史回放顺序一致） */
 	pendingImages: { images: DisplayImage[]; paths: string[]; toolCallId?: string }[];
 	/** 子代理运行缓冲：tool_execution_start 建占位（工作中），end 用 details 完善，turn_end 固化为独立消息 */

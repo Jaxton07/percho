@@ -403,8 +403,8 @@ export class SessionSourceSnapshots {
 		const match = /^entry:([^:]+):(show|user):(0|[1-9]\d*)$/.exec(imageId);
 		if (!match) throw new Error("Invalid image reference");
 		const entry = view.byId.get(match[1] ?? "");
-		if (entry?.type !== "message") throw new Error("Image entry is unavailable");
-		const message = entry.message as {
+		if (!entry) throw new Error("Image entry is unavailable");
+		const message = (entry.type === "message" ? entry.message : {}) as {
 			role?: string;
 			content?: Parameters<typeof blockImages>[0];
 			details?: unknown;
@@ -413,7 +413,7 @@ export class SessionSourceSnapshots {
 		};
 		let images: import("@percho/shared").DisplayImage[];
 		if (match[2] === "user" && message.role === "user") images = blockImages(message.content);
-		else if (match[2] === "show" && message.role === "toolResult") {
+		else if (match[2] === "show") {
 			const details = displayDetails(entry, view.byId);
 			if (!details) throw new Error("Entry is not a display tool result");
 			images = displayImagesFromDetails(details)?.images ?? [];

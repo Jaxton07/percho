@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { buildChatRows, emptyTranscript } from "@percho/shared";
+import { buildChatRows, emptyTranscript, reduceEvent, type SessionEvent } from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -79,6 +79,46 @@ it("projects successful charts outside collapsed details, even without body text
 	expect(element.textContent).toContain("Second chart");
 	expect(element.querySelectorAll('[role="img"]')).toHaveLength(2);
 	expect(element.querySelector("details")?.open).toBe(false);
+});
+
+it("renders a chart produced by a nested live tool event", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	);
+	element = document.createElement("div");
+	document.body.append(element);
+	root = createRoot(element);
+	let state = emptyTranscript();
+	const send = (type: string, fields: object = {}) => {
+		state = reduceEvent(state, { type, ...fields } as SessionEvent);
+	};
+	const call = { id: "root", name: "codemode", arguments: {} };
+	send("agent_start");
+	send("message_update", {
+		assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, partial: { content: [call] } },
+	});
+	send("message_update", {
+		assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall: call },
+	});
+	send("tool_execution_start", { toolCallId: "root/1", toolName: "show_chart", args: {} });
+	send("tool_execution_end", {
+		toolCallId: "root/1",
+		toolName: "show_chart",
+		isError: false,
+		result: { details: { chart } },
+	});
+	const row = buildChatRows(state, "session").find((item) => item.kind === "metaGroup");
+	if (row?.kind !== "metaGroup") throw new Error("missing tool row");
+	await act(async () => {
+		root?.render(<MetaGroup items={row.items} working={false} />);
+	});
+	expect(element.textContent).toContain("First chart");
+	expect(element.querySelectorAll('[role="img"]')).toHaveLength(1);
 });
 
 it("rejects damaged results and shows an empty state for all-null data", async () => {

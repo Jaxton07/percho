@@ -205,6 +205,42 @@ test("history identifies the real session author even when names match", async (
 	});
 });
 
+test("a failed snapshot report does not undo or repeat a committed post", async () => {
+	const base = resolve("../../.local/tmp/channels-tools");
+	await mkdir(base, { recursive: true });
+	dir = await mkdtemp(join(base, "report-failure-"));
+	service = new ChannelService({ projectRoot: dir, agentDir: dir });
+	await service.manage({ sessionId: "alice" }, { action: "create", topic: "work" });
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const channelService = service;
+		const tools = makeChannelTools({
+			service: async () => channelService,
+			actor: () => ({ sessionId: "alice" }),
+			onChanged: () => {
+				throw new Error("snapshot unavailable");
+			},
+		});
+		const post = tools.find((tool) => tool.name === "channel_post");
+		if (!post) throw new Error("Missing post tool");
+		const result = await post.execute(
+			"post",
+			{ topic: "work", message: "once" },
+			undefined,
+			undefined,
+			{} as never,
+		);
+		expect(result.isError).not.toBe(true);
+		expect(log).toHaveBeenCalled();
+		expect(await service.snapshot("alice")).toEqual([{ topic: "work", unread: 0 }]);
+		const history = await service.read({ sessionId: "alice" }, { topic: "work", mode: "start" }, "history");
+		expect(history.messages).toHaveLength(1);
+		expect(history.messages[0]).toMatchObject({ body: "once" });
+	} finally {
+		log.mockRestore();
+	}
+});
+
 test("real tools share a worker and preserve unread and call receipts", async () => {
 	const base = resolve("../../.local/tmp/channels-tools");
 	await mkdir(base, { recursive: true });

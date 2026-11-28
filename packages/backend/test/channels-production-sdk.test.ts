@@ -49,6 +49,100 @@ function response(tool: boolean): AssistantMessage {
 	};
 }
 
+test("direct and codemode channel operations publish and recover the same database state", async () => {
+	const base = resolve("../../.local/tmp/channels-production-sdk");
+	mkdirSync(base, { recursive: true });
+	const dir = mkdtempSync(join(base, "capsule-"));
+	fixture.root = join(dir, "project");
+	fixture.agent = join(dir, "agent");
+	mkdirSync(fixture.root);
+	mkdirSync(fixture.agent);
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	const previousHome = process.env.HOME;
+	process.env.HOME = dir;
+	process.env.PI_CODING_AGENT_DIR = fixture.agent;
+	writeFileSync(join(fixture.agent, "settings.json"), JSON.stringify({ cacheWarming: "off" }));
+	new ProjectTrustStore(fixture.agent).set(fixture.root, true);
+	let backend = new PiBackend({ permissionGates: false });
+	try {
+		const meta = await backend.createSession({ cwd: fixture.root });
+		const registry = (backend as unknown as { registry: import("../src/session/registry").SessionRegistry })
+			.registry;
+		const session = registry.get(meta.sessionId)?.session;
+		if (!session) throw new Error("Missing actual session");
+		const service = await (
+			backend as unknown as { channelService(cwd: string, root: string): Promise<ChannelService> }
+		).channelService(fixture.root, fixture.root);
+		session.agent.state.model = model;
+		const runtime = (session as unknown as { _modelRuntime: { checkAuth: () => Promise<unknown> } })
+			._modelRuntime;
+		vi.spyOn(runtime, "checkAuth").mockResolvedValue({ type: "api_key", key: "fixture" });
+		let call = 0;
+		async function invoke(name: string, args: object) {
+			let first = true;
+			session.agent.streamFunction = async () => {
+				const message = response(first);
+				if (first) message.content = [{ type: "toolCall", id: `call-${++call}`, name, arguments: args }];
+				first = false;
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: message.stopReason as "stop" | "toolUse", message });
+				return stream;
+			};
+			await session.prompt("execute fixture operation");
+		}
+		const events: string[][] = [];
+		const unsubscribe = backend.onChannelSubscriptionsChanged((value) => {
+			if (value.sessionId === meta.sessionId && value.live) events.push(value.topics);
+		});
+		try {
+			await invoke("channel_manage", { action: "create", topic: "direct" });
+			await invoke("codemode", { code: 'await tools.channel_manage({action:"create",topic:"nested"});' });
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual(["direct", "nested"]);
+			expect(events).toContainEqual(["direct", "nested"]);
+			await backend.abort(meta.sessionId);
+			await service.manage({ sessionId: "other" }, { action: "subscribe", topic: "nested" });
+			await service.post({ sessionId: "other" }, "nested", "external", "external-post");
+			await invoke("codemode", { code: 'await tools.channel_post({topic:"nested",message:"own"});' });
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).unreadCounts).toMatchObject({
+				nested: 1,
+			});
+			await invoke("codemode", {
+				code: 'await tools.channel_read({topic:"nested"}); throw new Error("after commit");',
+			});
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).unreadCounts).toMatchObject({
+				nested: 0,
+			});
+			await invoke("channel_manage", { action: "unsubscribe", topic: "direct" });
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual(["nested"]);
+			await invoke("codemode", {
+				code: 'await tools.channel_manage({action:"unsubscribe",topic:"nested"});',
+			});
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual([]);
+			expect(events).toContainEqual([]);
+			await invoke("codemode", { code: 'await tools.channel_manage({action:"subscribe",topic:"nested"});' });
+			const file = session.sessionManager.getSessionFile();
+			if (!file) throw new Error("Missing session history");
+			await backend.closeSession(meta.sessionId);
+			await backend.openSession(file);
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual(["nested"]);
+			await backend.shutdown();
+			backend = new PiBackend({ permissionGates: false });
+			await backend.openSession(file);
+			expect((await backend.getChannelSubscriptions(meta.sessionId)).topics).toEqual(["nested"]);
+		} finally {
+			unsubscribe();
+		}
+	} finally {
+		vi.restoreAllMocks();
+		await backend.shutdown();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 30000);
+
 test("session permission survives closing and backend restart", async () => {
 	const base = resolve("../../.local/tmp/channel-permission");
 	mkdirSync(base, { recursive: true });
