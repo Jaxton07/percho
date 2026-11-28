@@ -27,6 +27,8 @@ import type {
 
 const HUMAN_OWNER = "human";
 const HUMAN_RECEIPT_KIND = "human-post";
+const INVALID_LIST_CURSOR =
+	'Invalid channel cursor; restart with {action:"list",scope:"all"} and continue using its nextCursor without scope.';
 
 interface Cursor {
 	version: 1;
@@ -116,7 +118,7 @@ export class ChannelStore {
 	}
 	decodeCursor(token: string): Cursor {
 		const parts = token.split(".");
-		if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error("Invalid channel cursor");
+		if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error(INVALID_LIST_CURSOR);
 		const expected = createHmac("sha256", this.cursorSecret as string)
 			.update(parts[0])
 			.digest();
@@ -126,12 +128,12 @@ export class ChannelStore {
 			!timingSafeEqual(expected, actual) ||
 			actual.toString("base64url") !== parts[1]
 		)
-			throw new Error("Invalid channel cursor");
+			throw new Error(INVALID_LIST_CURSOR);
 		let value: Cursor;
 		try {
 			value = JSON.parse(Buffer.from(parts[0], "base64url").toString());
 		} catch {
-			throw new Error("Invalid channel cursor");
+			throw new Error(INVALID_LIST_CURSOR);
 		}
 		if (
 			value?.version !== 1 ||
@@ -142,7 +144,7 @@ export class ChannelStore {
 			!/^(0|[1-9][0-9]*)$/.test(value.upper) ||
 			typeof value.after !== "string"
 		)
-			throw new Error("Invalid channel cursor");
+			throw new Error(INVALID_LIST_CURSOR);
 		return value;
 	}
 
@@ -167,13 +169,17 @@ export class ChannelStore {
 				(params.limit !== undefined &&
 					(!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 100))
 			)
-				throw new Error("Invalid list parameters");
+				throw new Error(
+					'Invalid list parameters: omit topic; scope is "subscribed" (default) or "all"; limit must be 1-100. With cursor, omit scope and use the returned nextCursor.',
+				);
 			const all = params.scope === "all" || params.cursor !== undefined;
 			if (!all && ("limit" in params || "cursor" in params))
-				throw new Error("Subscribed list does not paginate");
+				throw new Error(
+					'Subscribed list does not paginate. Retry {action:"list"} without limit/cursor; to page all channels use {action:"list",scope:"all",limit:50}, then cursor without scope.',
+				);
 			const db = this.open(false);
 			if (!db) {
-				if (params.cursor) throw new Error("Invalid channel cursor");
+				if (params.cursor) throw new Error(INVALID_LIST_CURSOR);
 				return { channels: [], self: null };
 			}
 			this.assertActive(actor.sessionId);

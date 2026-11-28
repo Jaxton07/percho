@@ -53,17 +53,35 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 		defineTool({
 			name: "channel_manage",
 			annotations: { readOnlyHint: false, destructiveHint: false },
-			promptSnippet: "channel_manage({action, topic}) — manage channel membership",
+			promptSnippet:
+				"channel_manage — manage membership with topic; list subscriptions without pagination, or page all channels",
 			label: "Manage channels",
 			description:
-				"Create, subscribe, unsubscribe or list project channels. The returned self is the current session's project participant identity, or null if not assigned; its handle is not a role. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions.",
+				'Create, subscribe, unsubscribe or list project channels. List defaults to subscribed channels: {action:"list"}. Subscribed lists do not accept limit or cursor. To page all channels use {action:"list",scope:"all",limit:50}; continue with {action:"list",cursor:nextCursor,limit:50}, omitting scope. The returned self is the current session\'s project participant identity, or null if not assigned; its handle is not a role. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions.',
 			parameters: Type.Object(
 				{
 					action,
-					topic: Type.Optional(Type.String()),
-					scope: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("subscribed")])),
-					limit: Type.Optional(Type.Integer()),
-					cursor: Type.Optional(Type.String()),
+					topic: Type.Optional(
+						Type.String({ description: "Required for create/subscribe/unsubscribe; omit for list." }),
+					),
+					scope: Type.Optional(
+						Type.Union([Type.Literal("all"), Type.Literal("subscribed")], {
+							description:
+								'For list: default "subscribed" without pagination; "all" starts a paginated list. Omit with cursor.',
+						}),
+					),
+					limit: Type.Optional(
+						Type.Integer({
+							description:
+								"Only for the all-channels list (including cursor continuation): 1-100, default 50. Omit for subscribed lists.",
+						}),
+					),
+					cursor: Type.Optional(
+						Type.String({
+							description:
+								"Continue an all-channels list using its nextCursor; omit scope. Subscribed lists do not accept cursor.",
+						}),
+					),
 				},
 				strict,
 			),

@@ -268,3 +268,42 @@ test("real tools share a worker and preserve unread and call receipts", async ()
 	expect(read.content[0]).toMatchObject({ text: expect.stringContaining("hello") });
 	expect(await service.snapshot(id)).toEqual([{ topic: "work", unread: 0 }]);
 });
+
+test("list pagination errors explain how to retry without changing subscriptions", async () => {
+	const base = resolve("../../.local/tmp/channels-tools");
+	await mkdir(base, { recursive: true });
+	dir = await mkdtemp(join(base, "list-guidance-"));
+	service = new ChannelService({ projectRoot: dir, agentDir: dir });
+	const currentService = service;
+	const actor = { sessionId: "alice" };
+	await service.manage(actor, { action: "create", topic: "alpha" });
+	await service.manage({ sessionId: "bob" }, { action: "create", topic: "beta" });
+	const tool = makeChannelTools({ service: async () => currentService, actor: () => actor }).find(
+		(candidate) => candidate.name === "channel_manage",
+	);
+	if (!tool) throw new Error("Missing channel management tool");
+	const list = (params: object) => tool.execute("list", params, undefined, undefined, {} as never);
+	const invalid = await list({ action: "list", limit: 1 });
+	expect(invalid.isError).toBe(true);
+	expect(invalid.content[0]).toMatchObject({ text: expect.stringContaining('{action:"list"}') });
+	expect(invalid.content[0]).toMatchObject({ text: expect.stringContaining('scope:"all"') });
+	const subscribed = await list({ action: "list" });
+	expect(subscribed.details).toMatchObject({
+		channels: [{ topic: "alpha", subscribed: true }],
+		self: { sessionId: "alice" },
+	});
+	const first = await list({ action: "list", scope: "all", limit: 1 });
+	const page = first.details as { nextCursor: string };
+	expect(first.details).toMatchObject({ channels: [{ topic: "alpha" }], nextCursor: expect.any(String) });
+	const conflict = await list({ action: "list", scope: "subscribed", cursor: page.nextCursor });
+	expect(conflict.isError).toBe(true);
+	expect(conflict.content[0]).toMatchObject({ text: expect.stringContaining("omit scope") });
+	const next = await list({ action: "list", cursor: page.nextCursor, limit: 1 });
+	expect(next.isError).not.toBe(true);
+	expect(next.details).toMatchObject({ channels: [{ topic: "beta", subscribed: false }] });
+	expect((await list({ action: "list" })).details).toEqual(subscribed.details);
+	const unknownCursor = await list({ action: "list", cursor: "not-a-cursor" });
+	expect(unknownCursor.isError).toBe(true);
+	expect(unknownCursor.content[0]).toMatchObject({ text: expect.stringContaining('scope:"all"') });
+	expect(unknownCursor.content[0]).toMatchObject({ text: expect.stringContaining("nextCursor") });
+});
