@@ -208,13 +208,16 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 			name: "subagent_status",
 			label: "Subagent status",
 			description:
-				"List accepted delegations owned by this parent and current branch, or inspect one short id. Machine state is separate from the agent's report; done does not prove the goal was achieved. Reading never starts or resumes a model.",
+				"List accepted delegations owned by this parent and current branch, or inspect one short id. Optional round reads that saved round instead of the current round and requires id. Machine state is separate from the agent's report; done does not prove the goal was achieved. Reading never starts or resumes a model.",
 			annotations: { readOnlyHint: true, destructiveHint: false },
 			parameters: Type.Object({
 				id: Type.Optional(Type.String({ description: "Parent-local short id such as A1; omit to list" })),
+				round: Type.Optional(
+					Type.Integer({ minimum: 1, description: "Owned saved round; omit for the current round" }),
+				),
 			}),
 			execute: async (_id, params, _signal, _update, ctx) => {
-				const runs = group.inspect(ctx, params.id).map(observeSubagent);
+				const runs = group.inspect(ctx, params.id, params.round).map(observeSubagent);
 				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
 			},
 		}),

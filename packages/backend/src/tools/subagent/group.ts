@@ -10,12 +10,12 @@ import type {
 import {
 	extractSubagentRuns,
 	isActiveSubagent,
-	readUiResultEntry,
 	type SubagentRunData,
 	UI_RESULT_CUSTOM_TYPE,
 	UI_RESULT_VERSION,
 	type UiResult,
 	uiResultEntries,
+	uiResultHistory,
 } from "@percho/shared";
 import { readSessionIdentitySync } from "../../session/session-header";
 import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
@@ -183,7 +183,9 @@ export class SubagentGroup {
 			if (delivered?.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
 		const owned = this.snapshots(parent);
 		// Latest cards describe the current round. Read older terminal rounds from the same SDK branch.
-		const records = parent.sessionManager.getBranch().map(readUiResultEntry).reverse();
+		const records = uiResultHistory(parent.sessionManager.getBranch())
+			.map((record) => record.data)
+			.reverse();
 		return [...this.pendingReturns.values()]
 			.sort((a, b) => Number(a.shortId.slice(1)) - Number(b.shortId.slice(1)) || a.round - b.round)
 			.flatMap((ref) => {
@@ -330,25 +332,53 @@ export class SubagentGroup {
 	snapshot(parent: AgentSession): SubagentRunData[] {
 		return this.snapshots(parent).flatMap((record) =>
 			record.data.payload.kind === "subagent"
-				? record.data.payload.runs.map((run) => {
-						if (run.shortId && this.executions.has(run.shortId)) return run;
-						return isActiveSubagent(run.status)
-							? {
-									...run,
-									status: "interrupted" as const,
-									error: "Execution was interrupted; not resumed automatically",
-								}
-							: run;
-					})
+				? record.data.payload.runs.map((run) => this.restoreRun(run))
 				: [],
 		);
 	}
+	private restoreRun(run: SubagentRunData): SubagentRunData {
+		const execution = run.shortId ? this.executions.get(run.shortId) : undefined;
+		if (execution && execution.call.results[execution.index]?.round === run.round) return run;
+		return isActiveSubagent(run.status)
+			? { ...run, status: "interrupted", error: "Execution was interrupted; not resumed automatically" }
+			: run;
+	}
 
-	inspect(ctx: ExtensionContext, shortId?: string): SubagentRunData[] {
+	inspect(ctx: ExtensionContext, shortId?: string, round?: number): SubagentRunData[] {
+		if (round !== undefined && !shortId) throw new Error("Reading a round requires a delegation id");
 		const runs = this.list(ctx);
 		if (!shortId) return runs;
 		const run = runs.find((run) => run.shortId === shortId);
 		if (!run) throw new Error(`Unknown subagent ${shortId} in this parent and branch`);
+		if (round !== undefined && round !== run.round) {
+			const parent = this.parent(ctx);
+			const source = this.snapshots(parent).find(
+				(record) =>
+					record.data.payload.kind === "subagent" &&
+					record.data.payload.runs.some((item) => item.shortId === shortId),
+			);
+			const history = source
+				? uiResultHistory(parent.sessionManager.getBranch())
+						.filter(
+							(record) =>
+								record.data.sourceEntryId === source.data.sourceEntryId &&
+								record.data.toolCallId === source.data.toolCallId,
+						)
+						.flatMap((record) =>
+							record.data.payload.kind === "subagent"
+								? record.data.payload.runs.filter(
+										(item) =>
+											item.parentSessionId === parent.sessionId &&
+											item.shortId === shortId &&
+											item.round === round,
+									)
+								: [],
+						)
+				: [];
+			const saved = history.findLast((item) => !isActiveSubagent(item.status)) ?? history.at(-1);
+			if (!saved) throw new Error(`Unknown subagent ${shortId} round ${round} in this parent and branch`);
+			return [this.restoreRun(saved)];
+		}
 		return [run];
 	}
 
@@ -590,10 +620,8 @@ export class SubagentGroup {
 		);
 		if (previous?.data.payload.kind === "subagent")
 			return previous.data.payload.runs.map((run) => this.savedResult(run));
-		const ids = parent.sessionManager.getEntries().flatMap((entry) => {
-			if (entry.type !== "custom" || entry.customType !== UI_RESULT_CUSTOM_TYPE) return [];
-			const data = entry.data as UiResult;
-			return data?.payload?.kind === "subagent"
+		const ids = uiResultHistory(parent.sessionManager.getEntries()).flatMap(({ data }) => {
+			return data.payload.kind === "subagent"
 				? data.payload.runs.flatMap((run) =>
 						run.parentSessionId === parent.sessionId && /^A[1-9]\d*$/.test(run.shortId ?? "")
 							? [Number(run.shortId?.slice(1))]

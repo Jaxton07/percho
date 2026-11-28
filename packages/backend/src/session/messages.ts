@@ -213,6 +213,7 @@ export function readSessionMessagesFromContent(content: string): SessionMessage[
 export function toBranchSessionMessages(
 	branch: readonly SessionEntry[],
 	ownerSessionId?: string,
+	uiResultSource: readonly SessionEntry[] = branch,
 ): SessionMessage[] {
 	// 摊平成「消息 + 压缩标记」混合流后再走 toSessionMessages：toolResult 靠 toolCallId 配对，
 	// 标记插在中间不影响回填；assignEntryIds 只认 user/assistant，自动跳过标记
@@ -234,7 +235,7 @@ export function toBranchSessionMessages(
 			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
 	}
-	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), branch, ownerSessionId);
+	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), uiResultSource, ownerSessionId);
 	assignEntryIds(messages, branch);
 	return messages;
 }

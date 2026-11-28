@@ -2,6 +2,7 @@ import { type ChartResult, readChartDetails } from "./chart";
 import { type DisplayImage, displayImagesFromDetails } from "./display-image";
 import {
 	extractSubagentRuns,
+	isActiveSubagent,
 	readSubagentActivity,
 	readSubagentObservedUsage,
 	type SubagentRunData,
@@ -187,9 +188,8 @@ export function readUiResultEntry(entry: unknown): UiResult | null {
 }
 
 /** Only accept records attached to a real tool call on the supplied authoritative branch. */
-export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
+export function uiResultHistory(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
 	const calls = new Map<string, Map<string, string>>();
-	const positions = new Map<string, number>();
 	const result: Array<{ entryId: string; data: UiResult }> = [];
 	for (const raw of entries) {
 		const e = raw as { id?: string; type?: string; message?: { role?: string; content?: unknown } };
@@ -212,15 +212,41 @@ export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: s
 					)
 		)
 			continue;
+		result.push({ entryId: (raw as { id: string }).id, data });
+	}
+	return result;
+}
+
+/** Current UI projection; historical readers retain the authenticated individual records above. */
+export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
+	const byCall = new Map<string, { entryId: string; data: UiResult }>();
+	const result: Array<{ entryId: string; data: UiResult }> = [];
+	for (const record of uiResultHistory(entries)) {
+		const { data } = record;
 		const key = `${data.sourceEntryId}:${data.toolCallId}`;
-		const record = { entryId: (raw as { id: string }).id, data };
-		const previous = positions.get(key);
-		if (previous !== undefined) {
+		const previous = byCall.get(key);
+		if (previous) {
 			// Async delegations append new snapshots of the same accepted call. Other payloads stay one-shot.
-			if (data.payload.kind === "subagent" && data.payload.runs.every((run) => run.shortId))
-				result[previous] = record;
+			if (data.payload.kind === "subagent" && data.payload.runs.every((run) => run.shortId)) {
+				const earlier = previous.data;
+				const previousRuns = earlier.payload.kind === "subagent" ? earlier.payload.runs : [];
+				const runs = data.payload.runs.map((run) => {
+					const prior = previousRuns.find((candidate) => candidate.shortId === run.shortId);
+					return prior &&
+						((prior.round ?? 0) > (run.round ?? 0) ||
+							(prior.round === run.round && !isActiveSubagent(prior.status) && isActiveSubagent(run.status)))
+						? prior
+						: run;
+				});
+				previous.entryId = record.entryId;
+				previous.data = {
+					...data,
+					timestamp: Math.max(earlier.timestamp, data.timestamp),
+					payload: { kind: "subagent", runs },
+				};
+			}
 		} else {
-			positions.set(key, result.length);
+			byCall.set(key, record);
 			result.push(record);
 		}
 	}

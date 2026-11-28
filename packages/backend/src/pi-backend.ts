@@ -1826,7 +1826,7 @@ export class PiBackend {
 								(history, references) =>
 									references
 										? this.sourceSnapshots.project(source, true, history)
-										: toBranchSessionMessages(history, entry.session.sessionId),
+										: toBranchSessionMessages(history, entry.session.sessionId, source.branch),
 							);
 							return window.messages;
 						}
@@ -1883,7 +1883,7 @@ export class PiBackend {
 			(history, references) =>
 				references
 					? this.sourceSnapshots.project(source, true, history)
-					: toBranchSessionMessages(history, entry.session.sessionId),
+					: toBranchSessionMessages(history, entry.session.sessionId, source.branch),
 		);
 		return { messages: selected.uiMessages, history: selected.history };
 	}

@@ -321,7 +321,7 @@ export class SessionSourceSnapshots {
 		includeUsers = true,
 		branch: readonly SessionEntry[] = view.branch,
 	): SessionMessage[] {
-		return toBranchSessionMessages(branch, view.owner).map((message) => {
+		return toBranchSessionMessages(branch, view.owner, view.branch).map((message) => {
 			if (message.role !== "image" && !(includeUsers && message.role === "user")) return message;
 			if (!message.entryId) throw new Error("Image history has no entry identity");
 			const entryId = message.entryId;
