@@ -1459,6 +1459,7 @@ export class PiBackend {
 			} satisfies import("./tools/subagent/runner").RunSubagentDeps;
 			const group = new SubagentGroup({
 				...deps,
+				delivery: this.automaticDelivery,
 				onReturnBlocked: (sessionId) =>
 					this.extensionNotifyEmitter.emit({
 						sessionId,
@@ -1466,15 +1467,16 @@ export class PiBackend {
 						message: SUBAGENT_REPORT_BLOCKED_NOTICE,
 						level: "warning",
 					}),
-				canNotify: (session) => {
-					return (
-						!parentProblem(session) &&
-						!this.pendingControls.has(session.sessionId) &&
-						!this.wakePauses.has(session.sessionId) &&
-						!session.compactionPause &&
-						!session.isCompacting &&
-						(!session.sessionFile || !this.fileOperations.has(session.sessionFile))
-					);
+				availability: (session) => {
+					if (parentProblem(session) || this.wakePauses.has(session.sessionId) || session.compactionPause)
+						return "paused";
+					if (
+						this.pendingControls.has(session.sessionId) ||
+						session.isCompacting ||
+						(session.sessionFile && this.fileOperations.has(session.sessionFile))
+					)
+						return "busy";
+					return "ready";
 				},
 				parent: (id) => {
 					// Existing owned delegations may append cleanup facts during the shutdown fence.

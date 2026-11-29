@@ -11,6 +11,7 @@ import {
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PermissionGate } from "../src/permissions/gate";
+import { AutomaticDelivery } from "../src/session/automatic-delivery";
 import type { SessionTraces } from "../src/session/traces";
 import { makeSubagentTool } from "../src/tools/subagent";
 import { SubagentGroup } from "../src/tools/subagent/group";
@@ -68,6 +69,7 @@ describe("subagent tool shadowing（真实 SDK 语义）", () => {
 		await resourceLoader.reload();
 		const builtinTool = makeSubagentTool({
 			group: new SubagentGroup({
+				delivery: new AutomaticDelivery(),
 				parent: () => {
 					throw new Error("This registration test must not execute a delegation");
 				},

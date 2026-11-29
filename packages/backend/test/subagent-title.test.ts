@@ -24,6 +24,7 @@ import {
 } from "@percho/shared";
 import { expect, test, vi } from "vitest";
 import { PermissionGate } from "../src/permissions/gate";
+import { AutomaticDelivery } from "../src/session/automatic-delivery";
 import { SessionTraces } from "../src/session/traces";
 import { SubagentGroup } from "../src/tools/subagent/group";
 import { makeSubagentTool } from "../src/tools/subagent/tool";
@@ -111,6 +112,7 @@ async function fixture(responseGate?: { started: () => void; released: Promise<v
 	const snapshots: SubagentRunData[][] = [];
 	const group = new SubagentGroup({
 		...deps,
+		delivery: new AutomaticDelivery(),
 		parent: () => {
 			if (!parent) throw new Error("Missing fixture parent");
 			return parent;

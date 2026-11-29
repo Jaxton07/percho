@@ -17,6 +17,12 @@ import {
 	uiResultEntries,
 	uiResultHistory,
 } from "@percho/shared";
+import type {
+	AutomaticDelivery,
+	DeliveryContext,
+	DeliveryResult,
+	DeliverySource,
+} from "../../session/automatic-delivery";
 import { readSessionIdentitySync } from "../../session/session-header";
 import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
 import { diagnosticText } from "./observation";
@@ -59,9 +65,16 @@ export class SubagentGroup {
 	private sourceFile?: { path: string; dev: bigint; ino: bigint };
 	private directory?: { cwd: string; dev: bigint; ino: bigint };
 	private readonly pendingReturns = new Map<string, SubagentReportRef>();
-	private returnTimer?: ReturnType<typeof setTimeout>;
-	private returning = false;
+	private handlingReport = false;
 	private returnPaused = false;
+	private readonly returnSource: DeliverySource = {
+		pending: () => this.hasPendingReturn(),
+		attempt: (context) => this.returnReports(context),
+		onError: (error) => {
+			this.pauseReturn("unavailable", [...this.pendingReturns.values()], error);
+			this.reportError(error);
+		},
+	};
 	async bindSession(parent: AgentSession): Promise<void> {
 		this.boundParent = parent;
 		this.parentId = parent.sessionId;
@@ -106,8 +119,9 @@ export class SubagentGroup {
 	}
 	constructor(
 		private readonly deps: RunSubagentDeps & {
+			delivery: AutomaticDelivery;
 			parent: (sessionId: string) => AgentSession;
-			canNotify?: (session: AgentSession) => boolean;
+			availability?: (session: AgentSession) => "ready" | "busy" | "paused";
 			onReturnBlocked?: (sessionId: string) => void;
 			onSnapshot?: (sessionId: string, runs: SubagentRunData[]) => void;
 			onError: (error: unknown) => void;
@@ -134,20 +148,20 @@ export class SubagentGroup {
 		this.scheduleReturn();
 	}
 	private scheduleReturn(): void {
-		if (this.closing || this.returnPaused || this.returning || this.returnTimer || !this.pendingReturns.size)
-			return;
-		this.returnTimer = setTimeout(() => {
-			this.returnTimer = undefined;
-			void this.returnReports().catch((error) => {
-				this.pauseReturn("unavailable", [...this.pendingReturns.values()], error);
-				this.reportError(error);
-			});
-		}, 0);
-		this.returnTimer.unref();
+		if (this.parentId) this.deps.delivery.notify(this.parentId, this.returnSource);
+	}
+	private hasPendingReturn(): boolean {
+		return (
+			!this.closing &&
+			!this.returnPaused &&
+			!!this.boundParent &&
+			this.returnItems(this.boundParent).length > 0
+		);
 	}
 	private pauseReturn(reason: "filtered" | "unavailable", refs: SubagentReportRef[], error?: unknown): void {
 		if (this.returnPaused || this.closing) return;
 		this.returnPaused = true;
+		if (this.parentId) this.deps.delivery.cancel(this.parentId, this.returnSource);
 		this.reports?.clearPending();
 		if (this.parentId) this.deps.onReturnBlocked?.(this.parentId);
 		try {
@@ -165,7 +179,12 @@ export class SubagentGroup {
 		}
 	}
 	private canReturn(parent: AgentSession): boolean {
-		if (this.closing || this.returnPaused || this.deps.canNotify?.(parent) === false || !this.directory)
+		if (
+			this.closing ||
+			this.returnPaused ||
+			(this.deps.availability && this.deps.availability(parent) !== "ready") ||
+			!this.directory
+		)
 			return false;
 		const directory = statSync(this.directory.cwd, { bigint: true });
 		if (
@@ -224,11 +243,12 @@ export class SubagentGroup {
 	parentSettled(aborted: boolean): void {
 		const last = this.boundParent?.messages.findLast((message) => message.role === "assistant");
 		if (aborted || last?.stopReason === "error") {
-			if (!aborted && this.returning) {
+			if (!aborted && this.handlingReport) {
 				this.pauseReturn("unavailable", [...this.pendingReturns.values()], last?.errorMessage);
 				return;
 			}
 			this.returnPaused = true;
+			if (this.parentId) this.deps.delivery.cancel(this.parentId, this.returnSource);
 			this.reports?.clearPending();
 			return;
 		}
@@ -238,26 +258,25 @@ export class SubagentGroup {
 		this.returnPaused = false;
 		this.scheduleReturn();
 	}
-	private async returnReports(): Promise<void> {
+	private async returnReports(context: DeliveryContext): Promise<DeliveryResult> {
 		const parent = this.boundParent;
-		if (!parent || !this.reports || !parent.isIdle || !this.canReturn(parent)) return;
-		const items = this.returnItems(parent);
-		if (!items.length) return;
-		const lease = parent.tryAcquireIdleLease({ cancelCacheWarming: true });
-		if (!lease) {
-			this.returnTimer = setTimeout(() => {
-				this.returnTimer = undefined;
-				this.scheduleReturn();
-			}, 250);
-			this.returnTimer.unref();
-			return;
+		const reports = this.reports;
+		if (!parent || !reports || !context.valid()) return "done";
+		if (!parent.isIdle || this.deps.availability?.(parent) === "busy") return "busy";
+		if (!this.canReturn(parent)) {
+			this.returnPaused = true;
+			return "paused";
 		}
-		this.returning = true;
-		// No await between the lease release and SDK's synchronous admission of this real task.
-		lease.release();
+		const items = this.returnItems(parent);
+		if (!items.length) return "done";
+		const work = context.start(parent, () => {
+			this.handlingReport = true;
+			return reports.queue(items, "automatic");
+		});
+		if (!work) return "busy";
 		try {
-			await this.reports.queue(items, "automatic");
-			const delivered = this.reports.delivered();
+			await work;
+			const delivered = reports.delivered();
 			for (const ref of this.pendingReturns.values())
 				if (delivered.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
 			if (items.some((item) => !delivered.has(subagentReportKey(item.ref))))
@@ -265,17 +284,10 @@ export class SubagentGroup {
 					"unavailable",
 					items.map((item) => item.ref),
 				);
-		} catch (error) {
-			this.pauseReturn(
-				"unavailable",
-				items.map((item) => item.ref),
-				error,
-			);
-			throw error;
 		} finally {
-			this.returning = false;
-			this.scheduleReturn();
+			this.handlingReport = false;
 		}
+		return "done";
 	}
 
 	/** Source authentication and nesting are owned by the existing UI-result extension. */
@@ -676,10 +688,12 @@ export class SubagentGroup {
 	}
 
 	hasActive(): boolean {
-		if (this.executions.size > 0 || this.returning) return true;
-		if (!this.returnTimer) return false;
-		const delivered = this.reports?.delivered();
-		return [...this.pendingReturns.keys()].some((key) => !delivered?.has(key));
+		return (
+			this.executions.size > 0 ||
+			this.handlingReport ||
+			!!(this.parentId && this.deps.delivery.active(this.parentId, this.returnSource)) ||
+			this.hasPendingReturn()
+		);
 	}
 
 	private drain(): void {
@@ -805,8 +819,7 @@ export class SubagentGroup {
 	}
 	async stopAll(): Promise<void> {
 		this.stopGeneration++;
-		if (this.returnTimer) clearTimeout(this.returnTimer);
-		this.returnTimer = undefined;
+		if (this.parentId) this.deps.delivery.cancel(this.parentId, this.returnSource);
 		this.pendingReturns.clear();
 		this.reports?.clearPending();
 		const results = await Promise.allSettled(
