@@ -16,10 +16,14 @@ function disableZoomItems(items: MenuItem[]): void {
 export function lockWindowZoom(window: BrowserWindow): void {
 	const contents = window.webContents;
 	const reset = () => contents.setZoomFactor(1);
-	reset();
-	// Chromium can restore an origin's saved zoom when its document loads.
-	contents.on("dom-ready", reset);
-	void contents.setVisualZoomLevelLimits(1, 1);
+	// Setting zoom before the first paint can stall ready-to-show on Linux.
+	// This listener runs before createWindow's show(), so the window opens at 100%.
+	window.once("ready-to-show", () => {
+		reset();
+		void contents.setVisualZoomLevelLimits(1, 1);
+		// Chromium can restore an origin's saved zoom when a later document loads.
+		contents.on("dom-ready", reset);
+	});
 	contents.on("zoom-changed", (event) => {
 		event.preventDefault();
 		reset();

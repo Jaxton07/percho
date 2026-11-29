@@ -118,20 +118,38 @@ async function connect(port, child) {
 		socket,
 		evaluate,
 		async click(selector, { exitsApp = false } = {}) {
-			const point = await evaluate(`(() => {
-				const button = document.querySelector(${JSON.stringify(selector)});
-				if (!button) throw Error('Missing startup action');
-				button.scrollIntoView({block:'nearest'});
-				const r = button.getBoundingClientRect(), x = r.x+r.width/2, y=r.y+r.height/2;
-				if (!button.contains(document.elementFromPoint(x,y))) throw Error('Button covered');
-				return {x,y};
-			})()`);
-			for (const type of ["mousePressed", "mouseReleased"]) {
-				const delivered = send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-				// Quit can close CDP before release is acknowledged; the child-exit assertion verifies it.
-				if (exitsApp && type === "mouseReleased") void delivered.catch(() => undefined);
-				else await delivered;
-			}
+			let point;
+			await wait(async () => {
+				point = await evaluate(`(async () => {
+					if (document.readyState !== 'complete' || document.visibilityState !== 'visible') return null;
+					const button = document.querySelector(${JSON.stringify(selector)});
+					if (!button || button.disabled) return null;
+					button.scrollIntoView({block:'nearest'});
+					const before = button.getBoundingClientRect();
+					await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+					const r = button.getBoundingClientRect();
+					if (!button.isConnected || ['x','y','width','height'].some(k => before[k] !== r[k])) return null;
+					const x = r.x+r.width/2, y = r.y+r.height/2;
+					if (!r.width || !r.height || !button.contains(document.elementFromPoint(x,y))) return null;
+					return {x,y};
+				})()`);
+				return !!point;
+			}, "visible stable startup action");
+			const dispatch = async () => {
+				for (const type of ["mousePressed", "mouseReleased"]) {
+					const delivered = send("Input.dispatchMouseEvent", {
+						type,
+						...point,
+						button: "left",
+						clickCount: 1,
+					});
+					// Quit can close CDP before release is acknowledged; native exit is the receipt.
+					if (exitsApp && type === "mouseReleased") void delivered.catch(() => undefined);
+					else await delivered;
+				}
+			};
+			if (exitsApp) await expectNativeExit(child, dispatch);
+			else await dispatch();
 		},
 		async close() {
 			for (const call of pending.values()) {
@@ -209,14 +227,12 @@ async function scenario(name, agent, action) {
 			await wait(
 				() =>
 					ui.evaluate(
-						"window.pi.storageStartupGet().then(s => s.phase==='error' && s.error.includes('PERCHO_LEGACY_AGENT_ENV'))",
+						"window.pi.storageStartupGet().then(s => s.phase==='error' && s.error.includes('PERCHO_LEGACY_AGENT_ENV') && !!document.querySelector('main.startup-layout[data-phase=error]'))",
 					),
 				"legacy override rejection",
 			);
 			await assert.rejects(stat(agent), { code: "ENOENT" });
-			await expectNativeExit(child, () =>
-				ui.click(".startup-footer > div:first-child button", { exitsApp: true }),
-			);
+			await ui.click(".startup-footer > div:first-child button", { exitsApp: true });
 		} else {
 			if (action === "adopt") {
 				await wait(
