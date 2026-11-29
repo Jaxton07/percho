@@ -691,7 +691,8 @@ export class SubagentGroup {
 		return (
 			this.executions.size > 0 ||
 			this.handlingReport ||
-			!!(this.parentId && this.deps.delivery.status(this.parentId, this.returnSource))
+			(this.hasPendingReturn() &&
+				!!(this.parentId && this.deps.delivery.status(this.parentId, this.returnSource)))
 		);
 	}
 

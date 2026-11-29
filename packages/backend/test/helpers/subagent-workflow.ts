@@ -151,11 +151,13 @@ export async function workflow(
 			return backend.getSessionBaseline(id);
 		},
 		async close() {
-			for (const loaded of backend.getLoadedSessions()) await backend.abort(loaded.meta.sessionId);
-			backend.dispose();
-			vi.restoreAllMocks();
-			vi.unstubAllEnvs();
-			await rm(root, { recursive: true, force: true });
+			try {
+				await backend.shutdown();
+			} finally {
+				vi.restoreAllMocks();
+				vi.unstubAllEnvs();
+				await rm(root, { recursive: true, force: true });
+			}
 		},
 	};
 }
