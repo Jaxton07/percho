@@ -394,7 +394,12 @@ export class PiBackend {
 			for (const result of [...aborted, ...disposed])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
 			const channels = await this.stopChannels();
-			for (const result of channels)
+			// Callers may remove private storage after shutdown; worker exit must precede that.
+			const workers = await Promise.allSettled([
+				this.sessionCatalog?.dispose(),
+				this.mediaMaintenance?.dispose(),
+			]);
+			for (const result of [...channels, ...workers])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
 			this.dispose();
 			if (this.shutdownFailures.length)
