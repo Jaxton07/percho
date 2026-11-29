@@ -381,8 +381,8 @@ test("waiting for a queued round returns its real aborted fact when that target 
 			}));
 			return callReply("codemode", {
 				code: JSON.stringify(context.messages[index].content).includes("OBS_QUEUE")
-					? "const waiting=tools.subagent_wait({ids:['A5'],timeoutMinutes:1});text(await tools.subagent_cancel({id:'A5'}));text(await waiting);"
-					: `text(await tools.subagent(${JSON.stringify({ tasks })}));`,
+					? "const waiting=tools.subagent_wait({ids:['A6'],timeoutMinutes:1});text(await tools.subagent_cancel({id:'A6'}));text(await waiting);"
+					: `text(await tools.subagent(${JSON.stringify({ tasks })}));text(await tools.subagent({title:'Queued sixth',task:'CHILD_SLOT 6'}));`,
 			});
 		},
 		{ codemode: true },
@@ -400,15 +400,16 @@ test("waiting for a queued round returns its real aborted fact when that target 
 			}
 		});
 		await app.run(parent.sessionId, "Create slot group");
-		await expect.poll(() => running).toBe(4);
+		await expect.poll(() => running).toBe(5);
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[5]?.status).toBe("queued");
 		await app.run(parent.sessionId, "OBS_QUEUE");
 		expect(waitError).toBe(false);
 		expect(waitResult).toMatchObject({
-			completed: [{ shortId: "A5", status: "aborted", round: 1 }],
+			completed: [{ shortId: "A6", status: "aborted", round: 1 }],
 			pending: [],
 			timedOut: false,
 		});
-		expect(running).toBe(4);
+		expect(running).toBe(5);
 	} finally {
 		release.resolve();
 		await app.close();

@@ -203,9 +203,11 @@ test("cancelling a never-started queued task does not turn a later send into an 
 			receipt = result;
 			return textReply("Parent free");
 		}
-		if (lastUser(context).includes("CANCEL_QUEUED")) return callReply("subagent_cancel", { id: "A5" });
+		if (lastUser(context).includes("QUEUE_SIXTH"))
+			return callReply("subagent", { title: "Queued sixth", task: "CHILD_NOT_STARTED 5" });
+		if (lastUser(context).includes("CANCEL_QUEUED")) return callReply("subagent_cancel", { id: "A6" });
 		if (lastUser(context).includes("SEND_QUEUED"))
-			return callReply("subagent_send", { id: "A5", message: "Continue only from saved context" });
+			return callReply("subagent_send", { id: "A6", message: "Continue only from saved context" });
 		return callReply("subagent", {
 			tasks: Array.from({ length: 5 }, (_, n) => ({ title: `Queued ${n}`, task: `CHILD_NOT_STARTED ${n}` })),
 		});
@@ -213,14 +215,16 @@ test("cancelling a never-started queued task does not turn a later send into an 
 	try {
 		const parent = await app.create();
 		await app.run(parent.sessionId, "Create five tasks");
-		await expect.poll(() => started).toBe(4);
+		await expect.poll(() => started).toBe(5);
+		await app.run(parent.sessionId, "QUEUE_SIXTH");
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[5]?.status).toBe("queued");
 		await app.run(parent.sessionId, "CANCEL_QUEUED");
 		await app.run(parent.sessionId, "SEND_QUEUED");
 		expect(receipt?.isError).toBe(true);
 		expect(JSON.stringify(receipt?.content)).toContain("Saved child context is unavailable");
-		expect(started).toBe(4);
-		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[4]).toMatchObject({
-			shortId: "A5",
+		expect(started).toBe(5);
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[5]).toMatchObject({
+			shortId: "A6",
 			round: 1,
 			status: "aborted",
 		});
@@ -295,7 +299,7 @@ test("a resumed round waiting for a slot does not claim the previous round's com
 			return textReply("Parent free");
 		if (lastUser(context).includes("FILL_SLOTS"))
 			return callReply("subagent", {
-				tasks: Array.from({ length: 4 }, (_, i) => ({ title: `Busy ${i}`, task: `CHILD_QUEUE_BUSY ${i}` })),
+				tasks: Array.from({ length: 5 }, (_, i) => ({ title: `Busy ${i}`, task: `CHILD_QUEUE_BUSY ${i}` })),
 			});
 		if (lastUser(context).includes("RESUME_QUEUED"))
 			return callReply("subagent_send", { id: "A1", message: "Second queued round" });
@@ -311,7 +315,7 @@ test("a resumed round waiting for a slot does not claim the previous round's com
 			app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.summary?.commands,
 		).toHaveLength(1);
 		await app.run(parent.sessionId, "FILL_SLOTS");
-		await expect.poll(() => busy).toBe(4);
+		await expect.poll(() => busy).toBe(5);
 		await app.run(parent.sessionId, "RESUME_QUEUED");
 		const queued = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
 		expect(queued).toMatchObject({ round: 2, status: "queued", tokens: 0 });

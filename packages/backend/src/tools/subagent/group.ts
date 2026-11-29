@@ -700,7 +700,7 @@ export class SubagentGroup {
 	private drain(): void {
 		if (this.closing) return;
 		for (const execution of this.executions.values()) {
-			if (this.running >= 4) break;
+			if (this.running >= 5) break;
 			if (execution.call.results[execution.index]?.status !== "queued") continue;
 			this.running++;
 			execution.call.results[execution.index] = {

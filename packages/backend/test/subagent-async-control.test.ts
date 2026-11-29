@@ -103,8 +103,8 @@ test("single cancellation settles only its target; stopping the idle parent sett
 	}
 });
 
-test("multiple creates share four execution slots and cancel queued work without starting it", async () => {
-	const gates = Array.from({ length: 16 }, () => latch());
+test("multiple creates share five execution slots and cancel queued work without starting it", async () => {
+	const gates = Array.from({ length: 10 }, () => latch());
 	const started: number[] = [];
 	const calls = new Map<string, number>();
 	const f = await workflow(async (context) => {
@@ -119,29 +119,56 @@ test("multiple creates share four execution slots and cancel queued work without
 		const n = calls.get(user) ?? 0;
 		calls.set(user, n + 1);
 		if (n) return textReply("parent idle");
-		const offset = user.includes("SECOND") ? 8 : 0;
+		const offset = user.includes("SECOND") ? 5 : 0;
 		return callReply("subagent", {
-			tasks: Array.from({ length: 8 }, (_, i) => ({ title: "Repeated", task: `CHILD_${i + offset}` })),
+			tasks: Array.from({ length: 5 }, (_, i) => ({ title: "Repeated", task: `CHILD_${i + offset}` })),
 		});
 	});
 	try {
 		const parent = await f.create();
 		await f.run(parent.sessionId, "FIRST");
-		await expect.poll(() => started.length).toBe(4);
-		await f.run(parent.sessionId, "SECOND");
-		expect(started).toHaveLength(4);
-		const runs = () => f.backend.getSessionBaseline(parent.sessionId).transcript.subagents ?? [];
-		expect(runs()).toHaveLength(16);
-		expect(runs().filter((r) => r.status === "queued")).toHaveLength(12);
-		expect(runs().map((r) => r.shortId)).toEqual(Array.from({ length: 16 }, (_, i) => `A${i + 1}`));
-		gates[0]?.resolve();
 		await expect.poll(() => started.length).toBe(5);
+		await f.run(parent.sessionId, "SECOND");
+		expect(started).toHaveLength(5);
+		const runs = () => f.backend.getSessionBaseline(parent.sessionId).transcript.subagents ?? [];
+		expect(runs()).toHaveLength(10);
+		expect(runs().filter((r) => r.status === "queued")).toHaveLength(5);
+		expect(runs().map((r) => r.shortId)).toEqual(Array.from({ length: 10 }, (_, i) => `A${i + 1}`));
+		gates[0]?.resolve();
+		await expect.poll(() => started.length).toBe(6);
 		expect(runs().filter((r) => r.status === "done")).toHaveLength(1);
 		await f.backend.abort(parent.sessionId);
-		expect(started).toHaveLength(5);
-		expect(runs().filter((r) => r.status === "aborted")).toHaveLength(15);
+		expect(started).toHaveLength(6);
+		expect(runs().filter((r) => r.status === "aborted")).toHaveLength(9);
 	} finally {
 		for (const gate of gates) gate.resolve();
+		await f.close();
+	}
+});
+
+test("a batch of six is rejected before accepting or starting any child", async () => {
+	let childRequests = 0;
+	const f = await workflow((context) => {
+		if (lastUser(context).includes("CHILD_OVERSIZED")) {
+			childRequests++;
+			return textReply("This child must not start");
+		}
+		if (context.messages.some((message) => message.role === "toolResult"))
+			return textReply("Parent observed the batch result");
+		return callReply("subagent", {
+			tasks: Array.from({ length: 6 }, (_, i) => ({ title: `Task ${i}`, task: "CHILD_OVERSIZED" })),
+		});
+	});
+	try {
+		const parent = await f.create();
+		await f.run(parent.sessionId, "Submit an oversized batch");
+		const result = f.requests
+			.flatMap((request) => request.messages)
+			.find((message) => message.role === "toolResult" && message.toolName === "subagent");
+		expect(result).toMatchObject({ isError: true });
+		expect(f.backend.getSessionBaseline(parent.sessionId).transcript.subagents ?? []).toEqual([]);
+		expect(childRequests).toBe(0);
+	} finally {
 		await f.close();
 	}
 });
@@ -374,16 +401,19 @@ test("a queued persistence failure cannot finish parent stop ahead of still-sett
 				await gate.promise;
 				return textReply("late report");
 			}
-			return parentCalls++ === 0
+			const call = parentCalls++;
+			return call === 0
 				? callReply("subagent", {
 						tasks: Array.from({ length: 5 }, (_, i) => ({ title: `Task ${i}`, task: `CHILD_TASK ${i}` })),
 					})
-				: textReply("parent idle");
+				: call === 1
+					? callReply("subagent", { title: "Queued task", task: "CHILD_TASK 5" }, "queued-sixth")
+					: textReply("parent idle");
 		},
 		{
 			abortResponse: abortReply.promise,
 			onAbort: () => {
-				if (++aborts === 4) aborted.resolve();
+				if (++aborts === 5) aborted.resolve();
 			},
 		},
 	);
@@ -393,7 +423,13 @@ test("a queued persistence failure cannot finish parent stop ahead of still-sett
 		const parent = await f.create();
 		file = parent.sessionFile ?? "";
 		await f.run(parent.sessionId, "CREATE");
-		await expect.poll(() => f.requests.filter((c) => lastUser(c).includes("CHILD_TASK")).length).toBe(4);
+		await expect.poll(() => f.requests.filter((c) => lastUser(c).includes("CHILD_TASK")).length).toBe(5);
+		expect(f.backend.getSessionBaseline(parent.sessionId).transcript.subagents).toHaveLength(6);
+		expect(
+			f.backend
+				.getSessionBaseline(parent.sessionId)
+				.transcript.subagents?.filter((r) => r.status === "queued"),
+		).toHaveLength(1);
 		await chmod(file, 0o400);
 		let finished = false;
 		shutting = f.backend.abort(parent.sessionId).finally(() => {
@@ -407,7 +443,7 @@ test("a queued persistence failure cannot finish parent stop ahead of still-sett
 		await chmod(file, 0o600);
 		abortReply.resolve();
 		await expect(shutting).rejects.toThrow(/stop|cleanup/);
-		expect(aborts).toBe(4);
+		expect(aborts).toBe(5);
 	} finally {
 		if (file) await chmod(file, 0o600);
 		abortReply.resolve();
