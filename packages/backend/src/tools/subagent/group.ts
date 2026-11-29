@@ -276,6 +276,7 @@ export class SubagentGroup {
 		if (!work) return "busy";
 		try {
 			await work;
+			if (!context.valid()) return "done";
 			const delivered = reports.delivered();
 			for (const ref of this.pendingReturns.values())
 				if (delivered.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
