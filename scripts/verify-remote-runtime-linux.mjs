@@ -208,9 +208,16 @@ try {
 	if (receipt.state !== "succeeded") throw new Error("Lost ACK receipt not retained");
 	const deadline = Date.now() + 15000;
 	let messages = [];
+	let childFinished = false;
 	while (Date.now() < deadline) {
 		messages = await second.invoke("getSessionMessages", { sessionId: session.sessionId });
-		if (JSON.stringify(messages).includes("Linux runtime continued while detached")) break;
+		const parentFinished = JSON.stringify(messages).includes("Linux runtime continued while detached");
+		childFinished = messages.some(
+			(message) =>
+				message.role === "subagent" &&
+				message.runs.some((run) => run.status === "done" && run.report?.includes("REMOTE_CHILD_COMPLETED")),
+		);
+		if (parentFinished && childFinished) break;
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
 	if (!JSON.stringify(messages).includes("Linux runtime continued while detached"))
@@ -228,8 +235,7 @@ try {
 		throw new Error("Remote MCP did not execute");
 	if ((await readFile("/state/project/remote-proof.txt", "utf8")) !== "REMOTE_FILE_SENTINEL")
 		throw new Error("Remote file tool did not execute");
-	if (!JSON.stringify(messages).includes("REMOTE_CHILD_COMPLETED"))
-		throw new Error("Remote subagent did not complete");
+	if (!childFinished) throw new Error("Remote subagent did not complete");
 	if (!(await second.invoke("getStats", { sessionId: session2.sessionId })))
 		throw new Error("Second project not managed");
 	second.close();
