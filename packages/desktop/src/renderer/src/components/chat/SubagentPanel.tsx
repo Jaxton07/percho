@@ -1,11 +1,11 @@
-import { type SubagentRunData, subagentUiStatus } from "@percho/shared";
+import { isActiveSubagent, type SubagentRunData, subagentUiStatus } from "@percho/shared";
 import { useId, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { useSessionsStore } from "../../stores/sessions";
-import { ChevronDownIcon, SubagentIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
+import { SubagentAvatar } from "./subagent-avatar/SubagentAvatar";
 import { SUBAGENT_STATUS_KEYS } from "./subagent-status";
 
 function SubagentRow({ run }: { run: SubagentRunData }) {
@@ -30,7 +30,10 @@ function SubagentRow({ run }: { run: SubagentRunData }) {
 					}}
 					className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-2 hover:bg-hover disabled:cursor-default disabled:text-ink-faint disabled:hover:bg-transparent"
 				>
-					<span className="shrink-0 font-mono text-ui-11 tabular-nums text-ink-faint">{run.shortId}</span>
+					<SubagentAvatar
+						identity={run.shortId ?? run.sessionFile ?? run.agent}
+						status={subagentUiStatus(run.status)}
+					/>
 					<span className="min-w-0 flex-1 truncate text-ui-13 font-medium">{run.title}</span>
 					<span className="shrink-0 whitespace-nowrap text-ui-11 text-ink-dim">{status}</span>
 				</button>
@@ -69,14 +72,16 @@ export function SubagentPanel({ runs }: { runs: readonly SubagentRunData[] }) {
 					onClick={() => setExpanded((value) => !value)}
 					className="flex w-full items-center gap-2 px-3 py-2 text-left"
 				>
-					<SubagentIcon size={14} className="shrink-0 text-ink-faint" />
+					<SubagentAvatar
+						identity="subagent-panel"
+						status={runs.some((run) => isActiveSubagent(run.status)) ? "running" : "done"}
+						size={16}
+						monochrome
+					/>
 					<span className="min-w-0 truncate text-ui-13 font-medium text-ink-dim">
 						{t("message.subagent.panelTitle")}
 					</span>
 					<span className="shrink-0 text-ui-11 tabular-nums text-ink-faint">{runs.length}</span>
-					<ChevronDownIcon
-						className={`ml-auto shrink-0 text-ink-faint transition-transform duration-300 motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`}
-					/>
 				</button>
 				<div
 					id={listId}

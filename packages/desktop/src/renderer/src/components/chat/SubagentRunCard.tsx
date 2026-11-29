@@ -2,9 +2,10 @@ import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useSessionsStore } from "../../stores/sessions";
 import type { SubagentRunUi } from "../../stores/transcript";
+import { SubagentAvatar } from "./subagent-avatar/SubagentAvatar";
 import { SUBAGENT_STATUS_KEYS } from "./subagent-status";
 
-/** 单个子代理行：Worker 编号 + 工作态打字点 / 终态圆点；有会话文件时可点击打开 */
+/** 子代理身份头像 + 标题与状态点；有会话文件时可点击打开。 */
 function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 	const t = useT();
 	// 走统一入口：它同步捕获父目标并只在「仍是最新导航意图」时记下返回关系（spec D4）
@@ -33,15 +34,10 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 				clickable ? "cursor-pointer hover:text-ink focus-visible:text-ink" : "cursor-default"
 			} px-1.5 transition-colors`}
 		>
+			<SubagentAvatar identity={run.shortId ?? run.sessionFile ?? run.key} status={run.status} />
 			<span className="min-w-0 truncate text-ui-13 font-semibold">{label}</span>
 			<span className="subagent-slot shrink-0">
-				<span className="subagent-cap" data-state={run.status} role="img" aria-label={statusLabel}>
-					<span className="subagent-dots" aria-hidden="true">
-						<i />
-						<i />
-						<i />
-					</span>
-				</span>
+				<span className="subagent-cap" data-state={run.status} role="img" aria-label={statusLabel} />
 			</span>
 		</button>
 	);

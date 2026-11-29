@@ -69,7 +69,17 @@
 	--color-info: #a1a1aa;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
-	/* 子代理终态圆点：Apple 系统色。只给子代理用，不改通用 ok/severity 和 UI 插件状态点 */
+	/* 子代理身份色在深浅主题保持一致，与右侧状态点的语义分开。 */
+	--color-subagent-avatar-1: #367cff;
+	--color-subagent-avatar-2: #20bf75;
+	--color-subagent-avatar-3: #ff9b32;
+	--color-subagent-avatar-4: #f35f9b;
+	--color-subagent-avatar-5: #9562ff;
+	--color-subagent-avatar-6: #16b7d5;
+	--color-subagent-eyes: #ffffff;
+	--color-subagent-avatar-neutral: #ffffff;
+	--color-subagent-avatar-neutral-eyes: #18181b;
+	/* 子代理状态圆点：只给子代理用，不改通用 ok/severity 和 UI 插件状态点。 */
 	--color-subagent-ok: #34c759;
 	--color-subagent-err: #ff3b30;
 	/* 开关（Switch）关闭态轨道：独立中性浅灰，不随 border-strong 走 slate 蓝调 */
@@ -151,8 +161,7 @@
 	--scrollbar-thumb-hover: #5d5d66;
 }
 
-/* 子代理状态：工作中在 80×22 透明区域里放三颗打字点；终态从右向左收成 6px 圆点（左端固定）。
-   终态用 Apple 系统绿/红，只作用于子代理，不影响通用 severity / UI 插件状态点。 */
+/* 动态头像表达身份与活动；紧凑的状态点始终保留，避免完成时改变行宽。 */
 .subagent-slot {
 	display: flex;
 	align-items: center;
@@ -160,107 +169,20 @@
 }
 
 .subagent-cap {
-	position: relative;
-	width: 80px;
-	height: 22px;
-	flex: none;
-	border-radius: 11px;
-	background-color: transparent;
-	overflow: hidden;
-	isolation: isolate;
-	transition:
-		width 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		height 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		border-radius 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		background-color 0.55s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.subagent-cap[data-state="done"] {
 	width: 6px;
 	height: 6px;
+	flex: none;
 	border-radius: 50%;
 	background-color: var(--color-subagent-ok);
 }
 
 .subagent-cap[data-state="error"] {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
 	background-color: var(--color-subagent-err);
 }
 
 .subagent-cap[data-state="interrupted"],
 .subagent-cap[data-state="aborted"] {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
 	background-color: var(--color-ink-faint);
-}
-
-.subagent-dots {
-	position: absolute;
-	inset: 0;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 7px;
-	opacity: 1;
-	transition: opacity 0.3s;
-}
-
-.subagent-cap[data-state="done"] .subagent-dots,
-.subagent-cap[data-state="error"] .subagent-dots,
-.subagent-cap[data-state="interrupted"] .subagent-dots,
-.subagent-cap[data-state="aborted"] .subagent-dots {
-	opacity: 0;
-}
-
-.subagent-dots i {
-	width: 5px;
-	height: 5px;
-	border-radius: 50%;
-	background-color: var(--color-ink-2);
-	animation: subagent-dot-wave 1.25s ease-in-out infinite;
-}
-
-.subagent-dots i:nth-child(2) {
-	animation-delay: 0.12s;
-}
-
-.subagent-dots i:nth-child(3) {
-	animation-delay: 0.24s;
-}
-
-/* 终态点仍留在 DOM 里完成淡出，但不再跑无限动画；持久化的历史卡片尤其需要 */
-.subagent-cap[data-state="done"] .subagent-dots i,
-.subagent-cap[data-state="error"] .subagent-dots i,
-.subagent-cap[data-state="interrupted"] .subagent-dots i,
-.subagent-cap[data-state="aborted"] .subagent-dots i {
-	animation-play-state: paused;
-}
-
-@keyframes subagent-dot-wave {
-	0%,
-	60%,
-	100% {
-		transform: translateY(0);
-		opacity: 0.4;
-	}
-	30% {
-		transform: translateY(-4px);
-		opacity: 1;
-	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.subagent-dots i {
-		animation: none;
-		opacity: 0.7;
-	}
-
-	.subagent-cap {
-		transition: none;
-	}
 }
 
 /* 权限审批面板：进入从下方浮起（弹出感），退出下沉淡出（ApprovalDock 的 EXIT_MS 需与退出时长同步） */
