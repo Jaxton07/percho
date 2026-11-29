@@ -45,16 +45,57 @@ function joinShellLines(command: string): string {
 	return result;
 }
 
+const SHELL_COMMAND_PREFIXES = new Set([
+	"(",
+	"{",
+	"!",
+	"if",
+	"then",
+	"else",
+	"elif",
+	"while",
+	"until",
+	"do",
+	"time",
+]);
+
+/** Skip ordinary shell dispatch syntax, without searching words inside a command's arguments. */
+function commandStart(tokens: string[]): number {
+	let index = 0;
+	while (index < tokens.length) {
+		const token = tokens[index] as string;
+		if (SHELL_COMMAND_PREFIXES.has(token) || /^[\w]+=/.test(token)) {
+			index++;
+			continue;
+		}
+		if (basename(token) === "env") {
+			index++;
+			while (tokens[index]?.startsWith("-") || /^[\w]+=/.test(tokens[index] ?? "")) {
+				index += ["-u", "--unset", "-C", "--chdir"].includes(tokens[index] as string) ? 2 : 1;
+			}
+			continue;
+		}
+		if (token === "command") {
+			index++;
+			if (["-v", "-V"].includes(tokens[index] ?? "")) return tokens.length;
+			while (["-p", "--"].includes(tokens[index] ?? "")) index++;
+			continue;
+		}
+		break;
+	}
+	return index;
+}
+
 /** 候选已包含命令链、shell -c 载荷和命令替换；这里只解析程序与紧随的子命令。 */
 export function forbiddenGitCommand(command: string): string | undefined {
 	for (const candidate of collectBashCandidates(command, joinShellLines).flatMap(splitShellSegments)) {
 		const tokens =
 			candidate
-				.match(/(?:[^\s"'\\]|\\.|"[^"]*"|'[^']*')+/g)
+				.match(/(?:[^\s"'\\()]|\\.|"[^"]*"|'[^']*')+|[()]/g)
 				?.map((token) => token.replace(/\\(.)/g, "$1").replace(/["']/g, "")) ?? [];
-		while (/^[\w]+=/u.test(tokens[0] ?? "")) tokens.shift();
-		if (basename(tokens[0] ?? "") !== "git") continue;
-		let index = 1;
+		let index = commandStart(tokens);
+		if (basename(tokens[index] ?? "") !== "git") continue;
+		index++;
 		while (tokens[index]?.startsWith("-")) {
 			// Git global options with a separate value must not hide the actual subcommand.
 			index += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))$/.test(

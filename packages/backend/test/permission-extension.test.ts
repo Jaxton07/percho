@@ -138,6 +138,15 @@ describe("permission-gate 扩展", () => {
 				'git "pu\\\nsh" --dry-run',
 				"bash -c 'git -C . pu\\\nsh --dry-run'",
 				"bash -c 'ba\\\nsh -c \"git pu\\\nsh --dry-run\"'",
+				"(git push --dry-run)",
+				"if true; then git push --dry-run; fi",
+				"env GIT_EDITOR=true git push --dry-run",
+				"env -i -u GIT_DIR git push --dry-run",
+				"command git push --dry-run",
+				"git -C repo{test} push --dry-run",
+				"git --git-dir=repo{test} push --dry-run",
+				"git -c user.name=Name{team} push --dry-run",
+				"X={x} git push --dry-run",
 			]) {
 				expect(await call("bash", { command }), command).toMatchObject({
 					block: true,
@@ -156,6 +165,9 @@ describe("permission-gate 扩展", () => {
 				"git switch task",
 				"git restore --staged file.txt",
 				"git 'pu\\\nsh' --dry-run",
+				"git grep 'git push'",
+				"git commit -m '(git push)'",
+				"command -v git push",
 			])
 				expect(await call("bash", { command }), command).toBeUndefined();
 			expect(await call("bash", { command: "npm test" })).toBeUndefined();
