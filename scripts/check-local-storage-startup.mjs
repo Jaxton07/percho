@@ -11,7 +11,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
-import { expectNativeExit } from "./release/native-exit.mjs";
+import { expectNativeAppQuit, expectNativeExit } from "./release/native-exit.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({ options: { app: { type: "string" }, host: { type: "string" } } });
@@ -158,6 +158,7 @@ async function scenario(name, agent, action) {
 		executable,
 		[
 			...(host ? [host] : []),
+			"--inspect=0",
 			`--user-data-dir=${profile}`,
 			`--remote-debugging-port=${port}`,
 			...(process.platform === "linux" && process.env.CI ? ["--no-sandbox"] : []),
@@ -263,7 +264,7 @@ async function scenario(name, agent, action) {
 				// Reproduce an old saved preference; restart must ignore it as well as the current open UI.
 				await ui.evaluate("window.pi.saveUiState({state:{sidebarCollapsed:false}}).then(()=>true)");
 			}
-			await expectNativeExit(child, () => ui.evaluate("void window.pi.confirmQuit(); true"));
+			await expectNativeAppQuit(child, log);
 			results.push({
 				name,
 				recordId: record.id,
