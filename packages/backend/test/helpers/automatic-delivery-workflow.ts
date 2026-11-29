@@ -17,7 +17,8 @@ export async function automaticDeliveryWorkflow() {
 	let ready = false,
 		held = false,
 		active = 0,
-		peak = 0;
+		peak = 0,
+		failNext = false;
 	const app = await workflow(
 		async (context) => {
 			const summary = context.messages.some(
@@ -56,6 +57,14 @@ export async function automaticDeliveryWorkflow() {
 					held = true;
 					parentStarted.resolve();
 					await releaseParent.promise;
+				}
+				if (failNext) {
+					failNext = false;
+					return {
+						...textReply(""),
+						stopReason: "error",
+						errorMessage: "Controlled automatic request failure",
+					};
 				}
 				if (summary)
 					return textReply(
@@ -107,6 +116,9 @@ export async function automaticDeliveryWorkflow() {
 			releaseParent,
 			parentStarted,
 			peak: () => peak,
+			failNextParent: () => {
+				failNext = true;
+			},
 			post: async (number: number) => {
 				const result = await app.backend.postChannelMessage({
 					databaseId,

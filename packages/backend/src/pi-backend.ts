@@ -532,10 +532,15 @@ export class PiBackend {
 	}
 
 	/** Persist a control decision while synchronously fencing any pending background dispatch. */
-	private saveWakePause(id: string, file: string | undefined, pause: ChannelWakePause | null): Promise<void> {
+	private saveAutomaticPause(
+		id: string,
+		file: string | undefined,
+		pause: ChannelWakePause | null,
+	): Promise<void> {
 		if (pause) this.wakePauses.set(id, pause);
 		else this.wakePauses.delete(id);
 		this.channelWake.clear(id);
+		if (pause) this.automaticDelivery.cancel(id);
 		if (this.registry.has(id)) this.emitEvent(id, { type: "channel_wake_pause", pause });
 		const write = this.sessionControls.setPause(id, file, pause);
 		this.controlWrites.add(write);
@@ -544,7 +549,7 @@ export class PiBackend {
 			() => {
 				this.controlWrites.delete(write);
 				if (this.pendingControls.get(id) === write) this.pendingControls.delete(id);
-				this.channelWake.check(id);
+				this.automaticDelivery.check(id);
 			},
 			(error) => {
 				this.controlWrites.delete(write);
@@ -608,13 +613,13 @@ export class PiBackend {
 		};
 	}
 
-	private resumeChannelWake(entry: RegisteredSession): Promise<void> {
+	private resumeAutomaticDelivery(entry: RegisteredSession): Promise<void> {
 		const id = entry.session.sessionId;
 		this.subagentGroups.get(entry.modeRef)?.resumeParent();
 		if (!this.wakePauses.has(id) && !this.pendingControls.has(id)) return Promise.resolve();
 		// Input is already admitted. A metadata write failure must not invite resending executed work.
-		return this.saveWakePause(id, entry.session.sessionFile, null).catch((error) => {
-			log.warn("input accepted but channel resume could not be saved", id, error);
+		return this.saveAutomaticPause(id, entry.session.sessionFile, null).catch((error) => {
+			log.warn("input accepted but automatic delivery resume could not be saved", id, error);
 		});
 	}
 
@@ -767,9 +772,9 @@ export class PiBackend {
 				await work;
 				if (!run.human && !this.stopping && !this.wakePauses.has(id)) {
 					if (run.outcome === "failed")
-						await this.saveWakePause(id, file, { reason: "failed", timestamp: Date.now() });
+						await this.saveAutomaticPause(id, file, { reason: "failed", timestamp: Date.now() });
 					else if (!run.notified)
-						await this.saveWakePause(id, file, {
+						await this.saveAutomaticPause(id, file, {
 							reason: "unavailable",
 							timestamp: Date.now(),
 							message: "The request context did not include the channel notification",
@@ -782,7 +787,7 @@ export class PiBackend {
 		} catch (error) {
 			if (this.stopping || !valid() || this.deletingSessions.has(id)) return "done";
 			const message = error instanceof Error ? error.message : String(error);
-			await this.saveWakePause(id, file, {
+			await this.saveAutomaticPause(id, file, {
 				reason: started ? "failed" : "unavailable",
 				timestamp: Date.now(),
 				message,
@@ -2401,12 +2406,12 @@ export class PiBackend {
 				}
 				this.emitEvent(session.sessionId, event);
 				if (!this.stopping && event.type === "compaction_pause" && event.pause)
-					void this.saveWakePause(session.sessionId, session.sessionFile, {
+					void this.saveAutomaticPause(session.sessionId, session.sessionFile, {
 						reason: "protection",
 						timestamp: Date.now(),
 						message: event.pause.errorMessage ?? event.pause.reason,
-					}).catch((error) => log.warn("saving channel protection pause failed", error));
-				if (event.type === "agent_settled") this.channelWake.check(session.sessionId);
+					}).catch((error) => log.warn("saving automatic protection pause failed", error));
+				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
 			this.constructionGates.delete(gate);
 			try {
@@ -3134,7 +3139,7 @@ export class PiBackend {
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
 									accepted = true;
-									void this.resumeChannelWake(entry).then(resolve, reject);
+									void this.resumeAutomaticDelivery(entry).then(resolve, reject);
 							}
 						},
 					})
@@ -3170,7 +3175,7 @@ export class PiBackend {
 				.retryLastFailedTurn(ref, {
 					preflightResult: () => {
 						accepted = true;
-						void this.resumeChannelWake(entry).then(resolve, reject);
+						void this.resumeAutomaticDelivery(entry).then(resolve, reject);
 					},
 				})
 				.then(
@@ -3193,7 +3198,7 @@ export class PiBackend {
 		const entry = this.registry.get(sessionId);
 		if (!entry) return;
 		log.info("abort", sessionId);
-		const saved = this.saveWakePause(sessionId, entry.session.sessionFile, {
+		const saved = this.saveAutomaticPause(sessionId, entry.session.sessionFile, {
 			reason: "stopped",
 			timestamp: Date.now(),
 		});

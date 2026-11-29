@@ -3,10 +3,11 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 export type DeliveryResult = "done" | "busy" | "paused";
 export interface DeliveryContext {
 	valid(): boolean;
-	/** Admission is synchronous: no await between releasing the lease and starting the SDK task. */
+	/** work must admit the SDK task synchronously, with all async preparation finished beforehand. */
 	start(session: AgentSession, work: () => Promise<void>): Promise<void> | undefined;
 }
 export interface DeliverySource {
+	/** Unacknowledged intent, including a source that preparation must reject with a diagnostic. */
 	pending(): boolean;
 	attempt(context: DeliveryContext): Promise<DeliveryResult>;
 	onError(error: unknown): void;
@@ -36,8 +37,10 @@ export class AutomaticDelivery {
 		const state = this.sessions.get(id);
 		if (state) this.schedule(id, state, 0);
 	}
-	active(id: string, source: DeliverySource): boolean {
-		return this.sessions.get(id)?.running === source;
+	status(id: string, source: DeliverySource): "running" | "pending" | undefined {
+		const state = this.sessions.get(id);
+		if (state?.running === source) return "running";
+		if (state?.sources.has(source)) return "pending";
 	}
 	cancel(id: string, source?: DeliverySource): void {
 		const state = this.sessions.get(id);

@@ -145,18 +145,15 @@ export class SubagentGroup {
 			toolCallId: execution.call.source.toolCallId,
 		};
 		this.pendingReturns.set(subagentReportKey(ref), ref);
-		this.scheduleReturn();
+		this.notifyReturn();
 	}
-	private scheduleReturn(): void {
+	private notifyReturn(): void {
 		if (this.parentId) this.deps.delivery.notify(this.parentId, this.returnSource);
 	}
 	private hasPendingReturn(): boolean {
-		return (
-			!this.closing &&
-			!this.returnPaused &&
-			!!this.boundParent &&
-			this.returnItems(this.boundParent).length > 0
-		);
+		if (this.closing || this.returnPaused || !this.boundParent) return false;
+		const delivered = this.reports?.delivered();
+		return [...this.pendingReturns.keys()].some((key) => !delivered?.has(key));
 	}
 	private pauseReturn(reason: "filtered" | "unavailable", refs: SubagentReportRef[], error?: unknown): void {
 		if (this.returnPaused || this.closing) return;
@@ -252,11 +249,11 @@ export class SubagentGroup {
 			this.reports?.clearPending();
 			return;
 		}
-		this.scheduleReturn();
+		this.notifyReturn();
 	}
 	resumeParent(): void {
 		this.returnPaused = false;
-		this.scheduleReturn();
+		this.notifyReturn();
 	}
 	private async returnReports(context: DeliveryContext): Promise<DeliveryResult> {
 		const parent = this.boundParent;
@@ -268,7 +265,10 @@ export class SubagentGroup {
 			return "paused";
 		}
 		const items = this.returnItems(parent);
-		if (!items.length) return "done";
+		if (!items.length) {
+			this.pendingReturns.clear();
+			return "done";
+		}
 		const work = context.start(parent, () => {
 			this.handlingReport = true;
 			return reports.queue(items, "automatic");
@@ -691,8 +691,7 @@ export class SubagentGroup {
 		return (
 			this.executions.size > 0 ||
 			this.handlingReport ||
-			!!(this.parentId && this.deps.delivery.active(this.parentId, this.returnSource)) ||
-			this.hasPendingReturn()
+			!!(this.parentId && this.deps.delivery.status(this.parentId, this.returnSource))
 		);
 	}
 

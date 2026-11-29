@@ -89,10 +89,6 @@ export class ChannelWakeCoordinator {
 		for (const id of this.sessions.keys()) this.clear(id);
 	}
 
-	check(id: string): void {
-		this.delivery.check(id);
-	}
-
 	dispose(): void {
 		this.disposed = true;
 		this.clearAll();
@@ -102,7 +98,7 @@ export class ChannelWakeCoordinator {
 	private releaseEmpty(id: string, state: PendingSession, completed = false): void {
 		if (
 			!state.updates.size &&
-			(completed || !this.delivery.active(id, state.source)) &&
+			(completed || this.delivery.status(id, state.source) !== "running") &&
 			this.sessions.get(id) === state
 		) {
 			this.sessions.delete(id);
