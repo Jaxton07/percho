@@ -100,6 +100,7 @@ export function messagesToUIMessages(
 			if (m.skill || text || m.images.length > 0) {
 				ui.push({
 					kind: "user",
+					...(m.fromParentAgent ? { fromParentAgent: true } : {}),
 					id,
 					text,
 					images: m.images,

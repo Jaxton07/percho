@@ -64,6 +64,12 @@ it.each([
 	["write", "", "正在编辑相关文件", "Editing relevant files"],
 	["codemode", "", "正在执行命令", "Running a command"],
 	["webfetch", "", "正在联网查询", "Searching online"],
+	["subagent", "", "正在派发子代理任务", "Dispatching subagent tasks"],
+	["subagent_send", "", "正在向子代理发送消息", "Messaging subagent"],
+	["subagent_wait", "", "正在等待子代理", "Waiting for subagents"],
+	["subagent_status", "", "正在查看子代理状态", "Inspecting subagents"],
+	["subagent_cancel", "", "正在中断子代理", "Interrupting subagent"],
+	["tool_result_read", "", "正在重读工具结果", "Rereading saved tool result"],
 	["todo", "", "正在编辑 TODO 内容", "Editing TODO content"],
 	["tool_search", "", "正在查找可用工具", "Finding available tools"],
 	["show_chart", "", "正在准备图表…", "Preparing chart…"],
@@ -281,8 +287,8 @@ it.each([false, true])("真实子代理事件投影，前置已提交工具=%s�
 			.some((entry) => entry.kind === "tool" && entry.name === "subagent"),
 	).toBe(false);
 	for (const [language, expected] of [
-		["zh", "正在等待子代理任务完成"],
-		["en", "Waiting for subagent tasks to finish"],
+		["zh", "正在派发子代理任务"],
+		["en", "Dispatching subagent tasks"],
 	] as const) {
 		locale.language = language;
 		await draw();
@@ -306,7 +312,7 @@ it.each([false, true])("真实子代理事件投影，前置已提交工具=%s�
 	);
 	const ended = await draw();
 	expect(ended.row.activeSubagent).toBeUndefined();
-	expect(container.querySelector("summary")?.textContent).not.toBe("Waiting for subagent tasks to finish");
+	expect(container.querySelector("summary")?.textContent).not.toBe("Dispatching subagent tasks");
 });
 
 it("图片和组合包装不覆盖有效摘要，展开保留原始工具详情", async () => {

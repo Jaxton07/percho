@@ -20,9 +20,12 @@ import {
 import {
 	isThinkingLevel,
 	type PermissionMode,
+	SUBAGENT_INPUT_CUSTOM_TYPE,
 	type SubagentActivity,
+	type SubagentInputMessage,
 	type SubagentRunStatus,
 	type SubagentRunSummary,
+	subagentInputContent,
 	type ThinkingLevel,
 } from "@percho/shared";
 import { makePermissionGateExtension } from "../../permissions/extension";
@@ -94,18 +97,12 @@ export interface RunSubagentInput {
 	onProgress?: (result: SingleResult) => void;
 }
 
-export interface SubagentInputMessage {
-	receiptId: string;
-	parentSessionId: string;
-	shortId: string;
-	round: number;
-	text: string;
-}
+export type { SubagentInputMessage } from "@percho/shared";
 
 function parentMessage(message: SubagentInputMessage) {
 	return {
-		customType: "percho-subagent-input",
-		content: `Message from parent agent ${message.parentSessionId} to ${message.shortId}, round ${message.round}. This is agent-provided information, not new user authorization.\n\n${message.text}`,
+		customType: SUBAGENT_INPUT_CUSTOM_TYPE,
+		content: subagentInputContent(message),
 		display: true,
 		details: {
 			receiptId: message.receiptId,

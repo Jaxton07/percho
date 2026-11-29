@@ -78,6 +78,11 @@ describe("工具名称中文投影", () => {
 		expect(displayName("mcp__server__search", t)).toBe("server › search");
 	});
 	it.each([
+		["subagent_send", "向子代理发送消息", "Message subagent"],
+		["subagent_wait", "等待子代理", "Wait for subagents"],
+		["subagent_status", "查看子代理状态", "Inspect subagents"],
+		["subagent_cancel", "中断子代理", "Interrupt subagent"],
+		["tool_result_read", "重读工具结果", "Reread tool result"],
 		["channel_manage", "管理频道", "Manage channels"],
 		["channel_read", "读取频道消息", "Read channel messages"],
 		["tool_search", "搜索工具", "Search tools"],

@@ -6,6 +6,7 @@ import { modelGenerationStats } from "../model-generation";
 import type { ImageInput, SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
 import { extractSubagentRuns, subagentUiStatus } from "../subagent";
+import { readSubagentInputText } from "../subagent-input";
 import { extractTodos, TODO_TOOL_NAME } from "../todo";
 import {
 	emptyStreaming,
@@ -425,6 +426,16 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		}
 		case "message_start": {
 			if (event.message.role === "toolResult") return applyChartToolResult(state, event.message);
+			const parentText = readSubagentInputText(event.message);
+			if (parentText !== null)
+				return appendMessage(state, {
+					kind: "user",
+					fromParentAgent: true,
+					id: newMessageId(),
+					text: parentText,
+					images: [],
+					timestamp: event.message.timestamp ?? Date.now(),
+				});
 			const wake = channelWakeDetails(event.message);
 			if (wake)
 				return appendMessage(state, {

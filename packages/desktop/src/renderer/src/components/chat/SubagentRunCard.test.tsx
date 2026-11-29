@@ -53,7 +53,7 @@ describe("子代理卡片文案", () => {
 		expect(html).toContain('data-state="aborted"');
 		expect(html.match(/<i><\/i>/g)).toHaveLength(15);
 		expect(html).toContain(`aria-label="${language === "zh" ? "已完成" : "Done"}"`);
-		expect(html).toContain(`title="Worker 3 · ${language === "zh" ? "已完成" : "Done"}"`);
+		expect(html).not.toContain("title=");
 		expect(html).not.toContain("message.subagent");
 	});
 

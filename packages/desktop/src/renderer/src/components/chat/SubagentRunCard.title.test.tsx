@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { useI18nStore } from "../../i18n";
 import { SubagentRunCard } from "./SubagentRunCard";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+vi.hoisted(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem() {} }));
 
 test.each(["zh", "en"] as const)("%s renders accepted titles as text and keeps old labels", (language) => {
 	const previous = useI18nStore.getState().language;
@@ -36,7 +37,7 @@ test.each(["zh", "en"] as const)("%s renders accepted titles as text and keeps o
 		expect(node.querySelector("[onerror]")).toBeNull();
 		expect(html).not.toContain("Full private task body");
 		expect(html).toContain("Worker 2");
-		expect(html).toContain('role="tooltip"');
+		expect(html).not.toContain('role="tooltip"');
 		expect(node.querySelector(`[aria-label="${language === "zh" ? "已完成" : "Done"}"]`)).not.toBeNull();
 	} finally {
 		act(() => {

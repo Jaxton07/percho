@@ -2,7 +2,6 @@ import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useSessionsStore } from "../../stores/sessions";
 import type { SubagentRunUi } from "../../stores/transcript";
-import { Tooltip } from "../ui/Tooltip";
 import { SUBAGENT_STATUS_KEYS } from "./subagent-status";
 
 /** 单个子代理行：Worker 编号 + 工作态打字点 / 终态圆点；有会话文件时可点击打开 */
@@ -20,7 +19,7 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 		? `${run.shortId ? `${run.shortId} · ` : ""}${run.title}`
 		: `${t("message.subagent.worker")} ${index}`;
 
-	const button = (
+	return (
 		<button
 			type="button"
 			disabled={!clickable}
@@ -30,19 +29,13 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 				if (!clickable || !run.sessionFile) return;
 				void withSessionSlide("push", () => openSubagentSession(run.sessionFile as string));
 			}}
-			className={`flex w-fit min-w-0 max-w-full items-center gap-2.5 py-1 text-left ${
-				clickable ? "cursor-pointer rounded-md hover:bg-hover" : "cursor-default"
+			className={`flex w-fit min-w-0 max-w-full items-center gap-2.5 py-1 text-left text-ink-dim ${
+				clickable ? "cursor-pointer hover:text-ink focus-visible:text-ink" : "cursor-default"
 			} px-1.5 transition-colors`}
 		>
-			<span className="min-w-0 truncate text-ui-13 font-semibold text-ink">{label}</span>
+			<span className="min-w-0 truncate text-ui-13 font-semibold">{label}</span>
 			<span className="subagent-slot shrink-0">
-				<span
-					className="subagent-cap"
-					data-state={run.status}
-					role="img"
-					aria-label={statusLabel}
-					title={run.title ? undefined : `${label} · ${statusLabel}`}
-				>
+				<span className="subagent-cap" data-state={run.status} role="img" aria-label={statusLabel}>
 					<span className="subagent-dots" aria-hidden="true">
 						<i />
 						<i />
@@ -51,13 +44,6 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 				</span>
 			</span>
 		</button>
-	);
-	return run.title ? (
-		<Tooltip label={run.title} multiline className="max-w-full">
-			{button}
-		</Tooltip>
-	) : (
-		button
 	);
 }
 

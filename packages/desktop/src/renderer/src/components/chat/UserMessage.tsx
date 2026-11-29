@@ -17,6 +17,9 @@ export function UserMessage({ message }: { message: Extract<UIMessage, { kind: "
 	return (
 		<div className="group flex justify-end">
 			<div className="max-w-[85%]">
+				{message.fromParentAgent && (
+					<div className="mb-1 text-right text-ui-11 text-ink-faint">{t("message.fromParentAgent")}</div>
+				)}
 				{message.images.length > 0 && (
 					<div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
 						{message.images.map((image, index) => (
@@ -63,7 +66,7 @@ export function UserMessage({ message }: { message: Extract<UIMessage, { kind: "
 							<CopyButton text={message.skill ? formatSkillCommand(message.skill) : message.text} />
 						)}
 						{/* pending（乐观回显、权威消息未到）时不给「撤回」：后端还没这条消息，点了只会报错 */}
-						{!message.pending && (
+						{!message.pending && !message.fromParentAgent && (
 							<RecallButton
 								entryId={message.entryId}
 								matchText={message.sourceText ?? message.text}

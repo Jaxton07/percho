@@ -65,6 +65,7 @@ interface UIBaseMessage {
 export type UIMessage =
 	| (UIBaseMessage & {
 			kind: "user";
+			fromParentAgent?: true;
 			document?: ComposerDocument;
 			images: DisplayImage[];
 			/** 已展开 skill 的安全展示信息（不含正文或路径） */

@@ -200,6 +200,8 @@ interface SessionBaseMessage extends SessionMessageOrigin {
 /** 历史 user 消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export interface SessionUserMessage extends SessionBaseMessage {
 	role: "user";
+	/** 仅气泡投影；真实 SDK 来源仍是主代理自定义消息，不增加用户授权。 */
+	fromParentAgent?: true;
 	document?: ComposerDocument;
 	/** 已展开 skill 的安全展示信息（不含正文或路径） */
 	skill?: SkillInvocationDisplay;
