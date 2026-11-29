@@ -473,8 +473,8 @@ export class SubagentGroup {
 		const parent = this.checkedParent(ctx);
 		const run = this.inspect(ctx, shortId)[0];
 		if (!run?.round || !run.title) throw new Error("Subagent has no resumable identity");
-		if (run.status === "aborted" || run.status === "cancelling")
-			throw new Error("Stopped delegations cannot be resumed; create a new delegation explicitly");
+		if (run.status === "cancelling")
+			throw new Error("Subagent interruption is still settling; retry after cleanup completes");
 		const active = this.executions.get(shortId);
 		const message: SubagentInputMessage = {
 			receiptId: randomUUID(),
@@ -524,6 +524,7 @@ export class SubagentGroup {
 				...this.savedResult(run),
 				round: message.round,
 				status: "queued",
+				cancellation: undefined,
 				content: undefined,
 				error: undefined,
 				summary: undefined,

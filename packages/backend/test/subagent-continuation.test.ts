@@ -18,6 +18,218 @@ const userContains = (context: Context, text: string) =>
 		(m) => m.role === "user" && !isParentReport(m) && JSON.stringify(m.content).includes(text),
 	);
 
+test.each(["tool-cancel", "user-cancel", "parent-stop-reopen"])(
+	"an interrupted child explicitly continues its saved context after %s without replaying completed work",
+	async (interruption) => {
+		const started = latch(),
+			release = latch(),
+			lateReturned = latch();
+		let receipt: ToolResultMessage | undefined, resumedContext: Context | undefined;
+		let reads = 0;
+		const app = await workflow(async (context) => {
+			if (userContains(context, "CHILD_INTERRUPTED_CONTEXT")) {
+				if (contains(context, "RESUME_SAVED_CONTEXT")) {
+					resumedContext = context;
+					return textReply("Continued from the interrupted child's saved facts");
+				}
+				if (!context.messages.some((message) => message.role === "toolResult")) {
+					reads++;
+					return callReply("read", { path: "interrupted.txt" }, "completed-before-interrupt");
+				}
+				started.resolve();
+				await release.promise;
+				lateReturned.resolve();
+				return textReply("Old reply must not replace a resumed round");
+			}
+			const result = context.messages
+				.slice(lastUserIndex(context) + 1)
+				.find((message) => message.role === "toolResult") as ToolResultMessage | undefined;
+			if (result) {
+				receipt = result;
+				return textReply("Parent free");
+			}
+			if (lastUser(context).includes("RESUME_INTERRUPTED"))
+				return callReply("subagent_send", {
+					id: "A1",
+					message: "RESUME_SAVED_CONTEXT: use the completed read",
+				});
+			if (lastUser(context).includes("CANCEL_INTERRUPTED")) return callReply("subagent_cancel", { id: "A1" });
+			if (lastUser(context).includes("READ_INTERRUPTED_ROUND"))
+				return callReply("subagent_status", { id: "A1", round: 1 });
+			return callReply("subagent", { title: "Interrupted context", task: "CHILD_INTERRUPTED_CONTEXT" });
+		});
+		let queuedCancellation: string | undefined = "not observed";
+		const off = app.backend.onEvent((_id, event) => {
+			if (event.type !== "subagent_update") return;
+			const queued = event.runs.find(
+				(run) => run.shortId === "A1" && run.round === 2 && run.status === "queued",
+			);
+			if (queued) queuedCancellation = queued.cancellation;
+		});
+		try {
+			await writeFile(join(app.cwd, "interrupted.txt"), "Original saved fact before interruption");
+			const parent = await app.create();
+			await app.run(parent.sessionId, "Create an interruptible child");
+			await started.promise;
+			const first = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
+			if (interruption === "tool-cancel") await app.run(parent.sessionId, "CANCEL_INTERRUPTED");
+			else
+				await app.backend.abort(
+					interruption === "user-cancel" ? (first?.childSessionId as string) : parent.sessionId,
+				);
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("aborted");
+			const oldFile = await readFile(first?.sessionFile as string, "utf8");
+			const childCount = app.requests.filter((context) =>
+				userContains(context, "CHILD_INTERRUPTED_CONTEXT"),
+			).length;
+			release.resolve();
+			await lateReturned.promise;
+			if (interruption === "parent-stop-reopen") {
+				const requests = app.requests.length;
+				await expect.poll(() => app.backend.closeSession(parent.sessionId, "gc")).toEqual({ closed: true });
+				await app.backend.openSession(parent.sessionFile as string);
+				expect(app.requests).toHaveLength(requests);
+			}
+			expect(
+				app.requests.filter((context) => userContains(context, "CHILD_INTERRUPTED_CONTEXT")),
+			).toHaveLength(childCount);
+			await writeFile(join(app.cwd, "interrupted.txt"), "Changed file must not be read again");
+			await app.run(parent.sessionId, "RESUME_INTERRUPTED explicitly from the saved context");
+			expect(receipt?.isError, JSON.stringify(receipt)).toBe(false);
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0])
+				.toMatchObject({
+					shortId: "A1",
+					title: "Interrupted context",
+					round: 2,
+					status: "done",
+					childSessionId: first?.childSessionId,
+					sessionFile: first?.sessionFile,
+				});
+			expect(contains(resumedContext as Context, "Original saved fact before interruption")).toBe(true);
+			expect(contains(resumedContext as Context, "Changed file must not be read again")).toBe(false);
+			expect(reads).toBe(1);
+			expect(
+				app.requests.filter((context) => userContains(context, "CHILD_INTERRUPTED_CONTEXT")),
+			).toHaveLength(childCount + 1);
+			const resumed = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
+			expect(resumed?.cancellation).toBeUndefined();
+			expect(queuedCancellation).toBeUndefined();
+			const saved = await readFile(first?.sessionFile as string, "utf8");
+			expect(saved.startsWith(oldFile)).toBe(true);
+			expect(saved).not.toContain("Old reply must not replace a resumed round");
+			await app.run(parent.sessionId, "READ_INTERRUPTED_ROUND");
+			expect(receipt?.details).toMatchObject({ runs: [{ round: 1, status: "aborted" }] });
+		} finally {
+			off();
+			release.resolve();
+			await app.close();
+		}
+	},
+);
+
+test("an explicit continuation waits until interrupted SDK cleanup is settled", async () => {
+	const started = latch(),
+		aborting = latch(),
+		abortReply = latch(),
+		release = latch();
+	let receipt: ToolResultMessage | undefined;
+	const app = await workflow(
+		async (context) => {
+			if (userContains(context, "CHILD_CLEANUP")) {
+				if (contains(context, "AFTER_CLEANUP")) return textReply("Resumed only after cleanup");
+				started.resolve();
+				await release.promise;
+				return textReply("Late old response");
+			}
+			const result = context.messages
+				.slice(lastUserIndex(context) + 1)
+				.find((message) => message.role === "toolResult") as ToolResultMessage | undefined;
+			if (result) {
+				receipt = result;
+				return textReply("Parent free");
+			}
+			if (lastUser(context).includes("TRY_RESUME"))
+				return callReply("subagent_send", { id: "A1", message: lastUser(context) });
+			return callReply("subagent", { title: "Cleanup boundary", task: "CHILD_CLEANUP" });
+		},
+		{ abortResponse: abortReply.promise, onAbort: () => aborting.resolve() },
+	);
+	try {
+		const parent = await app.create();
+		await app.run(parent.sessionId, "Create one child for cleanup");
+		await started.promise;
+		const first = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
+		const stopping = app.backend.abort(first?.childSessionId as string);
+		await aborting.promise;
+		await app.run(parent.sessionId, "TRY_RESUME before cleanup");
+		expect(receipt?.isError).toBe(true);
+		expect(app.requests.filter((context) => userContains(context, "CHILD_CLEANUP"))).toHaveLength(1);
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.round).toBe(1);
+		abortReply.resolve();
+		await stopping;
+		await expect
+			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+			.toBe("aborted");
+		await app.run(parent.sessionId, "TRY_RESUME AFTER_CLEANUP");
+		expect(receipt?.isError).toBe(false);
+		await expect
+			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0])
+			.toMatchObject({ round: 2, status: "done", childSessionId: first?.childSessionId });
+		expect(app.requests.filter((context) => userContains(context, "CHILD_CLEANUP"))).toHaveLength(2);
+	} finally {
+		abortReply.resolve();
+		release.resolve();
+		await app.close();
+	}
+});
+
+test("cancelling a never-started queued task does not turn a later send into an implicit fresh run", async () => {
+	const release = latch();
+	let started = 0,
+		receipt: ToolResultMessage | undefined;
+	const app = await workflow(async (context) => {
+		if (userContains(context, "CHILD_NOT_STARTED")) {
+			started++;
+			await release.promise;
+			return textReply("Finished");
+		}
+		const result = context.messages
+			.slice(lastUserIndex(context) + 1)
+			.find((message) => message.role === "toolResult") as ToolResultMessage | undefined;
+		if (result) {
+			receipt = result;
+			return textReply("Parent free");
+		}
+		if (lastUser(context).includes("CANCEL_QUEUED")) return callReply("subagent_cancel", { id: "A5" });
+		if (lastUser(context).includes("SEND_QUEUED"))
+			return callReply("subagent_send", { id: "A5", message: "Continue only from saved context" });
+		return callReply("subagent", {
+			tasks: Array.from({ length: 5 }, (_, n) => ({ title: `Queued ${n}`, task: `CHILD_NOT_STARTED ${n}` })),
+		});
+	});
+	try {
+		const parent = await app.create();
+		await app.run(parent.sessionId, "Create five tasks");
+		await expect.poll(() => started).toBe(4);
+		await app.run(parent.sessionId, "CANCEL_QUEUED");
+		await app.run(parent.sessionId, "SEND_QUEUED");
+		expect(receipt?.isError).toBe(true);
+		expect(JSON.stringify(receipt?.content)).toContain("Saved child context is unavailable");
+		expect(started).toBe(4);
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[4]).toMatchObject({
+			shortId: "A5",
+			round: 1,
+			status: "aborted",
+		});
+	} finally {
+		release.resolve();
+		await app.close();
+	}
+});
+
 test("continuing a failed round preserves its partial tool result without replaying the tool or old model request", async () => {
 	let reads = 0;
 	const app = await workflow((context) => {
@@ -457,7 +669,7 @@ test("an idle continuation rechecks the tightened parent permission with the sam
 	}
 });
 
-test("stopped and foreign delegations reject messages without creating another child request", async () => {
+test("a foreign parent cannot continue another parent's interrupted delegation", async () => {
 	const started = latch(),
 		release = latch();
 	let control: ToolResultMessage | undefined;
@@ -486,9 +698,6 @@ test("stopped and foreign delegations reject messages without creating another c
 			"aborted",
 		);
 		const requests = app.requests.filter((c) => userContains(c, "CHILD_STOP")).length;
-		await app.run(parent.sessionId, "SEND_STOPPED");
-		expect(control?.isError).toBe(true);
-		expect(JSON.stringify(control?.content)).toContain("Stopped delegations");
 		const other = await app.create();
 		await app.run(other.sessionId, "SEND_STOPPED");
 		expect(control?.isError).toBe(true);

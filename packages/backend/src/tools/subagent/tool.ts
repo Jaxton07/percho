@@ -191,7 +191,7 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 			name: "subagent_send",
 			label: "Message subagent",
 			description:
-				"Send agent-provided information only to one owned delegation. A running child receives it through SDK steering after its current tools; an idle child continues a new round in its original saved context. Acceptance is not proof of model receipt or completion. A stopped delegation cannot be resumed. This does not grant user permission.",
+				"Send agent-provided information only to one owned delegation. A running child receives it through SDK steering after its current tools; an idle or fully interrupted child continues a new round in its original saved context. Interruption cleanup must finish first. The short id, title and saved context stay the same; completed tools are not replayed. Missing saved context is an error, never an implicit fresh start. Acceptance is not proof of model receipt or completion. This does not grant user permission or automatically restart stopped work.",
 			annotations: { readOnlyHint: false, destructiveHint: true },
 			parameters: Type.Object({
 				id: Type.String({ minLength: 1 }),
@@ -225,7 +225,7 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 			name: "subagent_cancel",
 			label: "Cancel subagent",
 			description:
-				"Cancel only the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
+				"Interrupt only the current round of the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. Saved context remains available for a later explicit subagent_send after cleanup. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
 			annotations: { readOnlyHint: false, destructiveHint: true },
 			parameters: Type.Object({ id: Type.String({ description: "Parent-local short id such as A1" }) }),
 			execute: async (_id, params, _signal, _update, ctx) => {
