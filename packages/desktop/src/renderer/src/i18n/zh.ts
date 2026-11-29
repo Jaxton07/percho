@@ -555,7 +555,6 @@ export const zh = {
 			subagentWait: "正在等待子代理",
 			subagentStatus: "正在查看子代理状态",
 			subagentCancel: "正在中断子代理",
-			toolResultRead: "正在重读工具结果",
 			toolSearch: "正在查找可用工具",
 			packageSearch: "正在查找相关扩展",
 			chart: "正在准备图表…",

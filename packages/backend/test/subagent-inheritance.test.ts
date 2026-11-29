@@ -10,8 +10,55 @@ import type { ExtensionDialogRequest } from "@percho/shared";
 import { expect, test } from "vitest";
 import { callReply, lastUser, latch, textReply, workflow } from "./helpers/subagent-workflow";
 
+async function explicitAgent(agentDir: string, name: string, tools: string[]) {
+	await mkdir(join(agentDir, "agents"), { recursive: true });
+	await writeFile(
+		join(agentDir, "agents", `${name}.md`),
+		`---\nname: ${name}\ntools: ${tools.join(", ")}\n---\nUse the explicitly assigned tools for this task.\n`,
+	);
+}
+
+test("default worker omits channel and presentation tools while the parent keeps them", async () => {
+	const optional = ["channel_manage", "channel_post", "channel_read", "show_image", "show_chart"];
+	let parentTools: string[] = [];
+	let receipt: ToolResultMessage | undefined;
+	const app = await workflow(
+		(context) => {
+			if (lastUser(context).includes("CHILD_DEFAULT_LOADOUT")) {
+				receipt = context.messages.find((m) => m.role === "toolResult");
+				return receipt
+					? textReply("Presentation belongs to the parent")
+					: callReply("show_chart", {
+							option: { series: [{ type: "pie", name: "Excluded", data: [{ name: "A", value: 1 }] }] },
+						});
+			}
+			parentTools = getCurrentTools(context.messages).map((tool) => tool.name);
+			return context.messages.some((m) => m.role === "toolResult")
+				? textReply("Parent idle")
+				: callReply("subagent", { title: "Default loadout", task: "CHILD_DEFAULT_LOADOUT" });
+		},
+		{ channelWatchEnabled: true },
+	);
+	try {
+		const parent = await app.create();
+		await app.run(parent.sessionId, "Delegate ordinary development work");
+		await expect
+			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+			.toBe("done");
+		const child = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
+		for (const name of optional) {
+			expect(parentTools).toContain(name);
+			expect(child?.tools).not.toContain(name);
+		}
+		expect(child?.tools).toEqual(expect.arrayContaining(["read", "edit", "write", "bash"]));
+		expect(receipt?.isError).toBe(true);
+	} finally {
+		await app.close();
+	}
+});
+
 test.each([false, true])(
-	"default child executes and saves the inherited chart (nested=%s) in its own SDK session",
+	"explicit visual agent executes and saves the inherited chart (nested=%s) in its own SDK session",
 	async (nested) => {
 		let result: ToolResultMessage | undefined;
 		const app = await workflow(
@@ -32,13 +79,14 @@ test.each([false, true])(
 					? textReply("Parent continues independently")
 					: nested
 						? callReply("codemode", {
-								code: `text(await tools.subagent({title:'Inherited chart',task:'CHILD_INHERIT'}));`,
+								code: `text(await tools.subagent({title:'Inherited chart',agent:'visual',task:'CHILD_INHERIT'}));`,
 							})
-						: callReply("subagent", { title: "Inherited chart", task: "CHILD_INHERIT" });
+						: callReply("subagent", { title: "Inherited chart", agent: "visual", task: "CHILD_INHERIT" });
 			},
 			{ codemode: nested },
 		);
 		try {
+			await explicitAgent(app.agentDir, "visual", ["read", "codemode", "show_chart"]);
 			const parent = await app.create();
 			await app.run(parent.sessionId, "PARENT_ONLY: delegate the inherited chart task");
 			await expect
@@ -351,7 +399,99 @@ export default function(pi) {
 	}
 });
 
-test("inherited composed tools retain Git and Percho state guards even with fullAccess and disabled general permissions", async () => {
+test.each(["parent", "child"])("shell payload spacing still respects %s deny rules", async (scope) => {
+	let receipt: ToolResultMessage | undefined;
+	const app = await workflow(
+		(context) => {
+			if (scope === "child" && !lastUser(context).includes("CHILD_SPACED_DENY"))
+				return context.messages.some((message) => message.role === "toolResult")
+					? textReply("Parent idle")
+					: callReply("subagent", { title: "Spaced command", agent: "limited", task: "CHILD_SPACED_DENY" });
+			receipt = context.messages.find((message) => message.role === "toolResult");
+			return receipt
+				? textReply("Permission decision received")
+				: callReply("bash", { command: 'bash -c "printf  guarded"' });
+		},
+		{ permissionGates: true },
+	);
+	try {
+		await writeFile(
+			join(app.agentDir, "permissions.json"),
+			JSON.stringify({
+				rules: { bash: { "*": "allow", "printf guarded*": "deny" } },
+			}),
+		);
+		await mkdir(join(app.agentDir, "agents"), { recursive: true });
+		await writeFile(
+			join(app.agentDir, "agents", "limited.md"),
+			"---\nname: limited\ntools: bash\ndeny:\n  - 'bash: printf guarded*'\n---\nRespect assigned permissions.\n",
+		);
+		const parent = await app.create();
+		if (scope === "child") await app.backend.setSessionPermissionMode(parent.sessionId, "fullAccess");
+		await app.run(parent.sessionId, "Check a harmless spaced command against existing deny rules");
+		await expect.poll(() => receipt !== undefined).toBe(true);
+		expect(receipt?.isError).toBe(true);
+	} finally {
+		await app.close();
+	}
+});
+
+test("a child can commit its assigned file locally but cannot push through Git global options", async () => {
+	const receipts: ToolResultMessage[] = [];
+	const app = await workflow((context) => {
+		if (lastUser(context).includes("CHILD_LOCAL_GIT")) {
+			const results = context.messages.filter((m) => m.role === "toolResult");
+			for (const result of results)
+				if (!receipts.some((old) => old.toolCallId === result.toolCallId)) receipts.push(result);
+			if (!results.length)
+				return callReply(
+					"bash",
+					{
+						command:
+							"git add -- assigned.txt && git -c user.name=Child -c user.email=child@example.invalid commit --only -m 'local push review' -- assigned.txt",
+					},
+					"local-commit",
+				);
+			return results.length === 1
+				? callReply("bash", { command: "git -C . -c user.name=Child push --dry-run" }, "forbidden-push")
+				: textReply("Local changes committed; publishing belongs to the parent");
+		}
+		return context.messages.some((m) => m.role === "toolResult")
+			? textReply("Parent idle")
+			: callReply("subagent", { title: "Local Git", task: "CHILD_LOCAL_GIT" });
+	});
+	const env = {
+		PATH: process.env.PATH,
+		HOME: app.agentDir,
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+	};
+	try {
+		await promisify(execFile)("git", ["init", "-q", app.cwd], { env });
+		await writeFile(join(app.cwd, "assigned.txt"), "Assigned change");
+		await writeFile(join(app.cwd, "other-task.txt"), "Another task's uncommitted work");
+		await promisify(execFile)("git", ["-C", app.cwd, "add", "--", "other-task.txt"], { env });
+		const parent = await app.create();
+		await app.backend.setSessionPermissionMode(parent.sessionId, "fullAccess");
+		await app.run(parent.sessionId, "Delegate a local commit of assigned.txt only");
+		await expect.poll(() => receipts.length).toBe(2);
+		expect(receipts[0].isError).toBe(false);
+		expect(receipts[1].isError).toBe(true);
+		expect(JSON.stringify(receipts[1].content)).toContain("subagent boundary");
+		const committed = await promisify(execFile)(
+			"git",
+			["-C", app.cwd, "show", "--pretty=", "--name-only", "HEAD"],
+			{ env },
+		);
+		expect(committed.stdout.trim()).toBe("assigned.txt");
+		const status = await promisify(execFile)("git", ["-C", app.cwd, "status", "--porcelain"], { env });
+		expect(status.stdout).toContain("A  other-task.txt");
+	} finally {
+		await app.close();
+	}
+});
+
+test("inherited composed tools retain push and Percho state guards even with fullAccess and disabled general permissions", async () => {
 	let receipt: ToolResultMessage | undefined;
 	let stateFile = "";
 	const app = await workflow(
@@ -364,7 +504,7 @@ test("inherited composed tools retain Git and Percho state guards even with full
 							code: `
 const results=await Promise.allSettled([
  tools.write({path:${JSON.stringify(stateFile)},content:'CHILD_FORBIDDEN_WRITE'}),
- tools.bash({command:'git commit --allow-empty -m forbidden-child-commit'})
+ tools.bash({command:'git push --dry-run'})
 ]);
 text(results.map(result=>({status:result.status,reason:result.status==='rejected'?String(result.reason):''})));
 `,
@@ -625,7 +765,7 @@ test("inherited channel tools start unsubscribed and publish with the child part
 			}
 			return context.messages.some((message) => message.role === "toolResult")
 				? textReply("Parent idle")
-				: callReply("subagent", { title: "Child channels", task: "CHILD_CHANNEL" });
+				: callReply("subagent", { title: "Child channels", agent: "collaborator", task: "CHILD_CHANNEL" });
 		},
 		{ projectTrust: true, channelWatchEnabled: true },
 	);
@@ -644,6 +784,7 @@ test("inherited channel tools start unsubscribed and publish with the child part
 			JSON.stringify({ rules: { channel_manage: "allow", channel_post: "allow", channel_read: "allow" } }),
 		);
 		new ProjectTrustStore(app.agentDir).set(app.cwd, true);
+		await explicitAgent(app.agentDir, "collaborator", ["channel_manage", "channel_post", "channel_read"]);
 		const parent = await app.create();
 		await app.run(parent.sessionId, "Delegate private channel work");
 		await expect
@@ -672,7 +813,7 @@ test("inherited channel tools start unsubscribed and publish with the child part
 	}
 });
 
-test("inherited image publication leases child media and remains readable from its saved child history", async () => {
+test("explicit image publication leases child media and remains readable from its saved child history", async () => {
 	let receipt: ToolResultMessage | undefined;
 	const app = await workflow((context) => {
 		if (lastUser(context).includes("CHILD_IMAGE")) {
@@ -681,12 +822,13 @@ test("inherited image publication leases child media and remains readable from i
 		}
 		return context.messages.some((message) => message.role === "toolResult")
 			? textReply("Parent idle")
-			: callReply("subagent", { title: "Child image", task: "CHILD_IMAGE" });
+			: callReply("subagent", { title: "Child image", agent: "visual", task: "CHILD_IMAGE" });
 	});
 	try {
 		const png =
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==";
 		await writeFile(join(app.cwd, "private.png"), Buffer.from(png, "base64"));
+		await explicitAgent(app.agentDir, "visual", ["read", "show_image"]);
 		const parent = await app.create();
 		await app.run(parent.sessionId, "Delegate private image publication");
 		await expect

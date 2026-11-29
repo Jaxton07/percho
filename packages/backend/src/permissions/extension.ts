@@ -96,7 +96,7 @@ export function makePermissionGateExtension(
 					if (violation)
 						return {
 							block: true,
-							reason: `代理边界 (subagent boundary): ${violation}. permissions.json 无法放行；自定义 deny 可修改 agent 定义收紧或移除，git 白名单与 Percho 目录只读不可放宽。不要换写法重试。`,
+							reason: `代理边界 (subagent boundary): ${violation}. permissions.json 无法放行；自定义 deny 可修改 agent 定义收紧或移除，git push 禁止与 Percho 目录只读不可放宽。不要换写法重试。`,
 						};
 				}
 				const config = loadConfig();

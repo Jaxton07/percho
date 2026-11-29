@@ -7,7 +7,7 @@ import {
 	type SessionMessage,
 	SUBAGENT_REPORT_CUSTOM_TYPE,
 } from "@percho/shared";
-import { hasSavedResultRead } from "../tools/tool-result-read";
+import { hasSavedResultRead } from "../session/legacy-tool-results";
 
 /**
  * LAN 白名单投影（spec §5.5）：剥除手机端不需要且敏感的字段——

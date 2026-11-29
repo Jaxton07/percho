@@ -103,14 +103,14 @@ test("old evaporation settings cannot replace saved long output before native co
 	}
 });
 
-test("one production session keeps full saved output before the 80% line and rereads it after automatic compaction", async () => {
+test("one production session keeps original output before the 80% line and preserves history after compaction", async () => {
 	const original = Array.from(
 		{ length: 200 },
 		(_, n) => `Integrated ${n}: 甲🙂 ${"original evidence ".repeat(6)}`,
 	).join("\n");
 	let summaries = 0,
-		beforeCompaction: ToolResultMessage | undefined;
-	const chunks: string[] = [];
+		beforeCompaction: ToolResultMessage | undefined,
+		afterCompaction: ToolResultMessage | undefined;
 	const reasons: string[] = [];
 	const app = await workflow((context) => {
 		if (
@@ -121,7 +121,7 @@ test("one production session keeps full saved output before the 80% line and rer
 			)
 		) {
 			summaries++;
-			return textReply("Earlier original output is saved; use its real reference rather than rerunning.");
+			return textReply("Earlier work was completed; use this summary for subsequent work.");
 		}
 		const user = lastUser(context);
 		const results = context.messages
@@ -129,24 +129,10 @@ test("one production session keeps full saved output before the 80% line and rer
 			.filter((message) => message.role === "toolResult");
 		if (user.includes("MAKE_LONG") && !results.length)
 			return callReply("read", { path: "integrated.txt" }, "integrated-long");
-		if (user.includes("RECOVER_LONG")) {
-			const latest = results.at(-1);
-			if (!latest)
-				return callReply(
-					"tool_result_read",
-					{ toolCallId: "integrated-long", length: 16000 },
-					"recover-first",
-				);
-			const data = latest.details as { text: string; range: { end: number; hasMore: boolean } };
-			chunks.push(data.text);
-			if (data.range.hasMore)
-				return callReply(
-					"tool_result_read",
-					{ toolCallId: "integrated-long", offset: data.range.end, length: 16000 },
-					"recover-rest",
-				);
-			return textReply("Recovered the saved facts without executing read again");
-		}
+		if (user.includes("AFTER_COMPACTION"))
+			afterCompaction = context.messages.find(
+				(message) => message.role === "toolResult" && message.toolCallId === "integrated-long",
+			) as ToolResultMessage | undefined;
 		if (user.includes("KEEP_LONG"))
 			beforeCompaction = context.messages.find(
 				(message) => message.role === "toolResult" && message.toolCallId === "integrated-long",
@@ -172,10 +158,10 @@ test("one production session keeps full saved output before the 80% line and rer
 		expect(summaries).toBe(0);
 		expect(beforeCompaction?.content).toEqual([{ type: "text", text: original }]);
 		const prefix = await readFile(session.sessionFile as string, "utf8");
-		await app.run(session.sessionId, "RECOVER_LONG from the saved result after the normal threshold");
+		await app.run(session.sessionId, "AFTER_COMPACTION continue from the summary after the normal threshold");
 		expect(reasons).toEqual(["threshold"]);
 		expect(summaries).toBeGreaterThan(0);
-		expect(chunks.join("")).toBe(original);
+		expect(afterCompaction).toBeUndefined();
 		const saved = await readFile(session.sessionFile as string, "utf8");
 		expect(saved.startsWith(prefix)).toBe(true);
 		expect(saved).toContain('"type":"compaction"');
@@ -189,7 +175,7 @@ test("one production session keeps full saved output before the 80% line and rer
 				.flatMap((entry) => entry.message.content)
 				.filter((block) => block.type === "toolCall" && block.name === "read"),
 		).toHaveLength(1);
-		expect(app.requests.length - summaries).toBe(6);
+		expect(app.requests.length - summaries).toBe(4);
 		expect(await readFile(path, "utf8")).toBe(JSON.stringify(settings));
 	} finally {
 		off();

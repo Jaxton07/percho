@@ -15,7 +15,7 @@ import {
 	type SessionToolCall,
 	SUBAGENT_INPUT_CUSTOM_TYPE,
 } from "@percho/shared";
-import { hasSavedResultRead } from "../tools/tool-result-read";
+import { hasSavedResultRead } from "./legacy-tool-results";
 import { projectUiResults } from "./ui-result-history";
 
 /**

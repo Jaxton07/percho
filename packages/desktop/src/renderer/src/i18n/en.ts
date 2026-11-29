@@ -578,7 +578,6 @@ export const en: Messages = {
 			subagentWait: "Waiting for subagents",
 			subagentStatus: "Inspecting subagents",
 			subagentCancel: "Interrupting subagent",
-			toolResultRead: "Rereading saved tool result",
 			toolSearch: "Finding available tools",
 			packageSearch: "Finding relevant extensions",
 			chart: "Preparing chart…",

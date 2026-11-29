@@ -69,7 +69,6 @@ it.each([
 	["subagent_wait", "", "正在等待子代理", "Waiting for subagents"],
 	["subagent_status", "", "正在查看子代理状态", "Inspecting subagents"],
 	["subagent_cancel", "", "正在中断子代理", "Interrupting subagent"],
-	["tool_result_read", "", "正在重读工具结果", "Rereading saved tool result"],
 	["todo", "", "正在编辑 TODO 内容", "Editing TODO content"],
 	["tool_search", "", "正在查找可用工具", "Finding available tools"],
 	["show_chart", "", "正在准备图表…", "Preparing chart…"],
