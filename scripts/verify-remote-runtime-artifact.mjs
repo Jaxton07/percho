@@ -47,7 +47,10 @@ const agentTypes = await readFile(
 	"/runtime/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts",
 	"utf8",
 );
-assert.match(sessionTypes, /tryAcquireIdleLease\(\): SessionIdleLease \| undefined/);
+assert.match(
+	sessionTypes,
+	/tryAcquireIdleLease\(options\?:\s*\{\s*cancelCacheWarming\?:\s*boolean\s*\}\): SessionIdleLease \| undefined/,
+);
 assert.match(sessionTypes, /setCompactionPolicy\(policy: CompactionRequestPolicy \| undefined\)/);
 assert.match(sessionTypes, /type: "agent_settled"/);
 assert.match(rootTypes, /type SessionIdleLease/);
