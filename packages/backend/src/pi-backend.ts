@@ -107,6 +107,7 @@ import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
 import { RUNTIME_MESSAGE_BYTES } from "./runtime/frames";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
+import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
 import {
 	composerInputBridge,
@@ -350,6 +351,7 @@ export class PiBackend {
 	beginShutdown(): void {
 		if (this.stopping) return;
 		this.stopping = true;
+		this.automaticDelivery.dispose();
 		this.channelWake.dispose();
 		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
 		this.backgroundCleanup.clear();
@@ -421,8 +423,10 @@ export class PiBackend {
 		string,
 		{ entry: RegisteredSession; timer: ReturnType<typeof setTimeout> }
 	>();
+	private readonly automaticDelivery = new AutomaticDelivery();
 	private readonly channelWake = new ChannelWakeCoordinator(
-		(id, root, valid) => this.attemptChannelWake(id, root, valid),
+		this.automaticDelivery,
+		(id, root, context) => this.attemptChannelWake(id, root, context),
 		(id, error) => log.warn("channel wake unavailable", id, error),
 	);
 	private readonly sessionDisposals = new WeakMap<RegisteredSession, Promise<void>>();
@@ -639,8 +643,9 @@ export class PiBackend {
 	private async attemptChannelWake(
 		id: string,
 		root: string,
-		valid: () => boolean,
-	): Promise<"done" | "busy" | "paused"> {
+		context: DeliveryContext,
+	): Promise<DeliveryResult> {
+		const { valid } = context;
 		if (this.stopping || !valid()) return "done";
 		if (!readChannelWatchEnabled(getAgentDir())) return "paused";
 		if (this.pendingControls.has(id)) return "busy";
@@ -732,9 +737,6 @@ export class PiBackend {
 				throw new Error("Channel project trust was revoked");
 			// Membership checks are asynchronous; fence directory removal/replacement at the actual SDK entry.
 			this.checkWakeDirectory(entry.cwd, directory);
-			// No await between releasing this lease and SDK's synchronous message admission.
-			const lease = entry.session.tryAcquireIdleLease({ cancelCacheWarming: true });
-			if (!lease) return "busy";
 			const updates = this.channelWake.pending(id);
 			const topics = updates.map((update) => update.topic);
 			const wakeId = randomUUID();
@@ -746,19 +748,23 @@ export class PiBackend {
 				humanCandidates: new Set(),
 				notification: { id: wakeId, root, entries: updates.map((update) => ({ ...update, unread: 1 })) },
 			};
-			this.automaticRuns.set(entry.session, run);
-			lease.release();
+			const session = entry.session;
 			try {
-				started = true;
-				await entry.session.sendCustomMessage(
-					{
-						customType: "channel-wakeup",
-						display: true,
-						details: { topics, wakeId },
-						content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理；无需行动时直接结束，不要发送无意义确认或客套。`,
-					},
-					{ triggerTurn: true, deliverAs: "followUp" },
-				);
+				const work = context.start(session, () => {
+					this.automaticRuns.set(session, run);
+					started = true;
+					return session.sendCustomMessage(
+						{
+							customType: "channel-wakeup",
+							display: true,
+							details: { topics, wakeId },
+							content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理；无需行动时直接结束，不要发送无意义确认或客套。`,
+						},
+						{ triggerTurn: true, deliverAs: "followUp" },
+					);
+				});
+				if (!work) return "busy";
+				await work;
 				if (!run.human && !this.stopping && !this.wakePauses.has(id)) {
 					if (run.outcome === "failed")
 						await this.saveWakePause(id, file, { reason: "failed", timestamp: Date.now() });
@@ -770,7 +776,7 @@ export class PiBackend {
 						});
 				}
 			} finally {
-				this.automaticRuns.delete(entry.session);
+				if (started) this.automaticRuns.delete(session);
 			}
 			return "done";
 		} catch (error) {
@@ -4141,6 +4147,7 @@ export class PiBackend {
 
 	dispose(): void {
 		this.stopping = true;
+		this.automaticDelivery.dispose();
 		this.channelWake.dispose();
 		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
 		this.backgroundCleanup.clear();

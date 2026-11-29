@@ -1,4 +1,10 @@
 import type {
+	AutomaticDelivery,
+	DeliveryContext,
+	DeliveryResult,
+	DeliverySource,
+} from "../../session/automatic-delivery";
+import type {
 	ChannelCommittedPost,
 	ChannelNotificationMember,
 	ChannelNotificationSnapshotEntry,
@@ -12,9 +18,7 @@ export interface PendingChannelUpdate {
 interface PendingSession {
 	root: string;
 	updates: Map<string, PendingChannelUpdate>;
-	running: boolean;
-	version: number;
-	timer?: ReturnType<typeof setTimeout>;
+	source: DeliverySource;
 }
 
 /** Only unacknowledged updates live here. The database remains membership/read authority. */
@@ -22,11 +26,8 @@ export class ChannelWakeCoordinator {
 	private readonly sessions = new Map<string, PendingSession>();
 	private disposed = false;
 	constructor(
-		private readonly attempt: (
-			id: string,
-			root: string,
-			valid: () => boolean,
-		) => Promise<"done" | "busy" | "paused">,
+		private readonly delivery: AutomaticDelivery,
+		private readonly attempt: (id: string, root: string, context: DeliveryContext) => Promise<DeliveryResult>,
 		private readonly onError: (id: string, error: unknown) => void,
 	) {}
 
@@ -35,7 +36,7 @@ export class ChannelWakeCoordinator {
 		for (const recipient of post.recipients) {
 			let state = this.sessions.get(recipient.sessionId);
 			if (!state) {
-				state = { root: post.projectRoot, updates: new Map(), running: false, version: 0 };
+				state = this.createSession(recipient.sessionId, post.projectRoot);
 				this.sessions.set(recipient.sessionId, state);
 			}
 			if (state.root !== post.projectRoot) continue;
@@ -46,7 +47,7 @@ export class ChannelWakeCoordinator {
 					epoch: recipient.epoch,
 					upper: post.message.id,
 				});
-			this.schedule(recipient.sessionId, state, 0);
+			this.delivery.notify(recipient.sessionId, state.source);
 		}
 	}
 
@@ -79,10 +80,8 @@ export class ChannelWakeCoordinator {
 	clear(id: string): void {
 		const state = this.sessions.get(id);
 		if (!state) return;
-		state.version++;
+		this.delivery.cancel(id, state.source);
 		state.updates.clear();
-		if (state.timer) clearTimeout(state.timer);
-		state.timer = undefined;
 		this.releaseEmpty(id, state);
 	}
 
@@ -91,47 +90,47 @@ export class ChannelWakeCoordinator {
 	}
 
 	check(id: string): void {
-		const state = this.sessions.get(id);
-		if (state) this.schedule(id, state, 0);
+		this.delivery.check(id);
 	}
 
 	dispose(): void {
 		this.disposed = true;
-		for (const state of this.sessions.values()) if (state.timer) clearTimeout(state.timer);
+		this.clearAll();
 		this.sessions.clear();
 	}
 
-	private releaseEmpty(id: string, state: PendingSession): void {
-		if (!state.running && !state.updates.size && this.sessions.get(id) === state) {
-			if (state.timer) clearTimeout(state.timer);
+	private releaseEmpty(id: string, state: PendingSession, completed = false): void {
+		if (
+			!state.updates.size &&
+			(completed || !this.delivery.active(id, state.source)) &&
+			this.sessions.get(id) === state
+		) {
 			this.sessions.delete(id);
+			this.delivery.cancel(id, state.source);
 		}
 	}
-	private schedule(id: string, state: PendingSession, delay: number): void {
-		if (this.disposed || state.running || state.timer || !state.updates.size) return;
-		// Only a target with pending work is retried. No global session scan or task replay.
-		state.timer = setTimeout(() => {
-			state.timer = undefined;
-			void this.run(id, state);
-		}, delay);
-		state.timer.unref();
-	}
-	private async run(id: string, state: PendingSession): Promise<void> {
-		if (this.disposed || this.sessions.get(id) !== state || state.running) return;
-		state.running = true;
-		const version = state.version;
-		const valid = () => !this.disposed && this.sessions.get(id) === state && state.version === version;
-		let result: "done" | "busy" | "paused" = "paused";
-		try {
-			result = await this.attempt(id, state.root, valid);
-		} catch (error) {
-			this.onError(id, error);
-		} finally {
-			state.running = false;
-			if (result === "paused" && state.version === version) state.updates.clear();
-			this.releaseEmpty(id, state);
-			if (!this.disposed && this.sessions.get(id) === state)
-				this.schedule(id, state, result === "busy" ? 100 : 0);
-		}
+	private createSession(id: string, root: string): PendingSession {
+		const state: PendingSession = {
+			root,
+			updates: new Map(),
+			source: {
+				pending: () => state.updates.size > 0,
+				attempt: async (context) => {
+					try {
+						const result = await this.attempt(id, root, context);
+						if (result === "paused" && context.valid()) state.updates.clear();
+						return result;
+					} finally {
+						this.releaseEmpty(id, state, true);
+					}
+				},
+				onError: (error) => {
+					state.updates.clear();
+					this.releaseEmpty(id, state, true);
+					this.onError(id, error);
+				},
+			},
+		};
+		return state;
 	}
 }
