@@ -1,7 +1,9 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context, ToolResultMessage } from "@earendil-works/pi-ai";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import * as agentDefinitions from "../src/tools/subagent/agents";
+import { SubagentGroup } from "../src/tools/subagent/group";
 import {
 	callReply,
 	isParentReport,
@@ -364,6 +366,8 @@ test("a foreign child header is rejected before SDK migration can rewrite the fi
 });
 
 test("a targeted cancel wins against a continuation still discovering its definition", async () => {
+	const discovering = latch(),
+		releaseDiscovery = latch();
 	const app = await workflow(
 		(context) => {
 			if (userContains(context, "CHILD_CANCEL_RACE")) return textReply("Original child report");
@@ -384,10 +388,36 @@ test("a targeted cancel wins against a continuation still discovering its defini
 		await expect
 			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
 			.toBe("done");
+		// Hold the real discovery result and deliver cancellation only after send entered discovery.
+		// Concurrent codemode HTTP calls alone do not guarantee either ordering.
+		const discover = agentDefinitions.discoverAgents;
+		const discovery = vi.spyOn(agentDefinitions, "discoverAgents").mockImplementation(async (...args) => {
+			const agents = await discover(...args);
+			discovering.resolve();
+			await releaseDiscovery.promise;
+			return agents;
+		});
+		const cancel = SubagentGroup.prototype.cancel;
+		const cancellation = vi.spyOn(SubagentGroup.prototype, "cancel").mockImplementation(async function (
+			this: SubagentGroup,
+			ctx,
+			id,
+		) {
+			await discovering.promise;
+			try {
+				return await cancel.call(this, ctx, id);
+			} finally {
+				releaseDiscovery.resolve();
+			}
+		});
 		await app.run(parent.sessionId, "RACE_SEND");
+		expect(discovery).toHaveBeenCalledOnce();
+		expect(cancellation).toHaveBeenCalledOnce();
 		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.round).toBe(1);
 		expect(app.requests.filter((c) => userContains(c, "CHILD_CANCEL_RACE"))).toHaveLength(1);
 	} finally {
+		discovering.resolve();
+		releaseDiscovery.resolve();
 		await app.close();
 	}
 });
@@ -476,7 +506,8 @@ test.each([false, true])(
 			const first = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
 			expect(first?.summary?.commands.map((c) => c.command)).toEqual(["printf first-round-command"]);
 			if (reopened) {
-				expect(await app.backend.closeSession(parent.sessionId)).toEqual({ closed: true });
+				// Child completion can still be waking its parent; GC waits for that SDK work to settle.
+				await expect.poll(() => app.backend.closeSession(parent.sessionId, "gc")).toEqual({ closed: true });
 				await app.backend.openSession(parent.sessionFile as string);
 			}
 			await app.run(parent.sessionId, "CONTINUE_TARGET");
