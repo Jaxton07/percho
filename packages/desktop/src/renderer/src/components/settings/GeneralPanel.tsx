@@ -8,7 +8,7 @@ import { TaskNotificationSettings } from "./TaskNotificationSettings";
 
 const LANGUAGES: Language[] = ["zh", "en"];
 
-/** 通用设置面板（上下文蒸发为内置常开策略，不提供开关） */
+/** 通用设置面板 */
 export function GeneralPanel() {
 	const t = useT();
 	const codemodeEnabled = useSettingsStore((s) => s.codemodeEnabled);

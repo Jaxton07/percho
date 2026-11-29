@@ -5,7 +5,6 @@ import {
 	clampSidebarWidth,
 	clampUiFontSize,
 	environmentEntityRef,
-	type PermissionMode,
 	type Rect,
 	type SessionWorkspaceSnapshot,
 	type UiState,
@@ -46,19 +45,6 @@ function stringArray(value: unknown): string[] {
 	return Array.isArray(value)
 		? value.filter((item): item is string => typeof item === "string" && item !== "" && isLocalIdentity(item))
 		: [];
-}
-
-/**
- * 按会话记住的权限模式：只收已知枚举值，且**丢掉 `default`**（写侧本就不存，脏文件也归一化掉，文件不会越用越大）。
- */
-function permissionModeMap(value: unknown): Record<string, PermissionMode> {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-	const out: Record<string, PermissionMode> = {};
-	for (const [sessionId, mode] of Object.entries(value as Record<string, unknown>)) {
-		if (sessionId === "" || !isLocalIdentity(sessionId)) continue;
-		if (mode === "fullAccess") out[sessionId] = mode;
-	}
-	return out;
 }
 
 /** 会话文件路径数组清洗：trim → 去空 → 去重（保序）。与 `stringArray` 分开，不动它的既有语义 */
@@ -142,7 +128,6 @@ function normalize(parsed: UiStateFileShape): UiState {
 			typeof parsed.taskNotificationsEnabled === "boolean" ? parsed.taskNotificationsEnabled : true,
 		// 置顶列表：脏值（手改文件/旧版本）过滤成非空字符串数组（渲染侧另会忽略未知 id）
 		pinnedSessions: stringArray(parsed.pinnedSessions),
-		sessionPermissionModes: permissionModeMap(parsed.sessionPermissionModes),
 		// 顶栏是否显示工作区胶囊（旧字段 topBarVisible 已废弃：顶栏现在常驻，不再整条隐藏）
 		barSessionsVisible,
 		sessionRailEnabled,
@@ -173,6 +158,13 @@ function normalize(parsed: UiStateFileShape): UiState {
 export async function loadUiState(): Promise<UiState | null> {
 	const parsed = await uiStateStore().read();
 	if (!parsed) return null;
+	if (Object.hasOwn(parsed, "sessionPermissionModes")) {
+		// Retire only the old UI authority. Never import it into backend control records.
+		await uiStateStore().update((draft) => {
+			if (draft) delete (draft as unknown as Record<string, unknown>).sessionPermissionModes;
+			return draft;
+		});
+	}
 	const model = parsed.lastUsedModel ?? parsed.currentModel;
 	if (model && typeof model.provider !== "string") return null;
 	if (model && typeof model.modelId !== "string") return null;

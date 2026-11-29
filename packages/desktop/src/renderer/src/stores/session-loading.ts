@@ -1,6 +1,7 @@
 import type { PermissionMode, SessionMeta } from "@percho/shared";
-import { environmentEntityRef } from "@percho/shared";
+import { environmentEntityKey, environmentEntityRef, REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { measureRendererSwitch } from "../lib/session-switch-probe";
 import { installSessionBaseline } from "./session-baseline-install";
@@ -18,13 +19,12 @@ import {
 } from "./session-history";
 import { pushToast } from "./toasts";
 import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
-import { useUiPreferencesStore } from "./ui-preferences";
 
 export interface SessionDataPorts {
+	getCachedMeta?(file: string): SessionMeta | undefined;
 	isOpen(sessionId: string): boolean;
 	isReadOnly(sessionId: string): boolean;
 	landMeta(meta: SessionMeta): void;
-	readPermissionMode(sessionId: string): PermissionMode | undefined;
 	writePermissionMode(sessionId: string, mode: PermissionMode): void;
 }
 
@@ -36,7 +36,7 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	/**
 	 * 打开会话时同步四件套：消息历史（可选跳过 live 态）、排队队列、todo 面板、权限模式。
 	 * 取数并行（各写 store 不同字段，无交叉读），应用顺序保持 history → queue → todos。
-	 * 权限模式对齐后端真值：关 tab 重开后端已归零 default，拉回防 stale（spec permission-mode D1）。
+	 * 权限模式以后端基线为准，不从界面偏好恢复。
 	 *
 	 * 同会话同时在途时复用同一个 Promise（spec D3，见 `ensureOpenSession`）：open 完成时 meta 会先落进
 	 * `sessions`，用户这时再点那一行就走 `switchSession` 的懒加载，两条路会撞车重复拉四件套。
@@ -103,20 +103,6 @@ export function createSessionLoader(ports: SessionDataPorts) {
 			});
 			if (!installed) return;
 			finishSessionHistory(sessionId, baseline.hydrationToken);
-			// 本机持久偏好只在对应打开代次仍有效时恢复，不能盖到重开的同ID实例上。
-			const remembered =
-				environmentEntityRef(sessionId).environment.kind === "local"
-					? useUiPreferencesStore.getState().sessionPermissionModes[sessionId]
-					: undefined;
-			if (remembered && remembered !== baseline.permissionMode) {
-				try {
-					await getExecutionApi(sessionId).setPermissionMode({ sessionId, mode: remembered });
-					if (historyOpenEpoch(sessionId) === openingEpoch && ports.isOpen(sessionId))
-						ports.writePermissionMode(sessionId, remembered);
-				} catch (error) {
-					console.warn("恢复会话权限模式失败", error);
-				}
-			}
 		} catch (error) {
 			failSessionBaseline(sessionId, token);
 			if (
@@ -126,22 +112,6 @@ export function createSessionLoader(ports: SessionDataPorts) {
 			)
 				setSessionHistoryLoadError(sessionId, error);
 			throw error;
-		}
-	}
-
-	/** GC重建后恢复renderer档位；有效失败回落backend default并提示，持久偏好留待下次重试。 */
-	async function restorePermissionMode(sessionId: string): Promise<void> {
-		const openingEpoch = historyOpenEpoch(sessionId);
-		if (environmentEntityRef(sessionId).environment.kind !== "local") return;
-		const mode = ports.readPermissionMode(sessionId);
-		if (!mode || mode === "default") return;
-		try {
-			await getExecutionApi(sessionId).setPermissionMode({ sessionId, mode });
-		} catch (error) {
-			console.warn("恢复会话权限模式失败", error);
-			if (historyOpenEpoch(sessionId) !== openingEpoch || !ports.isOpen(sessionId)) return;
-			ports.writePermissionMode(sessionId, "default");
-			pushToast("warning", "toast.permissionModeFailed", errText(error));
 		}
 	}
 
@@ -170,11 +140,41 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	): Promise<SessionMeta | null> {
 		let meta: SessionMeta;
 		try {
+			const environment = environmentEntityRef(filePath).environment;
+			if (environment.kind === "ssh") {
+				// Let the caller register this flight before a cached rejection.
+				await Promise.resolve();
+				if (!isCurrent()) return null;
+				let known = ports.getCachedMeta?.(filePath);
+				if (!known) {
+					const results = await getExecutionApi(environment).verifySessionCatalog({
+						references: [{ sessionFile: filePath }],
+					});
+					if (!isCurrent()) return null;
+					const result = results[0];
+					if (result?.status !== "present" || !result.meta?.cwd) {
+						pushToast("warning", "toast.sessionOpenFailed");
+						return null;
+					}
+					known = result.meta;
+				}
+				const cwd =
+					environmentEntityRef(known.cwd).environment.kind === "local"
+						? environmentEntityKey(environment, known.cwd)
+						: known.cwd;
+				if (isRetiredRemoteDailyCwd(cwd)) throw new Error(REMOTE_DAILY_UNAVAILABLE);
+			}
 			meta = await getExecutionApi(filePath).openSession({ filePath });
 		} catch (error) {
 			console.error("打开会话失败", error);
 			if (!isCurrent()) return null;
-			pushToast("warning", "toast.sessionOpenFailed", errText(error));
+			pushToast(
+				"warning",
+				errText(error)?.includes("CHANNEL_WAKE_PAUSED:")
+					? "toast.channelWakeOpenFailed"
+					: "toast.sessionOpenFailed",
+				errText(error),
+			);
 			return null;
 		}
 		// 数据先落：meta 进 tabs + LRU 打点 —— 这些与「谁抢到焦点」无关（由调用者的 token 决定）。
@@ -205,5 +205,5 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		clearSessionHistory(sessionId, { preserveHistoryAck: true });
 		bundleInFlight.delete(sessionId);
 	}
-	return { ensureOpenSession, loadSessionBundle, restorePermissionMode, forget, invalidateBundle };
+	return { ensureOpenSession, loadSessionBundle, forget, invalidateBundle };
 }

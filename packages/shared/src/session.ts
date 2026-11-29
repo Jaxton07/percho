@@ -2,6 +2,8 @@ import type { AgentSessionEvent as PiAgentSessionEvent } from "@earendil-works/p
 
 export type { CompactionPause } from "@earendil-works/pi-coding-agent";
 
+import type { ChannelWakePause } from "./channel-wakeup";
+import type { ChartResult } from "./chart";
 import type { ComposerDocument } from "./composer-document";
 import type { DisplayImage } from "./display-image";
 import type { ModelGenerationStats } from "./model-generation";
@@ -50,11 +52,6 @@ export interface UiState {
 	taskNotificationsEnabled?: boolean;
 	/** 置顶会话 id（新置顶在前；只存 app 本地 ui-state.json，不写会话文件、不跨设备同步；已删除的会话 id 由写侧清理） */
 	pinnedSessions: string[];
-	/**
-	 * **按会话记住的权限模式**（只存非 `default` 的项，切回默认就删键）。
-	 * 只存 app 本地 ui-state.json，**不写进 pi 的会话 jsonl**（那是 SDK 文件格式）；新会话/fork 仍从 default 起步。
-	 */
-	sessionPermissionModes: Record<string, PermissionMode>;
 	/**
 	 * 顶栏**是否显示临时会话工作区的胶囊**（顶栏本身常驻：窗口拖动、左栏开合、变更侧栏入口都在这里）。
 	 * 关闭后顶栏不再出胶囊，会话全在左侧栏；旧版本文件的 `topBarVisible` 已废弃（缺省 true）。
@@ -165,6 +162,9 @@ export interface SessionStats {
 
 /** 历史会话中的一次工具调用（渲染用） */
 export interface SessionToolCall {
+	chart?: ChartResult;
+	/** 从真实工具来源派生；LAN 不转发该工具的参数/输出，非持久化授权。 */
+	fullSessionOnly?: true;
 	id: string;
 	name: string;
 	/** 参数（JSON 字符串） */
@@ -200,6 +200,8 @@ interface SessionBaseMessage extends SessionMessageOrigin {
 /** 历史 user 消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export interface SessionUserMessage extends SessionBaseMessage {
 	role: "user";
+	/** 仅气泡投影；真实 SDK 来源仍是主代理自定义消息，不增加用户授权。 */
+	fromParentAgent?: true;
 	document?: ComposerDocument;
 	/** 已展开 skill 的安全展示信息（不含正文或路径） */
 	skill?: SkillInvocationDisplay;
@@ -246,8 +248,16 @@ export interface SessionCompactionMessage extends SessionMessageOrigin {
 	tokensBefore?: number;
 }
 
+export interface SessionChannelWakeMessage extends SessionMessageOrigin {
+	role: "channel-wakeup";
+	text: string;
+	topics: string[];
+	timestamp: number;
+}
+
 /** 历史会话消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export type SessionMessage =
+	| SessionChannelWakeMessage
 	| SessionUserMessage
 	| SessionAssistantMessage
 	| SessionImageMessage
@@ -382,7 +392,7 @@ export interface PermissionConfigInfo {
 	enabled: boolean;
 }
 
-/** 会话权限模式：default = 按规则审批；fullAccess = 一切放行 + 高危调用写审计。按会话内存态，不落盘、不跨会话继承、重启归零。 */
+/** 会话权限模式：default = 按规则审批；fullAccess = 一切放行 + 高危调用写审计。 */
 export type PermissionMode = "default" | "fullAccess";
 
 /**
@@ -518,7 +528,9 @@ export type SessionEvent =
 			retryEntryId?: string;
 	  })
 	| SubagentMutexEvent
-	| StreamGuardTrippedEvent;
+	| StreamGuardTrippedEvent
+	| { type: "subagent_update"; runs: SubagentRunData[] }
+	| { type: "channel_wake_pause"; pause: ChannelWakePause | null };
 
 /** 渲染进程收到的统一事件包络 */
 export interface SessionEventEnvelope {
@@ -547,6 +559,7 @@ export interface SessionNavigation {
 	entries: SessionNavigationEntry[];
 }
 export interface SessionBaseline {
+	channelWakePause?: ChannelWakePause | null;
 	/** 只对本次注册实例有效，与跨GC图片revision分离。 */
 	hydrationToken: string;
 	meta: SessionMeta;
@@ -555,6 +568,8 @@ export interface SessionBaseline {
 	permissionMode: PermissionMode;
 }
 export interface LoadedSessionSummary {
+	subagents?: SubagentRunData[];
+	channelWakePause?: ChannelWakePause | null;
 	compactionPause?: import("@earendil-works/pi-coding-agent").CompactionPause | null;
 	sequence: number;
 	followUpQueue: string[];

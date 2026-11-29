@@ -24,7 +24,7 @@ import {
 	getUpdateDiagnostics,
 	installUpdate,
 } from "../updater";
-import { ackQuitDialog, setQuitGuard } from "../window";
+import { windowLifecycle } from "../window-lifecycle";
 import { registerInvokeHandlers } from "./invoke";
 
 /** 项目仓库地址（帮助跳转 + 关于页） */
@@ -51,7 +51,10 @@ export function registerAppIpc(backend: PiBackend): void {
 			source: backend.getSessionSourceStats(),
 		}),
 		setTaskNotificationNavigationReady,
-		setNotificationLanguage: ({ language }) => nativeNotifications.setLanguage(language),
+		setNotificationLanguage: ({ language }) => {
+			nativeNotifications.setLanguage(language);
+			windowLifecycle.setLanguage(language);
+		},
 		testTaskNotification: () => nativeNotifications.send("test"),
 		showComposerEditMenu,
 		cancelComposerEditMenu,
@@ -134,12 +137,22 @@ export function registerAppIpc(backend: PiBackend): void {
 			await writeFile(result.filePath, JSON.stringify(await buildUpdateDiagnosticReport(), null, 2), "utf8");
 			return result.filePath;
 		},
-		// 退出确认（Windows）：渲染端挂载后接管 guard，点 ✕ 才会被拦下弹窗
-		setQuitGuard: ({ enabled }) => setQuitGuard(enabled),
-		quitDialogShown: () => ackQuitDialog(),
-		confirmQuit: () => {
-			// 与 ⌘Q 同一条路：app.quit() 触发 before-quit → markQuitting() → close 不再被拦
-			app.quit();
+		// 退出确认的回执与操作只作用于对应请求。
+		setQuitGuard: (args) => {
+			APP_CHANNELS.setQuitGuard.validate(args);
+			windowLifecycle.setQuitGuard(args.enabled);
+		},
+		quitDialogShown: (args) => {
+			APP_CHANNELS.quitDialogShown.validate(args);
+			windowLifecycle.ackQuitDialog(args.requestId);
+		},
+		confirmQuit: (args) => {
+			APP_CHANNELS.confirmQuit.validate(args);
+			windowLifecycle.confirmQuit(args.requestId);
+		},
+		cancelQuit: (args) => {
+			APP_CHANNELS.cancelQuit.validate(args);
+			windowLifecycle.cancelQuit(args.requestId);
 		},
 	});
 }

@@ -1,5 +1,15 @@
 import { CACHE_WARMING_MODES, type CacheWarmingInfo, type CacheWarmingMode } from "./cache-warming";
 import type { ChannelSubscriptionsSnapshot } from "./channel-subscriptions";
+import type {
+	ChannelDirectoryPage,
+	ChannelDirectoryQuery,
+	ChannelHistoryPage,
+	ChannelHistoryRequest,
+	ChannelHumanPostConfirmation,
+	ChannelHumanPostLookup,
+	ChannelHumanPostOutcome,
+	ChannelHumanPostRequest,
+} from "./collaboration-channels";
 import type { ComposerDocument } from "./composer-document";
 import type { EnvironmentRef } from "./environment";
 import type { EnvironmentUiState } from "./environment-ui-state";
@@ -37,7 +47,7 @@ import type {
 	SshAliasDiscovery,
 	SshPreflight,
 } from "./remote-runtime";
-import { type ArgumentRules, input, validateArguments } from "./request-validation";
+import { type ArgumentRules, type InputRule, input, validateArguments } from "./request-validation";
 import type {
 	AppInfo,
 	AvailableModel,
@@ -934,8 +944,8 @@ export const APP_CHANNELS = {
 	revealPath: ch("app:revealPath", "desktop")<{ target: string; cwd: string | null }, void>(),
 	/** 应用信息（版本/运行时版本/仓库地址，设置关于页用） */
 	getAppInfo: ch("app:getInfo", "desktop")<void, AppInfo>(),
-	/** 日常空间工作台目录（懒创建后返回；日常会话的固定 cwd） */
-	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string>(),
+	/** 本机日常聊天工作台目录（懒创建）；独立远端宿主返回 null，不创建目录。 */
+	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string | null>(),
 	/** 读取持久化 UI 状态（上次使用的模型/思考级别/主题/背景；无数据返回 null） */
 	loadEnvironmentUiState: ch("environmentUi:load", "desktop")<void, EnvironmentUiState | null>(),
 	saveEnvironmentUiState: ch("environmentUi:save", "desktop")<{ state: EnvironmentUiState }, void>(),
@@ -954,12 +964,12 @@ export const APP_CHANNELS = {
 	getUpdateDiagnostics: ch("update:diagnostics", "desktop")<void, UpdateDiagnosticsInfo>(),
 	/** 用户选择路径后导出专用更新诊断；取消返回 null，不含会话/认证文件 */
 	exportUpdateDiagnostics: ch("update:exportDiagnostics", "desktop")<void, string | null>(),
-	/** 渲染端声明「退出确认由我接管」（App 挂载时置位）——未接管时 main 关窗直接放行 */
-	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>(),
-	/** 渲染端回执「退出确认窗已上屏」→ main 撤掉兑底计时（超时 = 渲染进程卡死，直接放行退出） */
-	quitDialogShown: ch("app:quitDialogShown", "desktop")<void, void>(),
-	/** 用户在退出确认弹窗点了「退出」→ main 置 quitting 后真退 */
-	confirmQuit: ch("app:confirmQuit", "desktop")<void, void>(),
+	/** 渲染端声明退出确认已就绪 */
+	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>({ enabled: input.boolean }),
+	/** 当前退出确认窗已上屏 */
+	quitDialogShown: ch("app:quitDialogShown", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
+	confirmQuit: ch("app:confirmQuit", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
+	cancelQuit: ch("app:cancelQuit", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
 } as const;
 
 /** UI 插件域：配置读写 / 列表 / 构建 / 代码读取 / 目录打开（参数校验在 handler 内） */
@@ -1084,7 +1094,60 @@ export const STORAGE_STARTUP_CHANNELS = {
 	}),
 } as const;
 
+const channelPageLimit: InputRule<number> = {
+	validate(value) {
+		if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 100)
+			throw new Error("Invalid execution request arguments");
+	},
+};
+
+export const COLLABORATION_CHANNELS = {
+	postChannelMessage: ch(
+		"collaboration:postChannelMessage",
+		"environment",
+		"mutation",
+	)<ChannelHumanPostRequest, ChannelHumanPostOutcome>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		requestId: input.id,
+		body: input.text,
+	}),
+	confirmChannelPost: ch(
+		"collaboration:confirmChannelPost",
+		"environment",
+		"read",
+	)<ChannelHumanPostLookup, ChannelHumanPostConfirmation>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		requestId: input.id,
+	}),
+	getChannelDirectory: ch(
+		"collaboration:getChannelDirectory",
+		"environment",
+		"read",
+	)<ChannelDirectoryQuery, ChannelDirectoryPage>({
+		filter: input.optional(input.oneOf("active", "archived", "all")),
+		cursor: input.optional(input.id),
+		limit: input.optional(channelPageLimit),
+	}),
+	getChannelHistory: ch(
+		"collaboration:getChannelHistory",
+		"environment",
+		"read",
+	)<ChannelHistoryRequest, ChannelHistoryPage>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		cursor: input.optional(input.id),
+		limit: input.optional(channelPageLimit),
+		after: input.optional(input.id),
+	}),
+} as const;
+
 export const CHANNEL_TABLE = {
+	...COLLABORATION_CHANNELS,
 	...STORAGE_STARTUP_CHANNELS,
 	...REMOTE_CHANNELS,
 	...SESSION_CHANNELS,
@@ -1140,6 +1203,10 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
+	onChannelDataChanged: subscription<import("./collaboration-channels").ChannelDataChange>()(
+		"ChannelDataChanged",
+		"channel:dataChanged",
+	),
 	onSessionCatalogChanged: subscription<import("./session-catalog").SessionCatalogChange>()(
 		"SessionCatalogChanged",
 		"session:catalogChanged",
@@ -1169,7 +1236,10 @@ export const SUBSCRIPTION_TABLE = {
 		"UiPluginsEvent",
 		"uiPlugins:event",
 	),
-	onQuitRequested: subscription<void, "desktop">("desktop")("QuitRequested", "app:quit-requested", true),
+	onQuitRequested: subscription<{ requestId: string | null }, "desktop">("desktop")(
+		"QuitRequested",
+		"app:quit-requested",
+	),
 	onUpdateEvent: subscription<UpdateState, "desktop">("desktop")("UpdateEvent", "update:event"),
 	onEvent: subscription<SessionEventEnvelope>()("Event", "pi:event"),
 	onPermissionRequest: subscription<PermissionRequest>()("PermissionRequest", "pi:permission-request"),

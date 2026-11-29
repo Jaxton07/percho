@@ -40,7 +40,7 @@ check("1c 独占空闲维护补丁已应用", typeof mod.AgentSession.prototype.
 	check("1f MCP 官方校验函数根导出存在", typeof mod.validateMcpServerConfig === "function" && /validateMcpServerConfig/.test(exports));
 	check(
 		"1d 空闲维护声明与根类型导出存在",
-		/tryAcquireIdleLease\(\): SessionIdleLease \| undefined/.test(dts) &&
+		/tryAcquireIdleLease\(options\?:\s*\{\s*cancelCacheWarming\?:\s*boolean\s*\}\): SessionIdleLease \| undefined/.test(dts) &&
 			/appendCustomEntry<T\s*=\s*unknown>\(customType: string, data\?: T\): string/.test(dts) &&
 			/type SessionIdleLease/.test(exports),
 	);

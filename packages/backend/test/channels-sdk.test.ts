@@ -1,6 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	type Context,
+	createAssistantMessageEventStream,
+	type Model,
+} from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
 	DefaultResourceLoader,
@@ -91,7 +96,7 @@ test("real SDK sends optional unread projection with matching tools without pers
 			} as unknown as ModelRuntime,
 		}));
 		await session.bindExtensions({ mode: "rpc" });
-		const requests: unknown[] = [];
+		const requests: Context["messages"][] = [];
 		session.agent.streamFunction = async (_model, context) => {
 			requests.push(structuredClone(context.messages));
 			await service.post({ sessionId: "other" }, "work", "busy", "post-busy");
@@ -119,12 +124,24 @@ test("real SDK sends optional unread projection with matching tools without pers
 		};
 		await session.prompt("hello");
 		expect(starts).toBe(1);
+		const system = requests[0]?.find((message) => message.role === "system");
+		if (system?.role !== "system") throw new Error("Missing model system message");
+		const manage = system.toolsAdded?.find((tool) => tool.name === "channel_manage");
+		expect(manage?.description).toContain("Subscribed lists do not accept limit or cursor");
+		expect(manage?.description).toContain('{action:"list",scope:"all",limit:50}');
+		expect(manage?.description).toContain("omitting scope");
+		const schema = manage?.parameters as { properties: Record<string, { description?: string }> };
+		expect(schema).toMatchObject({ type: "object" });
+		expect(schema).not.toHaveProperty("anyOf");
+		expect(schema).not.toHaveProperty("oneOf");
+		expect(schema.properties.scope.description).toContain("default");
+		expect(schema.properties.limit.description).toContain("all");
+		expect(schema.properties.cursor.description).toContain("omit scope");
 		const request = JSON.stringify(requests[0]);
 		expect(request).toContain("可自行决定是否读取");
 		for (const name of ["channel_manage", "channel_post", "channel_read"]) expect(request).toContain(name);
 		expect(JSON.stringify(manager.getEntries())).not.toContain("可自行决定是否读取");
 		await service.post({ sessionId: "other" }, "work", "idle", "post-idle");
-		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(starts).toBe(1);
 		expect(requests).toHaveLength(1);
 		expect((await service.read({ sessionId: id }, { topic: "work" }, "read-1")).messages).toEqual(

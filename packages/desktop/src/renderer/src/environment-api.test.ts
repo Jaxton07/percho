@@ -46,6 +46,15 @@ const fixture = vi.hoisted(() => {
 				deleted: ["same-id"],
 				failed: [{ sessionId: "other", error: "literal error" }],
 			})),
+			getDailyDir: vi.fn(async (): Promise<string | null> => "/same/daily"),
+			verifySessionCatalog: vi.fn(
+				async ({ references }: { references: { sessionId?: string; sessionFile?: string }[] }) =>
+					references.map((reference) => ({
+						reference,
+						status: "present" as const,
+						meta: { ...meta, sessionFile: reference.sessionFile ?? meta.sessionFile },
+					})),
+			),
 			createSession: vi.fn(async () => meta),
 			openSession: vi.fn(async () => meta),
 			getSessionMessages: vi.fn(async (): Promise<unknown[]> => []),
@@ -146,12 +155,285 @@ import {
 	useSessionsStore,
 } from "./stores/sessions";
 import { useTranscriptStore } from "./stores/transcript";
-import { useUiPreferencesStore } from "./stores/ui-preferences";
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "remote-data" };
 const disposers: Array<() => void> = [];
 
 describe("preload 远端事件代次隔离", () => {
+	it.each(["disconnected", "connecting", "connected"])(
+		"已知旧 %s 时订阅重新建立基线后才读取历史",
+		async (state) => {
+			const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+			let release!: (value: unknown) => void;
+			const fresh = new Promise<unknown>((resolve) => {
+				release = resolve;
+			});
+			const connected = {
+				state: "connected",
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				connectionId: remote.connectionId,
+				environment: remote,
+			};
+			let queries = 0;
+			const ipc = {
+				invoke: vi.fn((channel: string) => {
+					if (channel === CHANNEL_TABLE.remoteGetStatus.channel)
+						return ++queries === 1
+							? Promise.resolve({ ...connected, state, generation: 1, revision: 1 })
+							: fresh;
+					return Promise.resolve([]);
+				}),
+				on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+					listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
+				}),
+				removeListener: vi.fn(),
+			};
+			const api = createEnvironmentApi(ipc, remote);
+			if (state === "connected") await api.listAllSessions();
+			else await expect(api.listAllSessions()).rejects.toThrow("not connected");
+			const changed = vi.fn();
+			api.onChannelDataChanged(changed);
+			api.onChannelDataChanged(vi.fn());
+			const snapshot = api.getChannelHistory({ databaseId: "db", projectRoot: "/project", topic: "topic" });
+			await Promise.resolve();
+			expect(queries).toBe(2);
+			expect(ipc.invoke).not.toHaveBeenCalledWith(CHANNEL_TABLE.getChannelHistory.channel, expect.anything());
+			release(connected);
+			await snapshot;
+			for (const listener of listeners.get(SUBSCRIPTION_TABLE.onChannelDataChanged.channel) ?? [])
+				listener({}, "change", remote, { epoch: "run", generation: 2 });
+			expect(changed).toHaveBeenCalledExactlyOnceWith("change");
+		},
+	);
+
+	it("连接中的状态事件不能提前放行频道快照", async () => {
+		const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+		let release!: (value: unknown) => void;
+		const baseline = new Promise<unknown>((resolve) => {
+			release = resolve;
+		});
+		const ipc = {
+			invoke: vi.fn((channel: string) =>
+				channel === CHANNEL_TABLE.remoteGetStatus.channel ? baseline : Promise.resolve([]),
+			),
+			on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+				listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
+			}),
+			removeListener: vi.fn(),
+		};
+		const api = createEnvironmentApi(ipc, remote);
+		api.onChannelDataChanged(vi.fn());
+		const snapshot = api.getChannelHistory({ databaseId: "db", projectRoot: "/p", topic: "t" });
+		const status = {
+			epoch: "run",
+			generation: 1,
+			revision: 1,
+			connectionId: remote.connectionId,
+			environment: remote,
+		};
+		for (const listener of listeners.get(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel) ?? [])
+			listener({}, { ...status, state: "connecting" });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(ipc.invoke).not.toHaveBeenCalledWith(CHANNEL_TABLE.getChannelHistory.channel, expect.anything());
+		release({ ...status, state: "connected", revision: 2 });
+		await snapshot;
+	});
+
+	it("未连接的基线不能执行远端查询，后续连接后可以重试", async () => {
+		let attempts = 0;
+		const status = {
+			epoch: "run",
+			generation: 1,
+			revision: 1,
+			connectionId: remote.connectionId,
+			environment: remote,
+		};
+		const ipc = {
+			invoke: vi.fn((channel: string) =>
+				channel !== CHANNEL_TABLE.remoteGetStatus.channel
+					? Promise.resolve([])
+					: Promise.resolve({
+							...status,
+							state: ++attempts === 1 ? "disconnected" : "connected",
+							revision: attempts,
+						}),
+			),
+			on: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		const api = createEnvironmentApi(ipc, remote);
+		await expect(api.getChannelDirectory({})).rejects.toThrow("not connected");
+		expect(ipc.invoke).not.toHaveBeenCalledWith(CHANNEL_TABLE.getChannelDirectory.channel, expect.anything());
+		await expect(api.getChannelDirectory({})).resolves.toEqual([]);
+	});
+
+	it("非法状态不能污染版本，同版本合法基线可重试", async () => {
+		let attempts = 0;
+		const ipc = {
+			invoke: vi.fn((channel: string) =>
+				channel !== CHANNEL_TABLE.remoteGetStatus.channel
+					? Promise.resolve([])
+					: Promise.resolve(
+							++attempts === 1
+								? { state: "bogus", epoch: "run", generation: 1, revision: 1 }
+								: {
+										state: "connected",
+										epoch: "run",
+										generation: 1,
+										revision: 1,
+										connectionId: remote.connectionId,
+										environment: remote,
+									},
+						),
+			),
+			on: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		const api = createEnvironmentApi(ipc, remote);
+		await expect(api.listAllSessions()).rejects.toThrow("Invalid remote status baseline");
+		await expect(api.listAllSessions()).resolves.toEqual([]);
+	});
+	it("频道快照等待状态基线，快照后的唯一变更可达监听器", async () => {
+		let release!: (value: unknown) => void;
+		const baseline = new Promise<unknown>((resolve) => {
+			release = resolve;
+		});
+		const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+		const ipc = {
+			invoke: vi.fn((channel: string) =>
+				channel === CHANNEL_TABLE.remoteGetStatus.channel ? baseline : Promise.resolve([]),
+			),
+			on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+				listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
+			}),
+			removeListener: vi.fn(),
+		};
+		const api = createEnvironmentApi(ipc, remote);
+		const changed = vi.fn();
+		api.onChannelDataChanged(changed);
+		const snapshot = api.getChannelDirectory({});
+		await Promise.resolve();
+		expect(ipc.invoke).not.toHaveBeenCalledWith(CHANNEL_TABLE.getChannelDirectory.channel, expect.anything());
+		release({
+			state: "connected",
+			revision: 1,
+			epoch: "run",
+			generation: 1,
+			connectionId: remote.connectionId,
+			environment: remote,
+		});
+		await snapshot;
+		for (const listener of listeners.get(SUBSCRIPTION_TABLE.onChannelDataChanged.channel) ?? []) {
+			listener({}, "change", remote, { epoch: "run", generation: 1 });
+		}
+		expect(changed).toHaveBeenCalledExactlyOnceWith("change");
+	});
+	it("快照完成后的唯一变更不会在延迟基线期间丢失", async () => {
+		let release!: (value: unknown) => void;
+		const baseline = new Promise<unknown>((resolve) => {
+			release = resolve;
+		});
+		const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+		const ipc = {
+			invoke: vi.fn((channel: string) =>
+				channel === CHANNEL_TABLE.remoteGetStatus.channel ? baseline : Promise.resolve([]),
+			),
+			on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+				listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
+			}),
+			removeListener: vi.fn(),
+		};
+		const api = createEnvironmentApi(ipc, remote);
+		const changed = vi.fn();
+		api.onChannelDataChanged(changed);
+		const snapshot = api.getChannelDirectory({}).then(() => {
+			for (const listener of listeners.get(SUBSCRIPTION_TABLE.onChannelDataChanged.channel) ?? [])
+				listener({}, "only change", remote, { epoch: "run", generation: 1 });
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		release({
+			state: "connected",
+			revision: 1,
+			epoch: "run",
+			generation: 1,
+			connectionId: remote.connectionId,
+			environment: remote,
+		});
+		await snapshot;
+		expect(changed).toHaveBeenCalledExactlyOnceWith("only change");
+	});
+
+	it("状态查询失败或无效时明确失败并可重试，本机不等待", async () => {
+		let attempt = 0;
+		const ipc = {
+			invoke: vi.fn((channel: string) => {
+				if (channel !== CHANNEL_TABLE.remoteGetStatus.channel) return Promise.resolve("snapshot");
+				attempt++;
+				if (attempt === 1) return Promise.reject(new Error("status failed"));
+				if (attempt === 2) return Promise.resolve({ epoch: "", generation: 1, revision: 1 });
+				return Promise.resolve({
+					state: "connected",
+					epoch: "run",
+					generation: 1,
+					revision: 1,
+					connectionId: remote.connectionId,
+					environment: remote,
+				});
+			}),
+			on: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		const api = createEnvironmentApi(ipc, remote);
+		const local = createEnvironmentApi(ipc, LOCAL_ENVIRONMENT);
+		const first = api.listAllSessions();
+		await expect(local.listAllSessions()).resolves.toBe("snapshot");
+		await expect(first).rejects.toThrow("status failed");
+		await expect(api.listAllSessions()).rejects.toThrow("Invalid remote status baseline");
+		await expect(api.listAllSessions()).resolves.toBe("snapshot");
+	});
+
+	it("旧查询响应不能解除新订阅的屏障", async () => {
+		const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+		const releases: Array<(value: unknown) => void> = [];
+		const ipc = {
+			invoke: vi.fn((channel: string) =>
+				channel === CHANNEL_TABLE.remoteGetStatus.channel
+					? new Promise<unknown>((resolve) => releases.push(resolve))
+					: Promise.resolve([]),
+			),
+			on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+				listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
+			}),
+			removeListener: vi.fn(),
+		};
+		const status = (revision: number) => ({
+			state: "connected",
+			epoch: "run",
+			generation: revision,
+			revision,
+			connectionId: remote.connectionId,
+			environment: remote,
+		});
+		const api = createEnvironmentApi(ipc, remote);
+		api.onChannelDataChanged(vi.fn());
+		for (const listener of listeners.get(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel) ?? [])
+			listener({}, status(2));
+		await api.listAllSessions();
+		api.onChannelDataChanged(vi.fn());
+		const snapshot = api.getChannelHistory({ databaseId: "db", projectRoot: "/project", topic: "topic" });
+		releases[0]?.(status(1));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(ipc.invoke).not.toHaveBeenCalledWith(CHANNEL_TABLE.getChannelHistory.channel, expect.anything());
+		releases[1]?.(status(3));
+		await snapshot;
+		expect(ipc.invoke).toHaveBeenCalledWith(CHANNEL_TABLE.getChannelHistory.channel, expect.anything());
+	});
+
 	it("状态事件先于旧查询返回时，只投递当前代次", async () => {
 		let resolve!: (value: unknown) => void;
 		const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -171,7 +453,8 @@ describe("preload 远端事件代次隔离", () => {
 			for (const listener of listeners.get(channel) ?? []) listener({}, ...args);
 		};
 		const cb = vi.fn();
-		createEnvironmentApi(ipc, remote).onEvent(cb);
+		const api = createEnvironmentApi(ipc, remote);
+		api.onEvent(cb);
 		const status = (generation: number) => ({
 			state: "connected",
 			revision: generation,
@@ -180,8 +463,15 @@ describe("preload 远端事件代次隔离", () => {
 			connectionId: remote.connectionId,
 			environment: remote,
 		});
+		const resolveBaseline = resolve;
+		const pending = api.listAllSessions();
 		emit(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel, status(2));
-		resolve(status(1));
+		await vi.waitFor(() => expect(ipc.invoke).toHaveBeenCalledTimes(2));
+		// The status event opens the gate even while the original query is unresolved.
+		const executionResolve = resolve;
+		executionResolve([]);
+		await pending;
+		resolveBaseline(status(1));
 		await Promise.resolve();
 		emit(SUBSCRIPTION_TABLE.onEvent.channel, "old", remote, { epoch: "run", generation: 1 });
 		emit(SUBSCRIPTION_TABLE.onEvent.channel, "new", remote, { epoch: "run", generation: 2 });
@@ -264,7 +554,7 @@ describe("preload 远端事件代次隔离", () => {
 			environment: null,
 		});
 		emit(event, "invalid status", remote, boundary(4));
-		expect(foreign.mock.calls).toEqual([["baseline"], ["new A"], ["reconnected"]]);
+		expect(foreign.mock.calls).toEqual([["baseline"], ["new A"], ["reconnected"], ["invalid status"]]);
 		expect(local.mock.calls).toEqual([["local"]]);
 		expect(ipc.invoke).toHaveBeenCalledTimes(1);
 		expect(listeners.get(status)).toHaveLength(1);
@@ -504,13 +794,17 @@ beforeEach(() => {
 	useTranscriptStore.setState({ bySession: {} });
 	useDraftStore.setState({ bySession: {}, failedBySession: {}, pendingBySession: {}, errorsBySession: {} });
 	useSessionWorkspaceStore.setState({ members: [], activeFile: null, epoch: 0 });
-	useUiPreferencesStore.setState({ sessionPermissionModes: {} });
 });
 afterEach(() => {
 	for (const dispose of disposers.splice(0).reverse()) dispose();
 });
 
 describe("session ownership through the actual renderer execution boundary", () => {
+	it("preserves a missing remote daily space instead of manufacturing a directory identity", async () => {
+		fixture.remote.getDailyDir.mockResolvedValueOnce(null);
+		expect(await getExecutionApi(remote).getDailyDir()).toBeNull();
+		expect(await getExecutionApi(LOCAL_ENVIRONMENT).getDailyDir()).toBe("/same/daily");
+	});
 	it("子代理观察按所属环境切换，停止远端观察不改动本机", async () => {
 		const id = environmentEntityKey(remote, "same-id");
 		await getExecutionApi(id).setViewedSubagent({ sessionId: id });
@@ -586,7 +880,6 @@ describe("session ownership through the actual renderer execution boundary", () 
 
 	it("never restores a persisted remote fullAccess preference when reopening a session", async () => {
 		const sessionId = environmentEntityKey(remote, "same-id");
-		useUiPreferencesStore.setState({ sessionPermissionModes: { [sessionId]: "fullAccess" } });
 		const result = await useSessionsStore
 			.getState()
 			.openFromHistory(environmentEntityKey(remote, "/same/history.jsonl"));

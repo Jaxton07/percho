@@ -1,3 +1,4 @@
+import { REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { type MessageKey, useT } from "../i18n";
 import { useToastsStore } from "../stores/toasts";
 import { CloseIcon, ErrorCircleIcon, InfoIcon, WarningIcon } from "./icons";
@@ -50,7 +51,13 @@ export function Toaster() {
 						<div className="t-title">
 							{toast.titleText !== undefined ? toast.titleText : t(toast.titleKey as MessageKey)}
 						</div>
-						{toast.detail && <div className="t-sub truncate">{toast.detail}</div>}
+						{toast.detail && (
+							<div className="t-sub truncate">
+								{toast.detail.includes(REMOTE_DAILY_UNAVAILABLE)
+									? t("toast.remoteDailyUnavailable")
+									: toast.detail}
+							</div>
+						)}
 					</div>
 					<button
 						type="button"

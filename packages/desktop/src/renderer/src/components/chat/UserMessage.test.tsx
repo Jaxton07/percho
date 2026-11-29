@@ -98,6 +98,14 @@ const references: ComposerPart[] = [
 ];
 
 describe("用户引用消息共用正文折叠", () => {
+	it("主代理消息显示来源并可复制，不能作为用户消息撤回", async () => {
+		const value = { ...message(), fromParentAgent: true as const };
+		await render(value);
+		expect(container.textContent).toContain("message.fromParentAgent");
+		expect(content().textContent).toBe(value.text);
+		expect(actions.copy).toHaveBeenCalledWith({ text: value.text });
+		expect(actions.recall).not.toHaveBeenCalled();
+	});
 	it("首次测量和切回会话不启用动画，只有手动展开/收起才启用", async () => {
 		height = 300;
 		const value = message();

@@ -8,9 +8,16 @@ export type ActivityStatusKind =
 	| "commandWaiting"
 	| "web"
 	| "subagent"
+	| "subagentSend"
+	| "subagentWait"
+	| "subagentStatus"
+	| "subagentCancel"
 	| "todo"
 	| "toolSearch"
 	| "packageSearch"
+	| "chart"
+	| "chartReady"
+	| "chartError"
 	| "channelRead"
 	| "channelPost"
 	| "channelManage"
@@ -36,9 +43,16 @@ export const STATUS = Object.fromEntries(
 		"commandWaiting",
 		"web",
 		"subagent",
+		"subagentSend",
+		"subagentWait",
+		"subagentStatus",
+		"subagentCancel",
 		"todo",
 		"toolSearch",
 		"packageSearch",
+		"chart",
+		"chartReady",
+		"chartError",
 		"channelRead",
 		"channelPost",
 		"channelManage",
@@ -68,9 +82,14 @@ const tools: Record<string, ActivityStatusKind> = {
 	codemode: "command",
 	webfetch: "web",
 	subagent: "subagent",
+	subagent_send: "subagentSend",
+	subagent_wait: "subagentWait",
+	subagent_status: "subagentStatus",
+	subagent_cancel: "subagentCancel",
 	todo: "todo",
 	tool_search: "toolSearch",
 	search_pi_packages: "packageSearch",
+	show_chart: "chart",
 	channel_read: "channelRead",
 	channel_post: "channelPost",
 	channel_manage: "channelManage",

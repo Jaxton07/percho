@@ -6,6 +6,84 @@
 
 ## 启动与确认实例
 
+macOS 上优先使用项目入口。构建与启动分开，先明确准备，再用返回的准备句柄启动：
+
+```bash
+node scripts/desktop-verification.mjs prepare
+node scripts/desktop-verification.mjs prepared <返回的preparation>
+node scripts/desktop-verification.mjs start '{"preparation":"<返回的preparation>"}'
+node scripts/desktop-verification.mjs status <返回的handle>
+node scripts/desktop-verification.mjs stop <返回的handle>
+```
+
+`prepare` 执行真实 `npm run build`，成功后在同一输出锁内冻结产物；失败保留实际退出码、日志路径和失败阶段，不能拿旧产物继续。
+`start` 不构建；不传准备句柄时只冻结已有输出，并明确标记未经本入口构建。准备与实例各有独立目录，
+已运行实例不读取公共 `out`，后续准备不会改写它的版本证据。输出摘要可与准备结果核对，来源提交仍标为未知，不能据当前 HEAD 宣称最新版。
+同一仓库的入口准备和旧输出冻结共用最小互斥，冲突返回 busy；它不控制入口之外的手工构建。进程被强杀留下的 `output.lock` 不会自动抢占，须核对其中的 owner 后再清理。
+
+两种模式都用独立 DEV 外壳、私有 agent/userData 和项目。默认 `production-file` 启动冻结的真实 `file://` 页面；
+开发模式显式选择，不会互相回退：
+
+```bash
+node scripts/desktop-verification.mjs prepare '{"mode":"development"}'
+node scripts/desktop-verification.mjs start '{"mode":"development","preparation":"<返回的preparation>"}'
+```
+
+开发模式使用该次冻结的主进程和 preload，renderer 由当前源码的独立 Vite 服务提供（包括热更新）；不宣称整个页面由产物摘要固定。
+服务只监听随机本机端口，缓存和环境文件目录也在实例私有目录。状态、检查与停止都核对服务和 Electron 的实际归属，停止同时关闭两者。
+修改主进程或 preload 后应重新准备并启动，不依赖 renderer 热更新。
+
+返回 JSON 包含模式、句柄、实际目录/端口、产物摘要、就绪状态和清理结果。准备默认10分钟、启动90秒、页面检查30秒，
+可分别通过对应操作的 `timeoutMs` 调整（上限15分钟、120秒、90秒）。页面可操作只说明基础设施就绪，
+不代表业务验收通过；启动失败也保留句柄和诊断，清理未完成时须按该句柄重试停止。
+查询和停止只接受本入口句柄，不接受外部端口/PID。已有 Dev 与正式版继续使用自己的入口。
+主进程退出后 Vite 可能仍运行；`partial` 会列出仍存活的本次资源。`unresponsive` 表示主进程归属可核对但检查超时，
+`page-error` 表示已核对主进程而页面不可验证。这些查询不沿用旧的页面就绪信息；按同一句柄停止并核对 `cleanup.completed`。
+启动时目标列表可能已报告预期地址，而执行上下文仍处于 `about:blank`，须在启动截止内等实际地址与就绪条件全部满足。
+`npm run test:desktop-verification` 会启动并关闭真实私有 Electron，需桌面环境；这不等同安装包或其他平台验收。
+
+对该句柄检查、截图和读取证据：
+
+```bash
+node scripts/desktop-verification.mjs check <handle> '{"reload":true,"viewport":{"width":720,"height":650},"theme":"dark","reducedMotion":true,"expression":"({title:document.title})"}'
+node scripts/desktop-verification.mjs read <handle> <返回的evidence> 0 8000
+```
+
+`check` 会重新核对所属页面；`reload` 等待新文档加载及真实可操作状态。`expression` 在该页面执行并等待异步结果，
+只有显式返回 `{pass:true/false}` 才形成业务通过/失败结论，抛错记为业务失败。每次检查用 CDP 截图，返回本地 PNG 路径。
+可选 `commands` 是最多 20 个 `{method,params}`，先于最终断言执行；仅支持 CDP `Input` 的输入/鼠标/键盘/触摸/滚动命令
+和 `Runtime.evaluate`，不会接管外部目标。异步求值统一等待完成，不重试交互。
+
+`theme` 设置颜色媒体偏好，实际页面主题、媒体偏好、视口及减少动画状态分别记录；显式选定主题的产品状态可能优先于媒体偏好。
+网络证据来自本次检查启用的 CDP Network，控制台/异常也仅记录本次捕获范围；不覆盖连接前启动，不凭空列表宣称无外联。
+每类诊断最多 128 项，URL 最多 512 字符，记录截断/省略；不采集请求头、响应正文、控制台参数或异常正文。
+检查表达式主动返回的数据仍属于调用者选定的私有测试内容，勿返回凭据。
+
+`read` 按 Unicode 字符偏移分段，默认 8000、最多 16000，返回 `next/hasMore`，停止后证据仍可读；不重跑检查。
+证据内容超过上限会明确截断求值结果，不伪装完整。业务失败仍保留截图并允许查询/关闭；检查截止、取消或 CDP 请求超时则关闭自己，
+避免未结束的交互继续运行。若清理失败，结果如实保留清理状态，仍应按句柄处理。
+
+脚本直接复用同一入口，业务断言自行给出；不必重写外壳、端口、就绪和停止：
+
+```js
+import { start, stop } from "./scripts/desktop-verification/instance.mjs";
+import { check, readEvidence } from "./scripts/desktop-verification/check.mjs";
+const instance = await start(); // 只使用已有输出；更新源码后先显式 prepare
+try {
+  if (!instance.ok) throw new Error(JSON.stringify(instance.failure));
+  const result = await check(instance.handle, { expression: "({pass:document.title.length>0})" });
+  console.log(result, await readEvidence(instance.handle, result.evidence));
+} finally {
+  console.log(await stop(instance.handle)); // 核对 cleanup.completed，失败时保留句柄重试
+}
+```
+
+完整图表业务示例：`node scripts/desktop-verification/chart-example.mjs`。它只创建自己的生产file实例和随机本机模型HTTP替身，
+经真实SDK调用show_chart、读取真实会话文件、核验三根柱子的实际像素比例及图例点击，并关闭会话、重载页面、从搜索重开磁盘历史。
+工具返回、保存、绘制分别验证；故意发送的混合类型四柱请求被拒绝，业务断言应失败，但仍保留真实截图与诊断。
+最终JSON分别报告业务、证据引用和清理；证据可分段重读且停止后仍保留。脚本不构建、不收费、不复制凭据，
+使用已有输出时仍只承诺该副本的摘要，不宣称对应当前源码、安装包/asar或其他平台原生通过。
+
 在仓库根目录准备 `.local/tmp/<任务>/` 存日志、截图和夹具。启动：
 
 ```bash

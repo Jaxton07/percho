@@ -4,8 +4,9 @@ import "./fix-path";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
-import { app, BrowserWindow, Menu, nativeTheme, net, protocol, screen, shell } from "electron";
+import { app, Menu, nativeTheme, net, protocol, screen, shell } from "electron";
 import { releaseChannel } from "./app-identity";
+import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
@@ -15,8 +16,9 @@ import { prepareLocalStorage } from "./storage-startup";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
-import { applyChromeTheme, createWindow, markQuitting, resolveTheme } from "./window";
+import { applyChromeTheme, createWindow, resolveTheme } from "./window";
 import { sanitizeWindowBounds } from "./window-bounds";
+import { windowLifecycle } from "./window-lifecycle";
 
 const log = createLogger("main");
 let backend: PiBackend;
@@ -96,16 +98,10 @@ app.whenReady().then(async () => {
 		await initUpdater();
 		scheduleAutoUpdateCheck();
 		storage.launchWorkbench();
+		windowLifecycle.start();
 
 		app.on("activate", () => {
-			const [win] = BrowserWindow.getAllWindows();
-			// macOS 关窗只是隐藏窗口：点 Dock 图标要把原窗口（含会话与草稿）原样带回来
-			if (win) {
-				if (win.isMinimized()) win.restore();
-				win.show();
-				win.focus();
-				return;
-			}
+			if (windowLifecycle.isQuitting || windowLifecycle.showMainWindow()) return;
 			createWindow(resolveTheme(uiState?.theme), initialBounds);
 		});
 	} catch (error) {
@@ -117,11 +113,14 @@ app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") app.quit();
 });
 
-app.on("before-quit", () => {
-	// 先放行 close 拦截：否则 macOS 下 ⌘Q 会被当成「关窗 → 隐藏」而退不掉
-	markQuitting();
-	void lanObserver?.stop();
-	void remoteConnectionManager.shutdown();
-	backend?.dispose();
+installAppShutdown(app, async () => {
+	windowLifecycle.markQuitting();
 	uiPluginsManager?.disposeWatcher();
+	const results = await Promise.allSettled([
+		backend?.shutdown(),
+		lanObserver?.stop(),
+		remoteConnectionManager.shutdown(),
+	]);
+	for (const result of results)
+		if (result.status === "rejected") log.warn("quit cleanup failed", result.reason);
 });

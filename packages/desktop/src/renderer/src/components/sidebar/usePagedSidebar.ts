@@ -7,10 +7,16 @@ import {
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
-import { getDailyDirsCached, isDailyCwd } from "../../lib/daily";
+import {
+	getDailyDirectoriesRevision,
+	getDailyDirsCached,
+	isExcludedDailyCwd as isDailyCwd,
+	onDailyDirectoriesChanged,
+} from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
 import { deriveSidebarGroups } from "../../lib/sidebar-groups";
 import { useLocalSessionsStore } from "../../stores/local-sessions";
+import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
 import { type ProjectEntry, useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
@@ -25,6 +31,11 @@ export function usePagedSidebar(input: {
 	expandedGroupsTouched: boolean;
 }) {
 	const environments = useSyncExternalStore(onEnvironmentsChanged, getEnvironments);
+	const dailyRevision = useSyncExternalStore(
+		onDailyDirectoriesChanged,
+		getDailyDirectoriesRevision,
+		getDailyDirectoriesRevision,
+	);
 	const connectedEnvironment = useRemoteConnectionStore((s) =>
 		s.status.state === "connected" && s.status.environment ? environmentKey(s.status.environment) : undefined,
 	);
@@ -35,6 +46,7 @@ export function usePagedSidebar(input: {
 			),
 		[environments, connectedEnvironment],
 	);
+	const hiddenProjects = useProjectVisibilityStore((s) => s.hiddenProjects);
 	const catalogs = useSessionCatalogStore((s) => s.byEnvironment);
 	const memory = useSessionsStore((s) => s.sessions);
 	const known = useProjectsStore((s) => s.allSessions);
@@ -133,6 +145,7 @@ export function usePagedSidebar(input: {
 		);
 		for (const id of Object.keys(local)) if (indexed.has(id)) useLocalSessionsStore.getState().forget(id);
 	}, [catalogs, local]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the daily cache revision invalidates this classification-dependent projection
 	const data = useMemo(() => {
 		const projects = new Map<string, ProjectEntry>();
 		const counts = new Map<string, number>();
@@ -188,6 +201,7 @@ export function usePagedSidebar(input: {
 			expandedGroupsTouched: input.expandedGroupsTouched,
 		});
 		const visible = (cwd: string) => {
+			if (isProjectHidden(cwd, hiddenProjects)) return false;
 			if (!search) return true;
 			const environment = environmentEntityRef(cwd).environment;
 			const key = environmentKey(environment);
@@ -229,6 +243,8 @@ export function usePagedSidebar(input: {
 	}, [
 		catalogs,
 		environments,
+		hiddenProjects,
+		dailyRevision,
 		connectedEnvironment,
 		known,
 		memory,

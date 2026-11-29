@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
+import { isRetiredRemoteDailyCwd } from "../../lib/daily";
 import {
 	appendDraftInput,
 	type DraftEntry,
@@ -66,6 +67,11 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		feedbackTimer.current = setTimeout(() => setFeedback(null), 2500);
 	};
 
+	const isRetiredSession = (sessionId: string) =>
+		isRetiredRemoteDailyCwd(
+			useSessionsStore.getState().sessions.find((meta) => meta.sessionId === sessionId)?.cwd,
+		);
+
 	/** 确保有活跃会话（新会话页则把那唯一一份 draft 转正），返回 sessionId */
 	const ensureSession = async (): Promise<string | null> => {
 		const current = options.activeSessionId;
@@ -85,6 +91,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 
 	/** 执行内置命令（发送以 / 开头文本时的分发；未匹配则透传给 SDK 原生处理模板/skill/扩展命令） */
 	const runSlashCommand = async (content: string, sessionId: string): Promise<boolean> => {
+		if (isRetiredSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
 		const [name, ...rest] = content.slice(1).split(/\s+/);
 		const arg = rest.join(" ").trim();
 		const pi = getExecutionApi(sessionId);
@@ -156,6 +163,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				recoveryKey = sessionId;
 				setPending(recoveryKey, true);
 			}
+			if (isRetiredSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
 			if (
 				!document &&
 				content.startsWith("/") &&
@@ -224,6 +232,10 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		// 运行中（streaming）不拦截：prompt 走 followUp 排队；仅防双击重发（sending）
 		if ((!content && images.length === 0) || useDraftStore.getState().pendingBySession[options.draftKey])
 			return;
+		if (options.activeSessionId && isRetiredSession(options.activeSessionId)) {
+			setError(t("toast.remoteDailyUnavailable"));
+			return;
+		}
 		// 压缩中禁发：SDK 拒绝压缩中的 prompt，提前拦截保住草稿
 		if (compacting) {
 			showFeedback(t("composer.compacting"), "warn");

@@ -9,6 +9,7 @@
 @theme inline {
 	--color-canvas: var(--color-canvas);
 	--color-surface: var(--color-surface);
+	--color-overlay: var(--color-overlay);
 	--color-hover: var(--color-hover);
 	--color-border: var(--color-border);
 	--color-border-strong: var(--color-border-strong);
@@ -39,6 +40,8 @@
 	--diff-sidebar-width: min(420px, 38vw);
 	--color-canvas: #ffffff;
 	--color-surface: #ffffff;
+	/* 压暗遮罩在深浅主题均为黑色，不复用会随主题翻转的 ink。 */
+	--color-overlay: #000000;
 	/* hover/选中底：中性锌灰，不带蓝调（slate 系 #f1f5f9 偏蓝，已弃） */
 	--color-hover: #f4f4f5;
 	--color-border: #e2e8f0;
@@ -66,7 +69,17 @@
 	--color-info: #a1a1aa;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
-	/* 子代理终态圆点：Apple 系统色。只给子代理用，不改通用 ok/severity 和 UI 插件状态点 */
+	/* 子代理身份色在深浅主题保持一致，与右侧状态点的语义分开。 */
+	--color-subagent-avatar-1: #367cff;
+	--color-subagent-avatar-2: #20bf75;
+	--color-subagent-avatar-3: #ff9b32;
+	--color-subagent-avatar-4: #f35f9b;
+	--color-subagent-avatar-5: #9562ff;
+	--color-subagent-avatar-6: #16b7d5;
+	--color-subagent-eyes: #ffffff;
+	--color-subagent-avatar-neutral: #ffffff;
+	--color-subagent-avatar-neutral-eyes: #18181b;
+	/* 子代理状态圆点：只给子代理用，不改通用 ok/severity 和 UI 插件状态点。 */
 	--color-subagent-ok: #34c759;
 	--color-subagent-err: #ff3b30;
 	/* 开关（Switch）关闭态轨道：独立中性浅灰，不随 border-strong 走 slate 蓝调 */
@@ -148,8 +161,7 @@
 	--scrollbar-thumb-hover: #5d5d66;
 }
 
-/* 子代理状态：工作中在 80×22 透明区域里放三颗打字点；终态从右向左收成 6px 圆点（左端固定）。
-   终态用 Apple 系统绿/红，只作用于子代理，不影响通用 severity / UI 插件状态点。 */
+/* 动态头像表达身份与活动；紧凑的状态点始终保留，避免完成时改变行宽。 */
 .subagent-slot {
 	display: flex;
 	align-items: center;
@@ -157,104 +169,20 @@
 }
 
 .subagent-cap {
-	position: relative;
-	width: 80px;
-	height: 22px;
-	flex: none;
-	border-radius: 11px;
-	background-color: transparent;
-	overflow: hidden;
-	isolation: isolate;
-	transition:
-		width 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		height 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		border-radius 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		background-color 0.55s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.subagent-cap[data-state="done"] {
 	width: 6px;
 	height: 6px;
+	flex: none;
 	border-radius: 50%;
 	background-color: var(--color-subagent-ok);
 }
 
 .subagent-cap[data-state="error"] {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
 	background-color: var(--color-subagent-err);
 }
 
+.subagent-cap[data-state="interrupted"],
 .subagent-cap[data-state="aborted"] {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
 	background-color: var(--color-ink-faint);
-}
-
-.subagent-dots {
-	position: absolute;
-	inset: 0;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 7px;
-	opacity: 1;
-	transition: opacity 0.3s;
-}
-
-.subagent-cap[data-state="done"] .subagent-dots,
-.subagent-cap[data-state="error"] .subagent-dots,
-.subagent-cap[data-state="aborted"] .subagent-dots {
-	opacity: 0;
-}
-
-.subagent-dots i {
-	width: 5px;
-	height: 5px;
-	border-radius: 50%;
-	background-color: var(--color-ink-2);
-	animation: subagent-dot-wave 1.25s ease-in-out infinite;
-}
-
-.subagent-dots i:nth-child(2) {
-	animation-delay: 0.12s;
-}
-
-.subagent-dots i:nth-child(3) {
-	animation-delay: 0.24s;
-}
-
-/* 终态点仍留在 DOM 里完成淡出，但不再跑无限动画；持久化的历史卡片尤其需要 */
-.subagent-cap[data-state="done"] .subagent-dots i,
-.subagent-cap[data-state="error"] .subagent-dots i,
-.subagent-cap[data-state="aborted"] .subagent-dots i {
-	animation-play-state: paused;
-}
-
-@keyframes subagent-dot-wave {
-	0%,
-	60%,
-	100% {
-		transform: translateY(0);
-		opacity: 0.4;
-	}
-	30% {
-		transform: translateY(-4px);
-		opacity: 1;
-	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.subagent-dots i {
-		animation: none;
-		opacity: 0.7;
-	}
-
-	.subagent-cap {
-		transition: none;
-	}
 }
 
 /* 权限审批面板：进入从下方浮起（弹出感），退出下沉淡出（ApprovalDock 的 EXIT_MS 需与退出时长同步） */
@@ -429,6 +357,7 @@
       ③ 没有 html[data-session-slide] 就完全不生效（无 API / 减少动态偏好 / 导航失败都落到这条路）。 */
 :root {
 	--session-slide-time: 800ms; /* 定档依据见下面那段注释 */
+	--session-slide-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 /* 阻尼感只来自**缓动曲线**：两页都是走满 100% 的等距平移、同时长同缓动（所以两张快照边缘全程严丝合缝），
    曲线 cubic-bezier(0.16, 1, 0.3, 1) ≈ easeOutExpo —— 起步快、后段长时间轻轻收住，就是"滑过去被阻尼吸住"的手感。
@@ -470,16 +399,16 @@
 	}
 }
 html[data-session-slide="push"]::view-transition-old(session-page) {
-	animation: session-page-out-left var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-out-left var(--session-slide-time) var(--session-slide-ease) both;
 }
 html[data-session-slide="push"]::view-transition-new(session-page) {
-	animation: session-page-in-right var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-in-right var(--session-slide-time) var(--session-slide-ease) both;
 }
 html[data-session-slide="pop"]::view-transition-old(session-page) {
-	animation: session-page-out-right var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-out-right var(--session-slide-time) var(--session-slide-ease) both;
 }
 html[data-session-slide="pop"]::view-transition-new(session-page) {
-	animation: session-page-in-left var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-in-left var(--session-slide-time) var(--session-slide-ease) both;
 }
 /* 快照画在顶层，位移不受容器 overflow 约束 —— 不裁的话聊天页会**横穿左栏**（实测：左栏像素被盖）。
    给 group 加裁剪后，两张快照只能在这个「画框」里出现：出门那张滑到框左缘就消失、进门那张从框右缘进来，

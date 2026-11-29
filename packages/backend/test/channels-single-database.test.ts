@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ChannelDatabase } from "../src/tools/channels/database";
+import { ChannelDatabaseService, ChannelService } from "../src/tools/channels/service";
 import { ChannelStore } from "../src/tools/channels/store";
 
 let fixture: string;
@@ -10,6 +11,61 @@ beforeEach(() => {
 	fixture = mkdtempSync(join(process.cwd(), ".local/tmp/channel-single-"));
 });
 afterEach(() => rmSync(fixture, { recursive: true, force: true }));
+
+it("delivers committed posts before covering snapshots and never repeats receipts", async () => {
+	const database = new ChannelDatabaseService({ agentDir: join(fixture, "agent") });
+	const service = new ChannelService({ projectRoot: fixture, agentDir: join(fixture, "agent"), database });
+	const events: string[] = [];
+	try {
+		await service.manage({ sessionId: "alice" }, { action: "create", topic: "t" });
+		await service.manage({ sessionId: "bob" }, { action: "subscribe", topic: "t" });
+		database.subscribePosts((post) => {
+			expect(Object.keys(post.message).sort()).toEqual(["id", "sender", "topic"]);
+			events.push(`${post.message.id}:${post.recipients[0]?.sessionId}:${post.recipients[0]?.epoch}`);
+		});
+		const sent = service.post({ sessionId: "alice" }, "t", "hello", "call");
+		const snapshot = service.notificationSnapshot("bob").then((value) => {
+			expect(events).toHaveLength(1);
+			return value;
+		});
+		const message = await sent;
+		expect(await snapshot).toEqual([{ topic: "t", unread: 1, epoch: 1, upper: message.id }]);
+		expect(events).toEqual([`${message.id}:bob:1`]);
+		await service.post({ sessionId: "alice" }, "t", "hello", "call");
+		expect(events).toHaveLength(1);
+		expect(await service.snapshot("bob")).toEqual([{ topic: "t", unread: 1 }]);
+	} finally {
+		await database.close();
+	}
+});
+
+it("keeps snapshot positions and membership generations while isolating listener failures", async () => {
+	const database = new ChannelDatabaseService({ agentDir: join(fixture, "agent") });
+	const service = new ChannelService({ projectRoot: fixture, agentDir: join(fixture, "agent"), database });
+	const posts: string[] = [];
+	try {
+		await service.manage({ sessionId: "a" }, { action: "create", topic: "t" });
+		await service.manage({ sessionId: "b" }, { action: "subscribe", topic: "t" });
+		database.subscribePosts(() => {
+			throw new Error("listener failure");
+		});
+		database.subscribePosts((post) => posts.push(`${post.message.id}:${post.recipients[0]?.epoch}`));
+		const first = await service.post({ sessionId: "a" }, "t", "one", "one");
+		expect(await service.notificationSnapshot("b")).toEqual([
+			{ topic: "t", unread: 1, epoch: 1, upper: first.id },
+		]);
+		expect(await service.snapshot("b")).toEqual([{ topic: "t", unread: 1 }]);
+		await service.manage({ sessionId: "b" }, { action: "unsubscribe", topic: "t" });
+		await service.manage({ sessionId: "b" }, { action: "subscribe", topic: "t" });
+		const second = await service.post({ sessionId: "a" }, "t", "two", "two");
+		expect(await service.notificationSnapshot("b")).toEqual([
+			{ topic: "t", unread: 2, epoch: 2, upper: second.id },
+		]);
+		expect(posts).toEqual([`${first.id}:1`, `${second.id}:2`]);
+	} finally {
+		await database.close();
+	}
+});
 
 it("rejects cross-project cursors and confines maintenance to its own project", () => {
 	const agentDir = join(fixture, "agent");

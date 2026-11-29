@@ -48,6 +48,19 @@ beforeEach(() => {
 });
 
 describe("session catalog", () => {
+	it("releases only the requested page and rejects its late response", async () => {
+		const search = { search: "needle", archived: false, sort: "modified" as const, limit: 20 };
+		api.querySessionCatalog.mockResolvedValueOnce(page("sidebar"));
+		await useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, query);
+		const pending = deferred<SessionCatalogPage>();
+		api.querySessionCatalog.mockReturnValueOnce(pending.promise);
+		const load = useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, search);
+		useSessionCatalogStore.getState().releasePage(LOCAL_ENVIRONMENT, search);
+		pending.resolve(page("late"));
+		await load;
+		expect(current()?.sessions[0]?.sessionId).toBe("sidebar");
+		expect(state()?.pages[sessionCatalogPageKey(search)]).toBeUndefined();
+	});
 	it.each([false, true])(
 		"project discovery retry honors refresh capability (%s) without caching a global page",
 		async (supported) => {

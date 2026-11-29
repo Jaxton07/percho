@@ -7,6 +7,7 @@ import { ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { ActivityStatusRow } from "./ActivityStatusRow";
+import { ChartCard } from "./chart/ChartCard";
 import { summaryLabel } from "./meta-summary-label";
 import { ToolCallCard } from "./ToolCallCard";
 import { type ActiveSubagent, useActivityStatus } from "./use-activity-status";
@@ -138,9 +139,30 @@ export const MetaGroup = memo(function MetaGroup({
 	// 纯子代理调用不带普通 tool/thinking，仍须保留折叠状态行作为卡片的时间锚点。
 	// show_image 即使是唯一工具也只放在折叠明细，不能走单条裸行展示。
 	const hasShowImage = items.some((item) => item.tools.some((tool) => tool.name === "show_image"));
+	const charts = useMemo(
+		() =>
+			items.flatMap((item) =>
+				item.tools.flatMap((tool) => {
+					if (tool.name !== "show_chart" || tool.state !== "done") return [];
+					return tool.chart
+						? [<ChartCard key={`${viewKey ?? ""}:${tool.key}`} chart={tool.chart} />]
+						: [
+								<p key={tool.key} className="text-ui-13 text-ink-dim">
+									{t("tool.chart.displayError")}
+								</p>,
+							];
+				}),
+			),
+		[items, t, viewKey],
+	);
 	const showWrapper = count >= 2 || shownWorking || subagentCount > 0 || hasShowImage;
 	if (!showWrapper) {
-		return <div className="-mb-4 flex flex-col gap-1.5">{content()}</div>;
+		return (
+			<div className="-mb-4 flex flex-col gap-1.5">
+				{content()}
+				{charts}
+			</div>
+		);
 	}
 
 	return (
@@ -193,6 +215,7 @@ export const MetaGroup = memo(function MetaGroup({
 			>
 				{content}
 			</DeferredDetails>
+			{charts.length > 0 && <div className="mt-3 flex flex-col gap-3">{charts}</div>}
 		</div>
 	);
 }, metaGroupPropsEqual);

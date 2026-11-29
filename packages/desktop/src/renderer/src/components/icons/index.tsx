@@ -627,6 +627,24 @@ export function HelpIcon({ size = 14, className }: IconProps) {
 	);
 }
 
+/** 会话入口：横向椭圆气泡，不携带项目身份或运行状态。 */
+export function ChatBubbleIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M21 11c0 4.3-4 7.8-9 7.8-1.4 0-2.7-.3-3.9-.8L3 21l1.6-5.5A9 7.8 0 0 1 3 11C3 6.7 7 3.2 12 3.2S21 6.7 21 11Z" />
+		</svg>
+	);
+}
+
 /** 搜索放大镜 */
 export function SearchIcon({ size = 13, className }: IconProps) {
 	return (

@@ -1,23 +1,21 @@
-import {
-	type AgentSessionEvent,
-	type AgentToolResult,
-	defineTool,
-	type ExtensionContext,
-	type ModelRuntime,
-	type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
-import type { PermissionMode } from "@percho/shared";
+import { type AgentToolResult, defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import type { PermissionGate } from "../../permissions/gate";
-import type { SessionTraces } from "../../session/traces";
-import { DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
-import { runSubagent, type SingleResult, type SubagentRunHandle } from "./runner";
+import { confirmProjectAgents, DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
+import type { SubagentGroup } from "./group";
+import { observeSubagent } from "./observation";
+import type { SingleResult } from "./runner";
 
-const MAX_TASKS = 8;
-const MAX_CONCURRENCY = 4;
-const MAX_CONTENT = 50_000;
+const MAX_TASKS = 5;
+const MAX_TITLE_LENGTH = 80;
+const titleSchema = Type.String({
+	minLength: 1,
+	maxLength: MAX_TITLE_LENGTH,
+	pattern: "^[^\\r\\n\\u2028\\u2029]*\\S[^\\r\\n\\u2028\\u2029]*$",
+	description: `Short task title: nonblank single line, 1-${MAX_TITLE_LENGTH} Unicode characters; surrounding whitespace is trimmed.`,
+});
 
 const taskSchema = Type.Object({
+	title: titleSchema,
 	agent: Type.Optional(Type.String({ minLength: 1, description: "Custom agent name; defaults to worker" })),
 	task: Type.String({ minLength: 1, description: "Self-contained task for the subagent" }),
 });
@@ -30,6 +28,7 @@ const taskSchema = Type.Object({
  * single / parallel 的互斥约束因此下沉到 execute 运行时校验。
  */
 export const subagentParams = Type.Object({
+	title: Type.Optional(titleSchema),
 	agent: Type.Optional(
 		Type.String({ minLength: 1, description: "Custom agent name; defaults to worker (single run)" }),
 	),
@@ -40,24 +39,14 @@ export const subagentParams = Type.Object({
 		Type.Array(taskSchema, {
 			minItems: 1,
 			maxItems: MAX_TASKS,
-			description: `Parallel runs (up to ${MAX_TASKS} tasks); mutually exclusive with agent/task`,
+			description: `Submit up to ${MAX_TASKS} tasks; accepted tasks queue when execution slots are full. Each requires title and task; mutually exclusive with title/agent/task`,
 		}),
 	),
 	confirmProjectAgents: Type.Optional(Type.Boolean()),
 });
 
 export interface MakeSubagentToolDeps {
-	getModelRuntime: () => Promise<ModelRuntime>;
-	getSubagentModel: (agentName: string) => Promise<string | undefined>;
-	/** 设置页的 per-agent 思考深度覆盖；无配置时返回 undefined 并继续走 frontmatter。 */
-	getSubagentThinkingLevel: (agentName: string) => Promise<string | undefined>;
-	getPermissionMode?: () => PermissionMode;
-	gate: PermissionGate;
-	traces: SessionTraces;
-	/** 把运行中子会话事件转发给桌面会话订阅方。 */
-	onEvent?: (sessionId: string, event: AgentSessionEvent, abort: () => Promise<void>) => void;
-	registerRun?: (sessionId: string, handle: SubagentRunHandle) => void;
-	unregisterRun?: (sessionId: string) => void;
+	group: SubagentGroup;
 }
 
 interface SubagentDetails {
@@ -65,95 +54,15 @@ interface SubagentDetails {
 	results: SingleResult[];
 }
 
-function truncate(text: string): string {
-	return text.length <= MAX_CONTENT ? text : `${text.slice(0, MAX_CONTENT)}\n[truncated]`;
-}
-
-function partialResult(
-	mode: SubagentDetails["mode"],
-	results: SingleResult[],
-): AgentToolResult<SubagentDetails> {
-	return {
-		content: [{ type: "text", text: "Subagent tasks are running..." }],
-		details: { mode, results: results.map((result) => ({ ...result, usage: { ...result.usage } })) },
-	};
-}
-
-async function withConcurrency<T>(
-	items: T[],
-	limit: number,
-	worker: (item: T, index: number) => Promise<void>,
-): Promise<void> {
-	let cursor = 0;
-	const consume = async () => {
-		while (cursor < items.length) {
-			const index = cursor++;
-			const item = items[index];
-			if (item === undefined) return;
-			await worker(item, index);
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, consume));
-}
-
-function isFailed(result: SingleResult): boolean {
-	return result.status ? result.status !== "done" : result.exitCode !== 0 || result.error != null;
-}
-
-function contentForResults(results: SingleResult[], mode: SubagentDetails["mode"]): string {
-	return results
-		.map((result, index) => {
-			const diagnostic =
-				result.status === "aborted"
-					? "Aborted by the user; not a task failure. 已由用户中止、不是任务失败。"
-					: isFailed(result)
-						? `Error: ${result.error ?? "subagent failed"}`
-						: "";
-			const summary = result.summary;
-			const files = summary?.changedFiles ?? [];
-			const facts = [
-				`Changed ${files.length} files:`,
-				...files.slice(0, 15).map((file) => `- ${file.path} (+${file.added}/-${file.removed})`),
-				...(files.length > 15 ? [`... ${files.length - 15} more files`] : []),
-				`Duration: ${summary?.durationMs ?? 0} ms; tokens: ${result.usage.totalTokens.tokens}`,
-			].join("\n");
-			return `${mode === "parallel" ? `## ${index + 1}. ${result.agent}\n` : ""}${diagnostic ? `${diagnostic}\n` : ""}${truncate(result.content ?? "")}\n\n${facts}`;
-		})
-		.join("\n\n");
-}
-
-/**
- * 收尾组装工具结果（纯函数，可单测）：single 任一失败 / parallel 全败 → isError。
- * parallel 部分失败不置 isError（各任务 Error 行已在 content 里，模型可自行消化）。
- */
-export function finalizeSubagentResult(
-	mode: SubagentDetails["mode"],
-	results: SingleResult[],
-): AgentToolResult<SubagentDetails> {
-	const anyFailed = results.some(isFailed);
-	const allFailed = results.length > 0 && results.every(isFailed);
-	const isError = mode === "single" ? anyFailed : allFailed;
-	return {
-		content: [{ type: "text", text: contentForResults(results, mode) }],
-		details: { mode, results },
-		...(isError ? { isError: true } : {}),
-	};
-}
-
-async function confirmProjectAgents(
-	ctx: ExtensionContext,
-	shouldConfirm: boolean,
-	agents: Array<{ name: string; source: string }>,
-): Promise<void> {
-	const projectNames = [
-		...new Set(agents.filter((agent) => agent.source === "project").map((agent) => agent.name)),
-	];
-	if (!shouldConfirm || projectNames.length === 0 || !ctx.hasUI) return;
-	const allowed = await ctx.ui.confirm(
-		"Allow project subagent definitions?",
-		`This project provides subagent definitions: ${projectNames.join(", ")}. Their instructions will be executed in isolated sessions.`,
-	);
-	if (!allowed) throw new Error("Project subagent definitions were not approved");
+function taskTitle(value: unknown): string {
+	if (
+		typeof value !== "string" ||
+		!value.trim() ||
+		Array.from(value).length > MAX_TITLE_LENGTH ||
+		/[\r\n\u2028\u2029]/.test(value)
+	)
+		throw new Error(`title must be a nonblank single line of 1-${MAX_TITLE_LENGTH} Unicode characters`);
+	return value.trim();
 }
 
 /** 内置进程内 subagent 工具：single + bounded parallel，子会话深度固定为 1。 */
@@ -166,28 +75,39 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
 		description:
-			"Delegate one self-contained task to an isolated subagent with its own context window. It can read\nand edit files, run commands and tests, and fetch docs. It cannot see this conversation, cannot\nspawn further subagents, cannot commit or push, and cannot change Percho's own configuration.\n\nUse it for work you can specify with a clear acceptance criterion: multi-file implementation or\nrefactor, fixing a failing suite, investigating an unfamiliar area. Do not delegate a single file\nread or a one-line answer — do that yourself.\n\nWrite the brief as if to a capable engineer who just joined: the goal, relevant paths, constraints,\nthe acceptance criteria, and what you already know. Anything you omit will be rediscovered at extra\ncost.\n\n{task, agent?} runs one task. {tasks:[...]} runs independent tasks in parallel (up to 8, 4 at a\ntime); the call returns after all of them finish. Omit `agent` to use the built-in subagent.\n\nReturns its final report plus machine-derived facts (files changed, duration, tokens). The full\ntranscript is not returned — the user can open it from the card. Runs are one-shot: to continue the\nwork, dispatch again with the new information.\n\nSpecify agent only for a custom definition. Bash is not path-restricted except for the git allowlist and text-level Percho state protection. Write scope is not enforced. Agent deny, the git allowlist, and read-only <agentDir> always apply, including fullAccess and permissions.json disabled; boundaries can only be tightened.",
+			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most five tasks per call and five simultaneously executing tasks across this entire parent, shared by all creates and subagent_send continuations. Accepted tasks beyond available execution slots remain queued and start automatically when a slot is released. Startup, permission waits, retries and cancellation cleanup occupy a slot until actual runner cleanup finishes. Completed, failed or fully interrupted historical children do not occupy slots; deleting history is unnecessary. Do not resubmit queued work or call subagent_wait just to start it. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Use subagent_send to send directed information or continue the same idle child context. Use subagent_wait mainly to join multiple results before a dependent step, usually with mode all; a single child normally needs no explicit wait. Automatic terminal return does not depend on waiting; timeout does not cancel children.\n\nTerminal reports return automatically at a safe SDK boundary of this owned parent. A naturally idle parent may resume processing; busy side-effect tools are not interrupted. Machine status is separate from agent conclusions, and reports are not new user authorization. Stopped, failed, paused or untrusted parents are not restarted by child events; saved results remain readable. Explicit wait and automatic return share round delivery facts. Do not poll or retry stopped work to force delivery.\n\nThe default child inherits the parent's current active/callable development tools, including custom and MCP tools, except channel_manage, channel_post, channel_read, show_image and show_chart. Those optional collaboration/presentation tools require a custom agent that explicitly lists them; the entire subagent management family is excluded, including composition and search. Custom agents can select only tools available to the parent; deny rules further reduce the loadout. Local staging and commits may be delegated for assigned files only. The working directory, Git index and branch are shared: leave shared branch switching to the parent and require explicit user authorization for destructive cleanup. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. The Git push prohibition, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.",
 		parameters: subagentParams,
 		execute: async (
 			toolCallId,
 			rawParams,
 			signal,
-			onUpdate,
+			_onUpdate,
 			ctx,
 		): Promise<AgentToolResult<SubagentDetails>> => {
-			void toolCallId;
 			const params = rawParams as Static<typeof subagentParams>;
 			// 原 Union 的互斥约束运行时兜底：tasks 非空 → parallel，否则 agent+task 必填
 			const parallelTasks = params.tasks?.length ? params.tasks : undefined;
+			if (
+				parallelTasks &&
+				(params.title !== undefined || params.task !== undefined || params.agent !== undefined)
+			)
+				throw new Error(
+					"tasks is mutually exclusive with title, task and agent; give each item its own title and task",
+				);
 			let tasks: Array<Static<typeof taskSchema>>;
 			if (parallelTasks) {
 				tasks = parallelTasks;
 			} else {
+				if (params.title === undefined)
+					throw new Error('Missing "title": provide a short title separately from task');
 				if (!params.task) {
-					throw new Error('Missing "task": pass { task } for one run or { tasks: [...] } for parallel');
+					throw new Error(
+						'Missing "task": pass { title, task } for one run or { tasks: [{title, task}, ...] } for parallel',
+					);
 				}
-				tasks = [{ agent: params.agent, task: params.task }];
+				tasks = [{ title: params.title, agent: params.agent, task: params.task }];
 			}
+			tasks = tasks.map((task) => ({ ...task, title: taskTitle(task.title) }));
 			const mode: SubagentDetails["mode"] = parallelTasks ? "parallel" : "single";
 			const shouldConfirm = params.confirmProjectAgents !== false;
 			const projectTrusted = ctx.isProjectTrusted();
@@ -203,66 +123,123 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 				definitions.map(({ agent }) => agent),
 			);
 
-			// 固定槽位：结果按请求顺序归位（完成顺序不定），模型看到的结果顺序与请求一致
-			const slots: SingleResult[] = definitions.map(({ agent, task }, index) => ({
-				agent: agent.name,
-				task: task.task,
-				status: "queued",
-				exitCode: -1,
-				index: definitions.length > 1 ? index + 1 : undefined,
-				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: { tokens: 0 } },
-				artifactPaths: {},
-			}));
-			const emit = () => onUpdate?.(partialResult(mode, slots));
-			emit();
-			await withConcurrency(definitions, MAX_CONCURRENCY, async ({ task, cwd, agent }, index) => {
-				slots[index] = { ...slots[index]!, status: "running" };
-				emit();
-				const startedAt = Date.now();
-				let result: SingleResult;
-				try {
-					result = await runSubagent(deps, {
-						agent,
-						task: task.task,
-						cwd,
-						projectTrusted,
-						batchIndex: definitions.length > 1 ? index + 1 : undefined,
-						model: ctx.model,
-						signal,
-						onProgress: (progress) => {
-							slots[index] = progress;
-							emit();
-						},
-					});
-				} catch (error) {
-					result = {
-						agent: agent.name,
-						task: task.task,
-						exitCode: 1,
-						status: signal?.aborted ? "aborted" : "failed",
-						index: definitions.length > 1 ? index + 1 : undefined,
-						summary: {
-							changedFiles: [],
-							commands: [],
-							failedCommands: 0,
-							durationMs: Date.now() - startedAt,
-						},
-						error: error instanceof Error ? error.message : String(error),
-						usage: {
-							input: 0,
-							output: 0,
-							cacheRead: 0,
-							cacheWrite: 0,
-							cost: 0,
-							totalTokens: { tokens: 0 },
-						},
-						artifactPaths: {},
-					};
-				}
-				slots[index] = result;
-				emit();
-			});
-			return finalizeSubagentResult(mode, slots);
+			if (signal?.aborted) throw new Error("Subagent creation was cancelled before acceptance");
+			const results = deps.group.accept(
+				ctx,
+				toolCallId,
+				definitions.map(({ agent, task }) => ({ ...task, agent })),
+			);
+			return {
+				content: [
+					{
+						type: "text",
+						text: results
+							.map(
+								(result) =>
+									`${result.shortId}: ${result.title} — accepted (${result.status}), not a completion report. ` +
+									`Effective tool allowance: ${result.tools?.join(", ")}; ${result.toolRestrictions?.join("; ")}. Rechecked at child startup; runtime permissions and project trust still apply. Use subagent_status to inspect or subagent_cancel to stop.`,
+							)
+							.join("\n"),
+					},
+				],
+				details: { mode, results },
+			};
 		},
 	});
+}
+
+export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[] {
+	return [
+		defineTool({
+			name: "subagent_wait",
+			label: "Wait for subagents",
+			description:
+				'Optional join point, primarily for combining results from multiple subagents before your next dependent step. For example, use {ids: ["A1", "A2"], mode: "all"} before reviewing both reports together. For a single child, normally continue independent work or finish your current turn: automatic terminal reports and waking a naturally idle parent do not require this tool. Do not use repeated waits as polling or to keep the parent alive.\n\nWait for any (default) or all specified owned child rounds. Duplicate ids count once. timeoutMinutes defaults to 30 and cannot exceed 30; fractions are allowed. Returns as soon as the selected condition is met, including completion, final failure or interruption after cleanup. The user can stop the wait and the parent task before the deadline.\n\nTimeout returns actual completed and pending states; it does not fail, cancel or restart children. If tasks remain pending, inspect their state and recent activity with subagent_status and decide whether to keep waiting, continue other work or interrupt them; do not blindly repeat waits. Machine done is not proof of achieving the goal; read the report separately.',
+			annotations: { readOnlyHint: true, destructiveHint: false },
+			parameters: Type.Object({
+				ids: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 64 }),
+				mode: Type.Optional(Type.Union([Type.Literal("any"), Type.Literal("all")])),
+				timeoutMinutes: Type.Optional(
+					Type.Number({
+						minimum: 0,
+						maximum: 30,
+						default: 30,
+						description:
+							"Maximum wait in minutes, including fractions; defaults to 30. Zero returns immediately.",
+					}),
+				),
+			}),
+			execute: async (_id, params, signal, _update, ctx) => {
+				const result = await group.wait(
+					ctx,
+					params.ids,
+					params.mode ?? "any",
+					(params.timeoutMinutes ?? 30) * 60_000,
+					signal,
+				);
+				const details = {
+					...result,
+					completed: result.completed.map(observeSubagent),
+					pending: result.pending.map(observeSubagent),
+				};
+				const text = {
+					...details,
+					completed: details.completed.map((run) => ({
+						shortId: run.shortId,
+						round: run.round,
+						status: run.status,
+					})),
+					reports:
+						"Terminal reports are attached separately at the next safe SDK context boundary; this result is not a goal-completion claim.",
+				};
+				return { content: [{ type: "text", text: JSON.stringify(text) }], details };
+			},
+		}),
+		defineTool({
+			name: "subagent_send",
+			label: "Message subagent",
+			description:
+				"Send agent-provided information only to one owned delegation. A running child receives it through SDK steering after its current tools; an idle or fully interrupted child continues a new round in its original saved context. Interruption cleanup must finish first. An accepted continuation shares the parent's five execution slots and may queue until a slot is free; do not resend an accepted continuation. The short id, title and saved context stay the same; completed tools are not replayed. Missing saved context is an error, never an implicit fresh start. Acceptance is not proof of model receipt or completion. This does not grant user permission or automatically restart stopped work.",
+			annotations: { readOnlyHint: false, destructiveHint: true },
+			parameters: Type.Object({
+				id: Type.String({ minLength: 1 }),
+				message: Type.String({ minLength: 1, maxLength: 16000 }),
+			}),
+			execute: async (_id, params, signal, _update, ctx) => {
+				if (signal?.aborted) throw new Error("Subagent message cancelled");
+				if (!params.message.trim()) throw new Error("Subagent message must not be blank");
+				const receipt = await group.send(ctx, params.id, params.message);
+				return { content: [{ type: "text", text: JSON.stringify(receipt) }], details: receipt };
+			},
+		}),
+		defineTool({
+			name: "subagent_status",
+			label: "Subagent status",
+			description:
+				"List accepted delegations owned by this parent and current branch, or inspect one short id. Optional round reads that saved round instead of the current round and requires id. Machine state is separate from the agent's report; done does not prove the goal was achieved. Reading never starts or resumes a model.",
+			annotations: { readOnlyHint: true, destructiveHint: false },
+			parameters: Type.Object({
+				id: Type.Optional(Type.String({ description: "Parent-local short id such as A1; omit to list" })),
+				round: Type.Optional(
+					Type.Integer({ minimum: 1, description: "Owned saved round; omit for the current round" }),
+				),
+			}),
+			execute: async (_id, params, _signal, _update, ctx) => {
+				const runs = group.inspect(ctx, params.id, params.round).map(observeSubagent);
+				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
+			},
+		}),
+		defineTool({
+			name: "subagent_cancel",
+			label: "Cancel subagent",
+			description:
+				"Interrupt only the current round of the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. Saved context remains available for a later explicit subagent_send after cleanup. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
+			annotations: { readOnlyHint: false, destructiveHint: true },
+			parameters: Type.Object({ id: Type.String({ description: "Parent-local short id such as A1" }) }),
+			execute: async (_id, params, _signal, _update, ctx) => {
+				const runs = (await group.cancel(ctx, params.id)).map(observeSubagent);
+				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
+			},
+		}),
+	];
 }

@@ -1,5 +1,5 @@
 import { type DisplayImage, displayImagesFromDetails } from "../display-image";
-import type { ActivityEntry, StreamingState } from "./types";
+import type { ActivityEntry, StreamingState, SubagentRunUi } from "./types";
 
 /** reducer 内部共用工具：本地 id 生成、事件载荷解析、流式容器构造 */
 
@@ -32,6 +32,35 @@ export function emptyStreaming(): StreamingState {
 		rawToolOutputs: {},
 		activity: [],
 		textBlockIndex: null,
+	};
+}
+
+/** Keep results on their root tool's side of the existing first-body anchor. */
+export function splitStreamingResults(streaming: StreamingState) {
+	const beforeBody = (result: { blockIndex?: number }) =>
+		streaming.textBlockIndex == null ||
+		(result.blockIndex != null && result.blockIndex < streaming.textBlockIndex);
+	const runs: Array<{ run: SubagentRunUi; blockIndex?: number; callOrder: number }> =
+		streaming.subagentRuns.map((run) => ({ run, callOrder: 0 }));
+	for (const placement of Object.values(streaming.subagentByToolCallId)) {
+		for (let index = placement.start; index < placement.start + placement.count; index++) {
+			const item = runs[index];
+			if (item) {
+				item.blockIndex = placement.blockIndex;
+				item.callOrder = placement.callOrder ?? 0;
+			}
+		}
+	}
+	runs.sort(
+		(a, b) =>
+			(a.blockIndex ?? Number.MAX_SAFE_INTEGER) - (b.blockIndex ?? Number.MAX_SAFE_INTEGER) ||
+			(a.callOrder ?? 0) - (b.callOrder ?? 0),
+	);
+	return {
+		beforeRuns: runs.filter(beforeBody).map((item) => item.run),
+		afterRuns: runs.filter((r) => !beforeBody(r)).map((item) => item.run),
+		beforeImages: streaming.pendingImages.filter(beforeBody),
+		afterImages: streaming.pendingImages.filter((i) => !beforeBody(i)),
 	};
 }
 

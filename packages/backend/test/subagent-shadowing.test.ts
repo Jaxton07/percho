@@ -11,8 +11,10 @@ import {
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PermissionGate } from "../src/permissions/gate";
+import { AutomaticDelivery } from "../src/session/automatic-delivery";
 import type { SessionTraces } from "../src/session/traces";
 import { makeSubagentTool } from "../src/tools/subagent";
+import { SubagentGroup } from "../src/tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "../src/tools/subagent/mutex";
 
 /**
@@ -66,13 +68,24 @@ describe("subagent tool shadowing（真实 SDK 语义）", () => {
 		// DefaultResourceLoader 需显式 reload 才会跑 extensionFactories（对齐冒烟脚本与 projectLoader.load 行为）
 		await resourceLoader.reload();
 		const builtinTool = makeSubagentTool({
-			getModelRuntime: () => Promise.reject(new Error("not needed in test")),
-			gate: { confirm: () => Promise.resolve(false) } as unknown as PermissionGate,
-			traces: {
-				record: () => undefined,
-				start: () => Promise.resolve(),
-				stop: () => Promise.resolve(),
-			} as unknown as SessionTraces,
+			group: new SubagentGroup({
+				delivery: new AutomaticDelivery(),
+				parent: () => {
+					throw new Error("This registration test must not execute a delegation");
+				},
+				onError: (error) => {
+					throw error;
+				},
+				getSubagentModel: async () => undefined,
+				getSubagentThinkingLevel: async () => undefined,
+				getModelRuntime: () => Promise.reject(new Error("not needed in test")),
+				gate: { confirm: () => Promise.resolve(false) } as unknown as PermissionGate,
+				traces: {
+					record: () => undefined,
+					start: () => Promise.resolve(),
+					stop: () => Promise.resolve(),
+				} as unknown as SessionTraces,
+			}),
 		});
 		const { session, extensionsResult } = await createAgentSession({
 			cwd,

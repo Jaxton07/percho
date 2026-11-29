@@ -1,9 +1,12 @@
+import { channelWakeDetails } from "../channel-wakeup";
+import { readChartDetails } from "../chart";
 import { readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
 import { modelGenerationStats } from "../model-generation";
 import type { ImageInput, SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
 import { extractSubagentRuns, subagentUiStatus } from "../subagent";
+import { readSubagentInputText } from "../subagent-input";
 import { extractTodos, TODO_TOOL_NAME } from "../todo";
 import {
 	emptyStreaming,
@@ -14,6 +17,7 @@ import {
 	newMessageId,
 	newToolKey,
 	parseArgs,
+	splitStreamingResults,
 	toolNameFromPartial,
 	updateThinkingActivity,
 	updateToolActivity,
@@ -51,6 +55,43 @@ function patchStreamingTool(
 	patch: (tool: UIToolCall) => UIToolCall,
 ): UIToolCall[] {
 	return tools.map((t) => (t.id === toolCallId ? patch(t) : t));
+}
+
+// SDK 嵌套编号给出同一根调用内的派发位置；不用于图片所有权定位。
+function imagePosition(tools: UIToolCall[], callId: string | undefined): [number, number] {
+	const root = tools.find(
+		(t) => t.id === callId || (t.name === "codemode" && t.id && callId?.startsWith(`${t.id}/`)),
+	);
+	if (!root) return [Number.MAX_SAFE_INTEGER, 0];
+	const nested = callId === root.id ? 0 : Number(callId?.slice((root.id?.length ?? 0) + 1));
+	return [root.blockIndex ?? tools.indexOf(root), Number.isSafeInteger(nested) ? nested : 0];
+}
+
+// 两份结果均已校验，只在当前调用的成功状态中复用同内容的引用。
+function reuseChart(tool: UIToolCall, chart: UIToolCall["chart"]): UIToolCall["chart"] {
+	return tool.state === "done" && tool.chart && chart && JSON.stringify(tool.chart) === JSON.stringify(chart)
+		? tool.chart
+		: chart;
+}
+
+function applyChartToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
+	if (!result || typeof result !== "object") return state;
+	const raw = result as { toolCallId?: unknown; isError?: unknown; details?: unknown };
+	if (typeof raw.toolCallId !== "string") return state;
+	const chart = raw.isError === false ? readChartDetails(raw.details) : null;
+	return withStreaming(state, (streaming) => {
+		let changed = false;
+		const tools = patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
+			if (tool.name !== "show_chart" || (raw.isError !== true && raw.isError !== false)) return tool;
+			const nextChart = reuseChart(tool, chart ?? undefined);
+			const nextState = raw.isError ? "error" : "done";
+			if (tool.state === nextState && tool.chart === nextChart) return tool;
+			changed = true;
+			const { chart: _previous, ...rest } = tool;
+			return { ...rest, state: nextState, ...(nextChart ? { chart: nextChart } : {}) };
+		});
+		return changed ? { ...streaming, tools } : streaming;
+	});
 }
 
 /** message_update 二级分派：流式容器内文本/思考/工具调用增量（无容器分支由 withStreaming 守卫） */
@@ -144,60 +185,68 @@ function applyAssistantMessageUpdate(streaming: StreamingState, e: AssistantStre
 }
 
 function finalizeStreaming(state: SessionTranscriptState, response?: unknown): SessionTranscriptState {
-	const { streaming, messages } = state;
+	const { streaming } = state;
 	if (!streaming) return state;
 	const hasResponse = (response as { role?: unknown } | undefined)?.role === "assistant";
-	const generation = modelGenerationStats(response);
-	// 子代理运行：排在 assistant 消息之后落地（对齐历史回放顺序）
-	const subagents: UIMessage[] =
-		streaming.subagentRuns.length > 0
-			? [
-					{
-						kind: "subagent",
-						id: newMessageId(),
-						runs: streaming.subagentRuns,
-						timestamp: Date.now(),
-					},
-				]
-			: [];
-	// show_image 缓冲图片：排在 assistant 消息之后落地（对齐历史回放的 toolResult 顺序）
-	const images: UIMessage[] = streaming.pendingImages.map((img) => ({
-		kind: "image",
-		id: newMessageId(),
-		images: img.images,
-		paths: img.paths,
-		...(img.toolCallId ? { toolCallId: img.toolCallId } : {}),
-		timestamp: Date.now(),
-	}));
-	const hasContent = streaming.text.length > 0 || streaming.thinking.length > 0 || streaming.tools.length > 0;
-	// 真实空回复也保留统计载体；未知用量不能被悄悄跳过，否则会把部分请求误算成整轮。
-	if (!hasContent && !hasResponse) {
-		return images.length > 0 || subagents.length > 0
-			? { ...state, messages: [...messages, ...subagents, ...images], streaming: null }
-			: { ...state, streaming: null };
-	}
-	// 正文后到达的工具（同 turn 内 text→toolCall 交错，如“任务完成，清空列表”+todo clear）：
-	// 拆成独立 meta 消息排在正文消息之后——否则渲染时会被倒挂到正文上方并进前一个折叠组（时序反转）。
-	// thinking 恒归正文前组（provider 的 thinking 块总在 text 之前）；与 backend 历史回放的拆分保持一致
+	const generation = hasResponse ? modelGenerationStats(response) : undefined;
+	const messages = [...state.messages];
+	const split = splitStreamingResults(streaming);
+	const runsMessage = (runs: SubagentRunUi[]): UIMessage[] =>
+		runs.length ? [{ kind: "subagent", id: newMessageId(), runs, timestamp: Date.now() }] : [];
+	const imageMessages = (images: StreamingState["pendingImages"]): UIMessage[] =>
+		images.map(({ images, paths, toolCallId }) => ({
+			kind: "image",
+			id: newMessageId(),
+			images,
+			paths,
+			toolCallId,
+			timestamp: Date.now(),
+		}));
+	const before = [...runsMessage(split.beforeRuns), ...imageMessages(split.beforeImages)];
+	const after = [...runsMessage(split.afterRuns), ...imageMessages(split.afterImages)];
 	const textIdx = streaming.textBlockIndex;
 	const postTools = textIdx == null ? [] : streaming.tools.filter((t) => (t.blockIndex ?? 0) > textIdx);
 	const preTools =
 		textIdx == null ? streaming.tools : streaming.tools.filter((t) => (t.blockIndex ?? 0) < textIdx);
-	const assistantMessages: UIMessage[] = [];
-	if (streaming.text || streaming.thinking || preTools.length > 0 || hasResponse) {
-		assistantMessages.push({
-			kind: "assistant",
-			// 复用流式容器预生成的 id（key 稳定 → 不 remount，见 StreamingState.id 注释）
-			id: streaming.id,
-			...(generation ? { generation } : {}),
-			text: streaming.text,
-			thinking: streaming.thinking,
-			tools: preTools,
-			timestamp: Date.now(),
-		});
-	}
-	if (postTools.length > 0) {
-		assistantMessages.push({
+	const hasMain = streaming.text || streaming.thinking || preTools.length || hasResponse;
+	if (hasMain) {
+		if (streaming.text && before.length) {
+			const hasMeta = streaming.thinking.length > 0 || preTools.length > 0;
+			if (hasMeta)
+				messages.push({
+					kind: "assistant",
+					id: `${streaming.id}:meta`,
+					text: "",
+					thinking: streaming.thinking,
+					tools: preTools,
+					...(generation ? { generation } : {}),
+					timestamp: Date.now(),
+				});
+			messages.push(...before);
+			messages.push({
+				kind: "assistant",
+				id: streaming.id,
+				text: streaming.text,
+				thinking: "",
+				tools: [],
+				...(hasMeta ? { generation: null } : generation ? { generation } : {}),
+				timestamp: Date.now(),
+			});
+		} else {
+			messages.push({
+				kind: "assistant",
+				id: streaming.id,
+				text: streaming.text,
+				thinking: streaming.thinking,
+				tools: preTools,
+				...(generation ? { generation } : {}),
+				timestamp: Date.now(),
+			});
+			messages.push(...before);
+		}
+	} else messages.push(...before);
+	if (postTools.length)
+		messages.push({
 			kind: "assistant",
 			id: newMessageId(),
 			text: "",
@@ -206,12 +255,8 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 			generation: null,
 			timestamp: Date.now(),
 		});
-	}
-	return {
-		...state,
-		messages: [...messages, ...assistantMessages, ...subagents, ...images],
-		streaming: null,
-	};
+	messages.push(...after);
+	return { ...state, messages, streaming: null };
 }
 
 /** 错误卡落地 + 清 pending（agent_end 最终失败 / agent_settled 竞底 / guard trip 共用） */
@@ -238,6 +283,7 @@ export const REDUCED_EVENT_TYPES = [
 	"turn_end",
 	"message_start",
 	"message_update",
+	"message_end",
 	"tool_execution_start",
 	"tool_execution_update",
 	"tool_execution_end",
@@ -245,10 +291,12 @@ export const REDUCED_EVENT_TYPES = [
 	"compaction_start",
 	"compaction_end",
 	"compaction_pause",
+	"channel_wake_pause",
 	"summarization_retry_scheduled",
 	"summarization_retry_attempt_start",
 	"summarization_retry_finished",
 	"subagent_mutex",
+	"subagent_update",
 	"auto_retry_start",
 	"auto_retry_end",
 	"stream_guard_tripped",
@@ -260,8 +308,31 @@ export type ReducedEventTypeName = (typeof REDUCED_EVENT_TYPES)[number];
  * pi 事件 → UI 状态 reducer。
  * 事件经 IPC 原样转发（AgentSessionEvent），本函数纯函数化应用。
  */
+export function applySubagentSnapshot(
+	state: SessionTranscriptState,
+	runs: import("../subagent").SubagentRunData[],
+): SessionTranscriptState {
+	const current = new Map(runs.filter((run) => run.shortId).map((run) => [run.shortId, run]));
+	const update = (run: SubagentRunUi): SubagentRunUi => {
+		const next = run.shortId && current.get(run.shortId);
+		return next ? { ...run, ...next, status: subagentUiStatus(next.status) } : run;
+	};
+	return {
+		...state,
+		subagents: runs,
+		messages: state.messages.map((message) =>
+			message.kind === "subagent" ? { ...message, runs: message.runs.map(update) } : message,
+		),
+		streaming: state.streaming
+			? { ...state.streaming, subagentRuns: state.streaming.subagentRuns.map(update) }
+			: null,
+	};
+}
+
 export function reduceEvent(state: SessionTranscriptState, event: SessionEvent): SessionTranscriptState {
 	switch (event.type) {
+		case "subagent_update":
+			return applySubagentSnapshot(state, event.runs);
 		case "stream_guard_tripped": {
 			// 熔断显形：warning 卡（含 verdict detail）；同轮 pending 的 LLM 错误卡不再落（熔断卡是唯一解释）
 			// 先 finalize 再落卡——熔断发生在流式中途（message_update 触发），partial 正文必须先固化在卡前
@@ -318,7 +389,62 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				streaming: emptyStreaming(),
 			};
 		}
+		case "message_end": {
+			// Providers may emit only a final snapshot, or leave a partial tool slot unfinished.
+			// Bind roots before tool execution so nested displays never depend on text deltas.
+			const message = event.message;
+			if (message.role === "toolResult") return applyChartToolResult(state, message);
+			if (message.role !== "assistant") return state;
+			return withStreaming(state, (streaming) => {
+				const tools = [...streaming.tools];
+				message.content.forEach((block, blockIndex) => {
+					if (block.type !== "toolCall") return;
+					const index = tools.findIndex(
+						(tool) => tool.id === block.id || (!tool.id && tool.blockIndex === blockIndex),
+					);
+					if (
+						index < 0 &&
+						(streaming.subagentByToolCallId[block.id] || streaming.finishedToolCallIds?.includes(block.id))
+					)
+						return;
+					const fields = { id: block.id, name: block.name, args: parseArgs(block.arguments), blockIndex };
+					const existing = tools[index];
+					if (existing) tools[index] = { ...existing, ...fields };
+					else tools.push({ ...fields, key: newToolKey(), output: "", state: "running" });
+				});
+				const textBlockIndex = message.content.findIndex((block) => block.type === "text" && !!block.text);
+				return {
+					...streaming,
+					text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(""),
+					thinking: message.content
+						.flatMap((block) => (block.type === "thinking" ? [block.thinking] : []))
+						.join(""),
+					textBlockIndex: textBlockIndex < 0 ? null : textBlockIndex,
+					tools: tools.sort((a, b) => (a.blockIndex ?? 0) - (b.blockIndex ?? 0)),
+				};
+			});
+		}
 		case "message_start": {
+			if (event.message.role === "toolResult") return applyChartToolResult(state, event.message);
+			const parentText = readSubagentInputText(event.message);
+			if (parentText !== null)
+				return appendMessage(state, {
+					kind: "user",
+					fromParentAgent: true,
+					id: newMessageId(),
+					text: parentText,
+					images: [],
+					timestamp: event.message.timestamp ?? Date.now(),
+				});
+			const wake = channelWakeDetails(event.message);
+			if (wake)
+				return appendMessage(state, {
+					kind: "system",
+					id: newMessageId(),
+					text: "",
+					timestamp: event.message.timestamp ?? Date.now(),
+					channelWake: wake,
+				});
 			// 防御：assistant 消息开始但容器不存在时（如 turn_start 缺失）补建
 			if (event.message.role === "assistant" && !state.streaming) {
 				state = {
@@ -399,13 +525,15 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		}
 		case "tool_execution_start":
 			return withStreaming(state, (streaming) => {
+				if (streaming.finishedToolCallIds?.includes(event.toolCallId)) return streaming;
 				// subagent：单代理或 parallel tasks 都从折叠区移出建独立工作中行；
 				// management（action）/workflowScript（可能后台）/subagent_wait 不走独立行。
 				const startArgs = (event.args ?? {}) as {
 					action?: unknown;
 					agent?: unknown;
+					title?: unknown;
 					task?: unknown;
-					tasks?: Array<{ agent?: unknown; task?: unknown }>;
+					tasks?: Array<{ agent?: unknown; title?: unknown; task?: unknown }>;
 				};
 				const parallelTasks = Array.isArray(startArgs.tasks) ? startArgs.tasks : [];
 				const runInputs =
@@ -413,15 +541,19 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						? parallelTasks.length
 							? parallelTasks
 							: typeof startArgs.task === "string" || typeof startArgs.agent === "string"
-								? [{ agent: startArgs.agent, task: startArgs.task }]
+								? [{ agent: startArgs.agent, title: startArgs.title, task: startArgs.task }]
 								: []
 						: [];
 				if (runInputs.length > 0) {
 					if (streaming.subagentByToolCallId[event.toolCallId]) return streaming;
 					const start = streaming.subagentRuns.length;
+					const [position] = imagePosition(streaming.tools, event.toolCallId);
+					const callOrder = Object.keys(streaming.subagentByToolCallId).length;
+					const blockIndex = position === Number.MAX_SAFE_INTEGER ? undefined : position;
 					const runs: SubagentRunUi[] = runInputs.map((input, index) => ({
 						key: `${event.toolCallId}:${index}`,
 						agent: typeof input.agent === "string" && input.agent.length > 0 ? input.agent : "worker",
+						title: typeof input.title === "string" && input.title.length > 0 ? input.title : undefined,
 						task: typeof input.task === "string" && input.task.length > 0 ? input.task : undefined,
 						status: "queued",
 						index: runInputs.length > 1 ? index + 1 : undefined,
@@ -440,13 +572,36 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						subagentRuns: [...streaming.subagentRuns, ...runs],
 						subagentByToolCallId: {
 							...streaming.subagentByToolCallId,
-							[event.toolCallId]: { start, count: runs.length, blockIndex: removedTool?.blockIndex },
+							[event.toolCallId]: { start, count: runs.length, blockIndex, callOrder },
 						},
 					};
 				}
+				// 嵌套图表只有真实 codemode 根调用可提供来源；派生项仅存在于 UI。
+				const root =
+					event.toolName === "show_chart" && !streaming.tools.some((t) => t.id === event.toolCallId)
+						? streaming.tools.find(
+								(t) => t.name === "codemode" && t.id && event.toolCallId.startsWith(`${t.id}/`),
+							)
+						: undefined;
+				const tools = root
+					? [
+							...streaming.tools,
+							{
+								key: newToolKey(),
+								id: event.toolCallId,
+								name: "show_chart",
+								args: parseArgs(event.args),
+								output: "",
+								state: "running" as const,
+								blockIndex: root.blockIndex,
+							},
+						].sort(
+							(a, b) => (a.blockIndex ?? Number.MAX_SAFE_INTEGER) - (b.blockIndex ?? Number.MAX_SAFE_INTEGER),
+						)
+					: streaming.tools;
 				return {
 					...streaming,
-					tools: patchStreamingTool(streaming.tools, event.toolCallId, (t) => ({
+					tools: patchStreamingTool(tools, event.toolCallId, (t) => ({
 						...t,
 						state: "running" as const,
 						startedAt: t.startedAt ?? Date.now(),
@@ -454,6 +609,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				};
 			});
 		case "tool_execution_update":
+			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) return state;
 			return withStreaming(state, (streaming) => {
 				const delta = extractExecutionDelta(event.partialResult);
 				const placement = streaming.subagentByToolCallId[event.toolCallId];
@@ -501,6 +657,25 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				return { ...streaming, tools, rawToolOutputs, subagentRuns };
 			});
 		case "tool_execution_end": {
+			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) {
+				// 图表仍须接受权威终态撤销；不重新追加状态型结果或任务。
+				return event.toolName === "show_chart"
+					? applyChartToolResult(state, {
+							...(event.result as object),
+							toolCallId: event.toolCallId,
+							isError: event.isError,
+						})
+					: state;
+			}
+			if (state.streaming) {
+				state = {
+					...state,
+					streaming: {
+						...state.streaming,
+						finishedToolCallIds: [...(state.streaming.finishedToolCallIds ?? []), event.toolCallId],
+					},
+				};
+			}
 			// todo 工具：全量替换会话任务列表（含空数组=清空）。不随 turn_end 清理、
 			// 不被 loadHistory 重置 —— 在 streaming 守卫之前处理，容错无流式容器的情况
 			let next = state;
@@ -512,6 +687,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			if (!streaming) return next;
 			const extracted = extractSubagentRuns(
 				(event.result as { details?: unknown } | null | undefined)?.details,
+			)?.map(
+				(run) => state.subagents?.find((current) => run.shortId && current.shortId === run.shortId) ?? run,
 			);
 			const placement = streaming.subagentByToolCallId[event.toolCallId];
 			if (placement !== undefined || (extracted && extracted.length > 0)) {
@@ -531,10 +708,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						: placeholders.map((placeholder) => ({
 								key: placeholder.key,
 								agent: placeholder.agent,
+								title: placeholder.title,
 								task: placeholder.task,
 								status: event.isError ? ("error" as const) : ("done" as const),
 							}));
-				// 终态不再是活跃调用；结果数量变化时同步调整后续调用的区间。
+				// 终态保留布局来源，但不再接受进度；数量变化时同步调整其他调用的区间。
+				const [position] = imagePosition(streaming.tools, event.toolCallId);
 				const subagentByToolCallId = Object.fromEntries(
 					Object.entries(streaming.subagentByToolCallId)
 						.filter(([id]) => id !== event.toolCallId)
@@ -545,6 +724,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 								: other,
 						]),
 				);
+				subagentByToolCallId[event.toolCallId] = {
+					start,
+					count: runs.length,
+					blockIndex: placement?.blockIndex ?? (position === Number.MAX_SAFE_INTEGER ? undefined : position),
+					callOrder: placement?.callOrder ?? Object.keys(subagentByToolCallId).length,
+				};
 				// ticker 摘条（兑底分支同 spec §9.0）：start 未建占位时工具仍在折叠区/activity 里
 				const endedTool = streaming.tools.find((t) => t.id === event.toolCallId);
 				const activity =
@@ -564,12 +749,17 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			}
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
+			const chart =
+				event.toolName === "show_chart" && !event.isError
+					? readChartDetails((event.result as { details?: unknown } | undefined)?.details)
+					: null;
 			const tools = patchStreamingTool(streaming.tools, event.toolCallId, (t) => ({
 				...t,
 				state: (event.isError ? "error" : "done") as "error" | "done",
 				// 执行结束时刻（轮次计时 deriveTurnTimings 的结束分量）
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
+				...(event.toolName === "show_chart" ? { chart: reuseChart(t, chart ?? undefined) } : {}),
 			}));
 			// show_image：图片先入 pendingImages 缓冲，turn_end 固化时排在 assistant 消息之后
 			const shown = event.toolName === "show_image" && !event.isError ? extractShowImage(event.result) : null;
@@ -578,9 +768,21 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				streaming: {
 					...streaming,
 					tools,
-					pendingImages: shown
-						? [...streaming.pendingImages, { ...shown, toolCallId: event.toolCallId }]
-						: streaming.pendingImages,
+					pendingImages:
+						shown && !streaming.pendingImages.some((image) => image.toolCallId === event.toolCallId)
+							? [
+									...streaming.pendingImages,
+									{
+										...shown,
+										toolCallId: event.toolCallId,
+										blockIndex: imagePosition(tools, event.toolCallId)[0],
+									},
+								].sort((a, b) => {
+									const [aRoot, aNested] = imagePosition(tools, a.toolCallId);
+									const [bRoot, bNested] = imagePosition(tools, b.toolCallId);
+									return aRoot - bRoot || aNested - bNested;
+								})
+							: streaming.pendingImages,
 				},
 			};
 		}
@@ -593,7 +795,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "auto_retry_end":
 			return { ...state, retrying: null };
 		case "turn_end": {
-			const final = finalizeStreaming({ ...state, phase: "idle" }, event.message);
+			const withResults = event.toolResults?.reduce(applyChartToolResult, state) ?? state;
+			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message);
 			// LLM 错误轮：不当场落卡，挂 pending 等 agent_end 的 willRetry 判定（决策 D1：
 			// SDK 每个 retry 轮都发 turn_end(error)，只有最终失败才落卡；判定与 replay 路径
 			// 共用 isLlmErrorRound——live/replay 唯一事实源，llm-errors.ts）
@@ -641,6 +844,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "queue_update":
 			// SDK 整组下发（steering 桌面端不用）；投递/清空都由 SDK 侧触发后推新数组
 			return { ...state, followUpQueue: [...event.followUp] };
+		case "channel_wake_pause":
+			return { ...state, channelWakePause: event.pause };
 		case "compaction_pause":
 			return event.pause
 				? {

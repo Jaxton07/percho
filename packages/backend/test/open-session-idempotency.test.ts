@@ -150,6 +150,7 @@ describe("PiBackend.wireSession 注册冲突（D4 最后防线）", () => {
 		const dialogsDispose = vi.spyOn(ExtensionDialogHost.prototype, "dispose");
 		const session = {
 			sessionId: "sess-dup",
+			agent: {},
 			setCompactionPolicy: vi.fn(),
 			sessionFile: file,
 			sessionName: undefined,

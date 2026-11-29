@@ -1,7 +1,7 @@
 import type { SessionMeta } from "@percho/shared";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useT } from "../../i18n";
-import { isDailyCwd } from "../../lib/daily";
+import { getDailyDirectoriesRevision, isDailyCwd, onDailyDirectoriesChanged } from "../../lib/daily";
 import { SESSION_RAIL_AVAILABLE } from "../../lib/session-rail-availability";
 import { useListShift } from "../../lib/use-list-shift";
 import { useWorkspaceRemoval } from "../../lib/workspace-actions";
@@ -40,6 +40,7 @@ import {
  * 动画细节与档位曲线见 styles/globals.css 的 `.session-rail-item*`（v10 定稿搬回）。
  */
 export function SessionRail() {
+	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
 	const enabled = useUiPreferencesStore((s) => s.sessionRailEnabled);
 	const members = useSessionWorkspaceStore((s) => s.members);
 	const sessions = useSessionsStore((s) => s.sessions);

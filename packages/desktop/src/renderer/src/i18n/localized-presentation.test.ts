@@ -78,9 +78,15 @@ describe("工具名称中文投影", () => {
 		expect(displayName("mcp__server__search", t)).toBe("server › search");
 	});
 	it.each([
+		["subagent_send", "向子代理发送消息", "Message subagent"],
+		["subagent_wait", "等待子代理", "Wait for subagents"],
+		["subagent_status", "查看子代理状态", "Inspect subagents"],
+		["subagent_cancel", "中断子代理", "Interrupt subagent"],
+		["tool_result_read", "重读工具结果", "Reread tool result"],
 		["channel_manage", "管理频道", "Manage channels"],
 		["channel_read", "读取频道消息", "Read channel messages"],
 		["tool_search", "搜索工具", "Search tools"],
+		["show_chart", "显示图表", "Show chart"],
 		["search_pi_packages", "搜索扩展包", "Search packages"],
 	])("%s 在卡片、摘要和插件 API 中均有翻译", (name, chinese, english) => {
 		for (const [language, label] of [
@@ -93,6 +99,20 @@ describe("工具名称中文投影", () => {
 			expect(summaryLabel(translate, { key: name, category: "other", name, count: 1 })).toBe(`${label} ×1`);
 			expect(renderToStaticMarkup(createElement(ToolCallCard, { tool: { ...tool, name } }))).toContain(label);
 		}
+	});
+	it.each([
+		["zh", "running", "正在准备图表…"],
+		["zh", "done", "图表已就绪"],
+		["zh", "error", "图表准备失败"],
+		["en", "running", "Preparing chart…"],
+		["en", "done", "Chart ready"],
+		["en", "error", "Chart preparation failed"],
+	] as const)("图表工具详情呈现真实状态 %s %s", (language, state, expected) => {
+		useI18nStore.setState({ language });
+		const html = renderToStaticMarkup(
+			createElement(ToolCallCard, { tool: { ...tool, name: "show_chart", state } }),
+		);
+		expect(html).toContain(expected);
 	});
 	it("插件 API 单参数调用跟随当前语言", () => {
 		expect(displayName("show_image")).toBe("展示图片");

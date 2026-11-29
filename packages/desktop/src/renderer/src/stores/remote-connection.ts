@@ -15,8 +15,10 @@ import { create } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { registerEnvironment } from "../environment-registry";
+import { flushDailyDirectories, rememberDailyDirectory } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { useInteractionStore } from "./interactions";
+import { beginProjectAddition, canRestoreProject, restoreProject } from "./project-visibility";
 import { useProjectsStore } from "./projects";
 import { claimActivation, isLatestActivation, noteUserIntent } from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions, useSessionsStore } from "./sessions";
@@ -107,6 +109,16 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		const current = get().catalog;
 		if (current.epoch && catalog.epoch !== current.epoch) return;
 		if (catalog.revision <= current.revision) return;
+		for (const record of catalog.records) {
+			if (!record.binding) continue;
+			const environment: EnvironmentRef = {
+				kind: "ssh",
+				connectionId: record.connectionId,
+				environmentId: record.binding.environmentId,
+			};
+			const agentDir = record.binding.canonicalAgentDir.replace(/\/+$/, "");
+			rememberDailyDirectory(environmentEntityKey(environment, `${agentDir}/daily`));
+		}
 		const checks = get().lastChecks;
 		const ids = new Set(catalog.records.map((record) => record.connectionId));
 		const retained = Object.entries(checks).filter(([id]) => ids.has(id));
@@ -224,6 +236,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		}
 	},
 	forget: async (cmd) => {
+		await flushDailyDirectories();
 		get().acceptCatalog(await getPi().remoteForget(cmd));
 	},
 	install: async (cmd) => {
@@ -251,9 +264,10 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		get().accept(await getPi().remoteDisconnect(cmd));
 	},
 	openProject: async (path) => {
-		const { environment, state, epoch, generation } = get().status;
+		const { environment, state, epoch, generation, instanceId } = get().status;
 		if (state !== "connected" || !environment) throw new Error("Connect the remote environment first");
 		if (!path.startsWith("/")) throw new Error("Enter an absolute remote project directory");
+		const intent = beginProjectAddition();
 		noteUserIntent();
 		const navigation = claimActivation();
 		const attempt = ++projectAttempt;
@@ -265,16 +279,17 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				status.state === "connected" &&
 				status.epoch === epoch &&
 				status.generation === generation &&
+				status.instanceId === instanceId &&
 				!!status.environment &&
 				environmentKey(status.environment) === environmentKey(environment)
 			);
 		};
 		const api = getExecutionApi(environment);
 		const canonical = await api.validateProjectDirectory({ path });
-		if (!current()) return;
+		const trustCwd = environmentEntityKey(environment, canonical);
+		if (!current() || !canRestoreProject(trustCwd, intent)) return;
 		// Trust is the existing target-side decision, routed through the shared dialog bridge.
 		set({ open: false });
-		const trustCwd = environmentEntityKey(environment, canonical);
 		useInteractionStore.getState().setTrustTarget(trustCwd);
 		let trusted: boolean;
 		try {
@@ -283,10 +298,12 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 			if (useInteractionStore.getState().foregroundTrustCwd === trustCwd)
 				useInteractionStore.getState().setTrustTarget(null);
 		}
-		if (!trusted) return;
-		const cwd = environmentEntityKey(environment, canonical);
+		if (!trusted || !current() || !canRestoreProject(trustCwd, intent)) return;
+		// 此处目标已核验并受理恢复；保存期间的新导航只抑制激活，不撤销已受理的显示。
+		if (!(await restoreProject(trustCwd, intent))) return;
+		if (!current() || !canRestoreProject(trustCwd, intent)) return;
+		const cwd = trustCwd;
 		useProjectsStore.getState().addKnownProject(cwd);
-		if (!current()) return;
 		useSettingsStore.getState().setOpen(false);
 		useProjectsStore.getState().select(cwd);
 		useSessionsStore.getState().activateNewSessionDraftForCwd(cwd, environment);

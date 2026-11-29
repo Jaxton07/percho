@@ -39,6 +39,17 @@ const ids = (over: Partial<SessionGcInput> = {}) =>
 	pickUnloadCandidates(input(over)).map((candidate) => candidate.sessionId);
 
 describe("pickUnloadCandidates · 单条保护条件", () => {
+	it("自然空闲的父会话仍保护未结束委托，终态不阻止回收", () => {
+		const open = [session("parent", NOW - 10_000_000)];
+		for (const status of ["queued", "starting", "running", "cancelling"] as const)
+			expect(
+				ids({ open, entryOf: () => ({ ...IDLE_ENTRY, subagents: [{ agent: "worker", status }] }) }),
+			).toEqual([]);
+		for (const status of ["done", "failed", "aborted", "interrupted"] as const)
+			expect(
+				ids({ open, entryOf: () => ({ ...IDLE_ENTRY, subagents: [{ agent: "worker", status }] }) }),
+			).toEqual(["parent"]);
+	});
 	it("只读检视可卸载而不停止实际运行者，但仍保护当前页、未决交互及未读完成", () => {
 		const open = [session("view", NOW - 10_000_000, { readOnly: true, messageCount: 0 })];
 		const busy = {

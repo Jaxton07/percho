@@ -5,6 +5,7 @@ const fixture = vi.hoisted(() => ({
 	disconnect: vi.fn(),
 	preflight: vi.fn(),
 	remoteAdd: vi.fn(),
+	remoteForget: vi.fn(),
 	closeSettings: vi.fn(),
 	getCatalog: vi.fn(),
 	getStatus: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("../api", () => ({
 		remoteDisconnect: fixture.disconnect,
 		remotePreflight: fixture.preflight,
 		remoteAdd: fixture.remoteAdd,
+		remoteForget: fixture.remoteForget,
 		remoteGetCatalog: fixture.getCatalog,
 		remoteGetStatus: fixture.getStatus,
 		onRemoteCatalog: fixture.onCatalog,
@@ -55,6 +57,11 @@ vi.mock("./interactions", () => ({
 vi.mock("./toasts", () => ({ pushToast: vi.fn() }));
 vi.mock("./settings", () => ({ useSettingsStore: { getState: () => ({ setOpen: fixture.closeSettings }) } }));
 
+import {
+	configureProjectVisibilityPersistence,
+	hideProject,
+	useProjectVisibilityStore,
+} from "./project-visibility";
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "./remote-connection";
 import { claimActivation } from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions } from "./sessions";
@@ -63,6 +70,15 @@ const environment: EnvironmentRef = { kind: "ssh", connectionId: "company", envi
 beforeEach(() => {
 	vi.clearAllMocks();
 	fixture.target = null;
+	useProjectVisibilityStore.setState({ hiddenProjects: [] });
+	let confirmed: string[] = [];
+	configureProjectVisibilityPersistence({
+		save: async () => {
+			confirmed = [...useProjectVisibilityStore.getState().hiddenProjects];
+			return { hiddenProjects: confirmed };
+		},
+		confirmed: () => confirmed,
+	});
 	fixture.validate.mockResolvedValue("/literal %2F [project] ");
 	fixture.trust.mockResolvedValue(true);
 	useRemoteConnectionStore.setState({
@@ -77,6 +93,45 @@ afterEach(() => {
 });
 
 describe("remote command capture", () => {
+	it("does not forget a connection before its learned directory classification is saved", async () => {
+		const { onDailyDirectoriesChanged } = await import("../lib/daily");
+		let release!: () => void;
+		const saved = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const off = onDailyDirectoriesChanged(() => saved);
+		try {
+			const catalog = { epoch: "forget-run", revision: 1, records: [], lastSuccessfulConnectionId: null };
+			useRemoteConnectionStore.setState({ catalog });
+			fixture.remoteForget.mockResolvedValueOnce({ ...catalog, revision: 2 });
+			const pending = useRemoteConnectionStore
+				.getState()
+				.forget({ epoch: "forget-run", generation: 0, connectionId: "company", recordRevision: 1 });
+			expect(fixture.remoteForget).not.toHaveBeenCalled();
+			release();
+			await pending;
+			expect(fixture.remoteForget).toHaveBeenCalledTimes(1);
+		} finally {
+			off();
+		}
+	});
+
+	it("keeps a connection when the classification cannot be persisted", async () => {
+		const { onDailyDirectoriesChanged } = await import("../lib/daily");
+		const off = onDailyDirectoriesChanged(async () => {
+			throw new Error("save failed");
+		});
+		try {
+			await expect(
+				useRemoteConnectionStore
+					.getState()
+					.forget({ epoch: "forget-run", generation: 0, connectionId: "company", recordRevision: 1 }),
+			).rejects.toThrow("save failed");
+			expect(fixture.remoteForget).not.toHaveBeenCalled();
+		} finally {
+			off();
+		}
+	});
 	it("reads the fresh result and retains each host's last check without borrowing another host's data", async () => {
 		const catalog = {
 			epoch: "run",
@@ -288,12 +343,108 @@ describe("remote synchronization recovery", () => {
 });
 
 describe("remote project entry", () => {
+	it("restores only the full remote identity after validation and trust", async () => {
+		const path = "/literal %2F [project] ";
+		const other = { kind: "ssh", connectionId: "other", environmentId: "data" } as const;
+		const rebound = { ...environment, environmentId: "new-data" } as const;
+		const identities = [
+			path,
+			environmentEntityKey(environment, path),
+			environmentEntityKey(other, path),
+			environmentEntityKey(rebound, path),
+			environmentEntityKey(environment, `${path}/child`),
+		];
+		for (const identity of identities) await hideProject(identity);
+		await useRemoteConnectionStore.getState().openProject(path);
+		expect(useProjectVisibilityStore.getState().hiddenProjects).toEqual(
+			identities.filter((key) => key !== identities[1]),
+		);
+		expect(fixture.add).toHaveBeenCalledWith(identities[1]);
+	});
+	it.each(["validation", "trust"])(
+		"does not restore an older addition after removal during %s",
+		async (stage) => {
+			let release!: (value: never) => void;
+			let entered!: () => void;
+			const waiting = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const pending = new Promise<never>((resolve) => {
+				release = resolve;
+			});
+			if (stage === "validation")
+				fixture.validate.mockImplementation(() => {
+					entered();
+					return pending;
+				});
+			else
+				fixture.trust.mockImplementation(() => {
+					entered();
+					return pending;
+				});
+			const opening = useRemoteConnectionStore.getState().openProject("/requested");
+			await waiting;
+			const cwd = environmentEntityKey(environment, "/literal %2F [project] ");
+			await hideProject(cwd);
+			release((stage === "validation" ? "/literal %2F [project] " : true) as never);
+			await opening;
+			expect(useProjectVisibilityStore.getState().hiddenProjects).toContain(cwd);
+			if (stage === "validation") expect(fixture.trust).not.toHaveBeenCalled();
+			expect(fixture.add).not.toHaveBeenCalled();
+			expect(fixture.select).not.toHaveBeenCalled();
+		},
+	);
+	it("keeps a hidden project on trust refusal or failed persistence", async () => {
+		const cwd = environmentEntityKey(environment, "/literal %2F [project] ");
+		await hideProject(cwd);
+		fixture.trust.mockResolvedValueOnce(false);
+		await useRemoteConnectionStore.getState().openProject("/requested");
+		expect(useProjectVisibilityStore.getState().hiddenProjects).toContain(cwd);
+		configureProjectVisibilityPersistence({
+			save: async () => {
+				throw new Error("save failed");
+			},
+			confirmed: () => [cwd],
+		});
+		await expect(useRemoteConnectionStore.getState().openProject("/requested")).rejects.toThrow(
+			"save failed",
+		);
+		expect(useProjectVisibilityStore.getState().hiddenProjects).toContain(cwd);
+		expect(fixture.add).not.toHaveBeenCalled();
+	});
 	it("does not add or navigate to a project when trust is denied", async () => {
 		fixture.trust.mockResolvedValue(false);
 		await useRemoteConnectionStore.getState().openProject("/untrusted");
 		expect(fixture.add).not.toHaveBeenCalled();
 		expect(fixture.select).not.toHaveBeenCalled();
 		expect(fixture.closeSettings).not.toHaveBeenCalled();
+	});
+	it("does not restore after the connected instance changes during trust", async () => {
+		let release!: (trusted: boolean) => void;
+		let entered!: () => void;
+		const waiting = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		fixture.trust.mockImplementation(() => {
+			entered();
+			return new Promise<boolean>((resolve) => {
+				release = resolve;
+			});
+		});
+		const cwd = environmentEntityKey(environment, "/literal %2F [project] ");
+		await hideProject(cwd);
+		useRemoteConnectionStore.setState({
+			status: { revision: 1, state: "connected", environment, instanceId: "old" },
+		});
+		const opening = useRemoteConnectionStore.getState().openProject("/requested");
+		await waiting;
+		useRemoteConnectionStore.setState({
+			status: { revision: 2, state: "connected", environment, instanceId: "new" },
+		});
+		release(true);
+		await opening;
+		expect(useProjectVisibilityStore.getState().hiddenProjects).toContain(cwd);
+		expect(fixture.add).not.toHaveBeenCalled();
 	});
 	it("does not open trust after the connection generation changes", async () => {
 		let finish!: (path: string) => void;
@@ -337,7 +488,7 @@ describe("remote project entry", () => {
 		expect(fixture.trust).not.toHaveBeenCalled();
 		expect(fixture.add).not.toHaveBeenCalled();
 	});
-	it("late trust can register its original project but cannot steal a newer navigation", async () => {
+	it("late trust cannot register its original project or steal a newer navigation", async () => {
 		let finish!: (trusted: boolean) => void, entered!: () => void;
 		const waiting = new Promise<void>((resolve) => {
 			entered = resolve;
@@ -353,7 +504,7 @@ describe("remote project entry", () => {
 		claimActivation();
 		finish(true);
 		await opening;
-		expect(fixture.add).toHaveBeenCalledOnce();
+		expect(fixture.add).not.toHaveBeenCalled();
 		expect(fixture.select).not.toHaveBeenCalled();
 		expect(fixture.draft).not.toHaveBeenCalled();
 	});

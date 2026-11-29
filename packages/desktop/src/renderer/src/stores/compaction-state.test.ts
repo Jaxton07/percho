@@ -1,6 +1,17 @@
 import { emptyTranscript, reduceEvent } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 
+describe("channel wake pause state", () => {
+	it("retains the pause across settlement and clears only on its event", () => {
+		const pause = { reason: "failed" as const, message: "offline", timestamp: 123 };
+		let state = reduceEvent(emptyTranscript(), { type: "channel_wake_pause", pause });
+		state = reduceEvent(state, { type: "agent_settled", aborted: false });
+		expect(state.channelWakePause).toEqual(pause);
+		state = reduceEvent(state, { type: "channel_wake_pause", pause: null });
+		expect(state.channelWakePause).toBeNull();
+	});
+});
+
 describe("compaction pause state", () => {
 	it("preserves a pause and its queue after late settled and clears it on explicit recovery", () => {
 		let state = reduceEvent(emptyTranscript(), { type: "queue_update", steering: [], followUp: ["pending"] });

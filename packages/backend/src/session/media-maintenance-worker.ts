@@ -217,22 +217,32 @@ async function scan(
 				if (!result.supported) result.reason = "unsupported-version";
 				return raw;
 			}
+			// The isolated worker only loads Node; its caller supplies the shared schema identifiers.
 			if (
-				!result.supported ||
-				row?.type !== "message" ||
-				row.message?.role !== "toolResult" ||
-				row.message.toolName !== "show_image" ||
-				!row.message.details ||
-				typeof row.message.details !== "object" ||
-				Array.isArray(row.message.details)
-			)
+				row?.type === "custom" &&
+				row.customType === workerData.uiResultCustomType &&
+				row.data?.version !== workerData.uiResultVersion
+			) {
+				result.supported = false;
+				result.reason = "unsupported-version";
 				return raw;
+			}
+			const details =
+				row?.type === "custom" &&
+				row.customType === workerData.uiResultCustomType &&
+				row.data?.payload?.kind === "image"
+					? row.data.payload
+					: row?.type === "message" &&
+							row.message?.role === "toolResult" &&
+							row.message.toolName === "show_image"
+						? row.message.details
+						: null;
+			if (!result.supported || !details || typeof details !== "object" || Array.isArray(details)) return raw;
 			if (!Buffer.from(text).equals(body)) {
 				result.skippedImages++;
 				return raw;
 			}
-			const details = row.message.details,
-				previousCount = result.imageCount;
+			const previousCount = result.imageCount;
 			if (Array.isArray(details.images)) {
 				const images = [];
 				for (const value of details.images) images.push(await image(value));
@@ -294,6 +304,8 @@ async function prepare(data: {
 	candidate: string;
 }) {
 	const preview = await scan(data.file, data.currentVersion);
+	if (preview.reason === "unsupported-version")
+		throw new Error("Unsupported session version or unsupported UI result version");
 	if (!preview.supported || preview.reason || !preview.sessionId)
 		throw new Error("Compaction requires a supported, beneficial preview");
 	if (preview.sourceHash !== data.expectedHash) throw new Error("Source changed since confirmation");
@@ -325,6 +337,7 @@ async function prepare(data: {
 	} finally {
 		await writer.close();
 	}
+	if (!converted.supported) throw new Error("Unsupported UI result version");
 	if (converted.sourceHash !== data.expectedHash || converted.sourceFingerprint !== preview.sourceFingerprint)
 		throw new Error("Source changed during candidate preparation");
 	const candidate = await hashFile(data.candidate);

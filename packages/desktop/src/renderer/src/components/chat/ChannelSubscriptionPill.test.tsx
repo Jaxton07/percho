@@ -90,16 +90,12 @@ describe("ChannelSubscriptionPill（SSR 装配）", () => {
 		expect(html).not.toContain("·");
 	});
 
-	it("长名字：限制最大宽度 + 省略号（truncate），并提供 Tooltip 显示完整名称", () => {
+	it("长名字：限制最大宽度并保留完整文本；悬停提示由真实 CDP 验证", () => {
 		const long = "extremely-long-channel-name-that-should-be-truncated-in-the-pill";
 		const html = markup(presence({ display: [long], opened: true, mounted: true }));
 		expect(html).toContain("max-width:160px"); // 首帧兜底上限（运行时会按可用宽进一步夹取）
 		expect(html).toContain("truncate");
-		expect(html).toContain("[overflow-wrap:anywhere]");
-		expect(html).toContain('role="tooltip"');
-		expect(html).toContain(long); // Tooltip 里给完整名
-		// 右缘元素：气泡右对齐，避免向右溢出撑出横向滚动条
-		expect(html).toContain("right-0");
+		expect(html).toContain(long);
 	});
 
 	it("退场期间：DOM 仍在、保留退场文本、去掉展开类、且 aria-hidden", () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { lstat, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
@@ -24,7 +24,16 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type {
 	AvailableModel,
+	ChannelDirectoryPage,
+	ChannelDirectoryQuery,
+	ChannelHistoryPage,
+	ChannelHistoryRequest,
+	ChannelHumanPostConfirmation,
+	ChannelHumanPostLookup,
+	ChannelHumanPostOutcome,
+	ChannelHumanPostRequest,
 	ChannelSubscriptionsSnapshot,
+	ChannelWakePause,
 	ContextUsageInfo,
 	CreateSessionOptions,
 	ExtensionDialogRequest,
@@ -58,10 +67,11 @@ import type {
 	TrustResolved,
 } from "@percho/shared";
 import {
+	applySubagentSnapshot,
+	COLLABORATION_CHANNELS,
 	type ComposerDocument,
 	composerDocumentFromText,
 	composerDocumentText,
-	extractTodos,
 	formatSkillCommand,
 	isMcpReconnectable,
 	isModelVisible,
@@ -69,9 +79,13 @@ import {
 	parseExpandedSkillInvocation,
 	projectMcpRuntime,
 	type QueuedMessages,
+	REMOTE_DAILY_UNAVAILABLE,
 	readComposerDocument,
-	TODO_TOOL_NAME,
+	reduceTaskRun,
+	SUBAGENT_REPORT_BLOCKED_NOTICE,
+	type TaskRunState,
 	type TodoItem,
+	todosFromBranch,
 } from "@percho/shared";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
@@ -88,11 +102,12 @@ import {
 import { PermissionGate } from "./permissions/gate";
 import { validateProjectDirectory, validateProjectReference } from "./project/directory";
 import { walkProjectFiles } from "./project/files";
-import { TrustGate } from "./project/trust";
+import { resolveProjectTrust, TrustGate } from "./project/trust";
 import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
 import { RUNTIME_MESSAGE_BYTES } from "./runtime/frames";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
+import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
 import {
 	composerInputBridge,
@@ -100,6 +115,7 @@ import {
 	composerQueueText,
 	projectComposerMessage,
 } from "./session/composer-input";
+import { SessionControlStore } from "./session/control-store";
 import { slimBulkyEvent, slimMessageUpdate } from "./session/event-slim";
 import { ExtensionDialogHost } from "./session/extension-dialog-host";
 import { SessionFileOperations } from "./session/file-operations";
@@ -133,6 +149,7 @@ import {
 	SessionRegistry,
 } from "./session/registry";
 import { renameSessionFile } from "./session/rename";
+import { readSessionHeader } from "./session/session-header";
 import { emitSessionShutdown } from "./session/shutdown";
 import { KeyedSingleFlight } from "./session/single-flight";
 import { SessionSourceSnapshots } from "./session/source-snapshot";
@@ -157,18 +174,25 @@ import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
 import { readChannelWatchEnabled, writeChannelWatchEnabled } from "./tools/channel-watch";
 import { ChannelBackendHost } from "./tools/channels/backend-host";
-import { makeChannelsExtension } from "./tools/channels/extension";
+import { type ChannelsExtensionOptions, makeChannelsExtension } from "./tools/channels/extension";
+import { ChannelPostRejectedError } from "./tools/channels/post-rejected";
 import { resolveChannelProject } from "./tools/channels/project";
 import { ChannelDatabaseService, ChannelService } from "./tools/channels/service";
+import type { ChannelNotificationSnapshotEntry } from "./tools/channels/types";
+import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
-import { makeEvapExtension, reportEvapBatch } from "./tools/context-evaporation";
+import { makeShowChartTool } from "./tools/show-chart";
 import { makeShowImageTool } from "./tools/show-image";
 import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
+import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
+import { makeSubagentReportsExtension } from "./tools/subagent/reports";
 import type { SubagentRunHandle } from "./tools/subagent/runner";
+import { makeSubagentControlTools } from "./tools/subagent/tool";
 import { makeTodoTool } from "./tools/todo";
 import { makeTodoReminderExtension } from "./tools/todo-reminder";
+import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 
 const log = createLogger("backend");
@@ -212,6 +236,8 @@ export interface PiBackendOptions {
 	defaultCwd?: string;
 	/** Independent remote host validates literal directories before new execution. */
 	validateWorkspace?: boolean;
+	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
+	disabledDailyAgentDir?: string;
 	/** 每会话工具白名单；缺省用 pi 默认（read/bash/edit/write） */
 	tools?: string[];
 	/** 额外自定义工具 */
@@ -255,6 +281,18 @@ export interface PiBackendOptions {
  * - emitter.ts            泛型订阅/分发原语（9 套事件管线共用）
  * - settings/quota.ts     opencode-go 套餐额度（TTL 缓存 + 官方 API）
  */
+type WakeDirectory = { cwd: string; dev: bigint; ino: bigint };
+
+type AutomaticChannelRun = {
+	state?: TaskRunState;
+	outcome?: "completed" | "failed";
+	human: boolean;
+	priorUserTimestamps: number[];
+	humanCandidates: Set<number>;
+	notification: { id: string; root: string; entries: ChannelNotificationSnapshotEntry[] };
+	notified?: boolean;
+};
+
 type SessionReloadReport = {
 	reloaded: number;
 	skipped: Array<{ sessionId: string; reason: "streaming" | "compacting" | "failed" }>;
@@ -312,6 +350,10 @@ export class PiBackend {
 	beginShutdown(): void {
 		if (this.stopping) return;
 		this.stopping = true;
+		this.automaticDelivery.dispose();
+		this.channelWake.dispose();
+		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
+		this.backgroundCleanup.clear();
 		void this.stopChannels();
 		const attempt = (work: () => void) => {
 			try {
@@ -334,7 +376,10 @@ export class PiBackend {
 			if (!entry.readOnly) attempt(() => entry.session.clearQueue());
 		}
 		this.shutdownAborts = Promise.allSettled(
-			this.registry.list().map((entry) => Promise.resolve().then(() => entry.session.abort())),
+			this.registry.list().flatMap((entry) => {
+				const group = this.subagentGroups.get(entry.modeRef);
+				return [Promise.resolve().then(() => entry.session.abort()), ...(group ? [group.shutdown()] : [])];
+			}),
 		);
 	}
 	/** Remote host awaits SDK shutdown before disposing contexts. Failures retain host ownership. */
@@ -342,6 +387,7 @@ export class PiBackend {
 		this.beginShutdown();
 		this.shutdownPromise ??= (async () => {
 			await Promise.allSettled([...this.creationFlights]);
+			await Promise.allSettled([...this.controlWrites]);
 			const entries = this.registry.list();
 			const aborted = await this.shutdownAborts;
 			const disposed = await Promise.allSettled(entries.map((entry) => this.disposeSession(entry)));
@@ -356,6 +402,32 @@ export class PiBackend {
 		})();
 		return this.shutdownPromise;
 	}
+	private readonly sessionControls = new SessionControlStore(getAgentDir());
+	private readonly wakePauses = new Map<string, ChannelWakePause>();
+	private readonly controlWrites = new Set<Promise<void>>();
+	private readonly pendingControls = new Map<string, Promise<void>>();
+	private readonly automaticRuns = new WeakMap<AgentSession, AutomaticChannelRun>();
+	private readonly channelContexts = new WeakMap<
+		AgentSession,
+		{
+			root: string;
+			entries: ChannelNotificationSnapshotEntry[];
+			snapshotId: string;
+		}
+	>();
+	private readonly permissionWrites = new WeakMap<RegisteredSession, Promise<void>>();
+	private readonly permissionRevisions = new WeakMap<RegisteredSession, symbol>();
+	private readonly foregroundSessions = new WeakSet<RegisteredSession>();
+	private readonly backgroundCleanup = new Map<
+		string,
+		{ entry: RegisteredSession; timer: ReturnType<typeof setTimeout> }
+	>();
+	private readonly automaticDelivery = new AutomaticDelivery();
+	private readonly channelWake = new ChannelWakeCoordinator(
+		this.automaticDelivery,
+		(id, root, context) => this.attemptChannelWake(id, root, context),
+		(id, error) => log.warn("channel wake unavailable", id, error),
+	);
 	private readonly sessionDisposals = new WeakMap<RegisteredSession, Promise<void>>();
 	private readonly archiveFrozen = new WeakSet<RegisteredSession>();
 	private readonly archiveShutdown = new WeakSet<RegisteredSession>();
@@ -367,13 +439,42 @@ export class PiBackend {
 	private readonly channelSubs = new ChannelSubscriptionRegistry((id) => this.registry.has(id));
 	private readonly channelServices = new Map<string, ChannelService>();
 	private readonly channelRoots = new WeakMap<PermissionModeRef, string>();
-	private channelPeerRefresh: Promise<void> = Promise.resolve();
 	private channelHost?: ChannelBackendHost;
 	private channelDatabase?: ChannelDatabaseService;
+	private readonly channelDataListeners = new Set<
+		(change: import("@percho/shared").ChannelDataChange) => void
+	>();
+	onChannelDataChanged(handler: (change: import("@percho/shared").ChannelDataChange) => void): () => void {
+		this.channelDataListeners.add(handler);
+		return () => {
+			this.channelDataListeners.delete(handler);
+		};
+	}
+	private emitChannelDataChanged(change: import("@percho/shared").ChannelDataChange): void {
+		for (const handler of this.channelDataListeners) {
+			try {
+				handler(change);
+			} catch (error) {
+				log.warn("channel data listener failed", error);
+			}
+		}
+	}
 	private channelRecovery?: Promise<void>;
 	private getChannelDatabase(): ChannelDatabaseService {
 		this.assertRunning();
-		this.channelDatabase ??= new ChannelDatabaseService({ agentDir: getAgentDir() });
+		if (!this.channelDatabase) {
+			this.channelDatabase = new ChannelDatabaseService({ agentDir: getAgentDir() });
+			this.channelDatabase.subscribeChanges((change) => this.emitChannelDataChanged(change));
+			this.channelDatabase.subscribePosts((post) => {
+				if (this.stopping || !readChannelWatchEnabled(getAgentDir())) return;
+				this.channelWake.post(post);
+				for (const { sessionId } of post.recipients)
+					if (this.registry.has(sessionId))
+						void this.getChannelSubscriptions(sessionId).catch((error) =>
+							log.warn("channel subscriber snapshot unavailable", sessionId, error),
+						);
+			});
+		}
 		return this.channelDatabase;
 	}
 	private getChannelHost(): ChannelBackendHost {
@@ -404,8 +505,11 @@ export class PiBackend {
 			await this.fileOperations.run([fence.source], "delete", async () => {
 				if ((await sourceExists(fence.source)) || this.registry.has(fence.sessionId)) return;
 				await this.media.deleteOwner(fence.sessionId);
+				await this.sessionControls.remove(fence.sessionId, fence.source);
 				await service.completeMaintenance(fence.sessionId, fence.opId, "deleted");
 				this.channelSubs.delete(fence.sessionId);
+				this.channelWake.clear(fence.sessionId);
+				this.wakePauses.delete(fence.sessionId);
 			});
 		}
 	}
@@ -426,24 +530,298 @@ export class PiBackend {
 		return this.channelServiceAtRoot(root);
 	}
 
-	private async refreshChannelPeers(
-		sessionId: string,
-		cwd: string,
-		modeRef: PermissionModeRef | undefined,
+	/** Persist a control decision while synchronously fencing any pending background dispatch. */
+	private saveAutomaticPause(
+		id: string,
+		file: string | undefined,
+		pause: ChannelWakePause | null,
 	): Promise<void> {
-		const root = await resolveChannelProject(cwd, modeRef ? this.channelRoots.get(modeRef) : undefined);
-		await Promise.all(
-			this.registry.list().map(async (entry) => {
-				const id = entry.session.sessionId;
-				if (id === sessionId || entry.readOnly) return;
-				try {
-					const peerRoot = await resolveChannelProject(entry.cwd, this.channelRoots.get(entry.modeRef));
-					if (peerRoot === root && this.registry.get(id) === entry) await this.getChannelSubscriptions(id);
-				} catch (error) {
-					log.warn("channel peer snapshot unavailable", id, error);
-				}
-			}),
+		if (pause) this.wakePauses.set(id, pause);
+		else this.wakePauses.delete(id);
+		this.channelWake.clear(id);
+		if (pause) this.automaticDelivery.cancel(id);
+		if (this.registry.has(id)) this.emitEvent(id, { type: "channel_wake_pause", pause });
+		const write = this.sessionControls.setPause(id, file, pause);
+		this.controlWrites.add(write);
+		this.pendingControls.set(id, write);
+		void write.then(
+			() => {
+				this.controlWrites.delete(write);
+				if (this.pendingControls.get(id) === write) this.pendingControls.delete(id);
+				this.automaticDelivery.check(id);
+			},
+			(error) => {
+				this.controlWrites.delete(write);
+				if (this.pendingControls.get(id) !== write) return;
+				this.pendingControls.delete(id);
+				const blocked: ChannelWakePause = {
+					reason: "unavailable",
+					timestamp: Date.now(),
+					message: error instanceof Error ? error.message : String(error),
+				};
+				this.wakePauses.set(id, blocked);
+				if (this.registry.has(id)) this.emitEvent(id, { type: "channel_wake_pause", pause: blocked });
+			},
 		);
+		return write;
+	}
+
+	/** Observe the final output of every context handler, without another clone or SDK event layer. */
+	private installChannelContextObserver(session: AgentSession): void {
+		const transform = session.agent.transformContext;
+		session.agent.transformContext = async (messages, signal) => {
+			this.channelContexts.delete(session);
+			try {
+				const result = transform ? await transform(messages, signal) : messages;
+				if (signal?.aborted || this.stopping) return result;
+				const candidate = this.channelContexts.get(session);
+				const run = this.automaticRuns.get(session);
+				if (!candidate && (!run || run.human || (run.notified && !run.humanCandidates.size))) return result;
+				let hasSnapshot = false;
+				let hasWake = false;
+				const humanCounts = new Map<number, number>();
+				for (const message of result) {
+					if (message.role === "user" && run?.humanCandidates.has(message.timestamp))
+						humanCounts.set(message.timestamp, (humanCounts.get(message.timestamp) ?? 0) + 1);
+					if (message.role !== "custom") continue;
+					const details = message.details as { snapshotId?: unknown; wakeId?: unknown } | undefined;
+					if (
+						candidate &&
+						message.customType === "channels-unread" &&
+						details?.snapshotId === candidate.snapshotId
+					)
+						hasSnapshot = true;
+					if (run && message.customType === "channel-wakeup" && details?.wakeId === run.notification.id)
+						hasWake = true;
+				}
+				if (run && humanCounts.size) {
+					for (const timestamp of run.priorUserTimestamps)
+						if (humanCounts.has(timestamp)) humanCounts.set(timestamp, (humanCounts.get(timestamp) ?? 0) - 1);
+					if ([...humanCounts.values()].some((count) => count > 0)) run.human = true;
+				}
+				if (candidate && hasSnapshot)
+					this.channelWake.context(session.sessionId, candidate.root, candidate.entries);
+				if (run && !run.human && !run.notified && hasWake) {
+					run.notified = true;
+					this.channelWake.context(session.sessionId, run.notification.root, run.notification.entries);
+				}
+				return result;
+			} finally {
+				this.channelContexts.delete(session);
+			}
+		};
+	}
+
+	private resumeAutomaticDelivery(entry: RegisteredSession): Promise<void> {
+		const id = entry.session.sessionId;
+		this.subagentGroups.get(entry.modeRef)?.resumeParent();
+		if (!this.wakePauses.has(id) && !this.pendingControls.has(id)) return Promise.resolve();
+		// Input is already admitted. A metadata write failure must not invite resending executed work.
+		return this.saveAutomaticPause(id, entry.session.sessionFile, null).catch((error) => {
+			log.warn("input accepted but automatic delivery resume could not be saved", id, error);
+		});
+	}
+
+	private checkWakeDirectory(cwd: string, expected?: WakeDirectory): WakeDirectory {
+		const current = statSync(cwd, { bigint: true });
+		if (
+			!current.isDirectory() ||
+			(expected && (expected.cwd !== cwd || expected.dev !== current.dev || expected.ino !== current.ino))
+		)
+			throw new Error("Channel project directory identity changed");
+		return { cwd, dev: current.dev, ino: current.ino };
+	}
+
+	private async verifyWakeProject(
+		cwd: string,
+		root: string,
+		boundRoot?: string,
+		expected?: WakeDirectory,
+	): Promise<WakeDirectory> {
+		const directory = this.checkWakeDirectory(cwd, expected);
+		if ((await resolveChannelProject(cwd, boundRoot)) !== root)
+			throw new Error("Channel project identity changed");
+		return this.checkWakeDirectory(cwd, directory);
+	}
+
+	private async attemptChannelWake(
+		id: string,
+		root: string,
+		context: DeliveryContext,
+	): Promise<DeliveryResult> {
+		const { valid } = context;
+		if (this.stopping || !valid()) return "done";
+		if (!readChannelWatchEnabled(getAgentDir())) return "paused";
+		if (this.pendingControls.has(id)) return "busy";
+		if (this.wakePauses.has(id)) return "paused";
+		let entry = this.registry.get(id);
+		if (entry?.readOnly || this.deletingSessions.has(id)) return "paused";
+		if (entry && (this.sessionDisposals.has(entry) || this.archiveFrozen.has(entry))) return "busy";
+		if (entry && (!entry.session.isIdle || entry.session.isCompacting)) return "busy";
+		let file = entry?.session.sessionFile;
+		let cold = false;
+		let started = false;
+		let directory: WakeDirectory | undefined;
+		try {
+			if (!entry) {
+				const control = await this.sessionControls.read(id);
+				if (control.pause) {
+					this.wakePauses.set(id, control.pause);
+					return "paused";
+				}
+				const binding = await this.getChannelHost().binding(id);
+				if (!binding || binding.root !== root) throw new Error("Channel session binding is unavailable");
+				file = control.file ?? SessionManager.findById(binding.cwd, id);
+				if (!file) throw new Error("Channel session history is unavailable");
+				const [verified] = await this.getSessionCatalog().verify([{ sessionId: id, sessionFile: file }]);
+				if (verified?.status !== "present" || verified.meta?.cwd !== binding.cwd)
+					throw new Error("Channel session history is unavailable or archived");
+				await (await this.archives()).assertOpen(file);
+				directory = await this.verifyWakeProject(binding.cwd, root, binding.root);
+				for (const cwd of new Set([root, binding.cwd])) {
+					const decision = this.trustStore.get(cwd);
+					const trusted =
+						decision !== false &&
+						(decision === true ||
+							this.options.projectTrust === false ||
+							(await resolveProjectTrust({
+								cwd,
+								trustStore: this.trustStore,
+								defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+									projectTrusted: false,
+								}).getDefaultProjectTrust(),
+							})));
+					if (!trusted) throw new Error("Channel project requires trust before automatic execution");
+				}
+			}
+			if (!entry) {
+				const candidates = this.channelWake.pending(id);
+				const members = await this.channelServiceAtRoot(root).notificationMembership(id);
+				this.channelWake.prune(id, candidates, members);
+				if (!valid() || !this.channelWake.pending(id).length) return "done";
+
+				if (!file || !existsSync(file) || (await readSessionHeaderId(file)) !== id)
+					throw new Error("Channel session history identity changed");
+				if (!directory) throw new Error("Channel project identity is unavailable");
+				this.checkWakeDirectory(directory.cwd, directory);
+				const meta = await this.openSession(file, true, directory);
+				if (meta.sessionId !== id) throw new Error("Channel session identity changed");
+				entry = this.registry.get(id);
+				cold = true;
+			}
+			if (!valid() || this.stopping || !entry || entry.readOnly) return "done";
+			if (this.wakePauses.has(id)) return "paused";
+			if (this.pendingControls.has(id) || this.sessionDisposals.has(entry) || this.archiveFrozen.has(entry))
+				return "busy";
+			directory = await this.verifyWakeProject(
+				entry.cwd,
+				root,
+				this.channelRoots.get(entry.modeRef),
+				directory,
+			);
+			const candidates = this.channelWake.pending(id);
+			const members = await this.channelServiceAtRoot(root).notificationMembership(id);
+			this.channelWake.prune(id, candidates, members);
+			if (
+				!valid() ||
+				this.registry.get(id) !== entry ||
+				this.wakePauses.has(id) ||
+				!this.channelWake.pending(id).length
+			)
+				return "done";
+			if (
+				this.deletingSessions.has(id) ||
+				this.archiveFrozen.has(entry) ||
+				this.projectDeletion?.isDeleting(entry.cwd)
+			)
+				return "paused";
+			if (this.pendingControls.has(id) || (file && this.fileOperations.has(file))) return "busy";
+			if (!readChannelWatchEnabled(getAgentDir())) return "paused";
+			if (this.trustStore.get(root) === false || this.trustStore.get(entry.cwd) === false)
+				throw new Error("Channel project trust was revoked");
+			// Membership checks are asynchronous; fence directory removal/replacement at the actual SDK entry.
+			this.checkWakeDirectory(entry.cwd, directory);
+			const updates = this.channelWake.pending(id);
+			const topics = updates.map((update) => update.topic);
+			const wakeId = randomUUID();
+			const run: AutomaticChannelRun = {
+				human: false,
+				priorUserTimestamps: entry.session.messages
+					.filter((message) => message.role === "user")
+					.map((message) => message.timestamp),
+				humanCandidates: new Set(),
+				notification: { id: wakeId, root, entries: updates.map((update) => ({ ...update, unread: 1 })) },
+			};
+			const session = entry.session;
+			try {
+				const work = context.start(session, () => {
+					this.automaticRuns.set(session, run);
+					started = true;
+					return session.sendCustomMessage(
+						{
+							customType: "channel-wakeup",
+							display: true,
+							details: { topics, wakeId },
+							content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理；无需行动时直接结束，不要发送无意义确认或客套。`,
+						},
+						{ triggerTurn: true, deliverAs: "followUp" },
+					);
+				});
+				if (!work) return "busy";
+				await work;
+				if (!run.human && !this.stopping && !this.wakePauses.has(id)) {
+					if (run.outcome === "failed")
+						await this.saveAutomaticPause(id, file, { reason: "failed", timestamp: Date.now() });
+					else if (!run.notified)
+						await this.saveAutomaticPause(id, file, {
+							reason: "unavailable",
+							timestamp: Date.now(),
+							message: "The request context did not include the channel notification",
+						});
+				}
+			} finally {
+				if (started) this.automaticRuns.delete(session);
+			}
+			return "done";
+		} catch (error) {
+			if (this.stopping || !valid() || this.deletingSessions.has(id)) return "done";
+			const message = error instanceof Error ? error.message : String(error);
+			await this.saveAutomaticPause(id, file, {
+				reason: started ? "failed" : "unavailable",
+				timestamp: Date.now(),
+				message,
+			});
+			log.warn("channel automatic task paused", id, error);
+			return "paused";
+		} finally {
+			if (cold && entry && !entry.readOnly && !this.foregroundSessions.has(entry))
+				this.scheduleBackgroundCleanup(entry);
+		}
+	}
+
+	private scheduleBackgroundCleanup(entry: RegisteredSession): void {
+		const id = entry.session.sessionId;
+		if (this.stopping || this.registry.get(id) !== entry || this.foregroundSessions.has(entry)) return;
+		const existing = this.backgroundCleanup.get(id);
+		if (existing?.entry === entry) return;
+		if (existing) clearTimeout(existing.timer);
+		const timer = setTimeout(() => {
+			if (this.backgroundCleanup.get(id)?.timer !== timer) return;
+			this.backgroundCleanup.delete(id);
+			if (this.registry.get(id) !== entry || this.foregroundSessions.has(entry)) return;
+			if (this.channelWake.pending(id).length) return this.scheduleBackgroundCleanup(entry);
+			void this.closeSession(id, "gc").then(
+				({ closed }) => {
+					if (!closed) this.scheduleBackgroundCleanup(entry);
+				},
+				(error) => {
+					log.warn("background session cleanup failed", id, error);
+					this.scheduleBackgroundCleanup(entry);
+				},
+			);
+		}, 30_000);
+		timer.unref();
+		this.backgroundCleanup.set(id, { entry, timer });
 	}
 
 	private async channelServiceForFile(
@@ -506,6 +884,7 @@ export class PiBackend {
 				if (this.projectLeases.has(id)) return false;
 				const entry = this.registry.get(id);
 				if (!entry || entry.readOnly) return false;
+				if (this.hasActiveSubagents(entry)) return true;
 				const lease = entry.session.tryAcquireIdleLease();
 				if (!lease) return true;
 				lease.release();
@@ -561,7 +940,7 @@ export class PiBackend {
 				const pending = this.getPendingInteractions();
 				const entry = this.registry.get(id);
 				return (
-					!!(entry && this.sessionDisposals.has(entry)) ||
+					!!(entry && (this.sessionDisposals.has(entry) || this.hasActiveSubagents(entry))) ||
 					this.constructionGates.size > 0 ||
 					pending.permissions.some((p) => p.sessionId === id) ||
 					pending.dialogs.some((p) => p.sessionId === id)
@@ -720,7 +1099,11 @@ export class PiBackend {
 			revision: this.interactionRevision,
 			permissions: this.getPendingPermissionRequests(),
 			dialogs: [
-				...new Set([...this.registry.list().map((entry) => entry.dialogs), ...this.constructionDialogs]),
+				...new Set([
+					...this.registry.list().map((entry) => entry.dialogs),
+					...this.constructionDialogs,
+					...Array.from(this.runningSubagents.values()).flatMap((run) => (run.dialogs ? [run.dialogs] : [])),
+				]),
 			].flatMap((host) => host.listPending()),
 			trust: this.trustGate.listPending(),
 		};
@@ -958,6 +1341,25 @@ export class PiBackend {
 		});
 	}
 
+	private channelExtensionOptions(
+		cwd: string,
+		modeRef?: PermissionModeRef,
+	): Pick<ChannelsExtensionOptions, "agentDir" | "cwd" | "projectRoot" | "service" | "authorizeRoot"> {
+		return {
+			agentDir: getAgentDir(),
+			cwd,
+			projectRoot: modeRef ? this.channelRoots.get(modeRef) : undefined,
+			service: async (readOnly) => {
+				const bound = modeRef ? this.channelRoots.get(modeRef) : undefined;
+				if (bound && (await resolveChannelProject(cwd, bound)) !== bound)
+					throw new Error("Channel project root changed");
+				return this.channelService(cwd, bound, readOnly);
+			},
+			authorizeRoot: async (root, ctx) =>
+				this.trustStore.get(root) ?? (root === resolve(ctx.cwd) && ctx.isProjectTrusted()),
+		};
+	}
+
 	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + todo + subagent */
 	private buildCustomTools(
 		gate: PermissionGate,
@@ -973,41 +1375,125 @@ export class PiBackend {
 		tools.push(
 			makeShowImageTool((owner, file) => {
 				const entry = this.registry.get(owner);
-				if (!entry || entry.readOnly || entry.modeRef !== modeRef || entry.session.sessionFile !== file)
-					throw new Error("Image owner is not the current writable SDK session");
-				const lease = this.media.lease(
-					owner,
-					() => !this.stopping && this.registry.get(owner) === entry && !this.sessionDisposals.has(entry),
-				);
+				const child = this.runningSubagents.get(owner);
+				const parent = child?.parentSessionId ? this.registry.get(child.parentSessionId) : undefined;
+				let alive: () => boolean;
+				if (child && parent?.modeRef === modeRef && child.getSource?.().sessionFile === file) {
+					alive = () => this.runningSubagents.get(owner) === child && !this.deletingSessions.has(owner);
+				} else {
+					if (!entry || entry.readOnly || entry.modeRef !== modeRef || entry.session.sessionFile !== file)
+						throw new Error("Image owner is not the current writable SDK session");
+					alive = () => this.registry.get(owner) === entry && !this.sessionDisposals.has(entry);
+				}
+				const lease = this.media.lease(owner, () => !this.stopping && alive());
 				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
 			}),
 		);
-		tools.push(makeTodoTool());
+		tools.push(makeShowChartTool(), makeTodoTool());
 		if (preferBuiltin) {
-			tools.push(
-				makeSubagentTool({
-					getModelRuntime: () => this.getModelRuntime(),
-					getSubagentModel: (agentName) => this.modelPrefs.getSubagentModel(agentName),
-					getSubagentThinkingLevel: (agentName) => this.modelPrefs.getSubagentThinking(agentName),
-					gate,
-					getPermissionMode,
-					traces: this.traces,
-					registerRun: (id, handle) => {
-						this.assertRunning();
-						if (this.deletingSessions.has(id)) throw new Error("Session deletion is in progress");
-						this.runningSubagents.set(id, handle);
-					},
-					unregisterRun: (id) => {
-						this.runningSubagents.delete(id);
-						if (!this.registry.has(id)) {
-							this.liveTranscripts.delete(id);
-							this.streamGuard.cleanup(id);
-							this.eventRates.delete(id);
-						}
-					},
-					onEvent: (sessionId, event, abort) => this.emitSubagentEvent(sessionId, event, abort),
-				}),
-			);
+			const parentProblem = (parent: AgentSession): string | undefined => {
+				const entry = this.registry.get(parent.sessionId);
+				if (
+					!entry ||
+					entry.session !== parent ||
+					entry.modeRef !== modeRef ||
+					entry.readOnly ||
+					this.stopping ||
+					this.sessionDisposals.has(entry) ||
+					this.deletingSessions.has(parent.sessionId) ||
+					this.archiveFrozen.has(entry) ||
+					this.projectDeletion?.isDeleting(entry.cwd)
+				)
+					return "Subagent parent owner is unavailable";
+				if (!parent.settingsManager.isProjectTrusted() || this.trustStore.get(entry.cwd) === false)
+					return "Subagent project trust was revoked; explicit authorization is required";
+			};
+			const deps = {
+				getModelRuntime: () => this.getModelRuntime(),
+				checkParent: (parent: AgentSession) => {
+					const problem = parentProblem(parent);
+					if (problem) throw new Error(problem);
+				},
+				getSubagentModel: (agentName) => this.modelPrefs.getSubagentModel(agentName),
+				getSubagentThinkingLevel: (agentName) => this.modelPrefs.getSubagentThinking(agentName),
+				gate,
+				createGate: () => this.createPermissionGate(),
+				createExtensions: (sessionId, cwd, names) => {
+					let cleanup: (() => void) | undefined;
+					const extensions = [
+						makeUiResultsExtension({
+							isAlive: (id) => id === sessionId && this.runningSubagents.has(id),
+							onError: (source, error) => log.warn("subagent UI result append failed", source, error),
+						}),
+					];
+					if (names.length)
+						extensions.push(
+							makeChannelsExtension({
+								...this.channelExtensionOptions(cwd, modeRef),
+								isSessionAlive: (id) => !this.stopping && id === sessionId && this.runningSubagents.has(id),
+								onSnapshot: (id, entries) => this.channelSubs.reportEntries(id, entries),
+								onSessionCleanup: (dispose) => {
+									cleanup = dispose;
+								},
+							}),
+						);
+					return {
+						extensions,
+						dispose: () => cleanup?.(),
+					};
+				},
+				getPermissionMode,
+				traces: this.traces,
+				bindExtensions: (session, cwd, onWaiting) =>
+					this.bindSessionExtensions(session, session.sessionId, cwd, onWaiting),
+				registerRun: (id, handle) => {
+					this.assertRunning();
+					if (this.deletingSessions.has(id)) throw new Error("Session deletion is in progress");
+					this.runningSubagents.set(id, handle);
+				},
+				unregisterRun: (id) => {
+					this.runningSubagents.delete(id);
+					if (!this.registry.has(id)) {
+						this.liveTranscripts.delete(id);
+						this.streamGuard.cleanup(id);
+						this.eventRates.delete(id);
+					}
+				},
+				onEvent: (sessionId, event, abort) => this.emitSubagentEvent(sessionId, event, abort),
+			} satisfies import("./tools/subagent/runner").RunSubagentDeps;
+			const group = new SubagentGroup({
+				...deps,
+				delivery: this.automaticDelivery,
+				onReturnBlocked: (sessionId) =>
+					this.extensionNotifyEmitter.emit({
+						sessionId,
+						extensionPath: "<inline:subagent-reports>",
+						message: SUBAGENT_REPORT_BLOCKED_NOTICE,
+						level: "warning",
+					}),
+				availability: (session) => {
+					if (parentProblem(session) || this.wakePauses.has(session.sessionId) || session.compactionPause)
+						return "paused";
+					if (
+						this.pendingControls.has(session.sessionId) ||
+						session.isCompacting ||
+						(session.sessionFile && this.fileOperations.has(session.sessionFile))
+					)
+						return "busy";
+					return "ready";
+				},
+				parent: (id) => {
+					// Existing owned delegations may append cleanup facts during the shutdown fence.
+					const entry = this.registry.get(id);
+					if (!entry || entry.readOnly || entry.modeRef !== modeRef || this.sessionDisposals.has(entry))
+						throw new Error("Subagent parent owner is unavailable");
+					return entry.session;
+				},
+				onSnapshot: (id, runs) => this.emitEvent(id, { type: "subagent_update", runs }),
+				onError: (error) => log.warn("subagent facts could not be saved", error),
+			});
+			this.subagentGroups.set(modeRef, group);
+			tools.push(makeSubagentTool({ group }), ...makeSubagentControlTools(group));
 		}
 		return tools;
 	}
@@ -1023,16 +1509,7 @@ export class PiBackend {
 		);
 	}
 
-	/**
-	 * 内置扩展随资源加载器注册（inline factory，不受项目信任影响）。注册序即
-	 * context 钩子链序（V2 冒烟实证）：权限门控（无 context 钩子）→ 视觉代理
-	 * （image→文本，先文本化）→ 上下文蒸发（基于文本化内容做蒸发决策，
-	 * 需保住视觉代理的替换）→ todo-reminder（恢复注入最后，不被压）。
-	 * 权限门控受 permissionGates/permissionExtension 开关控制（permissionGates=false
-	 * 时 confirm 恒 false，不能注册）；视觉代理 handler 实时读配置，设置页保存后立即
-	 * 生效；上下文蒸发默认开启（缺省 mode=evaporation），设置页可切 off，切换 ≤2s
-	 * 生效免重开会话；subagent 子会话不加载本工厂——noExtensions，见 runner.ts）。
-	 */
+	/** 内置宿主扩展随资源加载器注册；请求压缩策略与摘要输入护栏保持独立职责。 */
 	private buildExtensionFactories(
 		cwd: string,
 		confirm: PermissionConfirm | undefined,
@@ -1040,13 +1517,11 @@ export class PiBackend {
 	): Array<
 		| ReturnType<typeof makeTodoReminderExtension>
 		| ReturnType<typeof makeChannelsExtension>
-		| ReturnType<typeof makeEvapExtension>
 		| ReturnType<typeof makeCompactionGuardExtension>
 	> {
 		const factories: Array<
 			| ReturnType<typeof makeTodoReminderExtension>
 			| ReturnType<typeof makeChannelsExtension>
-			| ReturnType<typeof makeEvapExtension>
 			| ReturnType<typeof makeCompactionGuardExtension>
 		> = [];
 		factories.push((pi) => {
@@ -1064,19 +1539,6 @@ export class PiBackend {
 				}),
 			);
 		}
-		// 上下文蒸发（默认开启：缺省 mode=evaporation；钩子实时读派生 mode，
-		// 设置页切换后 ≤2s 生效，无需重开会话）。
-		// 批次上报双通道：log（快速 grep）+ trace_custom 行（灰度分析脚本直读，
-		// reducer 未知类型 no-op，replay-trace.mts 重放安全）
-		factories.push(
-			makeEvapExtension({
-				agentDir: getAgentDir(),
-				reporter: (sessionId, batch) => {
-					reportEvapBatch(sessionId, batch);
-					this.traces.recordCustom(sessionId, "evap_batch", batch);
-				},
-			}),
-		);
 		// 摘要输入限制与观测。主动压缩在 wireSession 绑定的请求策略中，不在 settled 启动。
 		// 观测双通道：log（快速 grep）+ trace_custom `compaction_guard` 行（reducer 未知类型 no-op）
 		factories.push(
@@ -1089,25 +1551,20 @@ export class PiBackend {
 		);
 		factories.push(
 			makeChannelsExtension({
-				agentDir: getAgentDir(),
-				cwd,
-				projectRoot: modeRef ? this.channelRoots.get(modeRef) : undefined,
-				service: async (readOnly) => {
-					const bound = modeRef ? this.channelRoots.get(modeRef) : undefined;
-					if (bound && (await resolveChannelProject(cwd, bound)) !== bound)
-						throw new Error("Channel project root changed");
-					return this.channelService(cwd, bound, readOnly);
-				},
-				authorizeRoot: async (root, ctx) => {
-					const decision = this.trustStore.get(root);
-					return decision ?? (root === resolve(ctx.cwd) && ctx.isProjectTrusted());
-				},
+				...this.channelExtensionOptions(cwd, modeRef),
 				onSnapshot: (sessionId, entries) => {
 					if (this.registry.get(sessionId)?.modeRef !== modeRef) return;
 					this.channelSubs.reportEntries(sessionId, entries);
-					this.channelPeerRefresh = this.channelPeerRefresh
-						.then(() => this.refreshChannelPeers(sessionId, cwd, modeRef))
-						.catch((error) => log.warn("channel peer refresh failed", error));
+				},
+				onContextSnapshot: (sessionId, root, entries, snapshotId) => {
+					const entry = this.registry.get(sessionId);
+					if (
+						entry &&
+						entry.modeRef === modeRef &&
+						!entry.readOnly &&
+						this.channelWake.pending(sessionId).length
+					)
+						this.channelContexts.set(entry.session, { root, entries, snapshotId });
 				},
 				isSessionAlive: (sessionId) =>
 					!this.stopping && modeRef !== undefined && this.registry.get(sessionId)?.modeRef === modeRef,
@@ -1116,7 +1573,35 @@ export class PiBackend {
 				},
 			}),
 		);
+		factories.push(
+			makeUiResultsExtension({
+				onHost: (append) => {
+					if (modeRef) this.subagentGroups.get(modeRef)?.bindHost(append);
+				},
+				onTurnBoundary: () => {
+					if (modeRef) this.subagentGroups.get(modeRef)?.clearSources();
+				},
+				onSubagentCall: (source, _ctx, append) => {
+					if (modeRef) this.subagentGroups.get(modeRef)?.noteCall(source, append);
+				},
+				isAlive: (sessionId) => {
+					const entry = this.registry.get(sessionId);
+					return modeRef !== undefined && entry?.modeRef === modeRef && !entry.readOnly;
+				},
+				onError: (source, error) => {
+					log.warn("ui result append failed", source, error);
+					this.traces.recordCustom(source.sessionId, "ui_result_persistence_error", {
+						toolCallId: source.toolCallId,
+						kind: source.kind,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				},
+			}),
+		);
 		// todo-reminder 最后：compaction 后恢复注入的任务列表不被上游折叠
+		factories.push(
+			makeSubagentReportsExtension(() => (modeRef ? this.subagentGroups.get(modeRef) : undefined)),
+		);
 		factories.push(makeTodoReminderExtension());
 		return factories;
 	}
@@ -1124,16 +1609,23 @@ export class PiBackend {
 	/**
 	 * 扩展绑定（无条件，与权限门逃生舱解耦）：对话框宿主 + mode "rpc"（官方半可用语义，
 	 * D9：hasUI=true + 对话框可用 + TUI 专属明确降级）+ onError 接 log/trace。
-	 * 子代理 runner 不走这里（子会话用 makeUiContext({}) 纯 no-op）。
+	 * 子代理复用此桥接，但保持自己的会话身份与对话框生命周期。
 	 */
 	private async bindSessionExtensions(
 		session: AgentSession,
 		sessionId: string,
 		cwd: string,
+		onDialogState?: (waiting: boolean) => void,
 	): Promise<ExtensionDialogHost> {
 		const dialogs = new ExtensionDialogHost({
-			onRequest: (req) => this.publishInteraction(this.extensionDialogRequestEmitter, { ...req, cwd }),
-			onResolved: (result) => this.publishInteraction(this.extensionDialogResolvedEmitter, result),
+			onRequest: (req) => {
+				onDialogState?.(true);
+				this.publishInteraction(this.extensionDialogRequestEmitter, { ...req, cwd });
+			},
+			onResolved: (result) => {
+				onDialogState?.(dialogs.listPending().length > 0);
+				this.publishInteraction(this.extensionDialogResolvedEmitter, result);
+			},
 		});
 		dialogs.bind(sessionId, cwd);
 		this.constructionDialogs.add(dialogs);
@@ -1182,6 +1674,10 @@ export class PiBackend {
 	}
 
 	private readonly runningSubagents = new Map<string, SubagentRunHandle>();
+	private readonly subagentGroups = new WeakMap<PermissionModeRef, SubagentGroup>();
+	private hasActiveSubagents(entry: RegisteredSession): boolean {
+		return this.subagentGroups.get(entry.modeRef)?.hasActive() ?? false;
+	}
 	private viewedSubagentId: string | undefined;
 
 	setViewedSubagent(sessionId?: string): void {
@@ -1274,6 +1770,7 @@ export class PiBackend {
 	}
 	getLoadedSessions(): import("@percho/shared").LoadedSessionSummary[] {
 		return this.registry.list().map((entry) => ({
+			subagents: entry.readOnly ? undefined : this.subagentGroups.get(entry.modeRef)?.snapshot(entry.session),
 			meta: this.catalogMeta(this.registry.toMeta(entry)),
 			sequence: this.getSessionEventSequence(entry.session.sessionId),
 			followUpQueue: entry.session.getFollowUpMessages().map(composerQueueText),
@@ -1281,6 +1778,7 @@ export class PiBackend {
 			streaming: entry.session.isStreaming,
 			compacting: entry.session.isCompacting,
 			compactionPause: entry.session.compactionPause,
+			channelWakePause: this.wakePauses.get(entry.session.sessionId) ?? null,
 		}));
 	}
 	getSessionBaseline(
@@ -1295,7 +1793,7 @@ export class PiBackend {
 		let window: SelectedHistory | undefined;
 		const live = this.liveTranscripts.get(sessionId) ?? new LiveTranscript();
 		const endProjection = measureSessionSwitch("historyProjection");
-		const transcript = live.snapshot(
+		let transcript = live.snapshot(
 			source?.branch ?? this.sessionBranch(entry),
 			{
 				ownerSessionId: entry.session.sessionId,
@@ -1316,7 +1814,7 @@ export class PiBackend {
 								(history, references) =>
 									references
 										? this.sourceSnapshots.project(source, true, history)
-										: toBranchSessionMessages(history, entry.session.sessionId),
+										: toBranchSessionMessages(history, entry.session.sessionId, source.branch),
 							);
 							return window.messages;
 						}
@@ -1329,6 +1827,9 @@ export class PiBackend {
 				: undefined,
 		);
 		endProjection();
+		const group = this.subagentGroups.get(entry.modeRef);
+		if (group && !entry.readOnly)
+			transcript = applySubagentSnapshot(transcript, group.snapshot(entry.session));
 		if (window) transcript.history = window.history;
 		const baseline: import("@percho/shared").SessionBaseline = {
 			hydrationToken: this.historyToken(entry.modeRef),
@@ -1341,6 +1842,7 @@ export class PiBackend {
 				todos: this.readTodos(entry),
 			},
 			permissionMode: entry.modeRef.current,
+			channelWakePause: this.wakePauses.get(sessionId) ?? null,
 		};
 		if (window && Buffer.byteLength(JSON.stringify(baseline)) > RUNTIME_MESSAGE_BYTES - 4096)
 			throw new Error(
@@ -1369,7 +1871,7 @@ export class PiBackend {
 			(history, references) =>
 				references
 					? this.sourceSnapshots.project(source, true, history)
-					: toBranchSessionMessages(history, entry.session.sessionId),
+					: toBranchSessionMessages(history, entry.session.sessionId, source.branch),
 		);
 		return { messages: selected.uiMessages, history: selected.history };
 	}
@@ -1422,7 +1924,8 @@ export class PiBackend {
 		if (verdict !== "pass") {
 			if (verdict !== "suppress") {
 				log.error("stream guard tripped, aborting session", sessionId, { verdict });
-				void (options.abort ? options.abort() : this.abort(sessionId)).catch(() => {});
+				const entry = this.registry.get(sessionId);
+				void (options.abort ? options.abort() : entry?.session.abort())?.catch(() => {});
 				// 熔断显形：合成 stream_guard_tripped UI 事件（subagent_mutex 同款：union + IPC 转发 +
 				// 不进 trace），reducer 产 warning 条——否则「回复戛然而止」零 UI 信号。
 				// 合成事件直接 emit，不喂回 streamGuard.inspect（防线不能自触发）。
@@ -1433,7 +1936,9 @@ export class PiBackend {
 		if (
 			options.recordTrace !== false &&
 			event.type !== "subagent_mutex" &&
-			event.type !== "stream_guard_tripped"
+			event.type !== "stream_guard_tripped" &&
+			event.type !== "subagent_update" &&
+			event.type !== "channel_wake_pause"
 		)
 			this.traces.record(sessionId, event);
 		this.publishEvent(sessionId, event, options.forward, rawUser, rawToolResult);
@@ -1448,17 +1953,52 @@ export class PiBackend {
 		return walkProjectFiles(cwd || this.options.defaultCwd || process.cwd());
 	}
 
+	async getDailyDir(): Promise<string | null> {
+		if (this.options.disabledDailyAgentDir) return null;
+		const directory = join(getAgentDir(), "daily");
+		await mkdir(directory, { recursive: true });
+		return directory;
+	}
+
+	private async assertDailyAllowed(cwd: string): Promise<void> {
+		const agent = this.options.disabledDailyAgentDir;
+		if (!agent) return;
+		const daily = resolve(agent, "daily");
+		const isWithin = (root: string, path: string) => {
+			const rel = relative(root, resolve(path));
+			return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+		};
+		if (isWithin(daily, cwd))
+			throw new Error(`${REMOTE_DAILY_UNAVAILABLE}: Remote daily sessions are unavailable`);
+		try {
+			const [canonicalDaily, canonicalCwd] = await Promise.all([realpath(daily), realpath(cwd)]);
+			if (isWithin(canonicalDaily, canonicalCwd))
+				throw new Error(`${REMOTE_DAILY_UNAVAILABLE}: Remote daily sessions are unavailable`);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+	}
+
+	private async assertSessionDailyAllowed(file: string): Promise<void> {
+		if (!this.options.disabledDailyAgentDir) return;
+		const header = await readSessionHeader(file);
+		if (header.status !== "valid") throw new Error(`Session header unavailable: ${header.reason}`);
+		await this.assertDailyAllowed(header.meta.cwd);
+	}
+
 	createSession(options: CreateSessionOptions): Promise<SessionMeta> {
 		if (this.projectDeletion?.isDeleting(options.cwd || this.options.defaultCwd || process.cwd()))
 			throw new Error("Project deletion is in progress");
 		return this.trackCreation(() => this.createSessionOnce(options));
 	}
 	private async createSessionOnce(options: CreateSessionOptions): Promise<SessionMeta> {
+		const requested = options.cwd || this.options.defaultCwd || process.cwd();
+		await this.assertDailyAllowed(requested);
 		const runtime = await this.getModelRuntime();
 		this.assertRunning();
-		const requested = options.cwd || this.options.defaultCwd || process.cwd();
 		this.options.localSessionPaths?.assertCwd(requested);
 		const cwd = this.options.validateWorkspace ? await validateProjectDirectory(requested) : requested;
+		await this.assertDailyAllowed(cwd);
 		if (this.projectDeletion?.isDeleting(cwd)) throw new Error("Project deletion is in progress");
 		this.assertRunning();
 		let channelRoot: string | undefined;
@@ -1531,19 +2071,39 @@ export class PiBackend {
 	 *   （短路在资源加载/扩展构造之前，重复 open 不再重复 subscribe/trace）；
 	 * - 失败（含构造失败）必清 in-flight key → 可重试。
 	 */
-	async openSession(filePath: string): Promise<SessionMeta> {
+	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
 		const key = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
-		return this.trackCreation(() =>
+		const meta = await this.trackCreation(() =>
 			this.openFlights.run(this.fileOperations.key(key), () =>
 				this.fileOperations.run([key], "open", async () => {
+					await this.assertSessionDailyAllowed(key);
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key);
+					return this.openSessionOnce(key, background, directory);
 				}),
 			),
-		);
+		).catch(async (error: unknown) => {
+			const pause = await this.sessionControls.pauseForFile(key);
+			if (pause)
+				throw new Error(
+					`CHANNEL_WAKE_PAUSED: ${pause.message ?? pause.reason}; ${error instanceof Error ? error.message : String(error)}`,
+				);
+			throw error;
+		});
+		const entry = this.registry.get(meta.sessionId);
+		if (!background && entry) {
+			this.foregroundSessions.add(entry);
+			const cleanup = this.backgroundCleanup.get(meta.sessionId);
+			if (cleanup) clearTimeout(cleanup.timer);
+			this.backgroundCleanup.delete(meta.sessionId);
+		}
+		return meta;
 	}
 
-	private async openSessionOnce(filePath: string): Promise<SessionMeta> {
+	private async openSessionOnce(
+		filePath: string,
+		background = false,
+		directory?: WakeDirectory,
+	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
 		const targetFile = this.fileOperations.key(filePath);
 		const registered = this.registry.list().find((entry) => {
@@ -1555,6 +2115,7 @@ export class PiBackend {
 			} // 无关的损坏来源不能阻止本次打开。
 		});
 		if (registered) {
+			await this.assertDailyAllowed(registered.cwd);
 			if (this.projectDeletion?.isDeleting(registered.cwd))
 				throw new Error("Project deletion is in progress");
 			if (existsSync(filePath) && (await readSessionHeaderId(filePath)) !== registered.session.sessionId)
@@ -1562,14 +2123,16 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath);
+				return this.openSessionOnce(filePath, background, directory);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
 		if (isSubagentSessionPath(filePath)) return this.openReadOnlySession(filePath);
+		await this.assertSessionDailyAllowed(filePath);
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
 		const sessionManager = SessionManager.open(filePath);
+		await this.assertDailyAllowed(sessionManager.getCwd() || process.cwd());
 		if (this.deletingSessions.has(sessionManager.getSessionId()))
 			throw new Error("Session deletion is in progress");
 		if (this.projectDeletion?.isDeleting(sessionManager.getCwd()))
@@ -1627,6 +2190,7 @@ export class PiBackend {
 				});
 			},
 			channelRoot,
+			{ id: sessionManager.getSessionId(), file: filePath, background, directory },
 		);
 		if (channelRoot) {
 			try {
@@ -1740,14 +2304,26 @@ export class PiBackend {
 			load: () => Promise<{ settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader }>;
 		}) => Promise<CreateAgentSessionResult>,
 		channelRoot?: string,
+		identity?: { id: string; file: string; background?: boolean; directory?: WakeDirectory },
 	): Promise<AgentSession> {
 		this.assertRunning();
-		const gate = new PermissionGate(
-			(req) => this.publishInteraction(this.permissionEmitter, req),
-			(result) => this.publishInteraction(this.permissionResolvedEmitter, result),
-		);
+		const directory = identity?.background ? this.checkWakeDirectory(cwd, identity.directory) : undefined;
+		const checkBackgroundProject = () => {
+			if (!directory) return;
+			this.checkWakeDirectory(cwd, directory);
+			if (this.trustStore.get(cwd) === false || this.trustStore.get(channelRoot ?? cwd) === false)
+				throw new Error("Channel project trust was revoked");
+		};
+		const control = identity ? await this.sessionControls.read(identity.id, identity.file) : undefined;
+		const initialPermission = control?.permissionMode ?? "default";
+		if (identity) {
+			if (control?.pause) this.wakePauses.set(identity.id, control.pause);
+			else this.wakePauses.delete(identity.id);
+		}
+		this.assertRunning();
+		const gate = this.createPermissionGate();
 		this.constructionGates.add(gate);
-		const modeRef: PermissionModeRef = { current: "default" };
+		const modeRef: PermissionModeRef = { current: initialPermission };
 		if (channelRoot) this.channelRoots.set(modeRef, channelRoot);
 		const mcpOwner = this.mcpRuntime.owner(cwd);
 		this.mcpOwners.set(modeRef, mcpOwner);
@@ -1758,16 +2334,19 @@ export class PiBackend {
 		try {
 			// 权限扩展的确认通道直接桥到 gate（携带 kind/suggestDir 元数据，驱动「允许此目录」/持久化）
 			const confirmBridge: PermissionConfirm = (title, message, meta) => gate.confirm(title, message, meta);
-			// 会话权限模式引用：一律 default 起步（D1：不落盘、不继承），随工厂闭包注入求值链
+			// 已有会话的权限在资源加载和扩展执行前恢复；新会话使用默认权限。
 			let loaded: { settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader } | undefined;
 			const load = async () => {
 				this.assertRunning();
 				const endResources = measureSessionSwitch("resourceLoad");
+				checkBackgroundProject();
 				loaded ??= await this.projectLoader.load(cwd, {
+					askTrust: identity?.background ? false : undefined,
 					confirm: confirmBridge,
 					modeRef,
 					mcpObserver: mcpOwner.observer,
 				});
+				checkBackgroundProject();
 				endResources();
 				this.assertRunning();
 				return loaded;
@@ -1784,6 +2363,9 @@ export class PiBackend {
 			});
 			endCreate();
 			candidate = session;
+			checkBackgroundProject();
+			this.installChannelContextObserver(session);
+			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
 			this.assertRunning();
@@ -1800,6 +2382,7 @@ export class PiBackend {
 			}
 			gate.bindSession(session.sessionId);
 			const endBind = measureSessionSwitch("bindExtensions");
+			checkBackgroundProject();
 			const dialogs = await this.bindSessionExtensions(session, session.sessionId, cwd);
 			endBind();
 			candidateDialogs = dialogs;
@@ -1811,7 +2394,23 @@ export class PiBackend {
 						? { ...event, message: projectComposerMessage(event.message) }
 						: event,
 				);
+				const run = this.automaticRuns.get(session);
+				if (run) {
+					// Publication may precede consumption. Confirm candidates only in the final request context.
+					if (event.type === "message_start" && event.message.role === "user")
+						run.humanCandidates.add(event.message.timestamp);
+					const reduced = reduceTaskRun(run.state, event);
+					run.state = reduced.state;
+					if (reduced.outcome) run.outcome = reduced.outcome;
+				}
 				this.emitEvent(session.sessionId, event);
+				if (!this.stopping && event.type === "compaction_pause" && event.pause)
+					void this.saveAutomaticPause(session.sessionId, session.sessionFile, {
+						reason: "protection",
+						timestamp: Date.now(),
+						message: event.pause.errorMessage ?? event.pause.reason,
+					}).catch((error) => log.warn("saving automatic protection pause failed", error));
+				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
 			this.constructionGates.delete(gate);
 			try {
@@ -1932,6 +2531,101 @@ export class PiBackend {
 	}
 
 	/** 单会话订阅快照（renderer 一次性查询 / reload 恢复用）：带 (generation, revision) 供 renderer 判新旧 */
+	getChannelDirectory(query: ChannelDirectoryQuery = {}): Promise<ChannelDirectoryPage> {
+		return this.getChannelDatabase().directory(query);
+	}
+
+	getChannelHistory(request: ChannelHistoryRequest): Promise<ChannelHistoryPage> {
+		return this.getChannelDatabase().history(request);
+	}
+
+	async confirmChannelPost(request: ChannelHumanPostLookup): Promise<ChannelHumanPostConfirmation> {
+		this.assertRunning();
+		COLLABORATION_CHANNELS.confirmChannelPost.validate(request);
+		return this.getChannelDatabase().lookupHumanPost(request);
+	}
+
+	async postChannelMessage(request: ChannelHumanPostRequest): Promise<ChannelHumanPostOutcome> {
+		this.assertRunning();
+		COLLABORATION_CHANNELS.postChannelMessage.validate(request);
+		// Capture identity before the worker lookup, without preventing replay if the directory is gone.
+		let initial: ReturnType<typeof statSync> | undefined;
+		let initialError: unknown;
+		try {
+			initial = statSync(request.projectRoot);
+		} catch (error) {
+			initialError = error;
+		}
+		const database = this.getChannelDatabase();
+		const prior = await database.lookupHumanPost(request);
+		if (prior.message) return { ...prior, message: prior.message };
+		try {
+			this.assertRunning();
+			if (
+				initialError &&
+				!(
+					initialError instanceof Error &&
+					"code" in initialError &&
+					["ENOENT", "ENOTDIR", "EACCES"].includes(String(initialError.code))
+				)
+			)
+				throw initialError;
+			if (initial && !initial.isDirectory())
+				throw new ChannelPostRejectedError("not_directory", "Channel project path is not a directory");
+			if (!readChannelWatchEnabled(getAgentDir()))
+				throw new ChannelPostRejectedError("watch_disabled", "Channel watch is disabled");
+			const checkDirectory = async () => {
+				try {
+					const path = await validateProjectDirectory(request.projectRoot);
+					return { path, info: await stat(path) };
+				} catch (error) {
+					if (
+						error instanceof Error &&
+						"code" in error &&
+						["ENOENT", "ENOTDIR", "EACCES"].includes(String(error.code))
+					)
+						throw new ChannelPostRejectedError(
+							"directory_unavailable",
+							"Channel project directory unavailable",
+						);
+					throw error;
+				}
+			};
+			const before = await checkDirectory();
+			const cwd = before.path;
+			if (
+				cwd !== request.projectRoot ||
+				!initial ||
+				initial.dev !== before.info.dev ||
+				initial.ino !== before.info.ino
+			)
+				throw new ChannelPostRejectedError("directory_changed", "Channel project directory changed");
+			if (!(await this.projectLoader.ensureTrust(cwd)))
+				throw new ChannelPostRejectedError("trust_required", "Channel project requires trust");
+			this.assertRunning();
+			const current = await checkDirectory();
+			if (current.path !== cwd || current.info.dev !== initial.dev || current.info.ino !== initial.ino)
+				throw new ChannelPostRejectedError("directory_changed", "Channel project directory changed");
+			const trusted = await resolveProjectTrust({
+				cwd,
+				trustStore: this.trustStore,
+				defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+					projectTrusted: false,
+				}).getDefaultProjectTrust(),
+			});
+			this.assertRunning();
+			if (!trusted || this.trustStore.get(cwd) === false)
+				throw new ChannelPostRejectedError("trust_revoked", "Channel project trust was revoked");
+			if (!readChannelWatchEnabled(getAgentDir()))
+				throw new ChannelPostRejectedError("watch_disabled", "Channel watch is disabled");
+			return await database.postHuman(request);
+		} catch (error) {
+			if (!(error instanceof ChannelPostRejectedError)) throw error;
+			const { databaseId, projectRoot, topic, requestId } = request;
+			return { databaseId, projectRoot, topic, requestId, rejected: true, reason: error.code };
+		}
+	}
+
 	async getChannelSubscriptions(sessionId: string): Promise<ChannelSubscriptionsSnapshot> {
 		const entry = this.registry.get(sessionId);
 		const before = this.channelSubs.snapshot(sessionId);
@@ -2008,7 +2702,7 @@ export class PiBackend {
 		if (intent === "gc" && entry.session.pendingMessageCount > 0) {
 			return { closed: false };
 		}
-		if (entry.session.isStreaming) {
+		if (entry.session.isStreaming || this.hasActiveSubagents(entry)) {
 			// 等审批也在此列（实测 isStreaming 两态都为 true）：用户切走/自动卸载都不能把这一轮掐掉
 			log.warn("closeSession ignored: streaming", sessionId);
 			return { closed: false };
@@ -2029,6 +2723,7 @@ export class PiBackend {
 
 	/** Registered-session-only auxiliary groups; conflict cleanup must not touch holder ids. */
 	private beforeSessionShutdown(entry: RegisteredSession, strict = false): void {
+		this.subagentGroups.get(entry.modeRef)?.dispose();
 		this.mcpOwners.get(entry.modeRef)?.close();
 		this.sourceSnapshots.release(this.sourceOwner(entry));
 		if (!entry.readOnly) this.media.closeOwner(entry.session.sessionId, entry.modeRef);
@@ -2212,6 +2907,8 @@ export class PiBackend {
 			);
 			// Archive records acquire their own file lease; never re-enter it while holding delete's lease.
 			await (await this.archives()).removeRecord(sessionId, removedFile);
+			this.channelWake.clear(sessionId);
+			this.wakePauses.delete(sessionId);
 			await this.sessionCatalog
 				?.remove(removedFile)
 				.catch((error) => log.warn("catalog deletion update failed", error));
@@ -2244,6 +2941,7 @@ export class PiBackend {
 		if (expectedEntry && currentEntry && currentEntry !== expectedEntry)
 			throw new Error("Session owner changed");
 		const entry = currentEntry ?? expectedEntry;
+		if (entry) await this.subagentGroups.get(entry.modeRef)?.stopAll();
 		if (entry && this.archiveFrozen.has(entry)) throw new Error("Archive cleanup is pending");
 		const disposal = entry && this.sessionDisposals.get(entry);
 		if (disposal) await disposal;
@@ -2373,6 +3071,11 @@ export class PiBackend {
 			(!currentFingerprint || JSON.stringify(finalFingerprint) !== JSON.stringify(currentFingerprint))
 		)
 			throw new Error("Session file identity changed; delete can be retried");
+		// Delete authorization is durable and the source is verified; fail before unlink if controls cannot be cleared.
+		await this.sessionControls.remove(sessionId, file);
+		const deletionFingerprint = await fingerprint();
+		if (deletionFingerprint && JSON.stringify(deletionFingerprint) !== JSON.stringify(finalFingerprint))
+			throw new Error("Session file identity changed; delete can be retried");
 		await unlink(file).catch((error: NodeJS.ErrnoException) => {
 			if (error.code !== "ENOENT") throw error;
 		});
@@ -2413,6 +3116,7 @@ export class PiBackend {
 		const dispatch = (acceptedText = text) =>
 			new Promise<void>((resolve, reject) => {
 				this.assertRunning();
+				let accepted = false;
 				entry.session
 					.prompt(acceptedText, {
 						source: document ? "rpc" : undefined,
@@ -2427,16 +3131,24 @@ export class PiBackend {
 						})),
 						preflightResult: (disposition) => {
 							switch (disposition) {
-								case "handled": // 扩展命令已就地处理，本轮不会再有模型响应
+								case "handled": // 命令完成，不是恢复自动协作的新任务
+									accepted = true;
+									resolve();
+									break;
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
-									resolve();
+									accepted = true;
+									void this.resumeAutomaticDelivery(entry).then(resolve, reject);
 							}
 						},
 					})
 					.then(
-						() => resolve(),
-						(err) => reject(err),
+						() => {
+							if (!accepted) resolve();
+						},
+						(err) => {
+							if (!accepted) reject(err);
+						},
 					);
 			});
 		const bridge = entry.session.resourceLoader && composerInputBridge(entry.session.resourceLoader);
@@ -2457,22 +3169,47 @@ export class PiBackend {
 		log.info("retry failed turn", sessionId, ref);
 		// 与 prompt 一样只等待受理；不把一整轮执行挂在 IPC 上，也不吞掉 preflight 拒绝。
 		await new Promise<void>((resolve, reject) => {
-			entry.session.retryLastFailedTurn(ref, { preflightResult: () => resolve() }).then(resolve, reject);
+			let accepted = false;
+			entry.session
+				.retryLastFailedTurn(ref, {
+					preflightResult: () => {
+						accepted = true;
+						void this.resumeAutomaticDelivery(entry).then(resolve, reject);
+					},
+				})
+				.then(
+					() => {
+						if (!accepted) resolve();
+					},
+					(error) => {
+						if (!accepted) reject(error);
+					},
+				);
 		});
 	}
 
 	async abort(sessionId: string): Promise<void> {
 		const child = this.runningSubagents.get(sessionId);
 		if (child) {
-			await child.abort();
+			await child.abort("user");
 			return;
 		}
 		const entry = this.registry.get(sessionId);
 		if (!entry) return;
 		log.info("abort", sessionId);
+		const saved = this.saveAutomaticPause(sessionId, entry.session.sessionFile, {
+			reason: "stopped",
+			timestamp: Date.now(),
+		});
 		entry.gate.cancelPending();
 		entry.dialogs.cancelPending();
-		await entry.session.abort();
+		const stopped = await Promise.allSettled([
+			entry.session.abort(),
+			this.subagentGroups.get(entry.modeRef)?.stopAll(),
+			saved,
+		]);
+		const failures = stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+		if (failures.length) throw new AggregateError(failures, "Session stop did not complete cleanly");
 	}
 
 	/** LAN 远程写端点前置检查（registry 直查，无磁盘 IO）。 */
@@ -2581,10 +3318,22 @@ export class PiBackend {
 		}));
 	}
 
-	/** 全部未决权限请求的只读快照（LAN Observer 等被动观察者用）。 */
+	private createPermissionGate(): PermissionGate {
+		return new PermissionGate(
+			(req) => this.publishInteraction(this.permissionEmitter, req),
+			(result) => this.publishInteraction(this.permissionResolvedEmitter, result),
+		);
+	}
+	private activePermissionGates(): PermissionGate[] {
+		return [
+			...this.registry.list().map((entry) => entry.gate),
+			...Array.from(this.runningSubagents.values()).flatMap((run) => (run.gate ? [run.gate] : [])),
+		];
+	}
+
 	/** 全部未决权限请求快照（含 requestId；LAN 观察/远程应答与桌面共用） */
 	getPendingPermissionRequests(): PermissionRequest[] {
-		return this.registry.list().flatMap(({ gate }) => gate.listPending());
+		return this.activePermissionGates().flatMap((gate) => gate.listPending());
 	}
 
 	/** 当前模型上下文使用情况；刚压缩后 tokens 未知（null），会话无模型时 percent 为 null */
@@ -2902,7 +3651,7 @@ export class PiBackend {
 
 	/**
 	 * 读取会话当前 todo 列表：扫**会话分支**（`getBranch()` = 权威历史，含被压缩掉的部分）
-	 * 找最后一条 todo 工具结果的 details。没有返回 []。
+	 * 读取最新成功清单（含嵌套调用快照和显式清空），兼容旧直接结果。没有返回 []。
 	 * 1.0.4 起**不能**再扫 `session.messages`：那是 `agent.state.messages` = 压缩后的请求投影，
 	 * 压缩一发生 todo 工具结果就没了（旧实现靠 todo-reminder 注入的 custom message 兜底，
 	 * 但那条只在 wire 上、不落 entry；现在 reminder 只服务模型上下文）。
@@ -2912,17 +3661,7 @@ export class PiBackend {
 		return this.readTodos(entry);
 	}
 	private readTodos(entry: RegisteredSession): TodoItem[] {
-		const branch = this.sessionBranch(entry);
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const item = branch[i];
-			if (item?.type !== "message") continue;
-			const m = item.message as RawMessage;
-			if (m.role === "toolResult" && m.toolName === TODO_TOOL_NAME && !m.isError) {
-				const todos = extractTodos(m.details);
-				if (todos) return todos;
-			}
-		}
-		return [];
+		return todosFromBranch(this.sessionBranch(entry));
 	}
 
 	/**
@@ -2933,7 +3672,8 @@ export class PiBackend {
 	 */
 	async forkSession(sessionId: string, ref: { entryId?: string; text?: string }): Promise<SessionMeta> {
 		const entry = this.requireWritable(sessionId);
-		if (entry.session.isStreaming || entry.session.isCompacting) {
+		await this.assertDailyAllowed(entry.cwd);
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
 			throw new Error("Cannot fork while the agent is running or context is compacting");
 		}
 		const sourceManager = entry.session.sessionManager;
@@ -2983,7 +3723,7 @@ export class PiBackend {
 		ref: { entryId?: string; text?: string; timestamp?: number },
 	): Promise<{ text: string; images: ImageInput[]; document?: ComposerDocument }> {
 		const entry = this.requireWritable(sessionId);
-		if (entry.session.isStreaming || entry.session.isCompacting) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
 			throw new Error("Cannot recall while the agent is running or context is compacting");
 		}
 		const sm = entry.session.sessionManager;
@@ -3285,6 +4025,7 @@ export class PiBackend {
 	/** renderer 应答扩展对话框（requestId 含 sessionId 全局唯一；非本宿主实例静默忽略，仿 respondPermission 遍历） */
 	respondExtensionDialog(requestId: string, answer: ExtensionDialogRespond): void {
 		for (const dialogs of this.constructionDialogs) dialogs.respond(requestId, answer);
+		for (const run of this.runningSubagents.values()) run.dialogs?.respond(requestId, answer);
 		for (const { dialogs } of this.registry.list()) {
 			dialogs.respond(requestId, answer);
 		}
@@ -3295,20 +4036,23 @@ export class PiBackend {
 			// 持久化决策（仅内置权限扩展的请求带 meta）：
 			// allowDir → 根加入 workspaces.json（本次与后续均按界内处置）；
 			// allowAlways → 模式键记入当前项目的 allowed[]（跨会话生效）
-			for (const { gate } of this.registry.list()) {
+			for (const gate of this.activePermissionGates()) {
 				const req = gate.getRequest(requestId);
 				if (!req) continue;
 				// 先放行 agent 再持久化（D3）：持久化失败（如 workspaces.json 损坏拒写）只丢记忆不挂会话，
 				// log.error 留痕——fail-open 与 enabled=false 整体放行的既有语义一致
 				gate.respond(requestId, answer);
-				const entry = this.registry.get(gate.getSessionId());
-				if (entry) {
+				const owner = gate.getSessionId();
+				const cwd =
+					this.registry.get(owner)?.cwd ??
+					this.runningSubagents.get(owner)?.getSource?.().sessionManager.getCwd();
+				if (cwd) {
 					try {
 						const agentDir = getAgentDir();
 						if (answer === "allowDir" && req.meta?.suggestDir) {
-							addWorkspaceRoot(agentDir, entry.cwd, req.meta.suggestDir);
+							addWorkspaceRoot(agentDir, cwd, req.meta.suggestDir);
 						} else if (answer === "allowAlways" && req.meta) {
-							addAllowedPattern(agentDir, entry.cwd, req.title);
+							addAllowedPattern(agentDir, cwd, req.title);
 						}
 					} catch (err) {
 						log.error("权限决策持久化失败（agent 已放行，本次决策不记忆）", requestId, err);
@@ -3318,7 +4062,7 @@ export class PiBackend {
 			}
 			return;
 		}
-		for (const { gate } of this.registry.list()) {
+		for (const gate of this.activePermissionGates()) {
 			if (!gate.getRequest(requestId)) continue;
 			gate.respond(requestId, answer);
 		}
@@ -3329,16 +4073,40 @@ export class PiBackend {
 		return { enabled: loadPermissionConfig(getAgentDir()).enabled };
 	}
 
-	/** 会话权限模式（default 缺省 fail-safe；关 tab 重开后端已归零，renderer 对齐用） */
+	/** 会话权限模式（未加载时返回默认值）。 */
 	getSessionPermissionMode(sessionId: string): PermissionMode {
 		return this.registry.get(sessionId)?.modeRef.current ?? "default";
 	}
 
-	/** 切换会话权限模式（内存态即时生效，不落盘；会话不存在时抛可读错误） */
-	setSessionPermissionMode(sessionId: string, mode: PermissionMode): void {
+	/** 先持久保存，再更新运行态；失败时不报告授权变更成功。 */
+	async setSessionPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
+		if (mode !== "default" && mode !== "fullAccess") throw new Error("Invalid permission mode");
 		const entry = this.registry.get(sessionId);
-		if (!entry) throw new Error(`Session not found: ${sessionId}`);
-		entry.modeRef.current = mode;
+		if (!entry || entry.readOnly) throw new Error(`Session not found: ${sessionId}`);
+		const file = entry.session.sessionManager.getSessionFile();
+		if (!file) throw new Error("Session identity is unavailable");
+		const revision = Symbol();
+		this.permissionRevisions.set(entry, revision);
+		// Tightening is immediate and fail-closed; upgrading waits for durable authorization.
+		if (mode === "default") entry.modeRef.current = "default";
+		const previous = this.permissionWrites.get(entry) ?? Promise.resolve();
+		const write = previous
+			.catch(() => {})
+			.then(() =>
+				this.fileOperations.run([file], "permission", async () => {
+					if (this.registry.get(sessionId) !== entry || this.deletingSessions.has(sessionId))
+						throw new Error("Session changed while saving permissions");
+					await this.sessionControls.setPermission(sessionId, file, mode);
+					if (this.registry.get(sessionId) === entry && this.permissionRevisions.get(entry) === revision)
+						entry.modeRef.current = mode;
+				}),
+			);
+		this.permissionWrites.set(entry, write);
+		try {
+			await write;
+		} finally {
+			if (this.permissionWrites.get(entry) === write) this.permissionWrites.delete(entry);
+		}
 		log.info("permission mode", sessionId, { mode });
 	}
 
@@ -3367,12 +4135,15 @@ export class PiBackend {
 
 	/** 写频道开关，下一次会话加载生效；保留成员数据，关闭时隐藏状态和工具。损坏拒写时上抛。 */
 	setChannelWatchEnabled(enabled: boolean): void {
+		const previous = readChannelWatchEnabled(getAgentDir());
 		try {
 			writeChannelWatchEnabled(getAgentDir(), enabled);
 		} catch (err) {
 			log.error("settings.json 写入失败（channel-watch 开关未保存）", err);
 			throw err; // ipcMain.handle，reject 传回 renderer
 		}
+		if (previous !== enabled) this.emitChannelDataChanged({ databaseId: null, kind: "availability" });
+		if (!enabled) this.channelWake.clearAll();
 		log.info("channel watch enabled", enabled);
 	}
 
@@ -3382,6 +4153,10 @@ export class PiBackend {
 
 	dispose(): void {
 		this.stopping = true;
+		this.automaticDelivery.dispose();
+		this.channelWake.dispose();
+		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
+		this.backgroundCleanup.clear();
 		void this.stopChannels().then((results) => {
 			for (const result of results)
 				if (result.status === "rejected") log.warn("Channel shutdown failed", result.reason);

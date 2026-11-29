@@ -13,22 +13,38 @@ import { createEnvironmentApi } from "../preload/environment-api";
 import { EnvironmentRouter } from "./environment-router";
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "remote-data" };
+const status = {
+	state: "connected",
+	revision: 1,
+	epoch: "run",
+	generation: 1,
+	connectionId: remote.connectionId,
+	environment: remote,
+};
 
 describe("bound environment execution through the public API", () => {
 	it("keeps local and remote calls fixed, including a completion after another call", async () => {
 		const router = new EnvironmentRouter();
 		let finish: (value: string) => void = () => {};
+		let invoked!: () => void;
+		const started = new Promise<void>((resolve) => {
+			invoked = resolve;
+		});
 		const local = vi.fn(() => "local-result");
 		const remoteInvoke = vi.fn(
 			() =>
 				new Promise<string>((resolve) => {
 					finish = resolve;
+					invoked();
 				}),
 		);
 		router.registerLocal(CHANNEL_TABLE.exportSession.channel, local);
 		router.attach(remote, { invoke: remoteInvoke });
 		const ipc = {
-			invoke: async (channel: string, args: unknown) => router.invoke(channel, args as EnvironmentInvocation),
+			invoke: async (channel: string, args: unknown) =>
+				channel === CHANNEL_TABLE.remoteGetStatus.channel
+					? status
+					: router.invoke(channel, args as EnvironmentInvocation),
 			on: vi.fn(),
 			removeListener: vi.fn(),
 		};
@@ -36,6 +52,7 @@ describe("bound environment execution through the public API", () => {
 		const localApi = createEnvironmentApi(ipc, LOCAL_ENVIRONMENT);
 		const pending = remoteApi.exportSession({ sessionId: "same-id", format: "jsonl" });
 		expect(await localApi.exportSession({ sessionId: "same-id", format: "jsonl" })).toBe("local-result");
+		await started;
 		finish("remote-result");
 		expect(await pending).toBe("remote-result");
 		expect(local).toHaveBeenCalledExactlyOnceWith({ sessionId: "same-id", format: "jsonl" });
@@ -91,7 +108,7 @@ describe("bound environment execution through the public API", () => {
 		const api = createEnvironmentApi(
 			{
 				invoke: async (channel, request) => {
-					if (channel === CHANNEL_TABLE.remoteGetStatus.channel) return undefined;
+					if (channel === CHANNEL_TABLE.remoteGetStatus.channel) return status;
 					calls.push(request);
 				},
 				on: vi.fn(),

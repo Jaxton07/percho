@@ -1,5 +1,6 @@
 import { parseSessionEntries, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+	channelWakeDetails,
 	composerDocumentText,
 	displayImagesFromDetails,
 	extractSubagentRuns,
@@ -7,10 +8,15 @@ import {
 	isReferenceImage,
 	modelGenerationStats,
 	parseExpandedSkillInvocation,
+	readChartDetails,
 	readComposerDocument,
+	readSubagentInputText,
 	type SessionMessage,
 	type SessionToolCall,
+	SUBAGENT_INPUT_CUSTOM_TYPE,
 } from "@percho/shared";
+import { hasSavedResultRead } from "./legacy-tool-results";
+import { projectUiResults } from "./ui-result-history";
 
 /**
  * pi 消息 → 中立 SessionMessage 的纯函数集（历史回放 / fork / recall / 导出共用）。
@@ -210,6 +216,7 @@ export function readSessionMessagesFromContent(content: string): SessionMessage[
 export function toBranchSessionMessages(
 	branch: readonly SessionEntry[],
 	ownerSessionId?: string,
+	uiResultSource: readonly SessionEntry[] = branch,
 ): SessionMessage[] {
 	// 摊平成「消息 + 压缩标记」混合流后再走 toSessionMessages：toolResult 靠 toolCallId 配对，
 	// 标记插在中间不影响回填；assignEntryIds 只认 user/assistant，自动跳过标记
@@ -230,8 +237,21 @@ export function toBranchSessionMessages(
 				sourceErrorOmitted: omitted.has(entry.id),
 			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
+		else if (
+			entry.type === "custom_message" &&
+			entry.customType === SUBAGENT_INPUT_CUSTOM_TYPE &&
+			entry.display
+		)
+			raw.push({
+				role: "custom",
+				customType: entry.customType,
+				content: entry.content,
+				details: entry.details,
+				sourceEntryId: entry.id,
+				timestamp: new Date(entry.timestamp).getTime(),
+			});
 	}
-	const messages = toSessionMessages(raw, ownerSessionId);
+	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), uiResultSource, ownerSessionId);
 	assignEntryIds(messages, branch);
 	return messages;
 }
@@ -261,6 +281,30 @@ export function toSessionMessages(
 	for (const raw of rawMessages as RawMessage[]) {
 		const start = out.length;
 		try {
+			const parentText = readSubagentInputText(raw);
+			if (parentText !== null) {
+				out.push({
+					role: "user",
+					fromParentAgent: true,
+					...(raw.sourceEntryId ? { entryId: raw.sourceEntryId } : {}),
+					text: parentText,
+					thinking: "",
+					tools: [],
+					images: [],
+					timestamp: raw.timestamp ?? Date.now(),
+				});
+				continue;
+			}
+			const wake = channelWakeDetails(raw);
+			if (wake) {
+				out.push({
+					role: "channel-wakeup",
+					text: "",
+					topics: wake.topics,
+					timestamp: raw.timestamp ?? Date.now(),
+				});
+				continue;
+			}
 			if (raw.role === "compaction") {
 				// 历史回放的压缩分割线（实时路径由 compaction_start/end 事件产生）
 				out.push({
@@ -345,7 +389,13 @@ export function toSessionMessages(
 				const tool = raw.toolCallId ? toolById.get(raw.toolCallId) : undefined;
 				if (tool) {
 					tool.output = blockText(raw.content);
+					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;
+					if (tool.name === "show_chart") {
+						delete tool.chart;
+						const chart = !tool.isError ? readChartDetails(raw.details) : null;
+						if (chart) tool.chart = chart;
+					}
 					// 工具执行结束时刻（entry 自带；轮次计时 deriveTurnTimings 的历史回放数据源）
 					if (typeof raw.timestamp === "number") tool.endedAt = raw.timestamp;
 					// edit：unified patch 提取进 SessionToolCall.diff（diff 侧栏历史回放数据源；模型不可见）
@@ -370,7 +420,7 @@ export function toSessionMessages(
 						}
 					}
 					// subagent：details 带 results/sessionFile → 独立子代理消息（结构检测，不依赖工具名）
-					if (!tool.isError) {
+					if (!tool.isError || tool.name === "subagent") {
 						const runs = extractSubagentRuns(raw.details);
 						if (runs) {
 							out.push({

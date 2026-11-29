@@ -1,3 +1,5 @@
+import type { ChannelWakePause } from "../channel-wakeup";
+import type { ChartResult } from "../chart";
 import type { ComposerDocument } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
@@ -19,11 +21,23 @@ export interface RetryInfo {
 
 /** 子代理运行（UI 态：流式期 running，固化后 done/error） */
 export interface SubagentRunUi {
+	shortId?: string;
 	/** 本地稳定标识（React key 用） */
 	key: string;
 	agent: string;
+	title?: string;
 	task?: string;
-	status: "running" | "done" | "error" | "queued" | "aborted";
+	status:
+		| "running"
+		| "done"
+		| "error"
+		| "queued"
+		| "aborted"
+		| "starting"
+		| "cancelling"
+		| "interrupted"
+		| "waiting"
+		| "retrying";
 	summary?: SubagentRunSummary;
 	index?: number;
 	model?: string;
@@ -51,6 +65,7 @@ interface UIBaseMessage {
 export type UIMessage =
 	| (UIBaseMessage & {
 			kind: "user";
+			fromParentAgent?: true;
 			document?: ComposerDocument;
 			images: DisplayImage[];
 			/** 已展开 skill 的安全展示信息（不含正文或路径） */
@@ -82,6 +97,7 @@ export type UIMessage =
 			text: string;
 			timestamp: number;
 			compact?: CompactionUiState;
+			channelWake?: { topics: string[] };
 			/** subagent 互斥接管通知（结构化字段，渲染层 i18n；dedup 以 extensionPath 为准） */
 			mutex?: { extensionPath: string; tools: string[] };
 	  }
@@ -121,6 +137,7 @@ export interface CompactionUiState {
 
 /** 工具调用卡片状态 */
 export interface UIToolCall {
+	chart?: ChartResult;
 	/** 本地稳定标识（React key 用）：创建时分配，不随 toolcall_end 改写（id 会从 "" 翻转为真实 id） */
 	key: string;
 	id: string;
@@ -157,12 +174,17 @@ export interface StreamingState {
 	text: string;
 	thinking: string;
 	tools: UIToolCall[];
+	/** 当前轮已收到终态的工具调用，用于过滤事件重放。 */
+	finishedToolCallIds?: string[];
 	/** show_image 发图缓冲：tool_execution_end 先入缓冲，turn_end 固化时排在 assistant 消息之后（与历史回放顺序一致） */
-	pendingImages: { images: DisplayImage[]; paths: string[]; toolCallId?: string }[];
+	pendingImages: { images: DisplayImage[]; paths: string[]; toolCallId?: string; blockIndex?: number }[];
 	/** 子代理运行缓冲：tool_execution_start 建占位（工作中），end 用 details 完善，turn_end 固化为独立消息 */
 	subagentRuns: SubagentRunUi[];
-	/** toolCallId → subagentRuns 起点与占位数（parallel 一次调用可对应多行） */
-	subagentByToolCallId: Record<string, { start: number; count: number; blockIndex?: number }>;
+	/** 调用的运行槽位与布局，终态后保留至轮末；活跃性由任务状态判定。 */
+	subagentByToolCallId: Record<
+		string,
+		{ start: number; count: number; blockIndex?: number; callOrder?: number }
+	>;
 	/** 最近一次 toolcall_start 的工具索引 */
 	activeToolIndex: number;
 	/** assistant 消息 content 绝对索引 → tools 数组索引（事件带 contentIndex，须按此匹配） */
@@ -180,6 +202,9 @@ export interface StreamingState {
 export type SessionPhase = "idle" | "streaming" | "awaiting_permission";
 
 export interface SessionTranscriptState {
+	/** Authoritative owned delegations; independent of the parent's SDK streaming state. */
+	subagents?: import("../subagent").SubagentRunData[];
+	channelWakePause?: ChannelWakePause | null;
 	/** 缺省为完整历史；分页元数据仅由同源baseline/历史页推进。 */
 	history?: SessionHistoryWindow;
 	/** 存活会话的压缩暂停原因；不是持久历史，也不等同于模型回答失败。 */

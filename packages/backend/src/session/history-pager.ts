@@ -3,6 +3,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	messagesToUIMessages,
 	previewExcerpt,
+	readSubagentInputText,
 	type SessionHistoryWindow,
 	type SessionMessage,
 	type SessionNavigation,
@@ -41,6 +42,9 @@ export interface SelectedHistory {
 }
 const user = (entry: SessionEntry | undefined): entry is Extract<SessionEntry, { type: "message" }> =>
 	entry?.type === "message" && entry.message.role === "user";
+const parentInput = (entry: SessionEntry | undefined): string | null =>
+	entry?.type === "custom_message" ? readSubagentInputText({ ...entry, role: "custom" }) : null;
+const startsTurn = (entry: SessionEntry | undefined): boolean => user(entry) || parentInput(entry) !== null;
 const fail = (message: string): never => {
 	throw new Error(`HISTORY_CURSOR_INVALID: ${message}`);
 };
@@ -102,6 +106,17 @@ export class SessionHistoryPager {
 		const entries: SessionNavigationEntry[] = [];
 		const clip = (text: string) => previewExcerpt(text, 120);
 		for (const entry of prefix) {
+			const parentText = parentInput(entry);
+			if (parentText !== null) {
+				entries.push({
+					excerpt: clip(parentText),
+					timestamp: Date.parse(entry.timestamp),
+					images: 0,
+					entryId: entry.id,
+					ordinal: entries.length,
+				});
+				continue;
+			}
 			if (entry.type !== "message") continue;
 			const raw = entry.message as import("./messages").RawMessage;
 			if (raw.role === "assistant") {
@@ -196,7 +211,7 @@ export class SessionHistoryPager {
 			view.branch[parsed.branchAt]?.id !== parsed.branch ||
 			prefix[parsed.anchorAt]?.id !== parsed.anchor ||
 			prefix[parsed.beforeAt]?.id !== parsed.before ||
-			!user(prefix[parsed.beforeAt])
+			!startsTurn(prefix[parsed.beforeAt])
 		)
 			return fail("branch or page boundary changed");
 		return parsed;
@@ -225,7 +240,7 @@ export class SessionHistoryPager {
 			while (start > 0) {
 				start--;
 				this.counts.selectedEntries++;
-				if (user(prefix[start]) && ++rounds === limit) break;
+				if (startsTurn(prefix[start]) && ++rounds === limit) break;
 			}
 			// 前导无user段也必须最终可取回。工具结果若跨user边界，向前扩到真实调用所在整轮。
 			let scan = start;
@@ -247,7 +262,7 @@ export class SessionHistoryPager {
 					) {
 						let call = ancestorAt;
 						if (call < start) {
-							while (call > 0 && !user(prefix[call])) {
+							while (call > 0 && !startsTurn(prefix[call])) {
 								this.counts.selectedEntries++;
 								call--;
 							}
@@ -275,8 +290,8 @@ export class SessionHistoryPager {
 			this.counts.pages++;
 			const first = selected[0]?.id,
 				hasOlder = start > 0;
-			let pageTurns = start === 0 && selected.length > 0 && !user(selected[0]) ? 1 : 0;
-			for (const entry of selected) if (user(entry)) pageTurns++;
+			let pageTurns = start === 0 && selected.length > 0 && !startsTurn(selected[0]) ? 1 : 0;
+			for (const entry of selected) if (startsTurn(entry)) pageTurns++;
 			const history: SessionHistoryWindow = {
 				generation: cursor.generation,
 				sourceVersion: view.version,

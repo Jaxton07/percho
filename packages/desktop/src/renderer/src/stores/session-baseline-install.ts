@@ -22,6 +22,10 @@ export function installSessionBaseline(
 				...state.bySession,
 				[sessionId]: {
 					...baseline.transcript,
+					channelWakePause:
+						baseline.channelWakePause !== undefined
+							? baseline.channelWakePause
+							: (baseline.transcript.channelWakePause ?? null),
 					// A snapshot start belongs to the server clock, not a live start observed here.
 					streaming: baseline.transcript.streaming
 						? {

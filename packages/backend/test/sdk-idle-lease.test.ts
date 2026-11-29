@@ -180,6 +180,7 @@ describe("SDK exclusive idle maintenance", () => {
 		const { session } = await fixture();
 		const old = acquire(session);
 		expect(session.tryAcquireIdleLease()).toBeUndefined();
+		expect(session.tryAcquireIdleLease({ cancelCacheWarming: true })).toBeUndefined();
 		old.release();
 		old.release();
 		const current = acquire(session);
@@ -493,8 +494,16 @@ describe("SDK exclusive idle maintenance", () => {
 				() => true,
 			);
 			expect(session.tryAcquireIdleLease()).toBeUndefined();
+			const taskLease = session.tryAcquireIdleLease({ cancelCacheWarming: true });
+			expect(taskLease).toBeDefined();
+			taskLease?.release();
+			warmer.start(
+				{ model: { ...model, promptCache: { short: 100 } }, context: { messages: [] }, options: {} },
+				() => true,
+			);
 			await vi.advanceTimersToNextTimerAsync();
 			await entered.promise;
+			expect(session.tryAcquireIdleLease({ cancelCacheWarming: true })).toBeUndefined();
 			warmer.cancel();
 			expect(session.cacheWarmingStatus?.state).toBe("inactive");
 			expect(session.tryAcquireIdleLease()).toBeUndefined();
@@ -561,6 +570,7 @@ describe("SDK exclusive idle maintenance", () => {
 			);
 			await vi.advanceTimersToNextTimerAsync();
 			await entered.promise;
+			expect(session.tryAcquireIdleLease({ cancelCacheWarming: true })).toBeUndefined();
 			warmer.cancel();
 			expect(session.cacheWarmingStatus?.state).toBe("inactive");
 			expect(session.tryAcquireIdleLease()).toBeUndefined();

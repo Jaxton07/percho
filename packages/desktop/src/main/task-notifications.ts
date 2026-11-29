@@ -10,6 +10,7 @@ import {
 import { app, BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { nativeNotifications } from "./native-notifications";
 import { TaskNotificationObserver } from "./task-notification-observer";
+import { windowLifecycle } from "./window-lifecycle";
 
 const getWindow = () => BrowserWindow.getAllWindows().find((window) => !window.isDestroyed());
 
@@ -43,13 +44,16 @@ export class TaskNotificationNavigation {
 }
 export const taskNotificationNavigation = new TaskNotificationNavigation(
 	() => {
+		if (windowLifecycle.isQuitting) return;
 		const window = getWindow();
 		if (!window) return;
 		if (window.isMinimized()) window.restore();
 		window.show();
 		window.focus();
 	},
-	(click) => getWindow()?.webContents.send(IpcChannels.TaskNotificationClick, click),
+	(click) => {
+		if (!windowLifecycle.isQuitting) getWindow()?.webContents.send(IpcChannels.TaskNotificationClick, click);
+	},
 );
 export const taskNotificationObserver = new TaskNotificationObserver({
 	enabled: () => nativeNotifications.enabled,

@@ -26,6 +26,26 @@ import "./MermaidBlock";
  *   每次 commit ≤80 字、30fps）——大 trunk 变成连续滑出而非整块蹦现，且不会越积越多
  * - flushOnFinish 保持 false：final（turn_end 固化）后不跳变，继续平滑追完剩余 backlog
  */
+// Channel observation has no session or resource authority: render images as alt text and
+// diagrams as code, and never allow embedded HTML to create active DOM.
+const isolatedParseOptions: NonNullable<ComponentProps<typeof MarkdownRender>["parseOptions"]> = {
+	...markdownParseOptions,
+	postTransformTokens: (tokens) => {
+		const scrub = (items: typeof tokens): typeof tokens =>
+			items.map((token) => {
+				if (token.type === "image") return { ...token, type: "text", content: token.content };
+				return {
+					...token,
+					...(token.children ? { children: scrub(token.children) } : {}),
+					...(token.type === "fence" && /^(mermaid|d2|infographic|html|svg)(\s|$)/i.test(token.info ?? "")
+						? { info: "text" }
+						: {}),
+				};
+			});
+		return scrub(markdownParseOptions.postTransformTokens?.(tokens) ?? tokens);
+	},
+};
+
 const SMOOTH_OPTIONS: SmoothMarkdownStreamOptions = {
 	minCharsPerSecond: 80,
 	// 其余（targetLatencyMs 900 / catchUpLatencyMs 350 / catchUpThreshold 600 / max 1000cps）用默认
@@ -95,10 +115,12 @@ export function Markdown({
 	text,
 	streaming,
 	cwd = null,
+	isolated = false,
 }: {
 	text: string;
 	streaming?: boolean;
 	cwd?: string | null;
+	isolated?: boolean;
 }) {
 	const isDark = useThemeStore((s) => s.resolved === "dark");
 	const [menu, setMenu] = useState<{ target: string; cwd: string; anchor: MenuAnchor } | null>(null);
@@ -107,6 +129,10 @@ export function Markdown({
 		if (!anchor || !event.currentTarget.contains(anchor)) return;
 		const href = anchor.getAttribute("href");
 		if (!href) return;
+		if (isolated) {
+			event.preventDefault();
+			return;
+		}
 		const link = classifyMarkdownLink(href);
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
@@ -165,7 +191,9 @@ export function Markdown({
 					content={text}
 					nodes={plainNodes}
 					final={!streaming}
-					parseOptions={markdownParseOptions}
+					customId={isolated ? "channel-observation" : undefined}
+					htmlPolicy={isolated ? "escape" : undefined}
+					parseOptions={isolated ? isolatedParseOptions : markdownParseOptions}
 					fade={false}
 					smoothStreaming={smoothableRef.current}
 					smoothStreamingOptions={SMOOTH_OPTIONS}

@@ -73,6 +73,7 @@ function SingleChannelPill({
 	const [naturalWidth, setNaturalWidth] = useState(0);
 	/** 目标宽度：展开态 = 实测自然宽度；收起态 / 刚挂载 = 0（挂载当帧必须先是 0，下一帧再放到自然宽度才有过渡） */
 	const [targetWidth, setTargetWidth] = useState(0);
+	const [hovered, setHovered] = useState(false);
 
 	/**
 	 * 实测内容自然宽度：**用 ref 回调**（内容节点挂载/卸载时 React 自己会调用），挂载即测 + ResizeObserver
@@ -151,11 +152,14 @@ function SingleChannelPill({
 		<Tooltip
 			label={topic}
 			align="end"
-			// 超长 / 多频道的完整名要在气泡里**可读**：局部限宽 + 允许换行（只覆盖本气泡，不动全局 Tooltip 样式）
-			className="pointer-events-auto [&>[role=tooltip]]:max-w-[min(320px,calc(100vw-32px))] [&>[role=tooltip]]:whitespace-normal [&>[role=tooltip]]:[overflow-wrap:anywhere]"
+			open={hovered && presence.opened}
+			multiline
+			className="pointer-events-auto w-fit max-w-full"
 		>
 			<span
 				data-channel-topic={topic}
+				onMouseEnter={() => setHovered(true)}
+				onMouseLeave={() => setHovered(false)}
 				className={`channel-pill rounded-full bg-surface shadow-pop${presence.opened ? " channel-pill-open" : ""}`}
 				style={{ width: targetWidth }}
 				aria-hidden={!presence.opened}

@@ -9,6 +9,7 @@ import "./plugins/host-api";
 import "./monaco-contribs";
 import { releaseSplash } from "./splash";
 import { initEnvironmentUiState } from "./stores/environment-ui-restore";
+import { useRemoteConnectionStore } from "./stores/remote-connection";
 import { useThemeStore } from "./stores/theme";
 import { useUiPreferencesStore } from "./stores/ui-preferences";
 import "./styles/globals.css";
@@ -19,6 +20,12 @@ if (!root) throw new Error("root element not found");
 // render 前先恢复主题/背景/UI 偏好（一次 IPC），避免深色模式启动闪白与轨道开关闪现
 void Promise.all([useThemeStore.getState().init(), useUiPreferencesStore.getState().init()])
 	.then(() => initEnvironmentUiState())
+	.then(() =>
+		useRemoteConnectionStore
+			.getState()
+			.refreshCatalog()
+			.catch(() => {}),
+	)
 	.finally(() => {
 		// The workbench can now mount. Data preparation never consumes this fallback timer.
 		releaseSplash();

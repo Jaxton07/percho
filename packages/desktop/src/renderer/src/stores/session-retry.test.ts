@@ -1,17 +1,26 @@
 import {
 	buildLlmUiError,
 	emptyTranscript,
+	environmentEntityKey,
 	messagesToUIMessages,
+	REMOTE_DAILY_UNAVAILABLE,
 	reduceEvent,
 	type SessionEvent,
 	type UIMessage,
 } from "@percho/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { rememberDailyDirectory } from "../lib/daily";
 import { canRetryError } from "../lib/error-retry";
 import { retryFailedTurn } from "./session-retry";
 import { useTranscriptStore } from "./transcript";
 
-const { retry, prompt, toast } = vi.hoisted(() => ({ retry: vi.fn(), prompt: vi.fn(), toast: vi.fn() }));
+const { retry, prompt, toast, sessions } = vi.hoisted(() => ({
+	retry: vi.fn(),
+	prompt: vi.fn(),
+	toast: vi.fn(),
+	sessions: [] as Array<{ sessionId: string; cwd: string }>,
+}));
+vi.mock("./sessions", () => ({ useSessionsStore: { getState: () => ({ sessions }) } }));
 vi.mock("../api", () => ({
 	getPi: () => ({ forEnvironment: () => ({ retryLastFailedTurn: retry, prompt }) }),
 }));
@@ -34,9 +43,27 @@ beforeEach(() => {
 	retry.mockReset().mockResolvedValue(undefined);
 	prompt.mockReset();
 	toast.mockReset();
+	sessions.length = 0;
 });
 
 describe("failed turn retry", () => {
+	it("blocks a loaded retired remote daily before reserving or calling SDK", async () => {
+		const remote = { kind: "ssh", connectionId: "retry-guard", environmentId: "runtime" } as const;
+		const root = environmentEntityKey(remote, "/agent/daily");
+		rememberDailyDirectory(root);
+		sessions.push({ sessionId: "s", cwd: environmentEntityKey(remote, "/agent/daily/sub") });
+		seed();
+		await retryFailedTurn("s", "failure");
+		expect(retry).not.toHaveBeenCalled();
+		expect(useTranscriptStore.getState().bySession.s?.agentActive).toBe(false);
+		expect(toast).toHaveBeenCalledWith("warning", "toast.retryFailed", REMOTE_DAILY_UNAVAILABLE);
+	});
+	it.each(["/agent/daily", "/work/project"])("allows retry in local directory %s", async (cwd) => {
+		sessions.push({ sessionId: "s", cwd });
+		seed();
+		await retryFailedTurn("s", "failure");
+		expect(retry).toHaveBeenCalledOnce();
+	});
 	it("blocks retrying an old model failure while context compaction is paused", () => {
 		seed();
 		const store = useTranscriptStore.getState();

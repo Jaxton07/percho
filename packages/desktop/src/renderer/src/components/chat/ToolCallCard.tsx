@@ -149,7 +149,10 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 			summary={
 				<>
 					<span className={nameClass}>{name}</span>
-					{summary && (
+					{tool.name === "show_chart" && (
+						<span className="text-ui-12 text-ink-faint">{t(`tool.chart.${tool.state}`)}</span>
+					)}
+					{summary && tool.name !== "show_chart" && (
 						<span
 							ref={textRef}
 							className={overflowing ? `${summaryClass} min-w-0 flex-1` : `${summaryClass} shrink-0`}

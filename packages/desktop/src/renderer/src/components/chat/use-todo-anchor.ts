@@ -55,10 +55,11 @@ export function useTodoAnchor({
 				return;
 			}
 			const bottom = Math.max(...boxes.map((box) => domAdapter.box(box).bottom));
-			// 坐标基准 = 最近的定位祖先（main，`position: relative`）
+			// 视口坐标转成定位祖先的内容坐标，包含共用区域当前滚动量。
 			const parent = stackEl.offsetParent;
 			const parentTop = parent instanceof HTMLElement ? parent.getBoundingClientRect().top : 0;
-			stackEl.style.top = `${bottom - parentTop + ANCHOR_GAP}px`;
+			const scrollTop = parent instanceof HTMLElement ? parent.scrollTop : 0;
+			stackEl.style.top = `${bottom - parentTop + scrollTop + ANCHOR_GAP}px`;
 			setHasAnchor(true);
 		};
 

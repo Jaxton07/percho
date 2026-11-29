@@ -2,13 +2,30 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import type {
+	ChannelDataChange,
+	ChannelDirectoryPage,
+	ChannelDirectoryQuery,
+	ChannelHistoryPage,
+	ChannelHistoryRequest,
+	ChannelHumanPostConfirmation,
+	ChannelHumanPostLookup,
+	ChannelHumanPostRejectionCode,
+	ChannelHumanPostRequest,
+	ChannelHumanPostResult,
+} from "@percho/shared";
 import type { ProjectChannelFence } from "./database";
+import { ChannelPostRejectedError } from "./post-rejected";
 import type {
 	ChannelActor,
+	ChannelCommittedPost,
 	ChannelFence,
 	ChannelManageParams,
 	ChannelManageResult,
 	ChannelMessage,
+	ChannelNotificationMember,
+	ChannelNotificationSnapshotEntry,
+	ChannelParticipantIdentity,
 	ChannelReadParams,
 	ChannelReadResult,
 	ChannelSnapshotEntry,
@@ -26,6 +43,20 @@ export interface ChannelServiceOptions extends ChannelDatabaseServiceOptions {
 /** One worker for all projects belonging to a backend. */
 export class ChannelDatabaseService {
 	private worker?: Worker;
+	private readonly postListeners = new Set<(post: ChannelCommittedPost) => void>();
+	private readonly changeListeners = new Set<(change: ChannelDataChange) => void>();
+	subscribeChanges(listener: (change: ChannelDataChange) => void): () => void {
+		this.changeListeners.add(listener);
+		return () => {
+			this.changeListeners.delete(listener);
+		};
+	}
+	subscribePosts(listener: (post: ChannelCommittedPost) => void): () => void {
+		this.postListeners.add(listener);
+		return () => {
+			this.postListeners.delete(listener);
+		};
+	}
 	private sequence = 0;
 	private disposed = false;
 	private closing?: Promise<void>;
@@ -51,17 +82,50 @@ export class ChannelDatabaseService {
 				: [],
 		});
 		this.worker = worker;
-		worker.on("message", (message: { id: number; result?: unknown; error?: string }) => {
-			const pending = this.pending.get(message.id);
-			if (!pending) return;
-			this.pending.delete(message.id);
-			if (message.error !== undefined) pending.reject(new Error(message.error));
-			else pending.resolve(message.result);
-			if (!this.pending.size) {
-				worker.unref();
-				this.scheduleIdle(worker);
-			}
-		});
+		worker.on(
+			"message",
+			(message: {
+				id: number;
+				result?: unknown;
+				error?: string;
+				rejectionCode?: ChannelHumanPostRejectionCode;
+				committed?: ChannelCommittedPost;
+				changed?: ChannelDataChange;
+			}) => {
+				const pending = this.pending.get(message.id);
+				if (!pending) return;
+				this.pending.delete(message.id);
+				if (message.changed) {
+					for (const listener of this.changeListeners) {
+						try {
+							listener(message.changed);
+						} catch (error) {
+							console.error("Channel change listener failed:", error);
+						}
+					}
+				}
+				if (message.committed) {
+					for (const listener of this.postListeners) {
+						try {
+							listener(message.committed);
+						} catch (error) {
+							console.error("Channel post listener failed:", error);
+						}
+					}
+				}
+				if (message.error !== undefined)
+					pending.reject(
+						message.rejectionCode
+							? new ChannelPostRejectedError(message.rejectionCode, message.error)
+							: new Error(message.error),
+					);
+				else pending.resolve(message.result);
+				if (!this.pending.size) {
+					worker.unref();
+					this.scheduleIdle(worker);
+				}
+			},
+		);
 		const fail = (error: Error) => {
 			if (this.worker !== worker) return;
 			this.worker = undefined;
@@ -131,6 +195,18 @@ export class ChannelDatabaseService {
 			}
 		});
 	}
+	postHuman(input: ChannelHumanPostRequest): Promise<ChannelHumanPostResult> {
+		return this.call("postHuman", [input]);
+	}
+	lookupHumanPost(input: ChannelHumanPostLookup & { body?: string }): Promise<ChannelHumanPostConfirmation> {
+		return this.call("lookupHumanPost", [input]);
+	}
+	directory(query: ChannelDirectoryQuery): Promise<ChannelDirectoryPage> {
+		return this.call("directory", [query]);
+	}
+	history(request: ChannelHistoryRequest): Promise<ChannelHistoryPage> {
+		return this.call("history", [request]);
+	}
 	register(root: string): Promise<void> {
 		return this.call("register", [root]);
 	}
@@ -190,8 +266,17 @@ export class ChannelService {
 	manage(actor: ChannelActor, params: ChannelManageParams): Promise<ChannelManageResult> {
 		return this.call("manage", [actor, params]);
 	}
+	identity(sessionId: string): Promise<ChannelParticipantIdentity | null> {
+		return this.call("identity", [sessionId]);
+	}
 	snapshot(sessionId: string): Promise<ChannelSnapshotEntry[]> {
 		return this.call("snapshot", [sessionId]);
+	}
+	notificationMembership(sessionId: string): Promise<ChannelNotificationMember[]> {
+		return this.call("notificationMembership", [sessionId]);
+	}
+	notificationSnapshot(sessionId: string): Promise<ChannelNotificationSnapshotEntry[]> {
+		return this.call("notificationSnapshot", [sessionId]);
 	}
 	post(actor: ChannelActor, topic: string, message: string, callId: string): Promise<ChannelMessage> {
 		return this.call("post", [actor, topic, message, callId]);

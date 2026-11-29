@@ -18,6 +18,25 @@ const canonicalSkill = (args?: string) =>
 	`<skill name="mindmap" location="/tmp/skills/mindmap/SKILL.md">\nReferences are relative to /tmp/skills/mindmap.\n\n# Mind map\n\nBody\n</skill>${args ? `\n\n${args}` : ""}`;
 
 describe("transcript reducer", () => {
+	it("records a channel wake as a system note, not a user turn or compaction", () => {
+		const state = reduceEvent(
+			emptyTranscript(),
+			ev("message_start", {
+				message: {
+					role: "custom",
+					customType: "channel-wakeup",
+					content: "中文后台内容",
+					details: { topics: ["work", "team"] },
+					timestamp: 42,
+				},
+			}),
+		);
+		expect(state.messages).toEqual([
+			expect.objectContaining({ kind: "system", channelWake: { topics: ["work", "team"] }, timestamp: 42 }),
+		]);
+		expect(state.compacting).toBe(false);
+		expect(state.messages[0]).not.toHaveProperty("compact");
+	});
 	it("records the first live execution receipt, not parameter generation or later updates", () => {
 		const clock = vi.spyOn(Date, "now").mockReturnValue(100);
 		try {
@@ -886,7 +905,7 @@ describe("transcript reducer", () => {
 		expect(state.followUpQueue).toEqual([]);
 	});
 
-	it("show_image：tool_execution_end 缓冲图片，turn_end 排在 assistant 之后", () => {
+	it("show_image：结束时按原工具位置把图片放在后续正文之前", () => {
 		let state = emptyTranscript();
 		state = reduceEvent(state, ev("agent_start"));
 		state = reduceEvent(state, {
@@ -926,13 +945,14 @@ describe("transcript reducer", () => {
 		expect(state.streaming?.pendingImages).toHaveLength(1);
 		expect(state.streaming?.tools[0]?.state).toBe("done");
 
-		// turn_end 固化：assistant 在前、图片在后（与历史回放顺序一致）
+		// 工具在正文前：结束后保留元数据 → 图片 → 正文，与历史回放一致。
 		state = reduceEvent(state, {
 			type: "message_update",
 			assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "这是两张图" },
 		} as unknown as AgentSessionEvent);
 		state = reduceEvent(state, ev("turn_end"));
-		expect(state.messages.map((m) => m.kind)).toEqual(["assistant", "image"]);
+		expect(state.messages.map((m) => m.kind)).toEqual(["assistant", "image", "assistant"]);
+		expect(state.messages[2]).toMatchObject({ text: "这是两张图", tools: [], generation: null });
 		expect(state.messages[1]).toMatchObject({
 			kind: "image",
 			images: [
@@ -1553,6 +1573,27 @@ describe("transcript reducer", () => {
 });
 
 describe("messagesToUIMessages 历史回放", () => {
+	it("replays channel sources as a system note without retaining the live copy", () => {
+		const messages = messagesToUIMessages([
+			{ role: "channel-wakeup", text: "", topics: ["work"], timestamp: 2 },
+		]);
+		expect(messages).toEqual([
+			expect.objectContaining({ kind: "system", channelWake: { topics: ["work"] }, timestamp: 2 }),
+		]);
+		useTranscriptStore.getState().applyEvent(
+			"channel-history",
+			ev("message_start", {
+				message: {
+					role: "custom",
+					customType: "channel-wakeup",
+					details: { topics: ["work"] },
+					timestamp: 2,
+				},
+			}),
+		);
+		useTranscriptStore.getState().loadHistory("channel-history", messages);
+		expect(useTranscriptStore.getState().bySession["channel-history"]?.messages).toEqual(messages);
+	});
 	it("user 消息透传 entryId（撤回精确定位用）", () => {
 		const ui = messagesToUIMessages([
 			{ role: "user", text: "撤我", thinking: "", tools: [], images: [], timestamp: 1, entryId: "e1" },

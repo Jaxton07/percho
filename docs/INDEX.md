@@ -32,6 +32,7 @@
 | 会话目录、项目、左栏分组 | renderer `stores/projects.ts`、`lib/sidebar-groups.ts`、`components/sidebar/` |
 | 顶栏胶囊、左侧轨道、工作区恢复 | renderer `stores/session-workspace*.ts`、`components/session/`；移出动作 `lib/workspace-actions.ts` |
 | 会话自动卸载、频道成员与消息 | renderer `lib/session-gc*.ts`、`lib/use-session-gc.ts`；backend `tools/channels/` |
+| 自动投递、忙闲调度与唤醒 | backend `session/automatic-delivery.ts`；来源规则在 `tools/channels/wake-coordinator.ts`、`tools/subagent/group.ts` |
 | 消息事件、历史回放、轮次派生 | shared `transcript/`；backend `session/messages.ts`；renderer `stores/transcript.ts` |
 | 消息气泡、Markdown、Mermaid、工具卡 | renderer `components/chat/`；流式合流 `stores/event-conflator.ts` |
 | 输入、发送、停止、排队、斜杠与 @ 补全 | renderer `components/composer/`、`stores/drafts.ts`；backend `slash-commands.ts` |
@@ -42,7 +43,7 @@
 | provider、登录、模型可见性、子代理偏好 | backend `settings/`；shared `model-visibility.ts`；renderer `stores/settings.ts`、`components/settings/providers/` |
 | MCP 配置、状态与重连 | backend `mcp/`、`tools/mcp-inventory.ts`；renderer `stores/mcp.ts`、`components/settings/mcp/` |
 | 内置工具、子代理、todo、频道协作 | backend `tools/`；子代理只读检视与返回关系在 renderer `stores/subagent-return.ts` |
-| 上下文蒸发、压缩护栏 | backend `tools/context-evaporation/`、`tools/compaction-guard/` |
+| 请求压缩与摘要预算 | backend `tools/compaction-guard/`；旧蒸发核心仅供离线回放 |
 | 扩展选择题、输入、确认、通知 | backend `session/ui-context.ts`、`extension-dialog-host.ts`；renderer `components/session/InteractionDock.tsx` |
 | 设置页及按域加载 | renderer `components/settings/`、`stores/settings.ts`；新增分类入口 `SettingsDialog.tsx` |
 | UI 插件运行时与发布契约 | renderer `plugins/`；desktop `main/ui-plugins/`、`resources/ui-plugins/SPEC.md` |

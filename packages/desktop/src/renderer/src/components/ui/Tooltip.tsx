@@ -106,7 +106,7 @@ export function Tooltip({
 					style={{ zIndex }}
 					className={`${BUBBLE_CLASS} absolute top-full mt-1.5 opacity-0 transition-opacity duration-150 group-hover/tooltip:opacity-100 group-hover/tooltip:delay-300 ${
 						multiline
-							? "w-max max-w-[280px] whitespace-normal text-left leading-relaxed"
+							? "w-max max-w-[280px] whitespace-normal text-left leading-relaxed [overflow-wrap:anywhere]"
 							: "whitespace-nowrap"
 					} ${align === "end" ? "right-0" : align === "start" ? "left-0" : "left-1/2 -translate-x-1/2"}`}
 				>

@@ -149,6 +149,226 @@ async function stores() {
 	};
 }
 describe("mixed navigation cold start", () => {
+	it("does not convert or save after a failed read, and can retry", async () => {
+		fixture.read.mockRejectedValueOnce(new Error("read failed"));
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		api.startEnvironmentUiPersistence();
+		(await stores()).prefs.setState({ lastCwd: "/changed" });
+		expect(fixture.save).not.toHaveBeenCalled();
+		await api.initEnvironmentUiState();
+		expect((await stores()).projects.getState().addedProjects).toEqual(snapshot().projects);
+	});
+
+	it("waits for the actual projection acknowledgement and retains pending after failure", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let reject!: (error: Error) => void;
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((_, fail) => {
+					reject = fail;
+				}),
+		);
+		let releaseNew!: () => void;
+		let newStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			newStarted = resolve;
+		});
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseNew = resolve;
+					newStarted();
+				}),
+		);
+		const s = await stores();
+		s.prefs.setState({ lastCwd: "/first" });
+		const first = api.flushEnvironmentUiState();
+		s.prefs.setState({ lastCwd: "/second" });
+		let settled = false;
+		const second = api.flushEnvironmentUiState().then((value) => {
+			settled = true;
+			return value;
+		});
+		reject(new Error("save failed"));
+		await expect(first).rejects.toThrow("save failed");
+		await started;
+		expect(settled).toBe(false);
+		releaseNew();
+		expect((await second).lastCwd).toBe("/second");
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.lastCwd).toBe("/second");
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/second");
+	});
+
+	it("retains the actual old acknowledgement when a newer write fails, without reverting other UI state", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let release!: () => void;
+		let reject!: (error: Error) => void;
+		let started!: () => void;
+		const secondStarted = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+		);
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((_, fail) => {
+					reject = fail;
+					started();
+				}),
+		);
+		const s = await stores();
+		s.prefs.setState({ lastCwd: "/first" });
+		const first = api.flushEnvironmentUiState();
+		s.prefs.setState({ lastCwd: "/second", pinnedProjects: ["/other"] });
+		const second = api.flushEnvironmentUiState();
+		const failed = expect(second).rejects.toThrow("new save failed");
+		release();
+		await secondStarted;
+		reject(new Error("new save failed"));
+		await failed;
+		expect((await first).lastCwd).toBe("/first");
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/first");
+		expect(s.prefs.getState().pinnedProjects).toEqual(["/other"]);
+		expect((await api.flushEnvironmentUiState()).lastCwd).toBe("/second");
+	});
+
+	it("can retry after the native save throws synchronously", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		fixture.save.mockImplementationOnce(() => {
+			throw new Error("synchronous failure");
+		});
+		(await stores()).prefs.setState({ lastCwd: "/retry" });
+		await expect(api.flushEnvironmentUiState()).rejects.toThrow("synchronous failure");
+		expect((await api.flushEnvironmentUiState()).lastCwd).toBe("/retry");
+	});
+	it("returns the newer acknowledged snapshot rather than the earlier in-flight write", async () => {
+		const api = await import("./environment-ui-restore");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let releaseFirst!: () => void;
+		let releaseSecond!: () => void;
+		let secondStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			secondStarted = resolve;
+		});
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseFirst = resolve;
+				}),
+		);
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					releaseSecond = resolve;
+					secondStarted();
+				}),
+		);
+		const s = await stores();
+		s.prefs.setState({ lastCwd: "/first" });
+		const first = api.flushEnvironmentUiState();
+		s.prefs.setState({ lastCwd: "/second" });
+		let settled = false;
+		const second = api.flushEnvironmentUiState().then((value) => {
+			settled = true;
+			return value;
+		});
+		releaseFirst();
+		await started;
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.lastCwd).toBe("/second");
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/first");
+		expect(settled).toBe(false);
+		releaseSecond();
+		expect((await first).lastCwd).toBe("/second");
+		expect((await second).lastCwd).toBe("/second");
+	});
+
+	it("persists newly learned retired directories without any unrelated store update", async () => {
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		fixture.save.mockClear();
+		(await import("../lib/daily")).rememberDailyDirectory(key("/agent/daily"));
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.dailyDirs).toContain(key("/agent/daily"));
+	});
+
+	it("does not restore or persist a retired last directory, including late binding discovery", async () => {
+		fixture.read.mockResolvedValue(parseEnvironmentUiState({ ...snapshot(), dailyDirs: [key("/remote")] }));
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		expect((await stores()).prefs.getState().lastCwd).toBeNull();
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.lastCwd).toBeNull();
+	});
+
+	it("clears a retired last directory learned after restoring navigation", async () => {
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		(await import("../lib/daily")).rememberDailyDirectory(key("/remote"));
+		expect((await stores()).prefs.getState().lastCwd).toBeNull();
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.lastCwd).toBeNull();
+	});
+	it("does not confirm durability for an invalid navigation projection", async () => {
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		const member = { file: "/duplicate.jsonl", sessionId: "duplicate" };
+		(await stores()).workspace.setState({ members: [member, member] });
+		await expect((await import("../lib/daily")).flushDailyDirectories()).rejects.toThrow(
+			"Invalid navigation preferences",
+		);
+	});
+
+	it("flushes learned classification through the existing writer before restart without a binding", async () => {
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		let release!: () => void;
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+		);
+		const daily = await import("../lib/daily");
+		daily.rememberDailyDirectory(key("/binding-only/daily"));
+		let flushed = false;
+		const pending = daily.flushDailyDirectories().then(() => {
+			flushed = true;
+		});
+		expect(flushed).toBe(false);
+		release();
+		await pending;
+		const saved = fixture.save.mock.calls.at(-1)?.[0].state;
+		expect(saved.dailyDirs).toContain(key("/binding-only/daily"));
+		for (const off of fixture.cleanup.splice(0)) off();
+		vi.resetModules();
+		fixture.read.mockResolvedValue(saved);
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		expect((await import("../lib/daily")).isRetiredRemoteDailyCwd(key("/binding-only/daily"))).toBe(true);
+	});
+
+	it("retains retired remote classification in the existing navigation record across restart", async () => {
+		fixture.read.mockResolvedValue(
+			parseEnvironmentUiState({
+				...snapshot(),
+				dailyDirs: ["/local-daily", key("/old-daily")],
+			}),
+		);
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		const saved = fixture.save.mock.calls.at(-1)?.[0].state;
+		expect(saved.dailyDirs).toEqual(["/local-daily", key("/old-daily")]);
+		for (const off of fixture.cleanup.splice(0)) off();
+		vi.resetModules();
+		fixture.read.mockResolvedValue(saved);
+		await (await import("./environment-ui-restore")).initEnvironmentUiState();
+		const daily = await import("../lib/daily");
+		expect(daily.isExcludedDailyCwd(key("/old-daily"))).toBe(true);
+		expect(daily.getDailyDirCached(remote)).toBeNull();
+		expect(daily.getDailyDirsCached()).toEqual(["/local-daily"]);
+	});
 	it("逐项未知保留成员，归档成员和置顶被裁剪，等待期间新增成员保留", async () => {
 		let release!: (results: unknown[]) => void;
 		fixture.verify.mockImplementationOnce(
@@ -278,4 +498,23 @@ describe("mixed navigation cold start", () => {
 			})?.projects,
 		).toHaveLength(1);
 	});
+});
+
+it("explicit retry clears an invalid-projection error after returning to the already saved state", async () => {
+	const api = await import("./environment-ui-restore");
+	await api.initEnvironmentUiState();
+	api.startEnvironmentUiPersistence();
+	await api.flushEnvironmentUiState();
+	const s = await stores(),
+		before = [...s.projects.getState().addedProjects];
+	s.projects.setState({ addedProjects: [""] });
+	await expect(api.flushEnvironmentUiState()).rejects.toThrow();
+	expect(
+		(await import("./navigation-persistence-status")).useNavigationPersistenceStatus.getState().saveError,
+	).toBe(true);
+	s.projects.setState({ addedProjects: before });
+	await api.flushEnvironmentUiState();
+	expect(
+		(await import("./navigation-persistence-status")).useNavigationPersistenceStatus.getState().saveError,
+	).toBe(false);
 });

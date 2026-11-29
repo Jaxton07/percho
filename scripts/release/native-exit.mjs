@@ -1,3 +1,26 @@
+import assert from "node:assert/strict";
+import { connect } from "../session-rendering-cdp.mjs";
+
+/** Request normal Electron shutdown through this test child's main-process inspector. */
+export async function expectNativeAppQuit(child, output) {
+	const inspectorUrl = output.match(/Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1];
+	assert(inspectorUrl, "Test application main inspector did not start");
+	await expectNativeExit(child, async () => {
+		const main = await connect(Number(new URL(inspectorUrl).port), {
+			select: (target) => target.type === "node",
+			timeoutMs: 3000,
+		});
+		try {
+			assert.equal(await main.eval("process.pid"), child.pid, "Main inspector must belong to test child");
+			await main.eval(
+				"setImmediate(()=>process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')('electron').app.quit());true",
+			);
+		} finally {
+			main.close();
+		}
+	});
+}
+
 /** A quit request may destroy CDP before its reply; the native process is the receipt. */
 export function expectNativeExit(child, request, { timeoutMs = 15000 } = {}) {
 	return new Promise((resolve, reject) => {

@@ -30,7 +30,10 @@ export function createEnvironmentApi(ipc: EnvironmentIpc, environment: Environme
 			.filter(([, def]) => def.scope === "environment")
 			.map(([key, def]) => [
 				key,
-				(args: unknown) => ipc.invoke(def.channel, environmentInvocation(bound, args)),
+				(args: unknown) =>
+					bound.kind === "local"
+						? ipc.invoke(def.channel, environmentInvocation(bound, args))
+						: gate.ready().then(() => ipc.invoke(def.channel, environmentInvocation(bound, args))),
 			]),
 	);
 	const subscriptions = Object.fromEntries(
@@ -39,6 +42,7 @@ export function createEnvironmentApi(ipc: EnvironmentIpc, environment: Environme
 			.map(([key, def]) => [
 				key,
 				(cb: (payload: unknown) => void) => {
+					if (bound.kind === "ssh") gate.prime();
 					const listener: Listener = (_event, payload, source, metadata) => {
 						if (eventBelongsTo(source, bound) && (bound.kind === "local" || gate.allows(bound, metadata))) {
 							cb(payload);

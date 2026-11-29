@@ -14,6 +14,7 @@ import {
 	UpdateDiagnostics,
 } from "./update-diagnostics";
 import { nextUpdateAction } from "./update-policy";
+import { windowLifecycle } from "./window-lifecycle";
 
 const log = createLogger("updater");
 
@@ -154,8 +155,11 @@ export async function initUpdater(): Promise<void> {
 		});
 	});
 	app.on("quit", (_event, exitCode) => diagnostic.record("app-quit", { exitCode }));
-	// BaseUpdater 的交接事件来自 Electron native autoUpdater，不是 electron-updater emitter。
-	nativeAutoUpdater.on("before-quit-for-update", () => diagnostic.record("before-quit-for-update"));
+	// BaseUpdater 仅在安装成功后通过 Electron native autoUpdater 发出此事件，再退出应用。
+	nativeAutoUpdater.on("before-quit-for-update", () => {
+		diagnostic.record("before-quit-for-update");
+		if (process.platform === "win32") windowLifecycle.markQuitting();
+	});
 	manualInstall = await detectManualInstall();
 	if (manualInstall) {
 		log.info("unsigned/adhoc build: auto-install disabled, update clicks open the release page");

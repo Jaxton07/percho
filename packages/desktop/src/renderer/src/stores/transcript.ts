@@ -265,7 +265,9 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 		set((state) => {
 			const current = state.bySession[sessionId];
 			const notices =
-				current?.messages.filter((message) => message.kind === "system" && !message.compact) ?? [];
+				current?.messages.filter(
+					(message) => message.kind === "system" && !message.compact && !message.channelWake,
+				) ?? [];
 			return {
 				bySession: {
 					...state.bySession,

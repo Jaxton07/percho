@@ -8,6 +8,105 @@ import { describe, expect, it } from "vitest";
 import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitize";
 
 describe("sanitizeSessionMessage", () => {
+	it.each(["subagent_status", "subagent_cancel", "subagent_wait"])(
+		"%s的真实控制结果不旁带内部归属、路径与报告",
+		(toolName) => {
+			const runs = [
+				{
+					agent: "worker",
+					shortId: "A1",
+					title: "Visible title",
+					status: "done" as const,
+					parentSessionId: "private-parent",
+					sessionFile: "/private/child.jsonl",
+					report: "private-report",
+					error: "private-error",
+					toolRestrictions: ["Agent deny: bash: /private/policy-scope"],
+					reportSource: { sessionFile: "/private/report-source" },
+					activity: {
+						scope: "current-round",
+						lastActivityAt: 1,
+						truncated: false,
+						events: [{ at: 1, event: "visible_reply", text: "private-activity" }],
+					},
+					summary: {
+						commands: [{ command: "read /private/command-path", isError: false }],
+						changedFiles: [],
+						failedCommands: 0,
+						durationMs: 1,
+					},
+				},
+			];
+			const body = toolName === "subagent_wait" ? { completed: runs, pending: [], timedOut: false } : runs;
+			const result = {
+				content: [{ type: "text" as const, text: JSON.stringify(body) }],
+				details: toolName === "subagent_wait" ? body : { runs },
+			};
+			const message = {
+				role: "toolResult",
+				toolName,
+				toolCallId: "control",
+				...result,
+				isError: false,
+				timestamp: 1,
+			};
+			const end = sanitizeSessionEvent({
+				type: "tool_execution_end",
+				toolName,
+				toolCallId: "control",
+				result,
+				isError: false,
+			});
+			const turn = sanitizeSessionEvent({
+				type: "turn_end",
+				message: { role: "assistant", content: [], timestamp: 1 } as never,
+				toolResults: [message] as never,
+			});
+			const settled = sanitizeSessionEvent({ type: "agent_end", messages: [message] as never });
+			const history = sanitizeSessionMessage({
+				role: "assistant",
+				text: "",
+				thinking: "",
+				images: [],
+				timestamp: 1,
+				tools: [{ id: "control", name: toolName, args: "{}", output: JSON.stringify(body), isError: false }],
+			});
+			for (const event of [end, turn, settled, history]) {
+				const encoded = JSON.stringify(event);
+				expect(encoded).toContain("Visible title");
+				expect(encoded).toContain("A1");
+				for (const value of [
+					"private-parent",
+					"/private/child",
+					"private-report",
+					"private-error",
+					"/private/policy-scope",
+					"/private/report-source",
+					"private-activity",
+					"/private/command-path",
+				])
+					expect(encoded).not.toContain(value);
+			}
+		},
+	);
+	it("不透传内部模型报告消息及回执身份", () => {
+		const message = {
+			role: "custom",
+			customType: "percho-subagent-report",
+			content: [{ type: "text", text: "private-report /private/source" }],
+			display: false,
+			details: { receiptId: "private-receipt", refs: [{ shortId: "A1", childSessionId: "private-child" }] },
+			timestamp: 1,
+		};
+		for (const event of [
+			{ type: "message_start", message },
+			{ type: "agent_end", messages: [message] },
+		]) {
+			const out = JSON.stringify(sanitizeSessionEvent(event as SessionEvent));
+			for (const value of ["private-report", "/private/source", "private-receipt", "private-child"])
+				expect(out).not.toContain(value);
+		}
+	});
 	it.each(["user", "image"] as const)("%s中的内联/引用混合只保留占位，不泄露来源、entry或摘要", (role) => {
 		const reference = {
 			kind: "reference" as const,
@@ -150,6 +249,9 @@ describe("sanitizeSessionMessage", () => {
 			runs: [
 				{
 					agent: "scout",
+					parentSessionId: "private-parent",
+					report: "private-full-report",
+					error: "private-diagnostic",
 					task: "调研",
 					status: "done",
 					model: "deepseek",
@@ -167,6 +269,7 @@ describe("sanitizeSessionMessage", () => {
 		expect(run).toMatchObject({ agent: "scout", task: "调研", tokens: 123 });
 		expect(run && "sessionFile" in run).toBe(false);
 		expect(run && "artifactsDir" in run).toBe(false);
+		for (const field of ["parentSessionId", "report", "error"]) expect(run && field in run).toBe(false);
 	});
 
 	it("keeps compaction divider as-is (no local paths to strip)", () => {
@@ -254,11 +357,46 @@ describe("sanitizeSessionEvent", () => {
 		expect(out).toEqual({ type: "subagent_mutex", extensionPath: "", tools: ["subagent_task"] });
 	});
 
-	it("drops non-whitelist events (entry_appended / message_end / bash_execution_update)", () => {
+	it("drops non-whitelist events and unsupported terminal messages", () => {
 		expect(sanitizeSessionEvent({ type: "entry_appended", entry: {} } as unknown as SessionEvent)).toBeNull();
 		expect(sanitizeSessionEvent({ type: "message_end", message: {} } as unknown as SessionEvent)).toBeNull();
 		expect(
 			sanitizeSessionEvent({ type: "bash_execution_update", delta: "x" } as unknown as SessionEvent),
+		).toBeNull();
+	});
+
+	it("sanitizes assistant terminal snapshots and excludes duplicate tool-result terminals", () => {
+		const event = {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "text", text: "answer" },
+					{ type: "toolCall", id: "root", name: "codemode", arguments: {} },
+					{ type: "image", data: "secret-bytes", mimeType: "image/png" },
+				],
+				details: {
+					chart: { option: { secret: true } },
+					images: [{ assetId: "secret-ref", mimeType: "image/png" }],
+					paths: ["/secret/image.png"],
+				},
+			},
+		} as unknown as SessionEvent;
+		const out = sanitizeSessionEvent(event);
+		expect(out).toMatchObject({
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "answer" }, { type: "toolCall", id: "root" }, { type: "image" }],
+			},
+		});
+		const json = JSON.stringify(out);
+		for (const secret of ["secret-bytes", "secret-ref", "/secret/image.png", "option"])
+			expect(json).not.toContain(secret);
+		expect(
+			sanitizeSessionEvent({
+				type: "message_end",
+				message: { role: "toolResult", content: [] },
+			} as unknown as SessionEvent),
 		).toBeNull();
 	});
 
@@ -269,11 +407,16 @@ describe("sanitizeSessionEvent", () => {
 });
 
 describe("FORWARDABLE 派生自 REDUCED_EVENT_TYPES（单一事实源）", () => {
-	it("白名单 = reducer 处理集 - LAN 排除项（auto_retry_* + stream_guard_tripped），增减事件类型时两侧同步", () => {
+	it("白名单 = reducer 处理集 - LAN 排除项，增减事件时同步脱敏", () => {
 		// 经 sanitizeSessionEvent 行为探测（白名单不导出，行为即契约）：
 		// reducer 处理且未被排除的类型必须通过；被排除与非 reducer 类型必须被丢弃
 		const reduced = [...REDUCED_EVENT_TYPES];
-		const excluded = new Set(["auto_retry_start", "auto_retry_end", "stream_guard_tripped"]);
+		const excluded = new Set([
+			"auto_retry_start",
+			"auto_retry_end",
+			"stream_guard_tripped",
+			"channel_wake_pause",
+		]);
 		for (const type of reduced) {
 			// 最小合成事件：载荷字段可能缺失（sanitize 内部访问会抛 TypeError）——
 			// 抛错 = 白名单放行后进入转换逻辑 = 分支存在，与「被丢弃返回 null」区分

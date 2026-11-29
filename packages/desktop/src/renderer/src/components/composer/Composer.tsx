@@ -2,6 +2,7 @@ import type { ComposerDocument, ImageInput } from "@percho/shared";
 import {
 	environmentEntityRef,
 	environmentKey,
+	isActiveSubagent,
 	LOCAL_ENVIRONMENT,
 	normalizeComposerDocument,
 	sameEnvironment,
@@ -29,9 +30,10 @@ import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
-import { ArrowUpIcon, PencilIcon, PlusIcon, StopIcon } from "../icons";
+import { PencilIcon, PlusIcon, StopIcon } from "../icons";
 import { AtMenu } from "./AtMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
 import "./composer-editor.css";
 import { ImageTray } from "./ImageTray";
@@ -73,6 +75,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		(s) => selectTranscript(s, activeSessionId).extensionPrefillSource,
 	);
 	const agentActive = useTranscriptStore((s) => selectTranscript(s, activeSessionId).agentActive);
+	const subagentsActive = useTranscriptStore(
+		(s) =>
+			selectTranscript(s, activeSessionId).subagents?.some((run) => isActiveSubagent(run.status)) ?? false,
+	);
 	/** 图片门控数据源：当前生效模型（会话覆写 ?? 全局默认 → models 表解析，useActiveModelInfo 收拢点） */
 	const activeModelInfo = useActiveModelInfo();
 	/** 当前模型是否支持图片输入；fail-open：模型未知/字段缺省一律按支持，只拦 imageInput === false */
@@ -452,12 +458,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 					onPreview={setPreviewImage}
 					onRemove={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
 				/>
-				{/* biome-ignore lint/a11y/noStaticElementInteractions: 点留白 = 聚焦正文（与直接点正文等价，纯便利）；
-				    不给盒子加 role/ tabIndex，那会让读屏多出一个空的可聚焦区域 */}
-				<div
-					onMouseDown={handleComposerMouseDown}
-					className="rounded-[20px] border-[0.5px] border-border bg-surface shadow-soft"
-				>
+				<ComposerSurface onMouseDown={handleComposerMouseDown}>
 					{/* 引用胶囊区：独占顶部一行贴边（专为选中引用留的位置，不占正文宽度） */}
 					{quotes.length > 0 && (
 						<div className="flex flex-wrap items-center gap-1.5 px-3 pt-2">
@@ -531,7 +532,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
 							<ModelPicker />
 						</div>
-						{isStreaming && !hasContent ? (
+						{(isStreaming || subagentsActive) && !hasContent ? (
 							<button
 								type="button"
 								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"
@@ -541,18 +542,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 								<StopIcon />
 							</button>
 						) : (
-							<button
-								type="button"
-								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-30"
+							<ComposerSendButton
 								disabled={readOnly || !hasContent || sending}
 								onClick={() => void sendWhenReady()}
-								aria-label={t("composer.send")}
-							>
-								<ArrowUpIcon size={20} />
-							</button>
+								label={t("composer.send")}
+							/>
 						)}
 					</div>
-				</div>
+				</ComposerSurface>
 			</div>
 			{previewImage && <ImagePreviewOverlay image={previewImage} onClose={() => setPreviewImage(null)} />}
 		</div>

@@ -2,11 +2,14 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
+import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionMediaJob } from "@percho/shared";
+import { UI_RESULT_CUSTOM_TYPE } from "@percho/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionFileOperations } from "../src/session/file-operations";
+import { runMaintenanceWorker } from "../src/session/maintenance-worker-client";
 import { SessionMediaMaintenanceJobs } from "../src/session/media-maintenance-jobs";
+import { SessionMediaStore } from "../src/session/media-store";
 
 const parent = fileURLToPath(new URL("../../../.local/tmp/session-media-preview-tests/", import.meta.url));
 let root: string;
@@ -104,6 +107,12 @@ describe("后台单文件只读整理预览", () => {
 				parentId: null,
 				message: { role: "toolResult", toolName: "show_image", details: { image } },
 			},
+			{
+				type: "custom",
+				id: "nested",
+				customType: "percho-ui-result",
+				data: { version: 1, payload: { kind: "image", images: [image], paths: [] } },
+			},
 			{ type: "message", id: "user", message: { role: "user", content: [{ type: "image", ...image }] } },
 			{
 				type: "message",
@@ -127,7 +136,7 @@ describe("后台单文件只读整理预览", () => {
 		expect(done.status).toBe("completed");
 		expect(done.result).toMatchObject({
 			supported: true,
-			imageCount: 3,
+			imageCount: 4,
 			uniqueImages: 1,
 			originalImageBytes: 2048,
 			invalidLines: 1,
@@ -141,6 +150,47 @@ describe("后台单文件只读整理预览", () => {
 		expect(result.additionalPeakBytes).toBe(result.backupBytes + result.projectedFileBytes + 2048);
 		expect(await readFile(file, "utf8")).toBe(original);
 		expect(await readdir(root)).toEqual(before);
+	});
+	it("未知UI版本预览不支持，整理拒绝且不发布", async () => {
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		const store = new SessionMediaStore(join(root, "media"));
+		const owner = manager.getSessionId();
+		const ref = await store.put(
+			store.lease(owner, () => true),
+			Buffer.from("future image"),
+			"image/png",
+		);
+		manager.appendMessage({ role: "user", timestamp: 1, content: "hello" });
+		manager.appendCustomEntry(UI_RESULT_CUSTOM_TYPE, {
+			version: 1,
+			payload: {
+				kind: "image",
+				images: [{ data: Buffer.alloc(2048, 23).toString("base64"), mimeType: "image/png" }],
+			},
+		});
+		manager.appendCustomEntry(UI_RESULT_CUSTOM_TYPE, {
+			version: 99,
+			payload: { kind: "image", images: [ref] },
+		});
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session");
+		const original = await readFile(file, "utf8");
+		const { jobs } = service();
+		const done = await finished(jobs, jobs.startPreview(file));
+		expect(done.result).toMatchObject({ supported: false, reason: "unsupported-version" });
+		await expect(
+			runMaintenanceWorker({
+				kind: "prepare",
+				file,
+				currentVersion: CURRENT_SESSION_VERSION,
+				expectedHash: createHash("sha256").update(original).digest("hex"),
+				backup: join(root, "backup"),
+				candidate: join(root, "candidate"),
+			}),
+		).rejects.toThrow(/unsupported UI result version/i);
+		expect(await readFile(file, "utf8")).toBe(original);
+		expect(await readdir(root)).not.toContain("candidate");
+		expect(await readdir(root)).not.toContain("backup");
 	});
 	it.each([CURRENT_SESSION_VERSION - 1, CURRENT_SESSION_VERSION + 1])(
 		"版本%s明确不支持，不调用SDK迁移原文件",

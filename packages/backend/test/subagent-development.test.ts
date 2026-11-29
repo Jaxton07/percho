@@ -1,14 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
-import type { AgentSession, ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { PermissionMode } from "@percho/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PermissionGate } from "../src/permissions/gate";
 import { SessionTraces } from "../src/session/traces";
 import { discoverAgents, type SubagentDefinition } from "../src/tools/subagent/agents";
 import { type RunSubagentDeps, runSubagent, type SubagentRunHandle } from "../src/tools/subagent/runner";
-import { makeSubagentTool } from "../src/tools/subagent/tool";
 
 const factory = vi.hoisted(() => ({ prepare: (_session: AgentSession) => {} }));
 vi.mock("@earendil-works/pi-coding-agent", async (original) => {
@@ -158,6 +157,7 @@ afterEach(async () => {
 const run = (agent = definition, signal?: AbortSignal) =>
 	runSubagent(deps, {
 		agent,
+		title: "Implement and verify",
 		task: "Implement and verify.",
 		cwd,
 		projectTrusted: true,
@@ -292,37 +292,15 @@ describe("真实离线子代理开发链路", () => {
 	it("模型错误为 failed，任务书不进入系统提示", async () => {
 		scripts.push(["error"], []);
 		expect((await run()).status).toBe("failed");
-		await runSubagent(deps, { agent: definition, task: "Different task", cwd, model, projectTrusted: true });
+		await runSubagent(deps, {
+			agent: definition,
+			title: "Different task",
+			task: "Different task",
+			cwd,
+			model,
+			projectTrusted: true,
+		});
 		expect(sessions[0]?.systemPrompt).toBe(sessions[1]?.systemPrompt);
 		expect(sessions[0]?.systemPrompt).not.toContain("Implement and verify.");
-	});
-
-	it("工具缺省使用 worker，cwd 无效；六任务先排队、逐项结束", async () => {
-		scripts.push(["hold"], ["hold"], ["hold"], ["hold"], [], []);
-		const tool = makeSubagentTool(deps);
-		const updates: unknown[] = [];
-		const task = tool.execute(
-			"batch",
-			{ tasks: Array.from({ length: 6 }, (_, i) => ({ task: `task ${i}`, cwd: "/invalid" })) },
-			undefined,
-			(update) => updates.push(structuredClone(update)),
-			{ cwd, model, hasUI: false, isProjectTrusted: () => true } as ExtensionContext,
-		);
-		await vi.waitFor(() => expect(sessions).toHaveLength(4));
-		await vi.waitFor(() => expect(sessions.every((s) => s.isStreaming)).toBe(true));
-		const states = () =>
-			(updates.at(-1) as { details: { results: Array<{ status: string }> } }).details.results.map(
-				(r) => r.status,
-			);
-		expect(states()).toEqual(["running", "running", "running", "running", "queued", "queued"]);
-		await handles.get(sessions[0]!.sessionId)!.abort();
-		await vi.waitFor(() => expect(sessions).toHaveLength(6));
-		await vi.waitFor(() =>
-			expect(states()).toEqual(["aborted", "running", "running", "running", "done", "done"]),
-		);
-		for (const handle of handles.values()) await handle.abort();
-		const result = await task;
-		expect(result.isError).toBeUndefined();
-		expect(sessions.every((s) => s.sessionManager.getCwd() === cwd)).toBe(true);
 	});
 });

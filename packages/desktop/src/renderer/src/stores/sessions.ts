@@ -3,10 +3,12 @@ import {
 	composerDocumentFromText,
 	type EnvironmentRef,
 	emptyTranscript,
+	environmentEntityKey,
 	environmentEntityRef,
 	environmentKey,
 	LOCAL_ENVIRONMENT,
 	type PermissionMode,
+	REMOTE_DAILY_UNAVAILABLE,
 	type SessionCloseIntent,
 	type SessionMeta,
 	sameEnvironment,
@@ -18,8 +20,10 @@ import { releaseComposerEditor } from "../components/composer/editor-host";
 import { getExecutionApi } from "../environment-api";
 import { isEnvironmentRegistered } from "../environment-registry";
 import { selectActiveCwd } from "../lib/active-cwd";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { clampThinkingLevel } from "../lib/thinking";
+import { useChannelNavigation } from "./channel-navigation";
 import { useChannelSubscriptionsStore } from "./channel-subscriptions";
 import {
 	appendDraftInput,
@@ -55,6 +59,7 @@ export {
 	isLatestUserIntent,
 } from "./session-navigation";
 
+import { beginProjectAddition, canRestoreProject, restoreProject } from "./project-visibility";
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSubagentReturnStore } from "./subagent-return";
 import { pushToast } from "./toasts";
@@ -85,6 +90,22 @@ export interface NewSessionDraftConfig {
 	 * D2 必须另发一次 createSession，不能复用 D1 的 Promise（否则 D2 的消息会发进 D1 的会话）。
 	 */
 	generation: number;
+}
+
+function isRetiredTarget(cwd: string | null | undefined, environment?: EnvironmentRef): boolean {
+	if (!cwd) return false;
+	const ref = environmentEntityRef(cwd);
+	const owner = environment ?? ref.environment;
+	return (
+		owner.kind === "ssh" &&
+		isRetiredRemoteDailyCwd(ref.environment.kind === "local" ? environmentEntityKey(owner, cwd) : cwd)
+	);
+}
+
+function rejectRetired(
+	toast: "toast.sessionCreateFailed" | "toast.sessionOpenFailed" | "toast.forkFailed",
+): void {
+	pushToast("warning", toast, REMOTE_DAILY_UNAVAILABLE);
 }
 
 let draftGenerationSeq = 0;
@@ -343,6 +364,7 @@ async function promoteDraft(draft: NewSessionDraftConfig): Promise<string | null
 						: null,
 			};
 		});
+		if (isLatestActivation(token)) useChannelNavigation.getState().showConversation();
 		useTranscriptStore.getState().resetSession(meta.sessionId);
 		// 同样安装带打开代次的权威基线，再开始首条prompt；不能发送无令牌ACK。
 		await loadSessionBundle(meta.sessionId).catch((error) => console.warn("新会话基线补拉失败", error));
@@ -470,6 +492,10 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const draft = get().newSessionDraft;
 		// 没 draft / 还没选项目 = 没什么可转正：不静默建会话，由调用方中止发送并提示
 		if (!draft?.cwd) return Promise.resolve(null);
+		if (isRetiredTarget(draft.cwd, draft.environment)) {
+			rejectRetired("toast.sessionCreateFailed");
+			return Promise.resolve(null);
+		}
 		// 同一份 draft 的并发发送/命令共享同一次 create；新 draft（新 generation）必须另起一次
 		if (promotion?.generation === draft.generation) return promotion.done;
 		const done = promoteDraft(draft);
@@ -483,6 +509,19 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 
 	activateNewSessionDraft: (cwd) => {
 		const state = get();
+		const active = state.sessions.find((s) => s.sessionId === state.activeSessionId);
+		const target = cwd ?? active?.cwd ?? state.newSessionDraft?.cwd ?? state.cwd;
+		if (
+			isRetiredTarget(
+				target,
+				active ? environmentEntityRef(active.sessionId).environment : state.newSessionDraft?.environment,
+			)
+		) {
+			rejectRetired("toast.sessionCreateFailed");
+			return;
+		}
+		const leavingChannel = useChannelNavigation.getState().content === "channel";
+		if (leavingChannel) claimActivation();
 		// 用户导航意图（供启动恢复链判「用户已经自己选过页面」）。刻意不动 activationSeq：
 		// 「已经在 draft 页时再点＋」不该作废在途的 promotion 落地（见单例 draft 的既有断言）。
 		noteUserIntent();
@@ -493,7 +532,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			// 显式 cwd 只供启动/内部调用覆盖目录；UI 顶部入口不传，因此自然采用当前会话 cwd。
 			const targetCwd = cwd ?? activeSession.cwd;
 			const environment = environmentEntityRef(activeSession.sessionId).environment;
-			claimActivation();
+			if (!leavingChannel) claimActivation();
 			const nextDraft = makeDraft(state, {
 				environment,
 				cwd: targetCwd,
@@ -505,6 +544,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 					? (state.permissionModes[activeSession.sessionId] ?? "default")
 					: "default";
 			set({ activeSessionId: null, newSessionDraft: nextDraft });
+			useChannelNavigation.getState().showConversation();
 			ensureTrust(targetCwd, environment);
 			return;
 		}
@@ -528,6 +568,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				activeSessionId: null,
 				newSessionDraft: { ...existing, cwd: targetCwd },
 			});
+			useChannelNavigation.getState().showConversation();
 			if (targetCwd) ensureTrust(targetCwd, currentEnvironment(get()));
 			return;
 		}
@@ -540,10 +581,15 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				environment: targetCwd ? environmentEntityRef(targetCwd).environment : undefined,
 			}),
 		});
+		useChannelNavigation.getState().showConversation();
 		if (targetCwd) ensureTrust(targetCwd, currentEnvironment(get()));
 	},
 
 	activateNewSessionDraftForCwd: (cwd, environment = environmentEntityRef(cwd).environment) => {
+		if (isRetiredTarget(cwd, environment)) {
+			rejectRetired("toast.sessionCreateFailed");
+			return;
+		}
 		const state = get();
 		const activeSession = state.sessions.find((s) => s.sessionId === state.activeSessionId);
 		const sourceSession =
@@ -581,11 +627,16 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 					thinkingLevel: sourceSession?.thinkingLevel,
 				});
 		set({ activeSessionId: null, newSessionDraft });
+		useChannelNavigation.getState().showConversation();
 		ensureTrust(cwd, environment);
 		rememberCwd(cwd);
 	},
 
 	setDraftCwd: (cwd, environment = environmentEntityRef(cwd).environment) => {
+		if (isRetiredTarget(cwd, environment)) {
+			rejectRetired("toast.sessionCreateFailed");
+			return;
+		}
 		claimActivation();
 		noteUserIntent();
 		// cwd 变化即前置信任决策
@@ -623,8 +674,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	},
 
 	switchSession: (sessionId) => {
+		const target = get().sessions.find((meta) => meta.sessionId === sessionId);
+		if (target && isRetiredTarget(target.cwd, environmentEntityRef(sessionId).environment)) {
+			rejectRetired("toast.sessionOpenFailed");
+			return;
+		}
 		// 同步导航：先领号，在途的 open/create/fork 全部作废（latest-wins 的另一半）
-		claimActivation();
+		const token = claimActivation();
 		noteUserIntent();
 		set((state) => {
 			return {
@@ -632,6 +688,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				lastUsedAt: { ...state.lastUsedAt, [sessionId]: Date.now() },
 			};
 		});
+		if (isLatestActivation(token)) useChannelNavigation.getState().showConversation();
 		// 只读子代理的订阅和最新基线由下方焦点订阅统一维护。
 		if (get().sessions.find((meta) => meta.sessionId === sessionId)?.readOnly) return;
 		// 懒加载兜底（D4）：目标会话无 transcript 数据时补拉四件套（从历史打开、
@@ -662,7 +719,12 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	forgetArchivedSession: (sessionId, navigate) => {
 		const state = get();
 		const closing = state.sessions.find((s) => s.sessionId === sessionId);
-		if (navigate && state.activeSessionId === sessionId) get().activateNewSessionDraft(closing?.cwd);
+		if (
+			navigate &&
+			state.activeSessionId === sessionId &&
+			useChannelNavigation.getState().content !== "channel"
+		)
+			get().activateNewSessionDraft(closing?.cwd);
 		releaseComposerEditor(sessionId);
 		sessionLoader.forget(sessionId, closing?.sessionFile);
 		useTranscriptStore.getState().resetSession(sessionId);
@@ -699,13 +761,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			// 自动卸载的选择竞态（spec D5）：策略判定「可卸」时它还不是 active，
 			// 但 close 在我们这个 await 里真的关掉了它 —— 此时用户刚好选中了它。
 			// 那样就把用户刚点的会话换成空白/消失 —— 所以重新打开后端会话，而不是把 UI 抹掉。
-			// 只重建 backend（loadBundle:false）：**不**重载磁盘历史，idle transcript 原样保留。
+			// 重建后安装新实例基线，权限和暂停状态均以后端为准。
 			if (intent === "gc" && get().activeSessionId === sessionId) {
 				const file = get().sessions.find((s) => s.sessionId === sessionId)?.sessionFile;
 				// 重建的后端事件序号从 1 重新计数；旧边界会把它们当成过期事件全部丢弃（界面停在「思考中」）。
 				forgetSessionBoundary(sessionId);
 				if (file && (await ensureOpenSession(file, { loadBundle: false }))) {
-					await restorePermissionMode(sessionId);
+					await loadSessionBundle(sessionId);
 					return { closed: false };
 				}
 				// 恢复失败（或没有会话文件）：下面的常规清理照走；提示已由共享 open 链报过一次
@@ -771,6 +833,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		if (!isLatestActivation(token) || (canActivate && !canActivate(meta)))
 			return { ok: true, latest: false, meta, token };
 		set({ activeSessionId: meta.sessionId });
+		if (isLatestActivation(token)) useChannelNavigation.getState().showConversation();
 		// 先记 cwd 再拉数据：即便随后装载失败，用户「在用哪个项目」的事实也已经成立
 		rememberCwd(meta.cwd);
 		return { ok: true, latest: true, meta, token };
@@ -807,7 +870,12 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	returnToParent: async (childSessionId) => {
 		const target = useSubagentReturnStore.getState().relations[childSessionId];
 		if (!target) return false;
-		if (get().sessions.some((s) => s.sessionId === target.parentSessionId)) {
+		const parent = get().sessions.find((s) => s.sessionId === target.parentSessionId);
+		if (parent) {
+			if (isRetiredTarget(parent.cwd, environmentEntityRef(parent.sessionId).environment)) {
+				rejectRetired("toast.sessionOpenFailed");
+				return false;
+			}
 			get().switchSession(target.parentSessionId);
 			return true;
 		}
@@ -823,6 +891,11 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const { activeSessionId } = get();
 		// 新会话页还没有消息，无可分叉（UI 上也到不了这里，防御性拦截）
 		if (!activeSessionId) return undefined;
+		const active = get().sessions.find((meta) => meta.sessionId === activeSessionId);
+		if (active && isRetiredTarget(active.cwd, environmentEntityRef(activeSessionId).environment)) {
+			rejectRetired("toast.forkFailed");
+			return undefined;
+		}
 		// 分叉成功会切到新会话 = 用户导航：先领号
 		const token = claimActivation();
 		noteUserIntent();
@@ -839,6 +912,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				// 迟到：新会话仍进 tabs，但不抢焦点
 				return latest ? { sessions, activeSessionId: meta.sessionId } : { sessions };
 			});
+			if (isLatestActivation(token)) useChannelNavigation.getState().showConversation();
 			await loadSessionBundle(meta.sessionId);
 			// fork 事实已发生：即便已不是最新意图也要把新 id 交给调用方
 			return meta.sessionId;
@@ -879,9 +953,18 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	},
 
 	pickDirectory: async () => {
+		noteUserIntent();
+		const navigation = claimActivation();
+		const intent = beginProjectAddition();
 		const cwd = await getPi().pickDirectory();
-		// 走 setDraftCwd：同时更新 draft 配置与全局 cwd（新会话归属哪个项目只看这一处）
-		if (cwd) get().setDraftCwd(cwd);
+		if (!cwd || !isLatestActivation(navigation) || !canRestoreProject(cwd, intent)) return;
+		get().setDraftCwd(cwd);
+		// Existing project metadata is retained; explicit picking restores its navigation visibility.
+		try {
+			await restoreProject(cwd, intent);
+		} catch (error) {
+			pushToast("warning", "navigationPersistence.saveError", String(error));
+		}
 	},
 
 	loadModels: async (environment = currentEnvironment(get())) => {
@@ -988,17 +1071,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	/**
 	 * 切换会话权限模式：乐观更新 + IPC 同步，失败回滚 + toast（范式同 setChannelWatchEnabled）。
 	 * 新会话页的档位不走这里（它存在 `newSessionDraft.permissionMode`，promotion 后由 store 应用）。
-	 * 后端为内存态即时生效（每次 tool_call 实时读），无需重升会话。
+	 * 权限持久化由后端负责，界面不保存会话权限偏好。
 	 */
 	setSessionPermissionMode: async (sessionId, mode) => {
 		const previous = get().permissionModes[sessionId] ?? "default";
 		set((state) => ({ permissionModes: withPermissionMode(state.permissionModes, sessionId, mode) }));
 		try {
 			await getExecutionApi(sessionId).setPermissionMode({ sessionId, mode });
-			// D7：IPC 成功才记（失败回滚不记）；传 default 则会删键
-			if (environmentEntityRef(sessionId).environment.kind === "local") {
-				useUiPreferencesStore.getState().rememberPermissionMode(sessionId, mode);
-			}
 		} catch (error) {
 			set((state) => ({ permissionModes: withPermissionMode(state.permissionModes, sessionId, previous) }));
 			console.error("切换权限模式失败", error);
@@ -1008,6 +1087,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 }));
 
 const sessionLoader = createSessionLoader({
+	getCachedMeta: (file) => useSessionsStore.getState().sessions.find((meta) => meta.sessionFile === file),
 	isOpen: (sessionId) => useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId),
 	isReadOnly: (sessionId) =>
 		useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId && s.readOnly === true),
@@ -1016,11 +1096,10 @@ const sessionLoader = createSessionLoader({
 			sessions: [...state.sessions.filter((s) => s.sessionId !== meta.sessionId), meta],
 			lastUsedAt: { ...state.lastUsedAt, [meta.sessionId]: Date.now() },
 		})),
-	readPermissionMode: (sessionId) => useSessionsStore.getState().permissionModes[sessionId],
 	writePermissionMode: applyBackendPermissionMode,
 });
 // Bind the coordinator methods directly; no private forwarding facade.
-const { loadSessionBundle, restorePermissionMode, ensureOpenSession } = sessionLoader;
+const { loadSessionBundle, ensureOpenSession } = sessionLoader;
 
 const remoteRecovery = new Map<string, number>();
 export function invalidateEnvironmentSessions(environment: EnvironmentRef): number {
@@ -1110,8 +1189,10 @@ export async function synchronizeEnvironmentSessions(
 							...(previous ?? { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] }),
 							streaming: null,
 							agentActive: summary.streaming,
+							subagents: summary.subagents,
 							compacting: summary.compacting,
 							compactionPause: summary.compactionPause ?? null,
+							channelWakePause: summary.channelWakePause ?? null,
 							summarizationRetry: null,
 							phase: previous?.pendingPermissions.length
 								? "awaiting_permission"
@@ -1139,13 +1220,17 @@ export async function synchronizeEnvironmentSessions(
 	}
 }
 
-/** 焦点是子代理详细事件的唯一观察目标；离开时使在途基线失效，重新进入必须补齐后台内容。 */
-useSessionsStore.subscribe((state, prev) => {
-	const viewed = (value: SessionsStore) =>
-		value.sessions.find((meta) => meta.sessionId === value.activeSessionId && meta.readOnly)?.sessionId;
-	const previous = viewed(prev);
-	const current = viewed(state);
+/** Only the actually displayed conversation owns detailed subagent observation. */
+let viewedSubagent: string | undefined;
+function synchronizeViewedSubagent(): void {
+	const state = useSessionsStore.getState();
+	const current =
+		useChannelNavigation.getState().content === "conversation"
+			? state.sessions.find((meta) => meta.sessionId === state.activeSessionId && meta.readOnly)?.sessionId
+			: undefined;
+	const previous = viewedSubagent;
 	if (previous === current) return;
+	viewedSubagent = current;
 	if (previous) {
 		sessionLoader.invalidateBundle(previous);
 		void getExecutionApi(previous)
@@ -1160,7 +1245,9 @@ useSessionsStore.subscribe((state, prev) => {
 			pushToast("warning", "toast.sessionOpenFailed", errText(error)),
 		);
 	}
-});
+}
+useSessionsStore.subscribe(synchronizeViewedSubagent);
+useChannelNavigation.subscribe(synchronizeViewedSubagent);
 
 /**
  * 工作区 `activeFile` 跟随当前会话：**唯一同步点**。

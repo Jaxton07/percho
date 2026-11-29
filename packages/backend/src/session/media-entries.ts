@@ -1,11 +1,37 @@
-import { isReferenceImage, type ReferenceImage } from "@percho/shared";
+import {
+	isReferenceImage,
+	type ReferenceImage,
+	UI_RESULT_CUSTOM_TYPE,
+	UI_RESULT_VERSION,
+} from "@percho/shared";
 import type { SessionMediaStore } from "./media-store";
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
 	return !!value && typeof value === "object" && !Array.isArray(value);
 }
+function assertSupportedUiResult(entry: unknown): void {
+	if (
+		record(entry) &&
+		entry.type === "custom" &&
+		entry.customType === UI_RESULT_CUSTOM_TYPE &&
+		(!record(entry.data) || entry.data.version !== UI_RESULT_VERSION)
+	)
+		throw new Error("Unsupported UI result version");
+}
 export function displayDetails(entry: unknown, byId: ReadonlyMap<string, unknown>): RecordValue | null {
+	// Inspect the original payload even when its image references are corrupt: filtering it
+	// through the UI reader would hide assets from fork, maintenance and export.
+	if (
+		record(entry) &&
+		entry.type === "custom" &&
+		entry.customType === UI_RESULT_CUSTOM_TYPE &&
+		record(entry.data) &&
+		entry.data.version === UI_RESULT_VERSION &&
+		record(entry.data.payload) &&
+		entry.data.payload.kind === "image"
+	)
+		return entry.data.payload;
 	if (
 		!record(entry) ||
 		entry.type !== "message" ||
@@ -74,6 +100,7 @@ export function collectSessionAssets(entries: readonly unknown[]): ReferenceImag
 	const byId = index(entries),
 		found = new Map<string, ReferenceImage>();
 	for (const entry of entries) {
+		assertSupportedUiResult(entry);
 		const details = displayDetails(entry, byId);
 		if (!details) continue;
 		for (const image of Array.isArray(details.images) ? details.images : [details.image]) {
@@ -121,15 +148,19 @@ export async function inlineSessionAssets<T>(
 	};
 	const result: T[] = [];
 	for (const entry of entries) {
+		assertSupportedUiResult(entry);
 		const details = displayDetails(entry, byId);
-		if (!details || !record(entry) || !record(entry.message)) {
+		if (!details || !record(entry)) {
 			result.push(entry);
 			continue;
 		}
 		const next = { ...details };
 		if (Array.isArray(details.images)) next.images = await Promise.all(details.images.map(inflate));
 		else if (details.image !== undefined) next.image = await inflate(details.image);
-		result.push({ ...entry, message: { ...entry.message, details: next } } as T);
+		if (entry.type === "custom" && record(entry.data))
+			result.push({ ...entry, data: { ...entry.data, payload: next } } as T);
+		else if (record(entry.message))
+			result.push({ ...entry, message: { ...entry.message, details: next } } as T);
 	}
 	return result;
 }

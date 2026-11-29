@@ -1,23 +1,31 @@
-import { composerDocumentFromText, emptyTranscript } from "@percho/shared";
+import { composerDocumentFromText, emptyTranscript, environmentEntityKey } from "@percho/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { rememberDailyDirectory } from "../../lib/daily";
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/drafts";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useComposerSend } from "./use-composer-send";
 
-const { prompt, clearQueue } = vi.hoisted(() => ({ prompt: vi.fn(), clearQueue: vi.fn() }));
-vi.mock("../../environment-api", () => ({ getExecutionApi: () => ({ prompt, clearQueue }) }));
+const { prompt, clearQueue, compact, sessions } = vi.hoisted(() => ({
+	prompt: vi.fn(),
+	clearQueue: vi.fn(),
+	compact: vi.fn(),
+	sessions: [] as Array<{ sessionId: string; cwd: string }>,
+}));
+vi.mock("../../environment-api", () => ({ getExecutionApi: () => ({ prompt, clearQueue, compact }) }));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../stores/session-event-boundary", () => ({ isSessionSynchronizing: () => false }));
 vi.mock("../../stores/sessions", () => ({
-	useSessionsStore: { getState: () => ({ activeSessionId: "fixture" }) },
+	useSessionsStore: { getState: () => ({ activeSessionId: "fixture", sessions }) },
 }));
 vi.mock("../../stores/settings", () => ({ useSettingsStore: { getState: () => ({}) } }));
 
 beforeEach(() => {
 	prompt.mockReset().mockResolvedValue(undefined);
 	clearQueue.mockReset();
+	compact.mockReset();
+	sessions.length = 0;
 	vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
 		callback();
 		return 0;
@@ -37,6 +45,54 @@ function composer() {
 	renderToStaticMarkup(createElement(Probe));
 	return actions;
 }
+
+describe("退役远端日常会话", () => {
+	const remote = { kind: "ssh", connectionId: "send-guard", environmentId: "runtime" } as const;
+	const root = environmentEntityKey(remote, "/agent/daily");
+	it.each([false, true])("发送或排队（活跃=%s）保留草稿", async (active) => {
+		rememberDailyDirectory(root);
+		sessions.push({ sessionId: "fixture", cwd: environmentEntityKey(remote, "/agent/daily/sub") });
+		useTranscriptStore.getState().loadHistory("fixture", []);
+		useTranscriptStore.getState().markAgentActive("fixture", active);
+		const draft = {
+			...EMPTY_DRAFT,
+			document: composerDocumentFromText("keep"),
+			images: [{ data: "AQID", mimeType: "image/png" }],
+		};
+		useDraftStore.getState().updateDraft("fixture", () => draft);
+		await composer().handleSend();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(useDraftStore.getState().bySession.fixture).toBe(draft);
+		expect(useTranscriptStore.getState().bySession.fixture?.messages).toEqual([]);
+		expect(useDraftStore.getState().errorsBySession.fixture?.detail).toBe("toast.remoteDailyUnavailable");
+	});
+	it.each(["/agent/daily", "/work/project", environmentEntityKey(remote, "/work/project")])(
+		"普通或本机目录 %s 仍可发送",
+		async (cwd) => {
+			rememberDailyDirectory(root);
+			sessions.push({ sessionId: "fixture", cwd });
+			useDraftStore
+				.getState()
+				.updateDraft("fixture", () => ({ ...EMPTY_DRAFT, document: composerDocumentFromText("hello") }));
+			await composer().handleSend();
+			expect(prompt).toHaveBeenCalledOnce();
+		},
+	);
+	it("斜杠命令发送和直接执行都不调用 compact", async () => {
+		rememberDailyDirectory(root);
+		sessions.push({ sessionId: "fixture", cwd: root });
+		const draft = { ...EMPTY_DRAFT, document: composerDocumentFromText("/compact") };
+		useDraftStore.getState().updateDraft("fixture", () => draft);
+		const actions = composer();
+		await actions.handleSend();
+		await expect(actions.runSlashCommand("/compact", "fixture")).rejects.toThrow(
+			"toast.remoteDailyUnavailable",
+		);
+		expect(compact).not.toHaveBeenCalled();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(useDraftStore.getState().bySession.fixture).toBe(draft);
+	});
+});
 
 describe("多附件输入不能被历史展示引用替换", () => {
 	const images = [

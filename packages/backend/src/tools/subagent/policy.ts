@@ -5,18 +5,6 @@ import type { PermissionMode } from "@percho/shared";
 import { collectBashCandidates, splitShellSegments } from "../../permissions/bash-chain";
 import { patternMatchesToolCall } from "../../permissions/pattern";
 
-export const READ_ONLY_GIT_COMMANDS = [
-	"status",
-	"diff",
-	"log",
-	"show",
-	"blame",
-	"rev-parse",
-	"ls-files",
-	"shortlog",
-	"grep",
-] as const;
-
 export const PROTECTED_STATE_FILENAMES = [
 	"permissions.json",
 	"auth.json",
@@ -39,19 +27,84 @@ export function subagentPermissionMode(parent: PermissionMode, declared?: Permis
 	return parent === "default" ? "default" : (declared ?? "fullAccess");
 }
 
+/** Bash removes escaped newlines outside single quotes before recognizing command words. */
+function joinShellLines(command: string): string {
+	let quote: string | undefined;
+	let result = "";
+	for (let index = 0; index < command.length; index++) {
+		const char = command[index];
+		if (char === "\\" && quote !== "'") {
+			if (command[index + 1] === "\n") index++;
+			else result += char + (command[++index] ?? "");
+			continue;
+		}
+		if ((char === "'" && quote !== '"') || (char === '"' && quote !== "'"))
+			quote = quote === char ? undefined : char;
+		result += char;
+	}
+	return result;
+}
+
+const SHELL_COMMAND_PREFIXES = new Set([
+	"(",
+	"{",
+	"!",
+	"if",
+	"then",
+	"else",
+	"elif",
+	"while",
+	"until",
+	"do",
+	"time",
+]);
+
+/** Skip ordinary shell dispatch syntax, without searching words inside a command's arguments. */
+function commandStart(tokens: string[]): number {
+	let index = 0;
+	while (index < tokens.length) {
+		const token = tokens[index] as string;
+		if (SHELL_COMMAND_PREFIXES.has(token) || /^[\w]+=/.test(token)) {
+			index++;
+			continue;
+		}
+		if (basename(token) === "env") {
+			index++;
+			while (tokens[index]?.startsWith("-") || /^[\w]+=/.test(tokens[index] ?? "")) {
+				index += ["-u", "--unset", "-C", "--chdir"].includes(tokens[index] as string) ? 2 : 1;
+			}
+			continue;
+		}
+		if (token === "command") {
+			index++;
+			if (["-v", "-V"].includes(tokens[index] ?? "")) return tokens.length;
+			while (["-p", "--"].includes(tokens[index] ?? "")) index++;
+			continue;
+		}
+		break;
+	}
+	return index;
+}
+
 /** 候选已包含命令链、shell -c 载荷和命令替换；这里只解析程序与紧随的子命令。 */
 export function forbiddenGitCommand(command: string): string | undefined {
-	for (const candidate of collectBashCandidates(command).flatMap(splitShellSegments)) {
+	for (const candidate of collectBashCandidates(command, joinShellLines).flatMap(splitShellSegments)) {
 		const tokens =
 			candidate
-				.match(/(?:[^\s"'\\]|\\.|"[^"]*"|'[^']*')+/g)
+				.match(/(?:[^\s"'\\()]|\\.|"[^"]*"|'[^']*')+|[()]/g)
 				?.map((token) => token.replace(/\\(.)/g, "$1").replace(/["']/g, "")) ?? [];
-		while (/^[\w]+=/u.test(tokens[0] ?? "")) tokens.shift();
-		if (basename(tokens[0] ?? "") !== "git") continue;
-		if (tokens.slice(1).some((token) => /^-[cC]|^--(?:git-dir|work-tree)(?:=|$)/.test(token)))
-			return candidate;
-		const subcommand = tokens[1];
-		if (!READ_ONLY_GIT_COMMANDS.some((name) => name === subcommand)) return candidate;
+		let index = commandStart(tokens);
+		if (basename(tokens[index] ?? "") !== "git") continue;
+		index++;
+		while (tokens[index]?.startsWith("-")) {
+			// Git global options with a separate value must not hide the actual subcommand.
+			index += /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))$/.test(
+				tokens[index] as string,
+			)
+				? 2
+				: 1;
+		}
+		if (tokens[index] === "push") return candidate;
 	}
 	return undefined;
 }

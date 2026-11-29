@@ -18,7 +18,7 @@ import { makePermissionGateExtension, type PermissionConfirm } from "../src/perm
 import { PermissionGate } from "../src/permissions/gate";
 import { isTemporaryPath } from "../src/permissions/tmp-zone";
 import { workspaceConfigPath } from "../src/project/workspace-store";
-import { READ_ONLY_GIT_COMMANDS, type SubagentPolicy } from "../src/tools/subagent/policy";
+import type { SubagentPolicy } from "../src/tools/subagent/policy";
 
 type ToolCallHandler = ExtensionHandler<ToolCallEvent, ToolCallEventResult>;
 
@@ -119,32 +119,57 @@ function makeHarness(
 }
 
 describe("permission-gate 扩展", () => {
-	it("代理 git 白名单覆盖参数、包装与替换，非 git 不受影响", async () => {
+	it("代理允许本地 Git，push 的全局参数、包装与替换仍拒绝", async () => {
 		const dir = makeAgentDir();
 		try {
 			const { call, confirms } = makeHarness(dir, false, { subagentPolicy: { agentDir: dir, deny: [] } });
 			for (const command of [
-				"git commit",
-				"git -c user.name=x commit",
-				"git -C /repo commit",
+				"git push",
+				"git -c user.name=x push",
+				"git -C /repo push",
 				"/usr/bin/git push",
 				'bash -c "git push"',
 				"echo $(git push)",
-				"git fetch",
-				"git branch -D x",
-				"git config",
-				"git gc",
-				"git apply",
-				"git --git-dir=x status",
-				"git --work-tree=x status",
+				"git --git-dir=x push",
+				"git --work-tree x push",
+				"git --no-pager -C/repo -cuser.name=x push",
+				"git status && git push",
+				"git -C . pu\\\nsh --dry-run",
+				'git "pu\\\nsh" --dry-run',
+				"bash -c 'git -C . pu\\\nsh --dry-run'",
+				"bash -c 'ba\\\nsh -c \"git pu\\\nsh --dry-run\"'",
+				"(git push --dry-run)",
+				"if true; then git push --dry-run; fi",
+				"env GIT_EDITOR=true git push --dry-run",
+				"env -i -u GIT_DIR git push --dry-run",
+				"command git push --dry-run",
+				"git -C repo{test} push --dry-run",
+				"git --git-dir=repo{test} push --dry-run",
+				"git -c user.name=Name{team} push --dry-run",
+				"X={x} git push --dry-run",
 			]) {
 				expect(await call("bash", { command }), command).toMatchObject({
 					block: true,
 					reason: expect.stringContaining("代理边界"),
 				});
 			}
-			for (const subcommand of READ_ONLY_GIT_COMMANDS)
-				expect(await call("bash", { command: `git ${subcommand}` })).toBeUndefined();
+			for (const command of [
+				"git status",
+				"git diff",
+				"git add -- file.txt",
+				"git commit -m push",
+				"git -c user.name=x commit",
+				"git -C /repo status",
+				"git --git-dir=x log",
+				"git branch task",
+				"git switch task",
+				"git restore --staged file.txt",
+				"git 'pu\\\nsh' --dry-run",
+				"git grep 'git push'",
+				"git commit -m '(git push)'",
+				"command -v git push",
+			])
+				expect(await call("bash", { command }), command).toBeUndefined();
 			expect(await call("bash", { command: "npm test" })).toBeUndefined();
 			expect(confirms).toHaveLength(0);
 		} finally {

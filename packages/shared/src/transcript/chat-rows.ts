@@ -1,3 +1,4 @@
+import { splitStreamingResults } from "./helpers";
 import type { TurnChanges } from "./turn-files";
 import type { TurnTiming } from "./turn-timings";
 import type { ActivityEntry, StreamingState, SubagentRunUi, UIMessage, UIToolCall } from "./types";
@@ -311,16 +312,21 @@ export function buildChatRows(
 	}
 
 	const currentActivity = streaming ? latestGroupActivity(streaming) : EMPTY_ACTIVITY;
-	if (streaming) {
+	const resultGroups = streaming ? splitStreamingResults(streaming) : null;
+	if (streaming && resultGroups) {
 		// 正文起点锚：同 turn 的工具按 blockIndex 分「正文前/正文后」两组，保住 text→toolCall 交错时序
 		//（与 finalizeStreaming 的拆分一致）；正文出现后 pre 组立即结束，post 组成为最新组接收 working 信号
 		const textIdx = streaming.textBlockIndex;
+		const { beforeRuns, beforeImages } = resultGroups;
 		const preTools =
 			textIdx == null ? streaming.tools : streaming.tools.filter((t) => (t.blockIndex ?? 0) < textIdx);
 		const postTools = textIdx == null ? [] : streaming.tools.filter((t) => (t.blockIndex ?? 0) > textIdx);
 		if (streaming.thinking || preTools.length > 0) {
 			metaItems.push({
-				sourceId: streaming.id,
+				sourceId:
+					streaming.text && (beforeRuns.length || beforeImages.length)
+						? `${streaming.id}:meta`
+						: streaming.id,
 				thinking: streaming.thinking,
 				tools: preTools,
 				// 正文已出现时 pre 组被强制结束（endImmediately），不再携带活动序列；未出正文时维持现状
@@ -328,7 +334,9 @@ export function buildChatRows(
 			});
 		}
 		if (streaming.text) {
-			flushMeta();
+			flushMeta(false, false, beforeRuns.length);
+			if (beforeRuns.length)
+				rows.push({ kind: "streamingSubagents", key: `${streaming.id}:subagents:before`, runs: beforeRuns });
 			rows.push({
 				kind: "message",
 				key: streaming.id,
@@ -360,7 +368,7 @@ export function buildChatRows(
 		metaItems.push({ sourceId: streaming.id, thinking: "", tools: [], activity: currentActivity });
 	}
 	// 流式子代理也属于当前最后一条状态行：先 flush 状态行、后挂卡片行，避免卡片倒挂在折叠行上方。
-	const streamingSubagentRuns = streaming?.subagentRuns ?? [];
+	const streamingSubagentRuns = (streaming?.text ? resultGroups?.afterRuns : resultGroups?.beforeRuns) ?? [];
 	flushMeta(true, agentWorking, streamingSubagentRuns.length);
 	if (streamingSubagentRuns.length > 0) {
 		rows.push({ kind: "streamingSubagents", key: "streaming-subagents", runs: streamingSubagentRuns });

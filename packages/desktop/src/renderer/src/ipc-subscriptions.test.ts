@@ -55,7 +55,7 @@ function bootPreload() {
 		removeListener: vi.fn((channel: string, listener: Listener) => {
 			listeners.get(channel)?.delete(listener);
 		}),
-		invoke: vi.fn(async (_channel: string, _args: unknown) => "invoke-result"),
+		invoke: vi.fn(async (_channel: string, _args: unknown): Promise<unknown> => "invoke-result"),
 	};
 	const getPathForFile = vi.fn((_file: unknown) => "/fixture/image.png");
 	runInNewContext(code, {
@@ -113,7 +113,7 @@ describe("single-source subscription contract and real bundled preload", () => {
 			expect(ipc.removeListener.mock.calls.at(-1)).toEqual([def.channel, listener]);
 		}
 	});
-	it("independent subscriptions do not unsubscribe each other; quit invokes its callback with zero arguments", () => {
+	it("independent subscriptions do not unsubscribe each other; quit forwards its request identity", () => {
 		const { api, listeners } = bootPreload();
 		const first = vi.fn(),
 			second = vi.fn();
@@ -129,8 +129,9 @@ describe("single-source subscription contract and real bundled preload", () => {
 		expect(listeners.get(IpcChannels.UiPluginsEvent)?.size).toBe(0);
 		const quit = vi.fn();
 		api.onQuitRequested(quit);
-		for (const listener of listeners.get(IpcChannels.QuitRequested) ?? []) listener({});
-		expect(quit.mock.calls).toEqual([[]]);
+		for (const listener of listeners.get(IpcChannels.QuitRequested) ?? [])
+			listener({}, { requestId: "quit-1" });
+		expect(quit.mock.calls).toEqual([[{ requestId: "quit-1" }]]);
 	});
 	it("native synchronous fields and independent invoke construction remain unchanged", async () => {
 		const { api, ipc, getPathForFile } = bootPreload();
@@ -159,7 +160,20 @@ describe("single-source subscription contract and real bundled preload", () => {
 	});
 	it("the sandboxed preload binds an immutable target and keeps remote events out of explicitly bound local listeners", async () => {
 		const { api, ipc, listeners } = bootPreload();
-		const remote = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
+		const environment = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
+		const remote = { ...environment };
+		ipc.invoke.mockImplementation(async (channel) =>
+			channel === CHANNEL_TABLE.remoteGetStatus.channel
+				? {
+						state: "connected",
+						epoch: "run",
+						generation: 1,
+						revision: 1,
+						connectionId: "company",
+						environment,
+					}
+				: "invoke-result",
+		);
 		const bound = api.forEnvironment(remote);
 		remote.environmentId = "changed-after-binding";
 		await bound.listSessions({ cwd: "/project" });
@@ -174,7 +188,6 @@ describe("single-source subscription contract and real bundled preload", () => {
 		api.forEnvironment(LOCAL_ENVIRONMENT).onEvent(local);
 		const off = bound.onEvent(foreign);
 		const event = { sessionId: "same-id", event: { type: "agent_end", messages: [] } };
-		const environment = { kind: "ssh", connectionId: "company", environmentId: "data" };
 		const boundary = { epoch: "run", generation: 1 };
 		for (const listener of listeners.get(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel) ?? []) {
 			listener({}, { state: "connected", revision: 1, ...boundary, connectionId: "company", environment });
@@ -225,7 +238,7 @@ describe("actual TypeScript diagnostics, not uncompiled @ts-expect-error comment
 forward((handler: (payload: {kind: "config"}) => void) => handler({kind:"config"}), IpcChannels.UiPluginsEvent);
 api.onUiPluginsEvent(payload => { const kind: string = payload.kind; });
 const off: () => void = api.onQuitRequested(() => {}); off();
-sendToRenderer(IpcChannels.QuitRequested, undefined);`),
+sendToRenderer(IpcChannels.QuitRequested, {requestId: null});`),
 		).toEqual([]);
 	}, 20000);
 	it("rejects wrong send payload, source, callback, zero-arg quit, return type and unknown channel", () => {

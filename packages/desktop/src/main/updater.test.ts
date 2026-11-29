@@ -21,6 +21,7 @@ const fake = vi.hoisted(() => ({
 	},
 }));
 vi.mock("node:module", () => ({ createRequire: () => () => ({ autoUpdater: fake.updater }) }));
+vi.mock("./window-lifecycle", () => ({ windowLifecycle: { markQuitting: vi.fn() } }));
 vi.mock("./app-identity", () => ({
 	get supportsUpdates() {
 		return fake.packaged && fake.allowed;

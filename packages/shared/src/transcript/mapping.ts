@@ -44,6 +44,11 @@ export function messagesToUIMessages(
 		const m = messages[i];
 		if (!m) continue;
 		const id = m.historyId ?? `h${i}`;
+		if (m.role === "channel-wakeup") {
+			flushError();
+			ui.push({ kind: "system", id, text: "", timestamp: m.timestamp, channelWake: { topics: m.topics } });
+			continue;
+		}
 		if (m.role === "compaction") {
 			// 重开会话回放的压缩分割线（实时路径由 compaction_start/end 事件产生）。
 			// 不 flushError：与实时同序 —— 溢出恢复的压缩发生在 pending 错误卡落卡之前，
@@ -95,6 +100,7 @@ export function messagesToUIMessages(
 			if (m.skill || text || m.images.length > 0) {
 				ui.push({
 					kind: "user",
+					...(m.fromParentAgent ? { fromParentAgent: true } : {}),
 					id,
 					text,
 					images: m.images,
@@ -116,6 +122,7 @@ export function messagesToUIMessages(
 			args: tool.args,
 			output: tool.output,
 			...(tool.diff ? { diff: tool.diff } : {}),
+			...(tool.chart ? { chart: tool.chart } : {}),
 			...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),
 			state: tool.isError ? "error" : "done",
 		}));
