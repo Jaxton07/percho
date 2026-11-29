@@ -105,6 +105,13 @@ test("the real SDK tool contract explains acceptance and safe automatic terminal
 		expect(descriptor?.description).toContain("automatically");
 		expect(descriptor?.description).toContain("safe");
 		expect(descriptor?.description).toContain("paused");
+		const waitDescriptor = getCurrentTools(parentRequests[0].messages).find(
+			(tool) => tool.name === "subagent_wait",
+		);
+		expect(waitDescriptor?.description).toContain("multiple");
+		expect(waitDescriptor?.description).toContain('mode: "all"');
+		expect(waitDescriptor?.description).toContain("single child");
+		expect(waitDescriptor?.description).toContain("do not require this tool");
 		const saved = (await readFile(parent.sessionFile as string, "utf8"))
 			.trim()
 			.split("\n")

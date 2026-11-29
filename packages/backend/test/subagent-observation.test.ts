@@ -137,7 +137,7 @@ test.each(["filter", "error", "stop"])(
 			}
 			return command.includes("OBS_CREATE")
 				? callReply("subagent", { title: "Delivery target", task: "CHILD_DELIVERY" })
-				: callReply("subagent_wait", { ids: ["A1"], timeoutMs: 1000 });
+				: callReply("subagent_wait", { ids: ["A1"], timeoutMinutes: 0.1 });
 		});
 		try {
 			if (failure === "filter") {
@@ -231,7 +231,7 @@ test("bounded all-wait reports timeout, waits for both rounds, and rereads compl
 					? ["A1"]
 					: ["A1", "A2", "A1"],
 			mode: "all",
-			timeoutMs: command.includes("OBS_ALL") ? 5000 : 0,
+			timeoutMinutes: command.includes("OBS_ALL") ? 30 : 0,
 		});
 	});
 	const resultFor = (marker: string) => [...receipts].find(([command]) => command.includes(marker))?.[1];
@@ -326,7 +326,7 @@ test("stopping the parent interrupts its wait and settles the entire group witho
 		if (context.messages.slice(index + 1).some((m) => m.role === "toolResult"))
 			return textReply("Parent free");
 		return lastUser(context).includes("OBS_STOP_WAIT")
-			? callReply("subagent_wait", { ids: ["A1"], timeoutMs: 60000 })
+			? callReply("subagent_wait", { ids: ["A1"], timeoutMinutes: 30 })
 			: callReply("subagent", { title: "Stop waiting", task: "CHILD_STOP_WAIT" });
 	});
 	try {
@@ -381,7 +381,7 @@ test("waiting for a queued round returns its real aborted fact when that target 
 			}));
 			return callReply("codemode", {
 				code: JSON.stringify(context.messages[index].content).includes("OBS_QUEUE")
-					? "const waiting=tools.subagent_wait({ids:['A5'],timeoutMs:1000});text(await tools.subagent_cancel({id:'A5'}));text(await waiting);"
+					? "const waiting=tools.subagent_wait({ids:['A5'],timeoutMinutes:1});text(await tools.subagent_cancel({id:'A5'}));text(await waiting);"
 					: `text(await tools.subagent(${JSON.stringify({ tasks })}));`,
 			});
 		},
@@ -549,7 +549,7 @@ test("waiting for any owned child returns the first settled round and leaves its
 			return textReply("Parent handles machine facts separately from the report");
 		}
 		return JSON.stringify(context.messages[index].content).includes("WAIT_ANY")
-			? callReply("subagent_wait", { ids: ["A1", "A2", "A1"], mode: "any", timeoutMs: 5000 })
+			? callReply("subagent_wait", { ids: ["A1", "A2", "A1"], mode: "any", timeoutMinutes: 30 })
 			: callReply("subagent", {
 					tasks: [
 						{ title: "Slow", task: "CHILD_WAIT slow" },
