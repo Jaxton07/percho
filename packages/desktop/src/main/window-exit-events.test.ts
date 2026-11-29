@@ -43,6 +43,8 @@ vi.mock("electron", async () => {
 			send: vi.fn(),
 			isDestroyed: () => false,
 			setWindowOpenHandler: vi.fn(),
+			setZoomFactor: vi.fn(),
+			setVisualZoomLevelLimits: vi.fn().mockResolvedValue(undefined),
 		});
 		show = vi.fn(() => {
 			this.visible = true;
@@ -88,7 +90,7 @@ vi.mock("electron", async () => {
 		BrowserWindow,
 		Tray,
 		autoUpdater: new EventEmitter(),
-		Menu: { buildFromTemplate: () => ({}) },
+		Menu: { buildFromTemplate: () => ({}), getApplicationMenu: () => null },
 		nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
 		nativeTheme: {},
 		shell: {},

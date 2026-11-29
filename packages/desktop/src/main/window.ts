@@ -12,6 +12,7 @@ import {
 	WINDOW_MIN_WIDTH,
 } from "./window-bounds";
 import { windowLifecycle } from "./window-lifecycle";
+import { lockWindowZoom } from "./window-zoom";
 
 const __dirname = import.meta.dirname;
 
@@ -120,6 +121,7 @@ export function createWindow(
 	});
 
 	windowLifecycle.bind(window);
+	lockWindowZoom(window);
 	attachComposerEditMenu(window);
 	window.once("ready-to-show", () => {
 		if (windowLifecycle.isQuitting || window.isDestroyed()) return;
