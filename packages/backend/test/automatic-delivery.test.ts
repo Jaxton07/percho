@@ -1,6 +1,7 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { automaticDeliveryWorkflow } from "./helpers/automatic-delivery-workflow";
 import {
 	callReply,
 	isParentReport,
@@ -80,3 +81,76 @@ test("a child finishing during manual compaction reaches its idle parent without
 		await app.close();
 	}
 });
+
+test("both sources survive temporary SDK maintenance and resume without another notification", async () => {
+	const app = await automaticDeliveryWorkflow();
+	try {
+		const compacting = app.backend.compact(app.parent.sessionId);
+		await app.parentStarted.promise;
+		await app.post(1);
+		app.releaseChild.resolve();
+		await expect
+			.poll(() => app.backend.getSessionBaseline(app.parent.sessionId).transcript.subagents?.[0]?.status)
+			.toBe("done");
+		await app.post(2);
+		app.releaseParent.resolve();
+		await compacting;
+		await expect
+			.poll(() =>
+				app.parentRequests.some((request) => JSON.stringify(request.messages).includes("CHANNEL_SHARED_2")),
+			)
+			.toBe(true);
+		await expect
+			.poll(() => app.parentRequests.some((request) => request.messages.some(isParentReport)))
+			.toBe(true);
+		await app.settled();
+		expect(app.peak()).toBe(1);
+		expect(await readFile(join(app.cwd, "parent-effect.txt"), "utf8")).toBe("once\n");
+	} finally {
+		await app.close();
+	}
+});
+
+test.each(["together", "channel-first", "report-first"])(
+	"both sources and later channel updates reach one parent (%s)",
+	async (order) => {
+		const app = await automaticDeliveryWorkflow();
+		try {
+			if (order !== "report-first") await app.post(1);
+			if (order !== "channel-first") app.releaseChild.resolve();
+			await app.parentStarted.promise;
+			if (order === "report-first") await app.post(1);
+			app.releaseChild.resolve();
+			await expect
+				.poll(() => app.backend.getSessionBaseline(app.parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("done");
+			await app.post(2);
+			const before = app.parentRequests.length;
+			app.releaseParent.resolve();
+			await expect
+				.poll(() =>
+					app.parentRequests
+						.slice(before - 1)
+						.some((request) => JSON.stringify(request.messages).includes("CHANNEL_SHARED_2")),
+				)
+				.toBe(true);
+			await app.settled();
+			expect(JSON.stringify(app.parentRequests)).toContain("CHANNEL_SHARED_1");
+			expect(JSON.stringify(app.parentRequests)).toContain("CHILD_SHARED_REPORT");
+			expect(app.peak()).toBe(1);
+			expect(await readFile(join(app.cwd, "parent-effect.txt"), "utf8")).toBe("once\n");
+			const entries = (await readFile(app.parent.sessionFile as string, "utf8"))
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			expect(
+				entries
+					.filter((entry) => entry.type === "custom" && entry.customType === "percho-subagent-delivery")
+					.flatMap((entry) => entry.data.refs),
+			).toMatchObject([{ shortId: "A1", round: 1 }]);
+			await expect.poll(() => app.backend.closeSession(app.parent.sessionId, "gc")).toEqual({ closed: true });
+		} finally {
+			await app.close();
+		}
+	},
+);
