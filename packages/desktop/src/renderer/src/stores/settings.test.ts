@@ -11,6 +11,8 @@ const piMock = vi.hoisted(() => ({
 	setChannelWatchEnabled: vi.fn(() => Promise.resolve()),
 	lanGetStatus: vi.fn(() => Promise.resolve(null)),
 	listProviders: vi.fn(() => Promise.resolve([])),
+	listModels: vi.fn(() => Promise.resolve([])),
+	getModelDiagnostics: vi.fn(async (): Promise<string | null> => null),
 	getModelPrefs: vi.fn(() => Promise.resolve({ hiddenModels: {}, subagentModels: {} })),
 	listSubagents: vi.fn(() => Promise.resolve([])),
 }));
@@ -24,7 +26,61 @@ vi.mock("../api", () => ({
 		}),
 }));
 
+import { beginSessionBaseline, finishSessionBaseline } from "./session-event-boundary";
+import { useSessionsStore } from "./sessions";
 import { useSettingsStore } from "./settings";
+
+it("迟到的目录告警不覆盖重新打开的会话基线", async () => {
+	const original = {
+		sessionId: "diagnostic-session",
+		cwd: "/project",
+		active: true,
+		messageCount: 0,
+		createdAt: 1,
+		modelDiagnostic: "old warning",
+	};
+	useSessionsStore.setState({ sessions: [original] });
+	const token = beginSessionBaseline(original.sessionId);
+	finishSessionBaseline(original.sessionId, token, 0, () => {});
+	let finish!: (diagnostic: string | null) => void;
+	piMock.getModelDiagnostics.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+	);
+	const pending = useSettingsStore.getState().refresh();
+	await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+	// 模型选择器已重新校验配置，随后重开会话取得更新的基线。
+	const reopenedToken = beginSessionBaseline(original.sessionId);
+	finishSessionBaseline(original.sessionId, reopenedToken, 0, () => {
+		useSessionsStore.setState({ sessions: [{ ...original, modelDiagnostic: null }] });
+	});
+	finish("old warning");
+	await pending;
+	expect(useSessionsStore.getState().sessions[0]?.modelDiagnostic).toBeNull();
+});
+
+it("本地目录先发布不会阻止较新联网结果清除会话告警", async () => {
+	useSessionsStore.setState({
+		sessions: [
+			{ sessionId: "diagnostic-concurrent", cwd: "/project", active: true, messageCount: 0, createdAt: 1 },
+		],
+	});
+	const finishes: Array<(diagnostic: string | null) => void> = [];
+	piMock.getModelDiagnostics.mockImplementationOnce(() => new Promise((resolve) => finishes.push(resolve)));
+	piMock.getModelDiagnostics.mockImplementationOnce(() => new Promise((resolve) => finishes.push(resolve)));
+	const local = useSettingsStore.getState().refresh();
+	await vi.waitFor(() => expect(finishes).toHaveLength(1));
+	const network = useSettingsStore.getState().refreshProvidersFromNetwork();
+	await vi.waitFor(() => expect(finishes).toHaveLength(2));
+	finishes[0]?.("old warning");
+	await local;
+	expect(useSessionsStore.getState().sessions[0]?.modelDiagnostic).toBe("old warning");
+	finishes[1]?.(null);
+	await network;
+	expect(useSessionsStore.getState().sessions[0]?.modelDiagnostic).toBeNull();
+});
 
 function resetStore() {
 	useSettingsStore.setState({

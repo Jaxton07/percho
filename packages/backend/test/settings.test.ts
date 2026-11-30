@@ -33,7 +33,7 @@ describe("SettingsService provider mutations", () => {
 	beforeEach(() => files.clear());
 
 	it("adds a custom provider without starting an unbounded network refresh", async () => {
-		const refresh = vi.fn().mockResolvedValue({ aborted: false });
+		const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map() });
 		const settings = new SettingsService(async () => ({ refresh }) as unknown as ModelRuntime);
 
 		await settings.addCustomProvider({
@@ -53,7 +53,7 @@ describe("SettingsService provider mutations", () => {
 	});
 
 	function makeSettings() {
-		const refresh = vi.fn().mockResolvedValue({ aborted: false });
+		const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map() });
 		const settings = new SettingsService(async () => ({ refresh }) as unknown as ModelRuntime);
 		return { settings, refresh };
 	}
@@ -216,7 +216,7 @@ describe("SettingsService provider mutations", () => {
 describe("内置 provider 改名读侧归一（azure-openai-responses → azure，pi 1.0.4）", () => {
 	function fakeRuntime(providerIds: string[]) {
 		return {
-			refresh: vi.fn().mockResolvedValue({ aborted: false }),
+			refresh: vi.fn().mockResolvedValue({ aborted: false, errors: new Map() }),
 			getProviders: () => providerIds.map((id) => ({ id, name: id, auth: {} })),
 			getProviderAuthStatus: () => ({ configured: true, source: "api_key", label: "API key" }),
 			getModels: () => [{ id: "gpt-5", name: "GPT-5" }],

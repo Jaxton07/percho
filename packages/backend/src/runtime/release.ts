@@ -53,11 +53,21 @@ export async function checkRuntimeRelease(release: RuntimeRelease | null): Promi
 	const sdk = await import("@earendil-works/pi-coding-agent");
 	if (
 		typeof sdk.AgentSession.prototype.retryLastFailedTurn !== "function" ||
+		typeof sdk.AgentSession.prototype.setCompactionPolicy !== "function" ||
+		typeof sdk.AgentSession.prototype.tryAcquireIdleLease !== "function" ||
+		typeof sdk.inheritExtensionTools !== "function" ||
+		typeof sdk.validateMcpServerConfig !== "function" ||
 		typeof sdk.createMcpExtension !== "function" ||
 		typeof sdk.createCodemodeExtension !== "function"
 	)
 		throw new Error("Required Percho SDK patch or built-in extensions are missing");
 	const sdkRequire = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"));
+	const { version: sdkVersion } = JSON.parse(
+		await readFile(
+			join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "../package.json"),
+			"utf8",
+		),
+	);
 	await access(sdkRequire.resolve("@silvia-odwyer/photon-node/photon_rs_bg.wasm"));
 	await access(sdkRequire.resolve("quickjs-wasi/quickjs.wasm"));
 	for (const relative of [
@@ -73,6 +83,6 @@ export async function checkRuntimeRelease(release: RuntimeRelease | null): Promi
 			maxBuffer: 16384,
 		});
 	process.stdout.write(
-		`${JSON.stringify({ ok: true, ...release, protocol: REMOTE_PROTOCOL_VERSION, sdkVersion: sdk.VERSION })}\n`,
+		`${JSON.stringify({ ok: true, ...release, protocol: REMOTE_PROTOCOL_VERSION, sdkVersion })}\n`,
 	);
 }

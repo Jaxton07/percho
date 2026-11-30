@@ -120,6 +120,10 @@ export interface SessionModelRef {
 }
 
 export interface SessionMeta {
+	/** Current SDK warning; null means checked and clear. */
+	modelDiagnostic?: string | null;
+	/** The saved model could not be restored. */
+	modelFallbackMessage?: string;
 	sessionId: string;
 	/**
 	 * 会话文件**路径**（持久化会话在 create 时就分配好——SDK `session-manager.js` 构造函数；

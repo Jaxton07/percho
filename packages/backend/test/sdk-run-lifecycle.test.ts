@@ -205,7 +205,7 @@ const historyChartOption = (name: string) => ({
 	series: [{ type: "line", name, data: [1] }],
 });
 
-describe("SDK 1.5.1 real offline run lifecycle", () => {
+describe("SDK 1.7.0 real offline run lifecycle", () => {
 	it("真实权限门控默认放行图表，显式 deny 阻止实际执行", async () => {
 		let confirmations = 0;
 		const f = await fixture(

@@ -64,6 +64,21 @@ try {
 			apiKey: fakeKey,
 		},
 	});
+	const modelsPath = `${root}/agent/models.json`;
+	const validModels = await readFile(modelsPath, "utf8");
+	const invalidModels = JSON.parse(validModels);
+	invalidModels.providers["remote-settings"].models[0].contextWindow = "32000";
+	await writeFile(modelsPath, JSON.stringify(invalidModels));
+	await client.invoke("listProviders", {});
+	assert.match(await client.invoke("getModelDiagnostics"), /contextWindow/);
+	await writeFile(modelsPath, '{"apiKey":UNQUOTED_DIAGNOSTIC_FIXTURE}');
+	await client.invoke("listProviders", {});
+	const warning = await client.invoke("getModelDiagnostics");
+	assert.match(warning, /Failed to parse models.json/);
+	assert.equal(warning.includes("UNQUOTED"), false);
+	await writeFile(modelsPath, validModels);
+	await client.invoke("listProviders", {});
+	assert.equal(await client.invoke("getModelDiagnostics"), null);
 	assert.equal(
 		(await client.invoke("testProvider", { providerId: "remote-settings", modelId: "m" })).ok,
 		true,
@@ -135,6 +150,8 @@ try {
 			passed: true,
 			arch: process.arch,
 			remoteCredentialUsed: true,
+			modelDiagnostics: true,
+			diagnosticsRedactedAndCleared: true,
 			existingCliUnchanged: true,
 			authModePrivate: true,
 			remoteDesktopLoginRejected: true,

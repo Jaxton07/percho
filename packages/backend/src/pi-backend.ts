@@ -166,6 +166,7 @@ import {
 	writeCodemodeOnly,
 } from "./settings/codemode";
 import { LoginService } from "./settings/login";
+import { modelDiagnosticMessage } from "./settings/model-diagnostics";
 import { ModelPrefsService } from "./settings/model-prefs";
 import { makeQuotaService } from "./settings/quota";
 import { SettingsService } from "./settings/settings";
@@ -2359,7 +2360,7 @@ export class PiBackend {
 			const preferBuiltin = await this.subagentPreferBuiltin();
 			this.assertRunning();
 			const endCreate = measureSessionSwitch("createSession");
-			const { session, extensionsResult } = await makeSession({
+			const { session, extensionsResult, modelFallbackMessage } = await makeSession({
 				gate,
 				preferBuiltin,
 				load,
@@ -2425,6 +2426,7 @@ export class PiBackend {
 					this.assertRunning();
 					this.registry.add({
 						session,
+						modelFallbackMessage,
 						unsubscribe,
 						cwd,
 						gate,
@@ -3284,6 +3286,7 @@ export class PiBackend {
 		const model = runtime.getModel(provider, modelId);
 		if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
 		await entry.session.setModel(model);
+		entry.modelFallbackMessage = undefined;
 	}
 
 	async setThinkingLevel(sessionId: string, level: string): Promise<void> {
@@ -4221,6 +4224,8 @@ export class PiBackend {
 	}
 
 	private catalogMeta(meta: SessionMeta): SessionMeta {
+		if (meta.active && !meta.readOnly)
+			meta = { ...meta, modelDiagnostic: modelDiagnosticMessage(this.modelRuntime?.getError()) };
 		const state = meta.sessionFile ? this.archiveService?.peek(meta.sessionId, meta.sessionFile) : undefined;
 		return state
 			? {

@@ -42,6 +42,7 @@ import {
 	pauseEnvironmentEvents,
 	pendingSessionBaselineToken,
 	resumeEnvironmentEvents,
+	sessionBaselineToken,
 } from "./session-event-boundary";
 import { hasPendingSessionHistory, isHistoryReady, retrySessionHistory } from "./session-history";
 import { createSessionLoader } from "./session-loading";
@@ -446,6 +447,11 @@ interface SessionsStore {
 	updateSessionName: (sessionId: string, name: string | undefined) => void;
 	pickDirectory: () => Promise<void>;
 	loadModels: (environment?: EnvironmentRef) => Promise<void>;
+	setModelDiagnostic: (
+		environment: EnvironmentRef,
+		diagnostic: string | null,
+		sessionTokens: Map<string, number | undefined>,
+	) => void;
 	setCurrentModel: (provider: string, modelId: string) => Promise<void>;
 	setThinkingLevel: (level: string) => Promise<void>;
 	/** 切换会话权限模式（真实会话乐观更新 + 失败回滚 + toast；draft 走 setDraftPermissionMode） */
@@ -967,6 +973,19 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		}
 	},
 
+	setModelDiagnostic: (environment, diagnostic, sessionTokens) =>
+		set((state) => ({
+			sessions: state.sessions.map((meta) =>
+				meta.active &&
+				!meta.readOnly &&
+				sessionTokens.has(meta.sessionId) &&
+				sessionTokens.get(meta.sessionId) === sessionBaselineToken(meta.sessionId) &&
+				sameEnvironment(environmentEntityRef(meta.sessionId).environment, environment)
+					? { ...meta, modelDiagnostic: diagnostic }
+					: meta,
+			),
+		})),
+
 	loadModels: async (environment = currentEnvironment(get())) => {
 		const key = environmentKey(environment);
 		const seq = (modelLoads.get(key) ?? 0) + 1;
@@ -1052,7 +1071,14 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				thinkingResolved: true,
 			},
 			uiState: { lastUsedModel: { provider, modelId }, lastUsedThinkingLevel: thinkingLevel },
-			sync: (sessionId) => getExecutionApi(sessionId).setModel({ sessionId, provider, modelId }),
+			sync: async (sessionId) => {
+				await getExecutionApi(sessionId).setModel({ sessionId, provider, modelId });
+				set((state) => ({
+					sessions: state.sessions.map((meta) =>
+						meta.sessionId === sessionId ? { ...meta, modelFallbackMessage: undefined } : meta,
+					),
+				}));
+			},
 		}));
 	},
 

@@ -30,6 +30,9 @@ export function createEventBoundary() {
 		const state = boundaries.get(sessionId);
 		return state?.waiting ? state.generation : undefined;
 	}
+	function sessionBaselineToken(sessionId: string): number | undefined {
+		return boundaries.get(sessionId)?.generation;
+	}
 	let generation = 0;
 	function onSessionBoundaryReset(listener: (sessionId: string) => void): () => void {
 		resetListeners.add(listener);
@@ -135,6 +138,7 @@ export function createEventBoundary() {
 		isEnvironmentSynchronizing,
 		forgetSessionBoundary,
 		pendingSessionBaselineToken,
+		sessionBaselineToken,
 		onSessionBoundaryReset,
 		beginSessionBaseline,
 		isCurrentSessionBaseline,
@@ -150,6 +154,7 @@ export const {
 	isEnvironmentSynchronizing,
 	forgetSessionBoundary,
 	pendingSessionBaselineToken,
+	sessionBaselineToken,
 	onSessionBoundaryReset,
 	beginSessionBaseline,
 	isCurrentSessionBaseline,

@@ -10,6 +10,29 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { subscribeImageInvalidation } from "../components/chat/history-image/image-invalidation";
 
+it("模型告警刷新只更新所属环境", () => {
+	const remote = { kind: "ssh" as const, connectionId: "diagnostic-remote", environmentId: "private" };
+	const local = {
+		sessionId: "diagnostic-local",
+		cwd: "/project",
+		active: true,
+		messageCount: 0,
+		createdAt: 1,
+		modelDiagnostic: "old",
+	};
+	const other = { ...local, sessionId: environmentEntityKey(remote, "other") };
+	useSessionsStore.setState({ sessions: [local, other] });
+	useSessionsStore.getState().setModelDiagnostic(
+		{ kind: "local" },
+		null,
+		new Map([
+			[local.sessionId, undefined],
+			[other.sessionId, undefined],
+		]),
+	);
+	expect(useSessionsStore.getState().sessions.map((meta) => meta.modelDiagnostic)).toEqual([null, "old"]);
+});
+
 /** window.pi 的 mock：sessions store 经 getPi() 访问，测试环境无 preload 注入 */
 const piMock = vi.hoisted(() => ({
 	createSession: vi.fn(),
@@ -933,10 +956,11 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 	it("切模型成功：跟随值 + 会话条目乐观更新，ui-state 持久化", async () => {
 		useSessionsStore.setState({
 			models: [{ provider: "deepseek", providerName: "DeepSeek", id: "v4", label: "V4", authed: true }],
-			sessions: [realMeta("s1", "/p")],
+			sessions: [{ ...realMeta("s1", "/p"), modelFallbackMessage: "saved model unavailable" }],
 			activeSessionId: "s1",
 		});
 		await useSessionsStore.getState().setCurrentModel("deepseek", "v4");
+		expect(useSessionsStore.getState().sessions[0]?.modelFallbackMessage).toBeUndefined();
 		expect(piMock.setModel).toHaveBeenCalledWith({ sessionId: "s1", provider: "deepseek", modelId: "v4" });
 		expect(useSessionsStore.getState().lastUsedModel).toEqual({ provider: "deepseek", modelId: "v4" });
 		expect(useSessionsStore.getState().sessions[0]?.model).toEqual({ provider: "deepseek", modelId: "v4" });
@@ -951,7 +975,14 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 			models: [
 				{ provider: "anthropic", providerName: "Anthropic", id: "sonnet", label: "Sonnet", authed: true },
 			],
-			sessions: [{ ...realMeta("s1", "/p"), model: previousModel, thinkingLevel: "high" }],
+			sessions: [
+				{
+					...realMeta("s1", "/p"),
+					model: previousModel,
+					thinkingLevel: "high",
+					modelFallbackMessage: "saved model unavailable",
+				},
+			],
 			activeSessionId: "s1",
 			lastUsedModel: previousModel,
 			lastUsedThinkingLevel: "high",
@@ -962,6 +993,7 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 		expect(useSessionsStore.getState().lastUsedThinkingLevel).toBe("high");
 		expect(useSessionsStore.getState().sessions[0]?.model).toEqual(previousModel);
 		expect(useSessionsStore.getState().sessions[0]?.thinkingLevel).toBe("high");
+		expect(useSessionsStore.getState().sessions[0]?.modelFallbackMessage).toBe("saved model unavailable");
 		expect(piMock.saveUiState).toHaveBeenLastCalledWith({
 			state: { lastUsedModel: previousModel, lastUsedThinkingLevel: "high" },
 		});

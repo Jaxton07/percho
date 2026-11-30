@@ -55,6 +55,7 @@ npx asar extract "packages/desktop/dist/releases/0.6.6-beta.1/darwin/build.noind
 - 项目要求 Node >=22.19；Electron 二进制缺失时先核对安装脚本授权与依赖安装日志，不要改应用代码绕过。
 - Release 构建出现 V8 heap OOM 时检查 workflow 的 Node 堆上限；这是构建峰值，不是应用运行时内存。别把 Rollup annotation warning 当根因。
 - `patches/` 由 patch-package 在 postinstall 应用。修改依赖后更新补丁，升级依赖时重核官方实现与补丁必要性。
+- Pi 升级须同时更新远端生产依赖清单、构建选择的补丁名和仓库外验包预期。离线检查读取实际解析包的版本，不能使用受 `PI_PACKAGE_DIR` 影响的 SDK `VERSION` 代替。
 
 ## 平台验收边界
 

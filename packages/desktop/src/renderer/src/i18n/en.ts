@@ -3,6 +3,7 @@ import type { Messages } from "./zh";
 
 /** English language pack (mirrors zh.ts shape) */
 export const en: Messages = {
+	modelDiagnosticTitle: "Model notice",
 	navigationPersistence: {
 		loading: "Restoring navigation…",
 		readError: "Unable to read navigation. Please retry.",

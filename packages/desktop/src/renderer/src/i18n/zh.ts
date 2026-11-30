@@ -1,6 +1,7 @@
 import { TASK_NOTIFICATION_COPY, UI_WORKBENCH_TRUST_COPY } from "@percho/shared";
 /** 中文语言包（作为 key 的结构定义，en.ts 与之同形） */
 export const zh = {
+	modelDiagnosticTitle: "模型提示",
 	navigationPersistence: {
 		loading: "正在恢复导航…",
 		readError: "无法读取导航记录，请重试。",
