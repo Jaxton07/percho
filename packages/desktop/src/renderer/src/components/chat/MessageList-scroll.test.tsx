@@ -88,7 +88,6 @@ vi.mock("./virtual-window", () => ({
 }));
 vi.mock("./SelectionToolbar", () => ({ SelectionToolbar: () => null }));
 vi.mock("./CenterOrb", () => ({ CenterOrb: () => null }));
-vi.mock("./CompactionPauseNote", () => ({ CompactionPauseNote: () => null }));
 vi.mock("./RetryNote", () => ({ RetryNote: () => null }));
 vi.mock("./MetaGroup", () => ({ MetaGroup: () => null }));
 vi.mock("./SubagentRunCard", () => ({ SubagentRunCard: () => null }));
@@ -236,6 +235,15 @@ it("does not display internal channel wake pause notes or clear the underlying p
 	expect(host.textContent).not.toContain("channelWakePause.");
 	expect(host.textContent).not.toContain(pause.message);
 	expect(fixture.transcripts.A.channelWakePause).toBe(pause);
+});
+
+it("does not render an obsolete compaction freeze as a second failure explanation", async () => {
+	const pause = { reason: "failed", errorMessage: "legacy compaction freeze detail" };
+	fixture.transcripts.A = { ...fixture.transcripts.A, compactionPause: pause };
+	await render();
+	expect(host.textContent).not.toContain("compaction.paused.");
+	expect(host.textContent).not.toContain(pause.errorMessage);
+	expect(fixture.transcripts.A.compactionPause).toBe(pause);
 });
 
 describe("MessageList scroll regressions", () => {

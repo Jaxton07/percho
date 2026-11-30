@@ -6,7 +6,7 @@ import {
 	createAssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { expect, vi } from "vitest";
+import { vi } from "vitest";
 import { PiBackend } from "../../src/pi-backend";
 
 export function latch() {
@@ -144,11 +144,17 @@ export async function workflow(
 		requests,
 		create: () => backend.createSession({ cwd, provider: "async-fixture", modelId: "fixture" }),
 		async run(id: string, text: string) {
-			await backend.prompt(id, text);
-			await expect
-				.poll(() => backend.getLoadedSessions().find((s) => s.meta.sessionId === id)?.streaming)
-				.toBe(false);
-			return backend.getSessionBaseline(id);
+			const settled = latch();
+			const unsubscribe = backend.onEvent((sessionId, event) => {
+				if (sessionId === id && event.type === "agent_settled") settled.resolve();
+			});
+			try {
+				await backend.prompt(id, text);
+				await settled.promise;
+				return backend.getSessionBaseline(id);
+			} finally {
+				unsubscribe();
+			}
 		},
 		async close() {
 			try {

@@ -1,6 +1,7 @@
 import type { DisplayImage } from "@percho/shared";
 import { type Ref, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../../../i18n";
+import { ErrorCircleIcon } from "../../icons";
 import { createHistoryImageBinding, type HistoryImageBinding, INERT_SNAPSHOT } from "./history-image-binding";
 import { historyImageObserver } from "./history-image-observer";
 import { useHistoryImageRoot } from "./history-image-root";
@@ -170,11 +171,9 @@ export function HistoryImageSurface({
 							<path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3" fill="none" stroke="currentColor" />
 						</svg>
 					) : (
-						<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" className="text-err">
-							<circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" />
-							<path d="M8 4.5v4.5" stroke="currentColor" />
-							<circle cx="8" cy="11.5" r="0.9" fill="currentColor" />
-						</svg>
+						<span className="error-note-sev text-err">
+							<ErrorCircleIcon size={14} />
+						</span>
 					)}
 				</span>
 			)}

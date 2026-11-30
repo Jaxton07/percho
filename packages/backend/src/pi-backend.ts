@@ -1477,8 +1477,7 @@ export class PiBackend {
 						level: "warning",
 					}),
 				availability: (session) => {
-					if (parentProblem(session) || this.wakePauses.has(session.sessionId) || session.compactionPause)
-						return "paused";
+					if (parentProblem(session) || this.wakePauses.has(session.sessionId)) return "paused";
 					if (
 						this.pendingControls.has(session.sessionId) ||
 						session.isCompacting ||
@@ -1514,7 +1513,7 @@ export class PiBackend {
 		);
 	}
 
-	/** 内置宿主扩展随资源加载器注册；请求压缩策略与摘要输入护栏保持独立职责。 */
+	/** 内置宿主扩展随资源加载器注册；请求压缩策略与收尾观测保持独立职责。 */
 	private buildExtensionFactories(
 		cwd: string,
 		confirm: PermissionConfirm | undefined,
@@ -1544,11 +1543,10 @@ export class PiBackend {
 				}),
 			);
 		}
-		// 摘要输入限制与观测。主动压缩在 wireSession 绑定的请求策略中，不在 settled 启动。
+		// 压缩收尾观测。摘要输入由 SDK 处理，提前触发在 wireSession 绑定的请求策略中。
 		// 观测双通道：log（快速 grep）+ trace_custom `compaction_guard` 行（reducer 未知类型 no-op）
 		factories.push(
 			makeCompactionGuardExtension({
-				agentDir: getAgentDir(),
 				reporter: (sessionId, observation) => {
 					this.traces.recordCustom(sessionId, "compaction_guard", observation);
 				},
@@ -2409,12 +2407,6 @@ export class PiBackend {
 					if (reduced.outcome) run.outcome = reduced.outcome;
 				}
 				this.emitEvent(session.sessionId, event);
-				if (!this.stopping && event.type === "compaction_pause" && event.pause)
-					void this.saveAutomaticPause(session.sessionId, session.sessionFile, {
-						reason: "protection",
-						timestamp: Date.now(),
-						message: event.pause.errorMessage ?? event.pause.reason,
-					}).catch((error) => log.warn("saving automatic protection pause failed", error));
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
 			this.constructionGates.delete(gate);

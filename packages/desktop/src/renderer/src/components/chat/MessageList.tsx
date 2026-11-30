@@ -4,6 +4,7 @@ import {
 	deriveTurnChanges,
 	deriveTurnTimings,
 	isAgentWorking,
+	truncateDetail,
 } from "@percho/shared";
 import {
 	type CSSProperties,
@@ -31,7 +32,7 @@ import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionViewContext } from "../ui/DeferredDetails";
 import { CenterOrb } from "./CenterOrb";
-import { CompactionPauseNote } from "./CompactionPauseNote";
+import { ErrorCard } from "./ErrorCard";
 import { HistoryImageRootProvider } from "./history-image/history-image-root";
 import { thumbnailService } from "./history-image/history-image-service";
 import { MessageItem } from "./MessageItem";
@@ -89,6 +90,8 @@ export function MessageList() {
 	const transcript = useTranscriptStore((s) => selectTranscript(s, activeSessionId));
 	const streaming = transcript.streaming;
 	const historyGeneration = transcript.history?.generation ?? transcript.baselineRevision;
+	const historyError = transcript.historyFetch?.error ?? transcript.historyLoadError;
+	const historyTooLarge = historyError?.includes("HISTORY_PAGE_TOO_LARGE") ?? false;
 	const agentWorking = isAgentWorking(transcript);
 
 	const centerOrbEnabled = useUiPreferencesStore((s) => s.centerOrbEnabled);
@@ -733,25 +736,30 @@ export function MessageList() {
 										: t("message.historyLoadEarlier")}
 								</button>
 							)}
-							{(transcript.historyFetch?.error || transcript.historyLoadError) && (
-								<div role="status">
-									<p>
-										{(transcript.historyFetch?.error ?? transcript.historyLoadError)?.includes(
-											"HISTORY_PAGE_TOO_LARGE",
-										)
-											? t("message.historyTooLarge")
-											: t("message.historyLoadFailed")}
-									</p>
-									<button type="button" className="hover:text-ink" onClick={() => reloadHistory()}>
-										{t("message.historyReload")}
-									</button>
-									{(transcript.historyFetch?.error ?? transcript.historyLoadError)?.includes(
-										"HISTORY_PAGE_TOO_LARGE",
-									) && (
-										<button type="button" className="ml-3 hover:text-ink" onClick={() => reloadHistory(true)}>
-											{t("message.historyLoadFull")}
-										</button>
-									)}
+							{historyError && (
+								<div className="text-left">
+									<ErrorCard
+										title={t(historyTooLarge ? "message.historyTooLarge" : "message.historyLoadFailed")}
+										severity={historyTooLarge ? "warning" : "error"}
+										detail={truncateDetail(historyError)}
+										hint={historyTooLarge ? t("message.historyTooLargeHint") : undefined}
+										actions={
+											<>
+												<button type="button" className="error-note-act" onClick={() => reloadHistory()}>
+													{t("message.historyReload")}
+												</button>
+												{historyTooLarge && (
+													<button
+														type="button"
+														className="error-note-act"
+														onClick={() => reloadHistory(true)}
+													>
+														{t("message.historyLoadFull")}
+													</button>
+												)}
+											</>
+										}
+									/>
 								</div>
 							)}
 						</div>
@@ -787,7 +795,6 @@ export function MessageList() {
 							)}
 							{transcript.retrying && <RetryNote info={transcript.retrying} />}
 							{transcript.summarizationRetry && <RetryNote info={transcript.summarizationRetry} summary />}
-							{transcript.compactionPause && <CompactionPauseNote pause={transcript.compactionPause} />}
 						</HistoryImageRootProvider>
 					</div>
 				</div>

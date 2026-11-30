@@ -8,6 +8,7 @@ import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { ActivityStatusRow } from "./ActivityStatusRow";
 import { ChartCard } from "./chart/ChartCard";
+import { ErrorCard } from "./ErrorCard";
 import { summaryLabel } from "./meta-summary-label";
 import { ToolCallCard } from "./ToolCallCard";
 import { type ActiveSubagent, useActivityStatus } from "./use-activity-status";
@@ -146,11 +147,7 @@ export const MetaGroup = memo(function MetaGroup({
 					if (tool.name !== "show_chart" || tool.state !== "done") return [];
 					return tool.chart
 						? [<ChartCard key={`${viewKey ?? ""}:${tool.key}`} chart={tool.chart} />]
-						: [
-								<p key={tool.key} className="text-ui-13 text-ink-dim">
-									{t("tool.chart.displayError")}
-								</p>,
-							];
+						: [<ErrorCard key={tool.key} title={t("tool.chart.displayError")} severity="error" />];
 				}),
 			),
 		[items, t, viewKey],

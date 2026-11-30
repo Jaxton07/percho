@@ -1,21 +1,22 @@
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
+index 8b6a584..e5f3adf 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
-@@ -56,6 +56,9 @@
+@@ -55,6 +55,9 @@ export type AgentSessionEvent = WithParentToolCallId<Exclude<AgentEvent, {
+ } | {
      type: "agent_settled";
      aborted: boolean;
- } | {
++} | {
 +    type: "compaction_pause";
 +    pause: CompactionPause | null;
-+} | {
+ } | {
      type: "queue_update";
      steering: readonly string[];
-     followUp: readonly string[];
-@@ -219,7 +222,31 @@
+@@ -219,7 +222,29 @@ export interface SessionStats {
      cost: number;
      contextUsage?: ContextUsage;
  }
-+/** Percho optional request policy. No host control is active until explicitly installed. */
++/** Legacy snapshot/event shape retained for reading existing host data; no new freeze is produced. */
 +export interface CompactionPause {
 +    reason: "failed" | "still-over-threshold" | "nothing-to-compact" | "context-changed";
 +    errorMessage?: string;
@@ -27,9 +28,6 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +    enabled(): boolean;
 +    evaluate(input: { tokens: number; contextWindow: number; settings: { enabled: boolean; reserveTokens: number; keepRecentTokens: number } }): { trigger: boolean; thresholdTokens: number };
 +    normalizeMessage?(message: AgentMessage): AgentMessage;
-+    describeError?(error: unknown): string;
-+    onResult(result: Omit<CompactionPause, "reason"> & { status: CompactionPause["reason"] | "success" | "cancelled" }): CompactionPause | null;
-+    retry: { enabled: boolean; maxRetries: number; baseDelayMs: number; maxAgentDelayMs?: number };
 +}
 +export interface SessionIdleLease {
 +    appendCustomEntry<T = unknown>(customType: string, data?: T): string;
@@ -39,11 +37,12 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +    /** cancelCacheWarming is reserved for an imminent real task; maintenance keeps the default. */
 +    tryAcquireIdleLease(options?: { cancelCacheWarming?: boolean }): SessionIdleLease | undefined;
 +    setCompactionPolicy(policy: CompactionRequestPolicy | undefined): void;
++    /** Legacy compatibility field; always null. */
 +    readonly compactionPause: CompactionPause | null;
      readonly agent: Agent;
      readonly sessionManager: SessionManager;
      readonly settingsManager: SettingsManager;
-@@ -568,6 +595,10 @@
+@@ -568,6 +593,10 @@ export declare class AgentSession {
       * @throws Error if no model selected or no API key available (when not streaming)
       */
      prompt(text: string, options?: PromptOptions): Promise<void>;
@@ -55,9 +54,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
       * Run input hooks, expand templates, queue while streaming, and validate model and auth.
       * Returns the run trigger, or undefined when the prompt was handled or queued.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
+index d67feeb..adcf3cd 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
-@@ -25,12 +25,13 @@
+@@ -25,12 +25,13 @@ import { normalizeToolResultImages } from "../utils/tool-result-images.js";
  import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.js";
  import { executeBashWithOperations } from "./bash-executor.js";
  import { generateBugReportSummary } from "./bug-report.js";
@@ -72,7 +72,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
  import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.js";
  import { convertToLlm } from "./messages.js";
  import { ModelRegistry } from "./model-registry.js";
-@@ -112,6 +113,9 @@
+@@ -112,6 +113,9 @@ export class AgentSession {
      _unsubscribeAgent;
      _eventListeners = [];
      _isAgentRunActive = false;
@@ -82,7 +82,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
      _promptPreflightCount = 0;
      _agentRunAbortRequested = false;
      _idleWaitPromise;
-@@ -240,6 +244,320 @@
+@@ -240,6 +244,173 @@ export class AgentSession {
          if (this._usesDefaultTools)
              this._restoreToolsFromTranscript(this._defaultToolModifiers);
      }
@@ -121,7 +121,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +            || this._isBeforeSettle || this._isEmittingAgentSettled || this._pendingNextTurnMessages.length
 +            || this._pendingCustomMessages.length || this._pendingBashMessages.length || this._deferredSettledActions.length
 +            || this.agent.hasQueuedMessages() || this._bashAbortControllers.size || this._retryAbortController
-+            || this._branchSummaryAbortController || this._hostPause || this._hostAwaitingUser) return undefined;
++            || this._branchSummaryAbortController || this._hostAwaitingUser) return undefined;
 +        // An imminent real task may cancel warming, but must still wait for an in-flight refresh to settle.
 +        if (options?.cancelCacheWarming) this._cacheWarmer?.cancel();
 +        if (this._cacheWarmer?.hasPendingWork) return undefined;
@@ -178,30 +178,20 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +    /** Percho: optional host policy; the SDK remains the sole queue/lifecycle owner. */
 +    _idleBody_setCompactionPolicy(policy) {
 +        this._hostPolicy = policy;
-+        this._hostGeneration = (this._hostGeneration ?? 0) + 1;
++        this._hostRequestRoute = undefined;
 +        this.agent.preparePendingRequest = policy ? (request, signal) => this._prepareHostPending(request, signal) : undefined;
 +        this.agent.onPendingCommitted = policy ? (messages) => {
 +            if (messages.some((m) => m.role === "user")) this._overflowRecoveryAttempted = false;
-+            this._hostRequestPending = [];
 +            // Keep the dispatch route for usage display until its first reply or the next request.
-+            this._hostPendingBaseline = undefined;
 +            this._emitQueueUpdate();
 +        } : undefined;
 +        this.agent.onPendingRetained = policy ? () => this._emitQueueUpdate() : undefined;
 +        this.agent.validatePendingMessages = policy ? (messages) => this._validateHostDispatch(messages) : undefined;
 +    }
-+    get compactionPause() { return this._hostPause ?? null; }
++    /** Legacy snapshot field; compaction failures no longer create a host freeze. */
++    get compactionPause() { return null; }
 +    _hostEnabled() {
 +        return !!this._hostPolicy?.enabled() && this.settingsManager.getCompactionEnabled();
-+    }
-+    _setHostPause(pause) {
-+        this._hostPause = pause;
-+        if (pause) this._hostResumeBatch = false;
-+        this._emit({ type: "compaction_pause", pause });
-+    }
-+    _notifyHostResult(result) {
-+        const pause = this._hostPolicy.onResult(result);
-+        if (pause) this._setHostPause(pause);
 +    }
 +    _omitHostPending(messages) {
 +        if (messages.length === 0) return;
@@ -219,14 +209,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +    _validateHostDispatch(messages) {
 +        const cancelled = messages.filter((raw) => this.agent.isPendingMessageCancelled(raw));
 +        this._omitHostPending(cancelled);
-+        const snapshot = this._hostDispatchSnapshot;
-+        if (this._agentRunAbortRequested || this.agent.signal?.aborted || this._hostDisposed) return false;
-+        if (cancelled.length > 0 || (this._hostEnabled() && snapshot && (snapshot.leaf !== this.sessionManager.getLeafId()
-+            || snapshot.model !== this.model || snapshot.generation !== this._hostGeneration))) {
-+            if (this._hostEnabled()) this._notifyHostResult({ status: "context-changed" });
-+            return false;
-+        }
-+        return true;
++        return !this._agentRunAbortRequested && !this.agent.signal?.aborted && !this._hostDisposed && cancelled.length === 0;
 +    }
 +    _reconcileHostPending(raw) {
 +        const projection = this.sessionManager.buildSessionProjection();
@@ -239,171 +222,41 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +            if (entryId && !ids.has(entryId)) this.agent.forgetPublishedPendingMessage(rawMessage);
 +        }
 +    }
-+    _hostPendingContextIsCurrent(signal) {
-+        const baseline = this._hostPendingBaseline;
-+        if (!baseline || signal?.aborted || this._agentRunAbortRequested || this._hostDisposed) return false;
-+        const branchIds = new Set(this.sessionManager.getBranch().map((entry) => entry.id));
-+        const ids = new Set(this.sessionManager.buildSessionProjection().entries.map((entry) => entry.sourceEntry.id));
-+        const missing = (this._hostRequestPending ?? []).some((raw) => {
-+            if (this.agent.isPendingMessageCancelled(raw)) return false;
-+            const published = this.agent.getPublishedPendingMessage(raw);
-+            const entryId = published && this._entryIdsByMessage.get(published);
-+            return entryId && !ids.has(entryId);
-+        });
-+        if (baseline.model !== this.model || baseline.generation !== this._hostGeneration
-+            || (baseline.leaf && !branchIds.has(baseline.leaf)) || missing) {
-+            this._notifyHostResult({ status: "context-changed" });
-+            return false;
-+        }
-+        return true;
-+    }
-+    _hostCandidates(raw, effectiveModel = this._limitsModel()) {
-+        const branch = this.sessionManager.getBranch();
-+        const projection = this.sessionManager.buildSessionProjection();
-+        const ids = new Set(projection.entries.map((entry) => entry.sourceEntry.id));
-+        const messages = raw.map((message) => this.agent.getPublishedPendingMessage(message)
-+            ?? this._hostPolicy?.normalizeMessage?.(message) ?? message);
-+        const extra = messages.filter((message) => !ids.has(this._entryIdsByMessage.get(message)));
-+        const estimate = estimateProjectedContextTokens(projection, branch, effectiveModel);
-+        return { projection, messages, tokens: estimate.tokens + extra.reduce((n, m) => n + estimateTokens(m), 0) };
-+    }
 +    _hostUsageRoute() {
-+        const routed = this._hostRequestRoute;
-+        const baseline = routed?.baseline;
-+        return routed && baseline && routed.selection === this.model && baseline.model === this.model
-+            && baseline.generation === this._hostGeneration
-+            && baseline.leaf === this.sessionManager.getLeafId() ? routed : undefined;
-+    }
-+    _hostSnapshot() {
-+        return { leaf: this.sessionManager.getLeafId(), model: this.model, generation: this._hostGeneration };
-+    }
-+    _hostSnapshotIsCurrent(snapshot, signal) {
-+        if (signal?.aborted || this._agentRunAbortRequested || this._hostDisposed) return false;
-+        if (snapshot.leaf !== this.sessionManager.getLeafId() || snapshot.model !== this.model
-+            || snapshot.generation !== this._hostGeneration) {
-+            this._notifyHostResult({ status: "context-changed" });
-+            return false;
-+        }
-+        return true;
-+    }
-+    async _prepareHostRoute(raw, signal) {
-+        const selection = this.model;
-+        if (!selection || !isVirtualModel(selection)) return;
-+        const baseline = this._hostSnapshot();
-+        const candidate = this._hostCandidates(raw);
-+        const ids = new Set(candidate.projection.entries.map((entry) => entry.sourceEntry.id));
-+        const messages = [...candidate.projection.messages, ...candidate.messages.filter((message) =>
-+            !ids.has(this._entryIdsByMessage.get(message)))];
-+        const lastResponse = messages.findLastIndex((message) => message.role === "assistant");
-+        const userTurn = messages.slice(lastResponse + 1).some((message) => message.role === "user");
-+        const failed = this._failedResponse;
-+        const state = getVirtualModelState(this.sessionManager.getBranch(), selection.provider, selection.id);
-+        const route = await this._modelRuntime.resolveModel(selection, convertToLlm(messages), {
-+            reason: failed ? "retry" : userTurn ? "user" : "continuation",
-+            thinkingLevel: this.thinkingLevel, signal, failed, state,
-+        });
-+        if (!this._hostSnapshotIsCurrent(baseline, signal)) return;
-+        if (route.state !== undefined && route.state !== state) {
-+            const data = { provider: selection.provider, modelId: selection.id, state: route.state };
-+            const entry = this.sessionManager.getEntry(this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data));
-+            if (entry) {
-+                baseline.leaf = entry.id;
-+                this._emit({ type: "entry_appended", entry });
-+            }
-+        }
-+        if (!this._hostSnapshotIsCurrent(baseline, signal)) return;
-+        this._hostRequestRoute = { selection, route, baseline: this._hostSnapshot() };
++        return this._hostRequestRoute;
 +    }
 +    async _prepareHostPending(request, signal) {
-+        let raw = this.agent.orderPendingMessages([
++        const raw = this.agent.orderPendingMessages([
 +            ...request.pendingMessages,
 +            ...(this._hostResumeBatch ? this.agent.getQueuedMessages() : []),
 +        ]);
-+        this._hostRequestPending = raw;
-+        if (this._hostDisposed || ((this._hostPause || this._hostAwaitingUser) && !this._hostResumeBatch)) return { action: "end", pendingMessages: raw };
++        if (this._hostDisposed || (this._hostAwaitingUser && !this._hostResumeBatch))
++            return { action: "end", pendingMessages: raw };
 +        if (this._hostResumeBatch) this._hostAwaitingUser = false;
-+        if (this._hostPause && this._hostResumeBatch) this._setHostPause(null);
++        this._hostResumeBatch = false;
 +        this._reconcileHostPending(raw);
-+        // Normalize queued images before policy estimation or publication; candidates may be copied.
-+        const normalizeQueuedImages = async (messages) => {
-+            for (const message of messages) {
-+                if (this._queuedMessagesWithImages.has(message)) {
-+                    this._queuedMessagesWithImages.delete(message);
-+                    await this._normalizeQueuedMessageImages(message);
-+                }
-+            }
-+        };
-+        await normalizeQueuedImages(raw);
-+        this._hostRequestRoute = undefined;
-+        this._hostRequestRouteError = undefined;
-+        this._hostDispatchSnapshot = undefined;
-+        if (this._hostEnabled()) {
-+            const baseline = this._hostSnapshot();
-+            try {
-+                await this._prepareHostRoute(raw, signal);
-+            }
-+            catch (error) {
-+                if (this._hostSnapshotIsCurrent(baseline, signal)) this._hostRequestRouteError = { error };
-+            }
-+            if (this._hostPause || signal?.aborted || this._agentRunAbortRequested || this._hostDisposed)
-+                return { action: "end", pendingMessages: raw };
-+            const effectiveModel = this._hostRequestRoute?.route.model ?? this.model;
-+            if (!this._hostRequestRouteError) await this._checkHostRequest(raw, signal, true, effectiveModel);
-+            // Include inputs accepted during a resumed summary before taking the dispatch snapshot.
-+            if (this._hostResumeBatch && !this._hostPause) {
-+                raw = this.agent.orderPendingMessages([...raw, ...this.agent.getQueuedMessages()]);
-+                this._hostRequestPending = raw;
-+                await normalizeQueuedImages(raw);
-+                if (!this._hostRequestRouteError) await this._checkHostRequest(raw, signal, false, effectiveModel);
++        for (const message of raw) {
++            if (this._queuedMessagesWithImages.has(message)) {
++                this._queuedMessagesWithImages.delete(message);
++                await this._normalizeQueuedMessageImages(message);
 +            }
 +        }
-+        const candidate = this._hostCandidates(raw);
-+        this._hostPendingBaseline = this._hostSnapshot();
-+        if (this._hostRequestRoute && !this._hostPause
-+            && this._hostRequestRoute.baseline.generation === this._hostGeneration)
-+            this._hostRequestRoute.baseline = this._hostPendingBaseline;
-+        return { pendingMessages: raw, messages: candidate.messages,
-+            context: { ...request.context, messages: candidate.projection.messages },
-+            model: this.model, thinkingLevel: this.thinkingLevel,
-+            ...((this._hostPause || signal?.aborted || this._agentRunAbortRequested) ? { action: "end" } : {}) };
-+    }
-+    async _checkHostRequest(raw, signal, allowCompaction, effectiveModel = this.model) {
-+        if (!this._hostEnabled() || signal?.aborted || this._agentRunAbortRequested) return;
-+        const inspect = () => {
-+            const candidate = this._hostCandidates(raw, effectiveModel);
-+            const settings = this.settingsManager.getCompactionSettings(effectiveModel);
-+            const input = { tokens: candidate.tokens, contextWindow: effectiveModel?.contextWindow ?? 0, settings };
-+            return { ...input, ...this._hostPolicy.evaluate(input) };
++        const projection = this.sessionManager.buildSessionProjection();
++        return {
++            pendingMessages: raw,
++            messages: raw.map((message) => this.agent.getPublishedPendingMessage(message)
++                ?? this._hostPolicy?.normalizeMessage?.(message) ?? message),
++            context: { ...request.context, messages: projection.messages },
++            model: this.model,
++            thinkingLevel: this.thinkingLevel,
++            ...((signal?.aborted || this._agentRunAbortRequested) ? { action: "end" } : {}),
 +        };
-+        let check = inspect();
-+        if (!check.trigger) return;
-+        if (allowCompaction && !this._hostCompactedForRequest) {
-+            this._hostCompactedForRequest = true;
-+            await this._runAutoCompaction("threshold", false, effectiveModel);
-+            if (signal?.aborted || this._agentRunAbortRequested || this._hostPause || !this._hostEnabled()) return;
-+            check = inspect();
-+        }
-+        if (check.trigger) this._notifyHostResult({ status: "still-over-threshold", tokens: check.tokens,
-+            contextWindow: check.contextWindow, thresholdTokens: check.thresholdTokens });
-+    }
-+    _hostProtectedRecentTokens() {
-+        const pending = this._hostRequestPending ?? [];
-+        const ids = new Set(pending.flatMap((raw) => {
-+            const published = this.agent.getPublishedPendingMessage(raw);
-+            const id = published && this._entryIdsByMessage.get(published);
-+            return id ? [id] : [];
-+        }));
-+        const branch = this.sessionManager.getBranch();
-+        const first = branch.findIndex((entry) => ids.has(entry.id));
-+        if (first < 0) return 0;
-+        return 1 + branch.slice(first).reduce((sum, entry) =>
-+            sum + (entry.type === "message" ? estimateTokens(entry.message) : 0), 0);
 +    }
 +
      get modelRuntime() {
          return this._modelRuntime;
      }
-@@ -439,7 +757,7 @@
+@@ -439,7 +610,7 @@ export class AgentSession {
       * Run a call that the tool call `parentToolCallId` made through `ctx.executeTool()`. It goes
       * through the agent's tool pipeline with the session's hooks, against the callable tools.
       */
@@ -412,71 +265,55 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this._nestedToolCalls ??= new NestedToolCallRunner({
              getTools: () => this._getCallableTools(),
              isSequential: () => this.agent.toolExecution === "sequential",
-@@ -473,13 +791,13 @@
+@@ -473,7 +644,11 @@ export class AgentSession {
      _exceedsCompactionThreshold(model, projection) {
          if (model.contextWindow <= 0)
              return false;
 -        return shouldCompact(estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens, model.contextWindow, this.settingsManager.getCompactionSettings(this.model));
-+        return shouldCompact(estimateProjectedContextTokens(projection, this.sessionManager.getBranch(), model).tokens, model.contextWindow, this.settingsManager.getCompactionSettings(model));
++        const tokens = estimateProjectedContextTokens(projection, this.sessionManager.getBranch(), model).tokens;
++        const settings = this.settingsManager.getCompactionSettings(model);
++        return this._hostEnabled()
++            ? this._hostPolicy.evaluate({ tokens, contextWindow: model.contextWindow, settings }).trigger
++            : shouldCompact(tokens, model.contextWindow, settings);
      }
      async _compactBeforeNextAssistantResponse(context) {
          const projection = this.sessionManager.buildSessionProjection();
-         // A virtual selection is checked in prepareRequest, against the model the request is routed to.
-         const model = this.model;
--        if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model, projection)) {
-+        if (this._hostEnabled() || !model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model, projection)) {
-             return { ...context, messages: projection.messages };
-         }
-         await this._runAutoCompaction("threshold", false);
-@@ -506,9 +824,38 @@
-                 }, signal);
-                 return { previous, context: previous?.context ?? canonicalContext, projection };
-             };
-+            if (this._hostEnabled() && !this._hostPendingContextIsCurrent(signal)) return { action: "end" };
-+            const baseline = this._hostEnabled() ? this._hostSnapshot() : undefined;
+@@ -509,8 +684,19 @@ export class AgentSession {
              let { previous, context, projection } = await prepare();
              const model = previous?.model ?? this.agent.state.model;
              const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
-+            if (this._hostPolicy) {
-+                if (baseline && !this._hostSnapshotIsCurrent(baseline, signal)) return { action: "end" };
-+                // Routing failed before publication. Now the accepted input is durable, so use
-+                // the ordinary model error/retry path instead of losing or repeatedly draining it.
-+                if (this._hostRequestRouteError) {
-+                    const { error } = this._hostRequestRouteError;
-+                    this._hostRequestRouteError = undefined;
-+                    this._hostResumeBatch = false;
-+                    this._hostCompactedForRequest = false;
-+                    this._hostDispatchSnapshot = this._hostSnapshot();
-+                    throw error;
+-            if (!isVirtualModel(model))
++            this._hostRequestRoute = undefined;
++            const compactionChecked = this._compactionCheckedBeforeRequest;
++            this._compactionCheckedBeforeRequest = false;
++            if (!isVirtualModel(model)) {
++                // This extra trigger includes the newly published input. Do not repeat a
++                // compaction already attempted by an earlier SDK checkpoint for this request.
++                if (this._hostEnabled() && !compactionChecked && this._exceedsCompactionThreshold(model, projection)) {
++                    await this._runAutoCompaction("threshold", false, model);
++                    ({ previous, context } = await prepare());
 +                }
-+                const routed = this._hostRequestRoute;
-+                if (this._hostEnabled() && ((routed && routed.selection !== model)
-+                    || (isVirtualModel(model) && !routed))) {
-+                    this._notifyHostResult({ status: "context-changed" });
-+                    return { action: "end" };
-+                }
-+                if (routed) routed.baseline = this._hostSnapshot();
-+                await this._checkHostRequest(this._hostRequestPending ?? [], signal, false, routed?.route.model ?? model);
-+                if (this._hostPause || signal?.aborted || this._agentRunAbortRequested || this._hostDisposed) return { action: "end" };
-+                this._hostCompactedForRequest = false;
-+                this._hostResumeBatch = false;
-+                this._hostDispatchSnapshot = this._hostSnapshot();
-+                if (routed && this._hostEnabled())
-+                    return { ...previous, context, model: routed.route.model, thinkingLevel: routed.route.thinkingLevel };
-+            }
-             if (!isVirtualModel(model))
++                this._compactionCheckedBeforeRequest = false;
                  return { ...previous, context, model, thinkingLevel };
++            }
              // The selection stays in agent state; only this request uses the routed model. A routing
-@@ -533,7 +880,7 @@
+             // failure rejects, which ends the run with an error response. Only messages the user wrote
+             // start a turn; extension messages can follow them, e.g. from before_agent_start.
+@@ -532,10 +718,12 @@ export class AgentSession {
+             }
              // The route stands: the router already decided this request. The state entry does not change
              // the projection.
++            if (this._hostEnabled()) this._hostRequestRoute = { selection: model, route };
              if (this._exceedsCompactionThreshold(route.model, projection)) {
 -                await this._runAutoCompaction("threshold", false);
 +                await this._runAutoCompaction("threshold", false, route.model);
                  ({ previous, context } = await prepare());
              }
++            this._compactionCheckedBeforeRequest = false;
              return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel };
-@@ -709,8 +1056,8 @@
+         };
+     }
+@@ -709,8 +897,8 @@ export class AgentSession {
      _emitQueueUpdate() {
          this._emit({
              type: "queue_update",
@@ -487,7 +324,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          });
      }
      async _emitSessionCompactFailed(event) {
-@@ -735,13 +1082,14 @@
+@@ -735,13 +923,14 @@ export class AgentSession {
          this._resolveIdleWait = undefined;
          resolve();
      }
@@ -504,7 +341,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              this._emit({ type: "agent_settled", aborted });
          }
          finally {
-@@ -783,7 +1131,7 @@
+@@ -783,7 +972,7 @@ export class AgentSession {
          }
          // When a user message starts, check if it's from either queue and remove it BEFORE emitting
          // This ensures the UI sees the updated queue state
@@ -513,46 +350,25 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              this._overflowRecoveryAttempted = false;
              const messageText = contentText(event.message.content, "");
              // Check steering queue first
-@@ -812,6 +1160,7 @@
-         this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);
-         // Handle session persistence
-         if (event.type === "message_end") {
-+            const usageRoute = this._hostUsageRoute();
-             let entryId;
-             // Check if this is a custom message from extensions
-             if (event.message.role === "custom") {
-@@ -827,6 +1176,11 @@
-             }
-             if (entryId)
-                 this._entryIdsByMessage.set(event.message, entryId);
-+            // A failed/zero-usage reply still belongs to the dispatched physical route.
-+            if (usageRoute && event.message.role === "assistant"
-+                && event.message.provider === usageRoute.route.model.provider
-+                && event.message.model === usageRoute.route.model.id)
-+                usageRoute.baseline = this._hostSnapshot();
-             // Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
-             if (event.message.role === "assistant") {
-                 const assistantMsg = event.message;
-@@ -856,6 +1210,7 @@
+@@ -856,6 +1045,7 @@ export class AgentSession {
          }
      };
      _willRetryAfterAgentEnd(event) {
-+        if (this._hostPause || this._hostAwaitingUser || this._hostDisposed) return false;
++        if (this._hostAwaitingUser || this._hostDisposed) return false;
          if (this._agentRunAbortRequested)
              return false;
          const settings = this.settingsManager.getRetrySettings();
-@@ -1068,6 +1423,10 @@
+@@ -1068,6 +1258,9 @@ export class AgentSession {
       * Call this when completely done with the session.
       */
      dispose() {
 +        this._idleDisposed = true;
 +        this._idleLease = undefined;
-+        this._hostGeneration = (this._hostGeneration ?? 0) + 1;
 +        this._hostDisposed = true;
          try {
              this.abortRetry();
              this.abortCompaction();
-@@ -1091,7 +1450,7 @@
+@@ -1091,7 +1284,7 @@ export class AgentSession {
      // Read-only State Access
      // =========================================================================
      /** Refresh the public finalized transcript from the canonical session projection. */
@@ -561,7 +377,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this._refreshFinalizedContext();
      }
      /** Full agent state */
-@@ -1103,7 +1462,7 @@
+@@ -1103,7 +1296,7 @@ export class AgentSession {
          return this._cacheWarmer?.status;
      }
      /** Persist the cache-warming mode and immediately reconcile active warming. */
@@ -570,7 +386,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this.settingsManager.setCacheWarmingMode(mode);
          this._cacheWarmer?.onModeChanged();
      }
-@@ -1175,7 +1534,7 @@
+@@ -1175,7 +1368,7 @@ export class AgentSession {
       * Also rebuilds the system prompt to reflect the new tool set.
       * Changes take effect on the next agent turn.
       */
@@ -579,7 +395,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const previous = this.getActiveToolNames();
          this._setActiveTools(toolNames);
          // A loadout that deactivates a tool replaces the restored one, whose pending tools are dropped.
-@@ -1259,7 +1618,7 @@
+@@ -1259,7 +1452,7 @@ export class AgentSession {
              const descriptions = new Map();
              for (const { definition, sourceInfo } of hooks) {
                  try {
@@ -588,7 +404,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
                      for (const [name, description] of Object.entries(changes?.descriptions ?? {})) {
                          descriptions.set(name, description);
                      }
-@@ -1319,7 +1678,7 @@
+@@ -1319,7 +1512,7 @@ export class AgentSession {
          return this._scopedModels;
      }
      /** Update scoped models for cycling */
@@ -597,15 +413,15 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this._scopedModels = scopedModels;
      }
      /** File-based prompt templates */
-@@ -1485,6 +1844,7 @@
+@@ -1485,6 +1678,7 @@ export class AgentSession {
       * @param onStarted Called once the run's messages are prepared, before the first request.
       */
      async _startRun(trigger, onStarted) {
-+        this._hostCompactedForRequest = false;
++        this._compactionCheckedBeforeRequest = false;
          this._isAgentRunActive = true;
          this._agentRunAbortRequested = false;
          let messages;
-@@ -1502,14 +1862,18 @@
+@@ -1502,14 +1696,18 @@ export class AgentSession {
          // have while idle. No run exists yet, so they cannot split a tool call from its result.
          this._flushPendingBashMessages();
          this._flushPendingCustomMessages();
@@ -631,7 +447,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              await this.agent.prompt(messages);
              while (!this._agentRunAbortRequested) {
                  if (await this._handlePostAgentRun()) {
-@@ -1532,7 +1896,52 @@
+@@ -1532,7 +1730,53 @@ export class AgentSession {
              this._runSystemPromptOptions = undefined;
              this._flushPendingBashMessages();
              this._flushPendingCustomMessages();
@@ -650,7 +466,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +     * re-running before_agent_start handlers. Retain the original failure in durable history.
 +     */
 +    async _idleBody_retryLastFailedTurn(ref, options) {
-+        if (this._hostPause || this._hostAwaitingUser) throw new Error("Session paused: send a new message to resume");
++        if (this._hostAwaitingUser) throw new Error("Session stopped: send a new message to resume");
 +        if (!this.isIdle || this._isEmittingAgentSettled || this._isBeforeSettle || this.agent.hasQueuedMessages()) {
 +            throw new Error("Cannot retry while the session is busy or has queued messages");
 +        }
@@ -673,6 +489,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 +            this._omitRecoveryAttempt(message);
 +            this._retryAttempt = 0;
 +            this._overflowRecoveryAttempted = false;
++            this._compactionCheckedBeforeRequest = false;
 +            running = true;
 +            await this._runAgentPrompt([], message, () => options?.preflightResult?.("started"));
 +        }
@@ -685,42 +502,29 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          }
      }
      /**
-@@ -1545,7 +1954,7 @@
-         // Check if we need to compact before sending (catches aborted responses).
-         // The starting message is sent below, so do not call agent.continue() here.
-         const lastAssistant = this._findLastAssistantMessage();
--        if (lastAssistant) {
-+        if (lastAssistant && !this._hostEnabled()) {
-             await this._checkCompaction(lastAssistant, false);
-         }
-         const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-@@ -1593,6 +2002,7 @@
+@@ -1593,6 +1837,7 @@ export class AgentSession {
          return messages;
      }
      async _handlePostAgentRun() {
-+        if (this._hostPause || this._hostAwaitingUser || this._hostDisposed) return false;
++        if (this._hostAwaitingUser || this._hostDisposed) return false;
          const message = this._lastAssistantMessage;
          this._lastAssistantMessage = undefined;
          if (this._agentRunAbortRequested) {
-@@ -1621,13 +2031,15 @@
-             this._retryAttempt = 0;
-         }
+@@ -1623,11 +1868,13 @@ export class AgentSession {
          if (await this._checkCompaction(message)) {
--            return !this._agentRunAbortRequested;
--        }
-+            return !this._agentRunAbortRequested && !this._hostPause;
-+        }
-+        if (this._hostPause || this._hostAwaitingUser || this._hostDisposed) return false;
+             return !this._agentRunAbortRequested;
+         }
++        if (this._hostAwaitingUser || this._hostDisposed) return false;
          // The low-level loop drains both queues before agent_end. Messages queued by
          // agent_end handlers require a fresh run before pre-settlement handlers fire.
          return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
      }
      async _runBeforeSettleBoundary() {
-+        if (this._hostPause || this._hostAwaitingUser || this._hostDisposed) return false;
++        if (this._hostAwaitingUser || this._hostDisposed) return false;
          if (!this._extensionRunner.hasHandlers("agent_before_settle"))
              return this.agent.hasQueuedMessages();
          this._isBeforeSettle = true;
-@@ -1692,7 +2104,7 @@
+@@ -1692,7 +1939,7 @@ export class AgentSession {
       * @throws Error if streaming and no streamingBehavior specified
       * @throws Error if no model selected or no API key available (when not streaming)
       */
@@ -729,23 +533,22 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (this._isEmittingAgentSettled) {
              this._deferredSettledActions.push(async () => await this.prompt(text, options));
              return;
-@@ -1744,6 +2156,15 @@
-         if (expandPromptTemplates) {
+@@ -1745,6 +1992,14 @@ export class AgentSession {
              expandedText = this._expandSkillCommand(expandedText);
              expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
-+        }
-+        if (this._hostPolicy && !this.isStreaming && (this._hostPause || this._hostAwaitingUser || this.agent.hasQueuedMessages())) {
+         }
++        if (this._hostPolicy && !this.isStreaming && (this._hostAwaitingUser || this.agent.hasQueuedMessages())) {
 +            if ((options?.source ?? "interactive") === "extension") {
 +                await this._queueFollowUp(expandedText, currentImages);
 +                preflightResult?.("queued");
 +                return;
 +            }
 +            this._hostResumeBatch = true;
-+            this._hostCompactedForRequest = false;
-         }
++        }
          // If streaming, queue via steer() or followUp() based on option
          if (this.isStreaming) {
-@@ -1859,7 +2280,7 @@
+             if (!options?.streamingBehavior) {
+@@ -1859,7 +2114,7 @@ export class AgentSession {
       * @param options Input source; defaults to interactive
       * @throws Error if text is an extension command
       */
@@ -754,7 +557,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
      }
      /**
-@@ -1870,15 +2291,14 @@
+@@ -1870,15 +2125,14 @@ export class AgentSession {
       * @param options Input source; defaults to interactive
       * @throws Error if text is an extension command
       */
@@ -772,7 +575,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const content = [{ type: "text", text }];
          if (images) {
              content.push(...images);
-@@ -1887,13 +2307,13 @@
+@@ -1887,13 +2141,13 @@ export class AgentSession {
          if (images?.length)
              this._queuedMessagesWithImages.add(message);
          this.agent.steer(message);
@@ -788,7 +591,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const content = [{ type: "text", text }];
          if (images) {
              content.push(...images);
-@@ -1902,6 +2322,7 @@
+@@ -1902,6 +2156,7 @@ export class AgentSession {
          if (images?.length)
              this._queuedMessagesWithImages.add(message);
          this.agent.followUp(message);
@@ -796,7 +599,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
      }
      /** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
      async _normalizeQueuedMessageImages(message) {
-@@ -1943,7 +2364,7 @@
+@@ -1943,7 +2198,7 @@ export class AgentSession {
       * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
       * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
       */
@@ -805,12 +608,12 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const appMessage = {
              role: "custom",
              customType: message.customType,
-@@ -1953,6 +2374,13 @@
+@@ -1953,6 +2208,13 @@ export class AgentSession {
              details: message.details,
              timestamp: Date.now(),
          };
 +        if (this._hostPolicy) this.agent.orderPendingMessages([appMessage]);
-+        if (this._hostPolicy && (this._hostPause || this._hostAwaitingUser)
++        if (this._hostPolicy && this._hostAwaitingUser
 +            && options?.triggerTurn && options.deliverAs !== "nextTurn") {
 +            this.agent.followUp(appMessage);
 +            this._emitQueueUpdate();
@@ -819,7 +622,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (options?.deliverAs === "nextTurn") {
              this._pendingNextTurnMessages.push(appMessage);
          }
-@@ -2009,7 +2437,7 @@
+@@ -2009,7 +2271,7 @@ export class AgentSession {
       * @param options.deliverAs Delivery mode when streaming: "steer" or "followUp"
       * @param options.expandPromptTemplates Whether to dispatch extension commands and expand skill commands and prompt templates. Default: false.
       */
@@ -828,7 +631,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          // Normalize content to text string + optional images
          let text;
          let images;
-@@ -2043,26 +2471,28 @@
+@@ -2043,26 +2305,28 @@ export class AgentSession {
       * Useful for restoring to editor when user aborts.
       * @returns Object with steering and followUp arrays
       */
@@ -863,14 +666,13 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
      }
      get resourceLoader() {
          return this._resourceLoader;
-@@ -2071,6 +2501,15 @@
+@@ -2071,6 +2335,14 @@ export class AgentSession {
       * Abort current operation and wait for agent to become idle.
       */
      async abort() {
 +        if (this._hostEnabled()) {
 +            this._hostAwaitingUser = true;
 +            this._hostResumeBatch = false;
-+            this._hostCompactedForRequest = false;
 +        }
 +        await this._abortCurrentOperation();
 +    }
@@ -879,7 +681,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (this._isAgentRunActive) {
              this._agentRunAbortRequested = true;
          }
-@@ -2107,12 +2546,13 @@
+@@ -2107,12 +2379,13 @@ export class AgentSession {
       * Persists to global defaults only when options.persist is true.
       * @throws Error if no auth is configured for the model
       */
@@ -890,11 +692,11 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          }
          const previousModel = this.model;
          const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
-+        this._hostGeneration = (this._hostGeneration ?? 0) + 1;
++        this._hostRequestRoute = undefined;
          this.agent.state.model = model;
          this.sessionManager.appendModelChange(model.provider, model.id);
          if (options.persist) {
-@@ -2145,7 +2585,7 @@
+@@ -2145,7 +2418,7 @@ export class AgentSession {
       * @param direction - "forward" (default) or "backward"
       * @returns The new model info, or undefined if only one model available
       */
@@ -903,7 +705,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (this._scopedModels.length > 0) {
              return this._cycleScopedModel(direction, options);
          }
-@@ -2207,7 +2647,7 @@
+@@ -2207,7 +2480,7 @@ export class AgentSession {
       * Saves the clamped level to the session transcript only if the level actually changes.
       * Persists the requested level to global defaults only when options.persist is true.
       */
@@ -912,7 +714,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const availableLevels = this.getAvailableThinkingLevels();
          const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
          // Only persist if actually changing
-@@ -2231,7 +2671,7 @@
+@@ -2231,7 +2504,7 @@ export class AgentSession {
       * Cycle to next thinking level.
       * @returns New level, or undefined if model doesn't support thinking
       */
@@ -921,7 +723,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (!this.supportsThinking())
              return undefined;
          const levels = this.getAvailableThinkingLevels();
-@@ -2275,7 +2715,7 @@
+@@ -2275,7 +2548,7 @@ export class AgentSession {
      // =========================================================================
      // Queue Mode Management
      // =========================================================================
@@ -930,7 +732,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this.agent.steeringMode = this.settingsManager.getSteeringMode();
          this.agent.followUpMode = this.settingsManager.getFollowUpMode();
      }
-@@ -2283,7 +2723,7 @@
+@@ -2283,7 +2556,7 @@ export class AgentSession {
       * Set steering message mode.
       * Saves to settings.
       */
@@ -939,7 +741,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this.agent.steeringMode = mode;
          this.settingsManager.setSteeringMode(mode);
      }
-@@ -2291,7 +2731,7 @@
+@@ -2291,7 +2564,7 @@ export class AgentSession {
       * Set follow-up message mode.
       * Saves to settings.
       */
@@ -948,49 +750,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this.agent.followUpMode = mode;
          this.settingsManager.setFollowUpMode(mode);
      }
-@@ -2300,9 +2740,38 @@
-     // =========================================================================
-     /** Generate Pi's built-in compaction summary for manual and automatic compaction. */
-     async _runDefaultCompaction(preparation, model, customInstructions, signal, reason) {
--        // Resolve the request only when Pi summarizes itself: routing may call models or fail.
--        const request = await this._getSummarizationRequestAuth(model, signal);
--        return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal, request.thinkingLevel, this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(), this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
-+        const host = reason !== "manual" && this._hostEnabled();
-+        if (!host) {
-+            const request = await this._getSummarizationRequestAuth(model, signal);
-+            return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal,
-+                request.thinkingLevel, this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(),
-+                this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
-+        }
-+        // Each summary's existing retry loop owns preparation and streaming together.
-+        // No outer retry: a successful first part is never generated again.
-+        const failure = (error, requestModel = model) => ({ role: "assistant", api: requestModel.api,
-+            provider: requestModel.provider, model: requestModel.id, content: [], timestamp: Date.now(),
-+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-+            stopReason: signal?.aborted ? "aborted" : "error",
-+            errorMessage: this._hostPolicy.describeError?.(error) ?? String(error) });
-+        const stream = async (_model, context, options) => {
-+            let request;
-+            try {
-+                signal?.throwIfAborted();
-+                request = await this._getSummarizationRequestAuth(model, signal);
-+                signal?.throwIfAborted();
-+                const response = await this.agent.streamFunction(request.model, context, {
-+                    ...options, apiKey: request.apiKey, headers: request.headers, env: request.env,
-+                    reasoning: request.model.reasoning && request.thinkingLevel !== "off" ? request.thinkingLevel : undefined,
-+                });
-+                return { ...response, result: async () => {
-+                    try { return await response.result(); } catch (error) { return failure(error, request.model); }
-+                } };
-+            } catch (error) { return { result: async () => failure(error, request?.model) }; }
-+        };
-+        return compact(preparation, model, undefined, undefined, customInstructions, signal, this.thinkingLevel,
-+            stream, undefined, this._hostPolicy.retry, this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
-     }
-     _clearManualCompactionState() {
-         this._compactionAbortController = undefined;
-@@ -2323,8 +2792,8 @@
+@@ -2323,8 +2596,8 @@ export class AgentSession {
       *
       * @param customInstructions Optional instructions for the compaction summary
       */
@@ -1001,23 +761,16 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this._compactionAbortController = new AbortController();
          this._emit({ type: "compaction_start", reason: "manual" });
          let fromExtension = false;
-@@ -2536,12 +3005,14 @@
+@@ -2536,7 +2809,7 @@ export class AgentSession {
              // Case 2: the response completed successfully. Compact, but do not retry because
              // agent.continue() cannot continue from a completed assistant response.
              if (!willRetry) {
 -                return await this._runAutoCompaction("overflow", false);
-+                if (this._hostEnabled()) return false;
 +                return await this._runAutoCompaction("overflow", false, messageModel ?? this.model);
              }
              if (this._overflowRecoveryAttempted) {
                  const errorMessage = contextOverflow
-                     ? "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
-                     : "Truncated response recovery failed after one compact-and-retry attempt.";
-+                if (this._hostEnabled()) this._notifyHostResult({ status: "failed", errorMessage });
-                 this._emit({
-                     type: "compaction_end",
-                     reason: "overflow",
-@@ -2562,45 +3033,20 @@
+@@ -2562,7 +2835,7 @@ export class AgentSession {
              // Persistently omit the selected final attempt before post-run recovery compaction.
              this._overflowRecoveryAttempted = true;
              this._omitRecoveryAttempt(assistantMessage);
@@ -1026,9 +779,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              if (retry)
                  this._failedResponse = assistantMessage;
              return retry;
-         }
-+        if (this._hostEnabled()) return false;
-         // Case 3: threshold compaction without retry.
+@@ -2571,36 +2844,9 @@ export class AgentSession {
          // For error messages or all-zero usage messages, estimate from the last valid response.
          // This ensures sessions that hit persistent API errors (e.g. 529) or malformed zero-usage
          // responses can still compact and do not reset context accounting.
@@ -1063,13 +814,12 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
 -        if (shouldCompact(contextTokens, contextWindow, settings)) {
 -            return await this._runAutoCompaction("threshold", false);
 +        const effectiveModel = messageModel ?? this._limitsModel();
-+        const contextTokens = estimateProjectedContextTokens(currentProjection, branch, effectiveModel).tokens;
-+        if (shouldCompact(contextTokens, effectiveModel?.contextWindow ?? 0, this.settingsManager.getCompactionSettings(effectiveModel))) {
++        if (effectiveModel && this._exceedsCompactionThreshold(effectiveModel, currentProjection)) {
 +            return await this._runAutoCompaction("threshold", false, effectiveModel);
          }
          return false;
      }
-@@ -2614,9 +3060,9 @@
+@@ -2614,9 +2860,9 @@ export class AgentSession {
       * @param willRetry Whether to continue the interrupted turn after overflow compaction
       * @returns Whether the post-run loop should call `agent.continue()`
       */
@@ -1081,22 +831,15 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          let abortController;
          let started = false;
          let fromExtension = false;
-@@ -2626,8 +3072,13 @@
-                 return false;
-             }
-             const pathEntries = this.sessionManager.getBranch();
--            const preparation = prepareCompaction(pathEntries, settings);
-+            const host = this._hostEnabled();
-+            const baseline = { leaf: this.sessionManager.getLeafId(), model: this.model, generation: this._hostGeneration };
-+            const preparation = prepareCompaction(pathEntries, host
-+                ? { ...settings, keepRecentTokens: Math.max(settings.keepRecentTokens, this._hostProtectedRecentTokens()) }
-+                : settings);
+@@ -2630,6 +2876,7 @@ export class AgentSession {
              if (!preparation) {
-+                if (host) this._notifyHostResult({ status: "nothing-to-compact" });
                  return false;
              }
++            this._compactionCheckedBeforeRequest = true;
              abortController = new AbortController();
-@@ -2640,6 +3091,7 @@
+             this._autoCompactionAbortController = abortController;
+             started = true;
+@@ -2640,6 +2887,7 @@ export class AgentSession {
                  const extensionResult = (await this._extensionRunner.emit({
                      type: "session_before_compact",
                      preparation,
@@ -1104,44 +847,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
                      branchEntries: pathEntries,
                      customInstructions: undefined,
                      reason,
-@@ -2679,7 +3131,14 @@
-                 details = compactResult.details;
-             }
-             abortController.signal.throwIfAborted();
-+            if (host && (baseline.leaf !== this.sessionManager.getLeafId() || baseline.model !== this.model
-+                || baseline.generation !== this._hostGeneration || this._hostDisposed)) {
-+                const error = new Error("Context changed before compaction could be committed");
-+                error.contextChanged = true;
-+                throw error;
-+            }
-             this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-+            if (host && this._hostRequestRoute) this._hostRequestRoute.baseline = this._hostSnapshot();
-             const newEntries = this.sessionManager.getEntries();
-             this._refreshFinalizedContext();
-             const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
-@@ -2703,6 +3162,10 @@
-                 details,
-             };
-             this._emit({ type: "compaction_end", reason, result, aborted: false, willRetry });
-+            if (this._hostEnabled()) {
-+                this._hostCompactedForRequest = true;
-+                this._notifyHostResult({ status: "success" });
-+            }
-             if (willRetry)
-                 return true;
-             // Auto-compaction can complete while follow-up/steering/custom messages are waiting.
-@@ -2712,6 +3175,10 @@
-         catch (error) {
-             const message = error instanceof Error ? error.message : "compaction failed";
-             const aborted = abortController?.signal.aborted === true || cancelledByExtension;
-+            if (this._hostEnabled() && !aborted && !this._hostDisposed) {
-+                this._notifyHostResult({ status: error?.contextChanged ? "context-changed" : "failed", errorMessage: message });
-+            }
-+            if (this._hostEnabled() && aborted && !this._hostDisposed) this._notifyHostResult({ status: "cancelled" });
-             if (started) {
-                 const errorMessage = aborted
-                     ? undefined
-@@ -2746,14 +3213,14 @@
+@@ -2746,14 +2994,14 @@ export class AgentSession {
      /**
       * Toggle auto-compaction setting.
       */
@@ -1158,7 +864,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (bindings.uiContext !== undefined) {
              this._extensionUIContext = bindings.uiContext;
          }
-@@ -2777,7 +3244,7 @@
+@@ -2777,7 +3025,7 @@ export class AgentSession {
          this._extensionRunner.reportUnhandledMcpServers();
          await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
      }
@@ -1167,7 +873,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (!this._extensionRunner.hasHandlers("resources_discover")) {
              return;
          }
-@@ -2858,6 +3325,9 @@
+@@ -2858,6 +3106,9 @@ export class AgentSession {
              return [...extensionCommands, ...templates, ...skills];
          };
          runner.bindCore({
@@ -1177,7 +883,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              sendMessage: (message, options) => {
                  this.sendCustomMessage(message, options).catch((err) => {
                      runner.emitError({
-@@ -2876,27 +3346,21 @@
+@@ -2876,27 +3127,21 @@ export class AgentSession {
                      });
                  });
              },
@@ -1209,7 +915,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              getCommands,
              setModel: async (model) => {
                  if (!this._modelRuntime.hasConfiguredAuth(model.provider))
-@@ -2941,26 +3405,26 @@
+@@ -2941,26 +3186,26 @@ export class AgentSession {
              executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
              getCallableTools: () => this._getCallableTools(),
          }, {
@@ -1246,7 +952,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          });
      }
      _refreshToolRegistry(options) {
-@@ -3091,13 +3555,14 @@
+@@ -3091,13 +3336,14 @@ export class AgentSession {
              includeAllExtensionTools: options.includeAllExtensionTools,
          });
      }
@@ -1258,11 +964,11 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (this.isCompacting) {
              throw new Error("Wait for compaction to finish before reloading.");
          }
-+        this._hostGeneration = (this._hostGeneration ?? 0) + 1;
++        this._hostRequestRoute = undefined;
          const oldRunner = this._extensionRunner;
          const previousFlagValues = oldRunner.getFlagValues();
          await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
-@@ -3242,7 +3707,7 @@
+@@ -3242,7 +3488,7 @@ export class AgentSession {
      /**
       * Toggle auto-retry setting.
       */
@@ -1271,7 +977,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this.settingsManager.setRetryEnabled(enabled);
      }
      // =========================================================================
-@@ -3257,7 +3722,7 @@
+@@ -3257,7 +3503,7 @@ export class AgentSession {
       * @param options.id Optional identifier included in bash execution update events
       * @param options.operations Custom BashOperations for remote execution
       */
@@ -1280,7 +986,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const abortController = new AbortController();
          this._bashAbortControllers.add(abortController);
          // Apply command prefix if configured (e.g., "shopt -s expand_aliases" for alias support)
-@@ -3283,7 +3748,7 @@
+@@ -3283,7 +3529,7 @@ export class AgentSession {
       * Record a bash execution result in session history.
       * Used by executeBash and by extensions that handle bash execution themselves.
       */
@@ -1289,7 +995,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const bashMessage = {
              role: "bashExecution",
              command,
-@@ -3340,7 +3805,7 @@
+@@ -3340,7 +3586,7 @@ export class AgentSession {
      /**
       * Set a display name for the current session.
       */
@@ -1298,7 +1004,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          this.sessionManager.appendSessionInfo(name);
          const event = { type: "session_info_changed", name: this.sessionManager.getSessionName() };
          this._emit(event);
-@@ -3360,7 +3825,7 @@
+@@ -3360,7 +3606,7 @@ export class AgentSession {
       * @param options.label Label to attach to the branch summary entry
       * @returns Result with editorText (if user message) and cancelled status
       */
@@ -1307,7 +1013,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (this.isStreaming || this._promptPreflightCount > 0) {
              throw new Error("Wait for the current response to finish before navigating the session tree.");
          }
-@@ -3479,6 +3944,8 @@
+@@ -3479,6 +3725,8 @@ export class AgentSession {
                  // Non-user message: leaf = selected node
                  newLeafId = targetId;
              }
@@ -1316,7 +1022,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
              // Switch leaf (with or without summary)
              // Summary is attached at the navigation target position (newLeafId), not the old branch
              let summaryEntry;
-@@ -3605,7 +4072,7 @@
+@@ -3605,7 +3853,7 @@ export class AgentSession {
          };
      }
      getContextUsage() {
@@ -1325,7 +1031,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (!model)
              return undefined;
          const contextWindow = model.contextWindow ?? 0;
-@@ -3631,7 +4098,7 @@
+@@ -3631,7 +3879,7 @@ export class AgentSession {
              if (!hasPostCompactionUsage)
                  return { tokens: null, contextWindow, percent: null };
          }
@@ -1334,7 +1040,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          const percent = (estimate.tokens / contextWindow) * 100;
          return {
              tokens: estimate.tokens,
-@@ -3672,7 +4139,7 @@
+@@ -3672,7 +3920,7 @@ export class AgentSession {
       * Ask the current model to describe what went wrong in this session for a bug report.
       * Used when the user declines to share the transcript itself.
       */
@@ -1344,9 +1050,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-sessio
          if (!model) {
              throw new Error("No model selected");
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts
+index bdf9448..c2b2d85 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts
-@@ -38,6 +38,7 @@
+@@ -38,6 +38,7 @@ export interface CacheWarmRequest {
   */
  export declare class CacheWarmer {
      private run?;
@@ -1354,7 +1061,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer
      private inactive;
      private readonly models;
      private readonly sessionManager;
-@@ -47,6 +48,7 @@
+@@ -47,6 +48,7 @@ export declare class CacheWarmer {
      /** Called with the persisted usage entry after each successful refresh. */
      onWarmed?: (entry: UsageEntry) => void;
      constructor(models: Pick<ModelRuntime, "streamSimple">, sessionManager: Pick<SessionManager, "appendUsage" | "getBranch">, getMode: () => CacheWarmingMode, decide?: (event: CacheWarmingDecisionEvent) => Promise<CacheWarmingAction>);
@@ -1362,7 +1069,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer
      get status(): CacheWarmingStatus;
      /** Keep the prompt cache entry written by `request` warm while `isCurrent` holds. */
      start(request: CacheWarmRequest, isCurrent: () => boolean): void;
-@@ -58,6 +60,7 @@
+@@ -58,6 +60,7 @@ export declare class CacheWarmer {
      private stop;
      private schedule;
      private refresh;
@@ -1371,9 +1078,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer
      private validateRun;
      private getModeStopReason;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js
+index 9312abf..a58bc6d 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,7 @@ function lastPromptTokens(entries) {
   */
  export class CacheWarmer {
      run;
@@ -1381,7 +1089,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer
      inactive;
      models;
      sessionManager;
-@@ -32,6 +33,9 @@
+@@ -32,6 +33,9 @@ export class CacheWarmer {
          this.decide = decide;
          this.inactive = { state: "inactive", reason: "waiting for first request" };
      }
@@ -1391,7 +1099,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer
      get status() {
          if (this.getMode() === "off")
              return { state: "inactive", reason: "cache warming disabled" };
-@@ -145,6 +149,15 @@
+@@ -145,6 +149,15 @@ export class CacheWarmer {
          run.timer.unref?.();
      }
      async refresh(run) {
@@ -1408,9 +1116,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer
          if (!this.validateRun(run))
              return;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.d.ts
+index 4c2a270..489ffac 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.d.ts
-@@ -52,7 +52,7 @@
+@@ -52,7 +52,7 @@ export interface ContextUsageEstimate {
   */
  export declare function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate;
  /** Estimate projected context without trusting usage captured before a later edit or compaction. */
@@ -1420,9 +1129,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/c
   * Check if compaction should trigger based on context usage.
   */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js
+index 9b1a409..7c821f2 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js
-@@ -134,7 +134,7 @@
+@@ -134,7 +134,7 @@ export function estimateContextTokens(messages) {
      };
  }
  /** Estimate projected context without trusting usage captured before a later edit or compaction. */
@@ -1431,7 +1141,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/c
      const estimate = estimateContextTokens(projection.messages);
      if (estimate.lastUsageIndex !== null) {
          let projectedMessageIndex = 0;
-@@ -156,7 +156,10 @@
+@@ -156,7 +156,10 @@ export function estimateProjectedContextTokens(projection, branchEntries) {
                  break;
              }
          }
@@ -1444,9 +1154,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/c
      }
      const currentSystem = getCurrentSystemMessage(projection.messages);
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts
+index 10d4360..8e5dec9 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts
-@@ -3,10 +3,10 @@
+@@ -3,7 +3,7 @@
   */
  export type { SlashCommandInfo, SlashCommandSource } from "../slash-commands.ts";
  export type { SourceInfo } from "../source-info.ts";
@@ -1455,15 +1166,11 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/i
  export type { ExtensionErrorListener, ForkHandler, NavigateTreeHandler, NewSessionHandler, ShutdownHandler, SwitchSessionHandler, } from "./runner.ts";
  export { ExtensionRunner } from "./runner.ts";
  export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppendEntryHandler, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BashToolResultEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, CustomToolResultEvent, EditorFactory, EditToolCallEvent, EditToolResultEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionMode, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, FindToolResultEvent, GetActiveToolsHandler, GetAllToolsHandler, GetCommandsHandler, GetThinkingLevelHandler, GrepToolCallEvent, GrepToolResultEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, LsToolResultEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PowerShellToolCallEvent, PowerShellToolResultEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, ReadToolResultEvent, RegisteredCommand, RegisteredTool, ReplacedSessionContext, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SendMessageHandler, SendUserMessageHandler, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SetActiveToolsHandler, SetLabelHandler, SetModelHandler, SetThinkingLevelHandler, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TreePreparation, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, WriteToolResultEvent, } from "./types.ts";
- export { defineTool, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, } from "./types.ts";
- export { wrapRegisteredTool, wrapRegisteredTools } from "./wrapper.ts";
--//# sourceMappingURL=index.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=index.d.ts.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js
+index 44999c0..ab158d8 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js
-@@ -1,9 +1,9 @@
+@@ -1,7 +1,7 @@
  /**
   * Extension system for lifecycle events and custom tools.
   */
@@ -1472,11 +1179,8 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/i
  export { ExtensionRunner } from "./runner.js";
  // Type guards
  export { defineTool, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, } from "./types.js";
- export { wrapRegisteredTool, wrapRegisteredTools } from "./wrapper.js";
--//# sourceMappingURL=index.js.map
-\ No newline at end of file
-+//# sourceMappingURL=index.js.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts
+index 2550734..1859f1c 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts
 @@ -3,7 +3,15 @@
@@ -1496,14 +1200,8 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
  export declare function clearExtensionCache(): void;
  /**
   * Create a runtime with throwing stubs for action methods.
-@@ -20,4 +28,4 @@
-  * Discover and load extensions from standard locations.
-  */
- export declare function discoverAndLoadExtensions(configuredPaths: string[], cwd: string, agentDir?: string, eventBus?: EventBus): Promise<LoadExtensionsResult>;
--//# sourceMappingURL=loader.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=loader.d.ts.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
+index 7fad6e0..190664e 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
 @@ -2,6 +2,7 @@
@@ -1514,7 +1212,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
  import * as fs from "node:fs";
  import { createRequire } from "node:module";
  import * as path from "node:path";
-@@ -16,6 +17,23 @@
+@@ -16,6 +17,23 @@ import { readPiManifest } from "../pi-manifest.js";
  import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.js";
  import { time } from "../timings.js";
  const require = createRequire(import.meta.url);
@@ -1538,7 +1236,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
  const isNodeSeaBinary = ("sea" in process.features && process.features.sea === true) ||
      process.getBuiltinModule("node:sea")?.isSea() === true;
  const isTypeScriptSourceRuntime = !isBunBinary && path.extname(fileURLToPath(import.meta.url)) === ".ts";
-@@ -120,6 +138,9 @@
+@@ -120,6 +138,9 @@ export function createExtensionRuntime() {
          }
      };
      const runtime = {
@@ -1548,7 +1246,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
          sendMessage: notInitialized,
          sendUserMessage: notInitialized,
          appendEntry: notInitialized,
-@@ -193,6 +214,7 @@
+@@ -193,6 +214,7 @@ export function createExtensionRuntime() {
   */
  const DEFAULT_MARKDOWN_MESSAGE_TYPES = ["user", "assistant", "assistant-thinking"];
  function createExtensionAPI(extension, runtime, cwd, eventBus) {
@@ -1556,7 +1254,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
      const pendingFlagValues = new Map();
      const pendingRuntimeChanges = [];
      const loadingUnsubscribers = [];
-@@ -207,7 +229,7 @@
+@@ -207,7 +229,7 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          if (state === "loading")
              pendingRuntimeChanges.push(change);
          else
@@ -1565,7 +1263,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
      };
      const clearPending = () => {
          pendingFlagValues.clear();
-@@ -218,32 +240,56 @@
+@@ -218,32 +240,56 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          // Registration methods - write to extension
          on(event, handler) {
              assertActive();
@@ -1641,7 +1339,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
          },
          registerCommand(name, options) {
              assertActive();
-@@ -253,52 +299,56 @@
+@@ -253,52 +299,56 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
              if (typeof options?.handler !== "function") {
                  throw new Error(`Command "/${name}" registered by extension "${extension.path}" must define handler().`);
              }
@@ -1717,7 +1415,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
          },
          // Flag access - checks extension registered it, reads from runtime
          getFlag(name) {
-@@ -334,7 +384,8 @@
+@@ -334,7 +384,8 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          },
          exec(command, args, options) {
              assertActive();
@@ -1727,7 +1425,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
          },
          getActiveTools() {
              assertActive();
-@@ -433,12 +484,33 @@
+@@ -433,12 +484,33 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
                  const unsubscribe = runtime.trackEventBusSubscription(eventBus.on(channel, handler));
                  if (state === "loading")
                      loadingUnsubscribers.push(unsubscribe);
@@ -1763,12 +1461,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
          commit: () => {
              if (state !== "loading")
                  return;
-@@ -460,6 +532,52 @@
-                 unsubscribe();
-             clearPending();
+@@ -462,6 +534,52 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          },
-+    };
-+}
+     };
+ }
 +/** Bind existing tool closures and tool authorization hooks to a new runtime without rerunning factories. */
 +export function inheritExtensionTools({ source, target, tools, cwd, eventBus }) {
 +    const scope = { runtime: target.runtime, apis: new Map() };
@@ -1813,20 +1509,16 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/l
 +        ...target,
 +        // Host permission/owner gates run after awaited inherited authorization hooks.
 +        extensions: [...[...copies.values()].filter((copy) => copy.tools.size || copy.handlers.size), ...target.extensions],
-     };
- }
++    };
++}
  function isCurrentCacheToken(cacheToken) {
-@@ -707,4 +825,4 @@
-     }
-     return loadExtensions(allPaths, resolvedCwd, eventBus);
- }
--//# sourceMappingURL=loader.js.map
-\ No newline at end of file
-+//# sourceMappingURL=loader.js.map
+     return (cacheToken !== undefined &&
+         extensionCacheCwd === cacheToken.cwd &&
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
+index 79d0da0..9df0943 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
-@@ -207,6 +207,9 @@
+@@ -207,6 +207,9 @@ export class ExtensionRunner {
      }
      bindCore(actions, contextActions, providerActions) {
          // Copy actions into the shared runtime (all extension APIs reference this)
@@ -1836,7 +1528,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          this.runtime.sendMessage = actions.sendMessage;
          this.runtime.sendUserMessage = actions.sendUserMessage;
          this.runtime.appendEntry = actions.appendEntry;
-@@ -764,7 +767,8 @@
+@@ -764,7 +767,8 @@ export class ExtensionRunner {
          };
          return context;
      }
@@ -1846,7 +1538,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let entries = [];
          let shouldContinue = false;
-@@ -819,6 +823,10 @@
+@@ -819,6 +823,10 @@ export class ExtensionRunner {
              event.type === "session_before_tree");
      }
      async emit(event) {
@@ -1857,7 +1549,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let result;
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
-@@ -847,7 +855,8 @@
+@@ -847,7 +855,8 @@ export class ExtensionRunner {
          return result;
      }
      /** Returns the event's own action unless a handler overrides it; the last override wins. */
@@ -1867,7 +1559,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let action = event.action;
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
-@@ -869,7 +878,8 @@
+@@ -869,7 +878,8 @@ export class ExtensionRunner {
          }
          return action;
      }
@@ -1877,7 +1569,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let currentMessage = event.message;
          let modified = false;
-@@ -905,7 +915,8 @@
+@@ -905,7 +915,8 @@ export class ExtensionRunner {
          }
          return modified ? currentMessage : undefined;
      }
@@ -1887,7 +1579,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          const currentEvent = { ...event };
          let modified = false;
-@@ -962,7 +973,8 @@
+@@ -962,7 +973,8 @@ export class ExtensionRunner {
              usage: currentEvent.usage,
          };
      }
@@ -1897,7 +1589,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let result;
          for (const { handlers } of snapshotEventHandlers(this.extensions, "tool_call")) {
-@@ -978,7 +990,8 @@
+@@ -978,7 +990,8 @@ export class ExtensionRunner {
          }
          return result;
      }
@@ -1907,7 +1599,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "user_bash")) {
              for (const handler of handlers) {
-@@ -1011,7 +1024,8 @@
+@@ -1011,7 +1024,8 @@ export class ExtensionRunner {
       * only and Pi restores the prompt and tool state after each; `context_with_system`
       * handlers then see the full transcript and their output is used as returned.
       */
@@ -1917,7 +1609,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let currentMessages = structuredClone(messages);
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context")) {
-@@ -1071,7 +1085,8 @@
+@@ -1071,7 +1085,8 @@ export class ExtensionRunner {
          }
          return currentMessages;
      }
@@ -1927,7 +1619,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          let currentPayload = payload;
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_request")) {
-@@ -1100,7 +1115,8 @@
+@@ -1100,7 +1115,8 @@ export class ExtensionRunner {
          }
          return currentPayload;
      }
@@ -1937,7 +1629,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_headers")) {
              for (const handler of handlers) {
-@@ -1126,7 +1142,8 @@
+@@ -1126,7 +1142,8 @@ export class ExtensionRunner {
          }
          return headers;
      }
@@ -1947,7 +1639,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
          const renderCurrentSystemPrompt = () => buildSystemPrompt(currentOptions);
          const ctx = Object.defineProperties({}, Object.getOwnPropertyDescriptors(this.createContext()));
-@@ -1170,7 +1187,8 @@
+@@ -1170,7 +1187,8 @@ export class ExtensionRunner {
          }
          return { messages, systemPromptOptions: currentOptions };
      }
@@ -1957,7 +1649,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          const ctx = this.createContext();
          const skillPaths = [];
          const promptPaths = [];
-@@ -1206,7 +1224,8 @@
+@@ -1206,7 +1224,8 @@ export class ExtensionRunner {
          return { skillPaths, promptPaths, themePaths };
      }
      /** Emit input event. Transforms chain, "handled" short-circuits. */
@@ -1968,9 +1660,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/r
          let currentText = text;
          let currentImages = images;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
+index f527dee..12af6dc 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
-@@ -619,6 +619,8 @@
+@@ -619,6 +619,8 @@ export interface SessionBeforeForkEvent {
  }
  /** Fired before context compaction (can be cancelled or customized) */
  export interface SessionBeforeCompactEvent {
@@ -1979,7 +1672,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/t
      type: "session_before_compact";
      preparation: CompactionPreparation;
      branchEntries: SessionEntry[];
-@@ -1639,6 +1641,9 @@
+@@ -1639,6 +1641,9 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
   * Contains flag values (defaults set during registration, CLI values set after).
   */
  export interface ExtensionRuntimeState {
@@ -1989,7 +1682,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/t
      flagValues: Map<string, boolean | string>;
      /** Legacy provider-config registrations queued during extension loading, processed when runner binds. */
      pendingProviderRegistrations: Array<{
-@@ -1683,6 +1688,9 @@
+@@ -1683,6 +1688,9 @@ export interface ExtensionRuntimeState {
   * Provided to runner.initialize(), copied into the shared runtime.
   */
  export interface ExtensionActions {
@@ -2000,9 +1693,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/t
      sendUserMessage: SendUserMessageHandler;
      appendEntry: AppendEntryHandler;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
+index c042aaf..4dc3c23 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
-@@ -259,7 +259,7 @@
+@@ -259,7 +259,7 @@ export declare class SessionManager {
       * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
       */
      private _hasConversation;
@@ -2011,7 +1705,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
      private _appendEntry;
      /** Append a message as child of current leaf, then advance leaf. Returns entry id.
       * Does not allow writing CompactionSummaryMessage and BranchSummaryMessage directly.
-@@ -277,7 +277,7 @@
+@@ -277,7 +277,7 @@ export declare class SessionManager {
      /** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
      appendCompaction<T = unknown>(summary: string, firstKeptEntryId: string | null, tokensBefore: number, details?: T, fromHook?: boolean, usage?: Usage): string;
      /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
@@ -2021,6 +1715,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
      appendSessionInfo(name: string): string;
      /** Get the current session name from the latest session_info entry, if any. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
+index 7ee0501..9d290bb 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 @@ -1,6 +1,6 @@
@@ -2031,7 +1726,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
  import { readdir, stat } from "fs/promises";
  import { basename, join, resolve } from "path";
  import { createInterface } from "readline";
-@@ -792,7 +792,10 @@
+@@ -792,7 +792,10 @@ export class SessionManager {
      _hasConversation() {
          return this.fileEntries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
      }
@@ -2043,18 +1738,16 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
          if (!this.persist || !this.sessionFile)
              return;
          if (!this.flushed) {
-@@ -810,16 +813,17 @@
+@@ -810,16 +813,17 @@ export class SessionManager {
              this.flushed = true;
          }
          else {
 -            appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
--        }
--    }
--    _appendEntry(entry) {
 +            appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`,
 +                requireExisting ? { flag: constants.O_WRONLY | constants.O_APPEND } : undefined);
-+        }
-+    }
+         }
+     }
+-    _appendEntry(entry) {
 +    _appendEntry(entry, requireExisting = false) {
          const previousLeafId = this.leafId;
          this.fileEntries.push(entry);
@@ -2066,7 +1759,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
          }
          catch (error) {
              // Keep memory in line with the file: an entry that was not written must not become the
-@@ -910,7 +914,7 @@
+@@ -910,7 +914,7 @@ export class SessionManager {
          return entry.id;
      }
      /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
@@ -2075,7 +1768,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
          const entry = {
              type: "custom",
              customType,
-@@ -919,7 +923,7 @@
+@@ -919,7 +923,7 @@ export class SessionManager {
              parentId: this.leafId,
              timestamp: new Date().toISOString(),
          };
@@ -2085,9 +1778,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-mana
      }
      /** Append a session info entry (e.g., display name). Returns entry id. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
+index 471f1f3..fb5f42c 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
-@@ -15,7 +15,7 @@
+@@ -15,7 +15,7 @@ export declare const SETTINGS_DEFAULTS: {
      };
      readonly retry: {
          readonly enabled: true;
@@ -2097,9 +1791,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-def
          readonly maxAgentDelayMs: 60000;
          readonly provider: {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js
+index 060b7ed..f96823a 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js
-@@ -16,7 +16,7 @@
+@@ -16,7 +16,7 @@ export const SETTINGS_DEFAULTS = {
      },
      retry: {
          enabled: true,
@@ -2109,6 +1804,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-def
          maxAgentDelayMs: DEFAULT_MAX_AGENT_RETRY_DELAY_MS,
          provider: {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js
+index 6b9c06c..2819099 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js
 @@ -1,4 +1,5 @@
@@ -2117,7 +1813,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-d
  export function wrapToolDefinition(definition, ctxFactory) {
      return {
          name: definition.name,
-@@ -7,9 +8,9 @@
+@@ -7,9 +8,9 @@ export function wrapToolDefinition(definition, ctxFactory) {
          parameters: definition.parameters,
          outputSchema: definition.outputSchema,
          constrainedSampling: definition.constrainedSampling,
@@ -2129,17 +1825,11 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-d
      };
  }
  /** Wrap multiple ToolDefinitions into AgentTools for the core runtime. */
-@@ -35,4 +36,4 @@
-         execute: async (toolCallId, params, signal, onUpdate) => tool.execute(toolCallId, params, signal, onUpdate),
-     };
- }
--//# sourceMappingURL=tool-definition-wrapper.js.map
-\ No newline at end of file
-+//# sourceMappingURL=tool-definition-wrapper.js.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
+index 2ee96fa..1bd50b7 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
-@@ -30,7 +30,23 @@
+@@ -30,7 +30,23 @@ import { type LoadedMcpConfig, type McpServerConfigPatch, type McpServerEntry }
  import type { McpOAuthCredentialStore } from "./oauth.ts";
  import type { McpTransportFactory } from "./runtime.ts";
  export type { McpTransportFactory } from "./runtime.ts";
@@ -2164,9 +1854,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
      loadConfig?: (ctx: ExtensionContext) => LoadedMcpConfig;
      /** Defaults to stdio and streamable HTTP transports built from the server config. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
+index 69edd29..274becd 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-@@ -233,9 +233,33 @@
+@@ -233,9 +233,33 @@ export function createMcpExtension(options = {}) {
              return work;
          };
          const listeners = new Set();
@@ -2200,14 +1891,13 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
          };
          const subscribe = (listener) => {
              listeners.add(listener);
-@@ -417,15 +441,23 @@
+@@ -417,15 +441,23 @@ export function createMcpExtension(options = {}) {
              if (activate.length > 0)
                  pi.setActiveTools([...active, ...activate]);
              const reachable = [...active, ...activate];
 -            if (hasCodemode && reachable.includes(CODEMODE_TOOL_NAME))
 -                return;
 -            if (hasToolSearch && reachable.includes(TOOL_SEARCH_TOOL_NAME))
--                return;
 +            if ((hasCodemode && reachable.includes(CODEMODE_TOOL_NAME)) ||
 +                (hasToolSearch && reachable.includes(TOOL_SEARCH_TOOL_NAME))) {
 +                if (notice) {
@@ -2215,7 +1905,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
 +                    warnedUnreachable = false;
 +                    emitChange();
 +                }
-+                return;
+                 return;
 +            }
              if (warnedUnreachable)
                  return;
@@ -2229,7 +1919,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
          };
          /**
           * Stored tokens of servers waiting for a sign-in, as they were when the sign-in was needed.
-@@ -466,8 +498,10 @@
+@@ -466,8 +498,10 @@ export function createMcpExtension(options = {}) {
                  providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
                  log: getServerLog(runtime),
                  onTools: (connection) => {
@@ -2241,7 +1931,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
                  },
                  onChange: (connection) => {
                      if (isCurrent())
-@@ -489,6 +523,7 @@
+@@ -489,6 +523,7 @@ export function createMcpExtension(options = {}) {
              const { signal } = session;
              const attempt = Symbol();
              server.attempt = attempt;
@@ -2249,7 +1939,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
              const isCurrent = () => !signal.aborted && server.attempt === attempt && isEnabled(server) && servers.includes(server);
              const ready = (async () => {
                  await after;
-@@ -499,7 +534,12 @@
+@@ -499,7 +534,12 @@ export function createMcpExtension(options = {}) {
                      return;
                  await connection.getClient().catch(() => undefined);
              })();
@@ -2263,7 +1953,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
              return ready;
          };
          /** Wait for the latest connection attempts, including ones queued while waiting, or an abort. */
-@@ -970,7 +1010,22 @@
+@@ -970,7 +1010,22 @@ export function createMcpExtension(options = {}) {
              ctx.ui.notify(`Signed in to MCP server "${name}" (${server.connection?.tools.length ?? 0} tools).`, "info");
          };
          pi.on("session_start", (_event, ctx) => {
@@ -2287,7 +1977,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
              configErrors = loaded.errors;
              projectConfig = loaded.projectConfig;
              autoEnableCodemode = loaded.autoEnableCodemode ?? true;
-@@ -984,6 +1039,7 @@
+@@ -984,6 +1039,7 @@ export function createMcpExtension(options = {}) {
              const registered = registeredServers();
              overridden = registered.overridden;
              servers = [...loaded.servers.map((entry) => ({ entry })), ...registered.servers];
@@ -2295,7 +1985,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
              emitChange();
              // Codemode or tool_search is activated from the config: the first prompt does not wait for
              // servers whose tools are not declared to the model, and scripts or searches wait for them.
-@@ -1113,6 +1169,8 @@
+@@ -1113,6 +1169,8 @@ export function createMcpExtension(options = {}) {
              reportProblems(ctx, connecting);
          });
          pi.on("session_shutdown", async () => {
@@ -2305,9 +1995,10 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/in
              const closing = connections();
              servers = [];
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
+index bad9188..9bad6e0 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
-@@ -226,6 +226,11 @@
+@@ -226,6 +226,11 @@ export class McpServerConnection {
      }
      /** Connect again with fresh credentials, for example after signing in. */
      async reconnect() {
@@ -2319,7 +2010,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/ru
          await this.opening?.catch(() => undefined);
          if (this.client)
              await this.dropClient(this.client);
-@@ -259,6 +264,7 @@
+@@ -259,6 +264,7 @@ export class McpServerConnection {
      }
      async open() {
          this.state = "connecting";
@@ -2328,6 +2019,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/ru
          const retries = "url" in this.entry.config ? CONNECT_RETRY_DELAYS_MS : [];
          for (let attempt = 0;; attempt++) {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
+index bb8acdb..a2db66a 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 @@ -1,14 +1,14 @@
@@ -2348,7 +2040,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node
  export { convertToLlm } from "./core/messages.ts";
  export { ModelRegistry } from "./core/model-registry.ts";
  export { type ModelScopeDiagnostic, type ResolveCliModelResult, type ResolveModelScopeResult, resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel, } from "./core/model-resolver.ts";
-@@ -30,7 +30,7 @@
+@@ -30,7 +30,7 @@ export { type ModelRoute, type ModelRouteReason, type ModelRouteRequest, VIRTUAL
  export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extensions/codemode/index.ts";
  export type { CodemodeStoreEntryData, CodemodeToolDetails } from "./extensions/codemode/tool.ts";
  export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } from "./extensions/mcp/config.ts";
@@ -2357,14 +2049,8 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node
  export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
  export { type MainOptions, main } from "./main.ts";
  export { InteractiveMode, type InteractiveModeOptions, type JsonAgentSessionEvent, type ModelInfo, type PrintModeOptions, RpcClient, type RpcClientOptions, type RpcCommand, type RpcEventListener, type RpcExtensionUIRequest, type RpcExtensionUIResponse, type RpcResponse, type RpcSessionState, runPrintMode, runRpcMode, } from "./modes/index.ts";
-@@ -42,4 +42,4 @@
- export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
- export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
- export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
--//# sourceMappingURL=index.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=index.d.ts.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
+index ab5cfcc..2e2f105 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
 @@ -2,12 +2,12 @@
@@ -2382,7 +2068,7 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.js b/node_m
  export { convertToLlm } from "./core/messages.js";
  export { ModelRegistry } from "./core/model-registry.js";
  export { resolveCliModel, resolveModelScopeWithDiagnostics, } from "./core/model-resolver.js";
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,7 @@ export { VIRTUAL_MODEL_STATE_ENTRY, } from "./core/virtual-models.js";
  // Built-in extensions. The CLI loads them; SDK sessions add them to their extension factories.
  export { createCodemodeExtension } from "./extensions/codemode/index.js";
  export { createMcpExtension } from "./extensions/mcp/index.js";
@@ -2390,10 +2076,3 @@ diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.js b/node_m
  export { createToolSearchExtension } from "./extensions/tool-search/index.js";
  // Main entry point
  export { main } from "./main.js";
-@@ -51,4 +52,4 @@
- export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.js";
- // Shell utilities
- export { getPowerShellConfig, getShellConfig } from "./utils/shell.js";
--//# sourceMappingURL=index.js.map
-\ No newline at end of file
-+//# sourceMappingURL=index.js.map

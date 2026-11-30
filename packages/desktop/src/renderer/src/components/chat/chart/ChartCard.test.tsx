@@ -133,6 +133,16 @@ it("traps focus across the close button and legend", async () => {
 	expect(document.activeElement).toBe(button("tool.chart.close"));
 });
 
+it("recovers a chart after the engine fails to load", async () => {
+	vi.spyOn(loader, "loadChartEngine").mockRejectedValueOnce(new Error("engine unavailable"));
+	await render();
+	const error = host.querySelector<HTMLDetailsElement>("details.error-note");
+	expect(error?.textContent).toContain("engine unavailable");
+	await act(async () => error?.querySelector<HTMLButtonElement>("button")?.click());
+	expect(host.querySelector("details.error-note")).toBeNull();
+	expect(host.querySelector('[role="img"]')).not.toBeNull();
+});
+
 it("does not mount a late engine after leaving the view", async () => {
 	let resolve!: (value: typeof import("./chart-engine")) => void;
 	const promise = new Promise<typeof import("./chart-engine")>((done) => {
@@ -208,6 +218,7 @@ it("shows and copies the same accepted parameters, with honest failure", async (
 	expect(copy).not.toHaveBeenCalled();
 	await act(async () => button("tool.chart.copy").click());
 	expect(host.textContent).toContain("tool.chart.copyFailed");
+	expect(host.querySelector("details.error-note summary")?.textContent).toContain("tool.chart.copyFailed");
 	expect(button("tool.chart.viewChart")).toBeTruthy();
 	expect(JSON.parse(host.querySelector("pre")?.textContent ?? "")).toEqual({
 		option: chart.option,

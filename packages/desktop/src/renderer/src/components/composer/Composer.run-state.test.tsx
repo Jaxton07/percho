@@ -1,17 +1,28 @@
 // @vitest-environment happy-dom
 
 import type { SessionEvent } from "@percho/shared";
-import { composerDocumentFromText, emptyTranscript } from "@percho/shared";
+import {
+	composerDocumentFromText,
+	composerDocumentText,
+	emptyTranscript,
+	environmentEntityKey,
+} from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { EMPTY_DRAFT, useDraftStore } from "../../stores/drafts";
+import { EMPTY_DRAFT, NEW_SESSION_DRAFT_KEY, useDraftStore } from "../../stores/drafts";
+import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { Composer } from "./Composer";
 import { getComposerEditor, releaseComposerEditor } from "./editor-host";
 
-const fixture = vi.hoisted(() => ({ prompt: vi.fn(), render: vi.fn() }));
+const fixture = vi.hoisted(() => ({
+	prompt: vi.fn(),
+	createSession: vi.fn(),
+	setSessionName: vi.fn(),
+	render: vi.fn(),
+}));
 vi.mock("../../i18n", () => ({
 	useT: () => {
 		fixture.render();
@@ -21,7 +32,13 @@ vi.mock("../../i18n", () => ({
 vi.mock("../../api", () => ({
 	getPi: () => ({ showComposerEditMenu: async () => {}, cancelComposerEditMenu: async () => {} }),
 }));
-vi.mock("../../environment-api", () => ({ getExecutionApi: () => ({ prompt: fixture.prompt }) }));
+vi.mock("../../environment-api", () => ({
+	getExecutionApi: () => ({
+		prompt: fixture.prompt,
+		createSession: fixture.createSession,
+		setSessionName: fixture.setSessionName,
+	}),
+}));
 vi.mock("../../hooks/use-session-state", () => ({
 	useActiveModelInfo: () => undefined,
 	useSessionReadOnly: () => false,
@@ -67,6 +84,7 @@ afterEach(async () => {
 	await act(() => root.unmount());
 	container.remove();
 	releaseComposerEditor("fixture");
+	releaseComposerEditor(NEW_SESSION_DRAFT_KEY);
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
@@ -112,6 +130,129 @@ it("实际输入框跨工具轮、压缩和重试保持运行按钮，最终结�
 	expect(getComposerEditor("fixture", EMPTY_DRAFT.document).editor).toBe(editor);
 	await status({ agentActive: false, retrying: null, phase: "idle" });
 	expect(stop()).toBeNull();
+});
+it("发送失败保留草稿并将详情折叠，用户可再次发送", async () => {
+	fixture.prompt
+		.mockReset()
+		.mockRejectedValueOnce(new Error("synthetic send failure"))
+		.mockResolvedValueOnce(undefined);
+	await act(() => root.render(<Composer />));
+	await act(() =>
+		useDraftStore
+			.getState()
+			.updateDraft("fixture", () => ({ ...EMPTY_DRAFT, document: composerDocumentFromText("keep draft") })),
+	);
+	await act(async () => {
+		(container.querySelector('[aria-label="composer.send"]') as HTMLButtonElement).click();
+	});
+	expect(fixture.prompt).toHaveBeenCalledTimes(1);
+	expect(useDraftStore.getState().bySession.fixture).toBeDefined();
+	const details = container.querySelector("details.error-note");
+	expect(details).not.toBeNull();
+	expect(details?.querySelector("pre")?.textContent).toContain("synthetic send failure");
+	await act(async () => {
+		(container.querySelector('[aria-label="composer.send"]') as HTMLButtonElement).click();
+	});
+	expect(fixture.prompt).toHaveBeenCalledTimes(2);
+});
+it("远端结果未知时检查原连接，不重复发送", async () => {
+	const environment = { kind: "ssh", connectionId: "fixture-remote", environmentId: "runtime" } as const;
+	const id = environmentEntityKey(environment, "fixture");
+	const previous = useRemoteConnectionStore.getState();
+	fixture.prompt.mockReset().mockRejectedValueOnce(new Error("[PERCHO_REMOTE_OUTCOME_UNKNOWN] uncertain"));
+	useRemoteConnectionStore.setState({
+		status: { state: "connected", revision: 1, environment },
+		open: false,
+		targetEnvironment: null,
+	});
+	useSessionsStore.setState({ activeSessionId: id });
+	useTranscriptStore.setState({
+		bySession: { [id]: { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] } },
+	});
+	try {
+		await act(() => root.render(<Composer />));
+		await act(() =>
+			useDraftStore
+				.getState()
+				.updateDraft(id, () => ({ ...EMPTY_DRAFT, document: composerDocumentFromText("remote draft") })),
+		);
+		await act(async () => {
+			(container.querySelector('[aria-label="composer.send"]') as HTMLButtonElement).click();
+		});
+		const alert = container.querySelector('[role="alert"]') as HTMLElement;
+		expect(alert.textContent).toContain("remote.unknownTitle");
+		expect(alert.textContent).not.toContain("error.action.retry");
+		const check = [...alert.querySelectorAll("button")].find(
+			(button) => button.textContent === "remote.check",
+		) as HTMLButtonElement;
+		await act(() => check.click());
+		expect(useRemoteConnectionStore.getState()).toMatchObject({ open: true, targetEnvironment: environment });
+		expect(fixture.prompt).toHaveBeenCalledTimes(1);
+	} finally {
+		await act(() =>
+			useRemoteConnectionStore.setState({
+				status: previous.status,
+				open: previous.open,
+				targetEnvironment: previous.targetEnvironment,
+			}),
+		);
+		await act(() => releaseComposerEditor(id));
+	}
+});
+it("创建会话接口失败后保留新会话草稿并在输入区显示错误", async () => {
+	fixture.prompt.mockReset();
+	fixture.createSession.mockReset().mockRejectedValueOnce(new Error("create failed"));
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	useSessionsStore.setState({
+		activeSessionId: null,
+		newSessionDraft: {
+			cwd: "/fixture",
+			model: null,
+			thinkingLevel: "off",
+			permissionMode: "default",
+			modelResolved: false,
+			thinkingResolved: false,
+			generation: 42,
+		},
+	});
+	await act(() => root.render(<Composer />));
+	await act(() =>
+		useDraftStore.getState().updateDraft(NEW_SESSION_DRAFT_KEY, () => ({
+			...EMPTY_DRAFT,
+			document: composerDocumentFromText("new session draft"),
+		})),
+	);
+	await act(async () => {
+		(container.querySelector('[aria-label="composer.send"]') as HTMLButtonElement).click();
+	});
+	expect(fixture.createSession).toHaveBeenCalledTimes(1);
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(
+		composerDocumentText(
+			useDraftStore.getState().bySession[NEW_SESSION_DRAFT_KEY]?.document ?? EMPTY_DRAFT.document,
+		),
+	).toBe("new session draft");
+	expect(container.querySelector('[role="alert"] details.error-note')).not.toBeNull();
+});
+it("命令接口失败后保留原命令草稿并在输入区显示详情", async () => {
+	fixture.prompt.mockReset();
+	fixture.setSessionName.mockReset().mockRejectedValueOnce(new Error("rename failed"));
+	await act(() => root.render(<Composer />));
+	await act(() =>
+		useDraftStore.getState().updateDraft("fixture", () => ({
+			...EMPTY_DRAFT,
+			document: composerDocumentFromText("/name example"),
+		})),
+	);
+	await act(async () => {
+		(container.querySelector('[aria-label="composer.send"]') as HTMLButtonElement).click();
+	});
+	expect(fixture.setSessionName).toHaveBeenCalledTimes(1);
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(
+		composerDocumentText(useDraftStore.getState().bySession.fixture?.document ?? EMPTY_DRAFT.document),
+	).toBe("/name example");
+	expect(container.querySelector('[role="alert"] details.error-note pre')?.textContent).toBe("rename failed");
 });
 it("无关工具更新不重新渲染输入框", async () => {
 	await act(() => root.render(<Composer />));

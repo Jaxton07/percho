@@ -28,7 +28,8 @@ const revoke = vi.fn();
 const create = vi.fn();
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-	vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: revoke });
+	vi.spyOn(URL, "createObjectURL").mockImplementation(create);
+	vi.spyOn(URL, "revokeObjectURL").mockImplementation(revoke);
 	create.mockReturnValue("blob:test");
 	host = document.createElement("div");
 	document.body.append(host);
@@ -39,9 +40,34 @@ afterEach(async () => {
 	host.remove();
 	expect(imageInvalidationListenerCount()).toBe(0);
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 	vi.clearAllMocks();
 });
 describe("预览引用的来源与生命周期", () => {
+	it("读取失败与等待区分，重新打开后可恢复", async () => {
+		const ref = image("source");
+		let reject!: (error: Error) => void;
+		const resolveImage = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, fail) => {
+						reject = fail;
+					}),
+			)
+			.mockResolvedValue(data);
+		await act(async () =>
+			root.render(<ImagePreviewOverlay image={ref} onClose={() => {}} resolveImage={resolveImage} />),
+		);
+		expect(document.querySelector("[data-image-preview]")?.textContent).toContain("message.imagePending");
+		await act(async () => reject(new Error("offline")));
+		expect(document.querySelector("[data-image-preview]")?.textContent).toContain("message.imageLoadError");
+		await act(async () => root.render(null));
+		await act(async () =>
+			root.render(<ImagePreviewOverlay image={ref} onClose={() => {}} resolveImage={resolveImage} />),
+		);
+		expect(document.querySelector("[data-image-preview] img")?.getAttribute("src")).toBe("blob:test");
+	});
 	it("远端身份换代撤销原图预览；其它环境/owner事件不误伤", async () => {
 		const environment = { kind: "ssh" as const, connectionId: "ssh", environmentId: "remote" },
 			owner = environmentEntityKey(environment, "session");

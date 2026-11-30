@@ -168,6 +168,9 @@ it("rejects damaged results and shows an empty state for all-null data", async (
 	});
 	expect(element.textContent).toContain("tool.chart.empty");
 	expect(element.textContent).toContain("tool.chart.displayError");
+	expect(element.querySelector("details.error-note summary")?.textContent).toContain(
+		"tool.chart.displayError",
+	);
 	expect(element.querySelectorAll('[role="img"]')).toHaveLength(0);
 	expect(mountChart).not.toHaveBeenCalled();
 });
@@ -225,4 +228,9 @@ it("isolates a local drawing error from the completed tool", async () => {
 		await vi.waitFor(() => expect(element?.textContent).toContain("tool.chart.displayError"));
 	});
 	expect(element.textContent).toContain("First chart");
+	const card = element.querySelector<HTMLDetailsElement>("details.error-note");
+	expect(card?.querySelector("summary")?.textContent).toContain("tool.chart.displayError");
+	expect(card?.textContent).toContain("canvas failed");
+	await act(async () => card?.querySelector<HTMLButtonElement>("button")?.click());
+	expect(element.querySelector("details.error-note")).toBeNull();
 });
