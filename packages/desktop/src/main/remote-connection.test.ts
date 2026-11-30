@@ -1,6 +1,11 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { RemoteRecordCommand, SshPreflight } from "@percho/shared";
+import {
+	executionContract,
+	type RemoteRecordCommand,
+	type RuntimeInfo,
+	type SshPreflight,
+} from "@percho/shared";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
@@ -14,6 +19,12 @@ const fixture = vi.hoisted(() => ({
 	observe: vi.fn(),
 	detachNotices: vi.fn(),
 	attach: vi.fn(),
+	manifest: vi.fn(),
+	download: vi.fn(),
+	install: vi.fn(),
+	inspectRelease: vi.fn(),
+	selectRelease: vi.fn(),
+	maintain: vi.fn(),
 }));
 vi.mock("electron", () => ({
 	app: { getPath: () => fixture.directory, getAppPath: () => fixture.directory, isPackaged: false },
@@ -24,6 +35,10 @@ vi.mock("./task-notifications", () => ({
 }));
 vi.mock("./ipc/send", () => ({ sendToRenderer: fixture.send }));
 vi.mock("./environment-router", () => ({ environmentRouter: { attach: fixture.attach } }));
+vi.mock("./remote-runtime-download", () => ({
+	readRuntimeManifest: fixture.manifest,
+	downloadRuntimeArtifact: fixture.download,
+}));
 vi.mock("@percho/backend", async () => {
 	const storage = await import("../../../backend/src/json-store");
 	const ssh = await import("../../../backend/src/runtime/ssh-preflight");
@@ -40,7 +55,10 @@ vi.mock("@percho/backend", async () => {
 			sshCommand: `ssh ${alias}`,
 			authCommand: `${node} auth`,
 		}),
-		installSshRuntime: vi.fn(),
+		installSshRuntime: fixture.install,
+		inspectSshRuntimeRelease: fixture.inspectRelease,
+		selectSshRuntime: fixture.selectRelease,
+		stopSshRuntime: fixture.maintain,
 	};
 });
 
@@ -59,15 +77,32 @@ const probe: SshPreflight = {
 	glibc: "2.35",
 	commands: { sh: true, tar: true, sha256sum: true, flock: true, setsid: true },
 	installed: true,
+	installedReleaseId: "v1.0.0",
 	agentDir: "/home/developer/.percho/agent",
 	environmentId: "data",
 	serviceState: "stopped",
 };
 const manifest = {
 	releaseId: "v1.0.0",
+	runtimeVersion: "1.0.0",
 	protocol: 3,
 	artifacts: { arm64: { bytes: 42, sha256: "a".repeat(64) } },
 };
+function runtimeInfo(releaseId = "v1.0.0"): RuntimeInfo {
+	return {
+		...executionContract(),
+		sdkVersion: "1.5.1",
+		protocol: 3,
+		releaseId,
+		runtimeVersion: releaseId.slice(1),
+		environmentId: "data",
+		instanceId: "old-instance",
+		canonicalAgentDir: "/home/developer/.percho/agent",
+		uid: probe.uid,
+		pid: 42,
+		startedAt: 1,
+	};
+}
 let manager: RemoteConnectionManager;
 async function command(id?: string): Promise<RemoteRecordCommand> {
 	const status = await manager.getStatus();
@@ -105,17 +140,33 @@ function deferred<T>() {
 }
 
 beforeEach(async () => {
-	vi.clearAllMocks();
+	vi.resetAllMocks();
 	const root = resolve("../../.local/tmp/ssh-ux-implementation/manager-tests");
 	await mkdir(root, { recursive: true });
 	fixture.directory = await mkdtemp(`${root}/case-`);
 	fixture.probe.mockImplementation(async (alias: string) => ({ ...probe, alias }));
+	fixture.manifest.mockResolvedValue(manifest);
+	fixture.download.mockImplementation(async (_item, _directory, _signal, _request, onDownloading) => {
+		onDownloading?.();
+		return "/isolated/archive";
+	});
+	fixture.inspectRelease.mockResolvedValue(false);
+	fixture.selectRelease.mockResolvedValue(false);
+	fixture.install.mockImplementation(async () => {
+		fixture.probe.mockResolvedValue(probe);
+	});
+	fixture.maintain.mockImplementation(async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installedReleaseId: "v0.6.10", ownerReleased: true });
+		return "stopped";
+	});
 	fixture.stop.mockResolvedValue(undefined);
+	fixture.close.mockResolvedValue(undefined);
 	fixture.attach.mockReturnValue(fixture.detach);
 	fixture.connect.mockImplementation(async (_alias, options) => ({
 		info: {
 			instanceId: "instance",
-			releaseId: "v1.0.0",
+			releaseId: options.expectedReleaseId ?? "v1.0.0",
+			runtimeVersion: (options.expectedReleaseId ?? "v1.0.0").slice(1),
 			environmentId: options.preflight.environmentId ?? "data",
 			uid: options.preflight.uid,
 			canonicalAgentDir: options.preflight.agentDir,
@@ -291,7 +342,7 @@ describe("multiple bookmarks and one active connection", () => {
 		await vi.waitFor(() => expect((fixture.connect.mock.calls.at(-1) ?? [])[0]).toBe("other"));
 		expect((await manager.getStatus()).environment).toBeUndefined();
 		pending.resolve({
-			info: { instanceId: "other", uid: probe.uid, environmentId: "data", canonicalAgentDir: probe.agentDir },
+			info: { ...runtimeInfo(), instanceId: "other" },
 			disconnect: fixture.close,
 			stopService: fixture.stop,
 		});
@@ -409,85 +460,281 @@ describe("multiple bookmarks and one active connection", () => {
 	});
 });
 
-describe("installation, retries and explicit stop", () => {
-	it("downloads a missing runtime but requires a single-use confirmation before installing", async () => {
-		fixture.probe.mockResolvedValue({ ...probe, installed: false });
-		const distribution = {
-			manifest: vi.fn().mockResolvedValue(manifest),
-			download: vi.fn().mockResolvedValue("/isolated/archive"),
-			install: vi.fn().mockImplementation(async () => {
-				fixture.probe.mockResolvedValue(probe);
-			}),
-		};
-		manager = new RemoteConnectionManager(distribution as never);
-		const ready = await connect();
-		expect(distribution.install).not.toHaveBeenCalled();
-		const confirm = { ...(await command()), token: ready.installation?.token ?? "" };
-		await expect(manager.installAndConnect({ ...confirm, token: "wrong" })).rejects.toThrow("expired");
-		await expect(manager.connect(await command())).rejects.toThrow();
-		await manager.installAndConnect(confirm);
-		expect(distribution.install).toHaveBeenCalledTimes(1);
-		await expect(manager.installAndConnect(confirm)).rejects.toThrow();
-	});
-	it("cancellation invalidates the old installation confirmation", async () => {
-		fixture.probe.mockResolvedValue({ ...probe, installed: false });
-		const distribution = {
-			manifest: vi.fn().mockResolvedValue(manifest),
-			download: vi.fn().mockResolvedValue("/isolated/archive"),
-			install: vi.fn(),
-		};
-		manager = new RemoteConnectionManager(distribution as never);
-		const ready = await connect(),
-			confirm = { ...(await command()), token: ready.installation?.token ?? "" };
+describe("automatic runtime upgrades", () => {
+	it("retains stop uncertainty when cancelling after a maintenance stop was dispatched", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "running",
+			service: runtimeInfo("v0.6.10"),
+		});
+		fixture.maintain.mockImplementationOnce(
+			async (_probe, signal) =>
+				new Promise((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("SSH connection cancelled")), {
+						once: true,
+					});
+				}),
+		);
+		const updating = connect();
+		await vi.waitFor(() => expect(fixture.maintain).toHaveBeenCalled());
 		await disconnect();
-		await expect(manager.installAndConnect(confirm)).rejects.toThrow();
-		expect(distribution.install).not.toHaveBeenCalled();
+		await updating;
+		expect(await manager.getStatus()).toMatchObject({
+			state: "disconnected",
+			stopUnconfirmed: true,
+			cancelledUncertain: true,
+		});
+	});
+	it("ignores late installer phase events after cancellation", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installed: false, installedReleaseId: undefined });
+		const gate = deferred<void>();
+		let reportPhase!: (phase: "uploading" | "installing") => void;
+		fixture.install.mockImplementationOnce(async (_probe, _archive, _metadata, _signal, onPhase) => {
+			reportPhase = onPhase;
+			await gate.promise;
+		});
+		const installing = connect();
+		await vi.waitFor(() => expect(fixture.install).toHaveBeenCalled());
+		const cancellation = disconnect();
+		await vi.waitFor(async () => expect((await manager.getStatus()).phase).toBe("cancelling"));
+		try {
+			expect(() => reportPhase("installing")).not.toThrow();
+		} finally {
+			gate.resolve();
+			await Promise.all([installing, cancellation]);
+		}
+		expect((await manager.getStatus()).state).toBe("disconnected");
+	});
+	it("does not restart even a matching version while an earlier stop is unconfirmed", async () => {
+		await connect();
+		fixture.stop.mockRejectedValueOnce(new Error("stop acknowledgement lost"));
+		await expect(manager.stopService(await command())).rejects.toThrow();
+		fixture.connect.mockClear();
+		fixture.probe.mockResolvedValue({ ...probe, ownerReleased: false });
+		await expect(connect()).rejects.toThrow("unconfirmed");
+		expect(fixture.connect).not.toHaveBeenCalled();
+	});
+	it("upgrades an incompatible running runtime without a business connection to the old version", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "running",
+			service: { ...runtimeInfo("v0.6.10"), methods: [], subscriptions: [] },
+		});
+		const ready = await connect();
+		expect(ready.state).toBe("connected");
+		expect(fixture.maintain).toHaveBeenCalled();
+		expect(fixture.connect.mock.calls[0]?.[1].expectedReleaseId).toBe("v1.0.0");
+		const phases = fixture.send.mock.calls.map(([, status]) => status.phase).filter(Boolean);
+		expect(phases).toContain("stoppingService");
+	});
+	it.each([
+		{ ...probe, installedReleaseId: "v2.0.0" },
+		{ ...probe, serviceState: "running" as const, service: runtimeInfo("v2.0.0") },
+		{
+			...probe,
+			installedReleaseId: "v2.0.0",
+			serviceState: "running" as const,
+			service: runtimeInfo("v0.6.10"),
+		},
+	])(
+		"preserves newer remote versions without downloading, stopping or selecting: case %#",
+		async (remote) => {
+			fixture.probe.mockResolvedValue(remote);
+			await expect(connect()).rejects.toThrow("NEWER_RUNTIME");
+			const status = await manager.getStatus();
+			expect(status).toMatchObject({
+				state: "error",
+				errorKind: "newerRuntime",
+				failedPhase: "checkingVersion",
+			});
+			assert(status.connectionId);
+			expect(status.failures?.[status.connectionId]?.errorKind).toBe("newerRuntime");
+			expect(fixture.download).not.toHaveBeenCalled();
+			expect(fixture.inspectRelease).not.toHaveBeenCalled();
+			expect(fixture.maintain).not.toHaveBeenCalled();
+			expect(fixture.selectRelease).not.toHaveBeenCalled();
+			expect(fixture.connect).not.toHaveBeenCalled();
+		},
+	);
+	it("selects an existing verified target without downloading or uploading", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installedReleaseId: "v0.6.10" });
+		fixture.inspectRelease.mockResolvedValue(true);
+		fixture.selectRelease.mockImplementation(async () => {
+			fixture.probe.mockResolvedValue(probe);
+			return true;
+		});
+		expect((await connect()).state).toBe("connected");
+		expect(fixture.download).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+	it("rechecks a concurrently upgraded target after download without stopping it", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "running",
+			service: runtimeInfo("v0.6.10"),
+		});
+		fixture.download.mockImplementationOnce(async () => {
+			fixture.probe.mockResolvedValue({
+				...probe,
+				installedReleaseId: "v2.0.0",
+				serviceState: "running",
+				service: runtimeInfo("v2.0.0"),
+			});
+			return "/isolated/archive";
+		});
+		await expect(connect()).rejects.toThrow("NEWER_RUNTIME");
+		expect(fixture.maintain).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+	it("re-evaluates a changed service instance instead of stopping its replacement", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "running",
+			service: runtimeInfo("v0.6.10"),
+		});
+		fixture.maintain.mockImplementationOnce(async () => {
+			fixture.probe.mockResolvedValue({
+				...probe,
+				serviceState: "running",
+				service: { ...runtimeInfo(), instanceId: "replacement" },
+			});
+			return "changed";
+		});
+		expect((await connect()).state).toBe("connected");
+		expect(fixture.maintain).toHaveBeenCalledTimes(1);
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+	it("keeps a failed connection's diagnostics while connecting another server", async () => {
+		const first = await add();
+		const second = await add("other");
+		fixture.probe.mockRejectedValueOnce(new Error("Permission denied (publickey)"));
+		await expect(manager.connect(await command(first))).rejects.toThrow("Permission denied");
+		expect((await manager.connect(await command(second))).state).toBe("connected");
+		expect((await manager.getStatus()).failures?.[first]).toMatchObject({
+			errorKind: "authentication",
+			failedPhase: "checkingVersion",
+		});
+	});
+	it("does not stop a service when package preparation fails", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "running",
+			service: runtimeInfo("v0.6.10"),
+		});
+		fixture.download.mockImplementationOnce(async (_item, _directory, _signal, _request, onDownloading) => {
+			onDownloading?.();
+			throw new Error("Runtime download SHA256 mismatch");
+		});
+		await expect(connect()).rejects.toThrow("SHA256");
+		expect((await manager.getStatus()).failedPhase).toBe("downloading");
+		expect(fixture.maintain).not.toHaveBeenCalled();
+	});
+	it("rejects existing data with missing identity but accepts a genuinely empty first install", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, environmentId: undefined, agentDataExists: true });
+		await expect(connect()).rejects.toThrow("identity missing");
+		expect(fixture.download).not.toHaveBeenCalled();
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installed: false,
+			installedReleaseId: undefined,
+			environmentId: undefined,
+			agentDataExists: false,
+		});
+		fixture.install.mockImplementationOnce(async () => {
+			fixture.probe.mockResolvedValue({ ...probe, environmentId: undefined, agentDataExists: false });
+		});
+		expect((await connect()).state).toBe("connected");
+	});
+	it("retains the failed phase and resumes from an installation that actually completed", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installedReleaseId: "v0.6.10" });
+		fixture.install.mockImplementationOnce(async (_probe, _archive, _metadata, _signal, onPhase) => {
+			onPhase("installing");
+			fixture.probe.mockResolvedValue(probe);
+			throw new Error("Remote installation result is unconfirmed");
+		});
+		await expect(connect()).rejects.toThrow("unconfirmed");
+		expect((await manager.getStatus()).failedPhase).toBe("installing");
+		expect((await connect()).state).toBe("connected");
+		expect(fixture.install).toHaveBeenCalledTimes(1);
+		expect((await manager.getStatus()).failures).toEqual({});
+	});
+	it("rejects a non-target final handshake before binding an execution route", async () => {
+		fixture.connect.mockResolvedValueOnce({ info: runtimeInfo("v0.6.10"), disconnect: fixture.close });
+		await expect(connect()).rejects.toThrow("expected the desktop runtime");
+		expect(fixture.attach).not.toHaveBeenCalled();
+		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBeNull();
+	});
+	it("installs a missing runtime and connects without an installation confirmation", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installed: false, installedReleaseId: undefined });
+		const ready = await connect();
+		expect(ready.state).toBe("connected");
+		expect(ready.installation).toBeUndefined();
+		expect(fixture.install).toHaveBeenCalled();
+		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBe(ready.connectionId);
+	});
+});
+
+describe("installation, retries and explicit stop", () => {
+	it("rejects obsolete installation confirmations without mutating the server", async () => {
+		const id = await add();
+		await expect(manager.installAndConnect({ ...(await command(id)), token: "obsolete" })).rejects.toThrow(
+			"expired",
+		);
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+	it("cancels preparation without installing and ignores its late result", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installed: false, installedReleaseId: undefined });
+		const gate = deferred<string>();
+		fixture.download.mockReturnValueOnce(gate.promise);
+		const installing = connect();
+		await vi.waitFor(() => expect(fixture.download).toHaveBeenCalled());
+		const cancellation = disconnect();
+		await vi.waitFor(async () => expect((await manager.getStatus()).phase).toBe("cancelling"));
+		gate.resolve("/isolated/archive");
+		await Promise.all([installing, cancellation]);
+		expect((await manager.getStatus()).state).toBe("disconnected");
+		expect(fixture.install).not.toHaveBeenCalled();
 	});
 	it("keeps the slot occupied until cancelled installation work has released local resources", async () => {
-		fixture.probe.mockResolvedValue({ ...probe, installed: false });
+		fixture.probe.mockResolvedValue({ ...probe, installed: false, installedReleaseId: undefined });
 		const gate = deferred<void>();
-		const distribution = {
-			manifest: vi.fn().mockResolvedValue(manifest),
-			download: vi.fn().mockResolvedValue("/isolated/archive"),
-			install: vi.fn(() => gate.promise),
-		};
-		manager = new RemoteConnectionManager(distribution as never);
-		const ready = await connect();
-		const installation = manager.installAndConnect({
-			...(await command()),
-			token: ready.installation?.token ?? "",
-		});
-		await vi.waitFor(() => expect(distribution.install).toHaveBeenCalled());
+		fixture.install.mockReturnValueOnce(gate.promise);
+		const installation = connect();
+		await vi.waitFor(() => expect(fixture.install).toHaveBeenCalled());
 		const cancellation = disconnect();
 		try {
 			await vi.waitFor(async () => expect(await manager.getStatus()).toMatchObject({ phase: "cancelling" }));
 			await expect(manager.connect(await command())).rejects.toThrow();
 		} finally {
 			gate.resolve();
-			await installation;
-			await cancellation;
+			await Promise.all([installation, cancellation]);
 		}
 		expect(await manager.getStatus()).toMatchObject({ state: "disconnected", cancelledUncertain: true });
 		expect(fixture.connect).not.toHaveBeenCalled();
 	});
-
-	it("connects an installed runtime without consulting a release manifest", async () => {
-		const distribution = { manifest: vi.fn(), download: vi.fn(), install: vi.fn() };
-		manager = new RemoteConnectionManager(distribution as never);
+	it("checks the bundled target even when the runtime is already installed", async () => {
 		await connect();
-		expect(distribution.manifest).not.toHaveBeenCalled();
+		expect(fixture.manifest).toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+		expect(fixture.maintain).not.toHaveBeenCalled();
 	});
-	it("only restores the last successful bound host and never downloads a missing runtime in background", async () => {
+	it("restores only the last successful host and automatically installs in background", async () => {
 		await connect();
 		await manager.shutdown();
 		fixture.connect.mockClear();
-		fixture.probe.mockResolvedValue({ ...probe, installed: false });
-		const distribution = { manifest: vi.fn(), download: vi.fn(), install: vi.fn() };
-		manager = new RemoteConnectionManager(distribution as never);
+		fixture.probe.mockResolvedValue({ ...probe, installed: false, installedReleaseId: undefined });
+		manager = new RemoteConnectionManager();
 		manager.startAutoConnect(async () => {});
-		await vi.waitFor(async () => expect((await manager.getStatus()).state).toBe("error"));
+		await vi.waitFor(async () => expect((await manager.getStatus()).state).toBe("connected"));
 		expect(fixture.probe).toHaveBeenLastCalledWith("dev", expect.anything());
-		expect(distribution.download).not.toHaveBeenCalled();
+		expect(fixture.download).toHaveBeenCalled();
+		expect(fixture.install).toHaveBeenCalled();
+		expect((await manager.getStatus()).installation).toBeUndefined();
 	});
 	it("reports cancellation of an in-flight read-only check", async () => {
 		const id = await add(),
@@ -585,24 +832,23 @@ describe("installation, retries and explicit stop", () => {
 	});
 
 	it("does not infer owner release from a missing socket, and only clears uncertainty after proof", async () => {
-		const distribution = {
-			manifest: vi.fn().mockResolvedValue({ ...manifest, releaseId: "v2.0.0" }),
-			download: vi.fn().mockResolvedValue("/isolated/archive"),
-			install: vi.fn(),
-		};
-		manager = new RemoteConnectionManager(distribution as never);
 		await connect();
+		fixture.manifest.mockResolvedValue({ ...manifest, releaseId: "v2.0.0", runtimeVersion: "2.0.0" });
+		fixture.install.mockImplementation(async () => {
+			fixture.probe.mockResolvedValue({ ...probe, installedReleaseId: "v2.0.0", ownerReleased: true });
+		});
 		fixture.stop.mockRejectedValueOnce(new Error("owner may still be running"));
 		await expect(manager.stopService(await command())).rejects.toThrow();
 		fixture.probe.mockResolvedValue({ ...probe, serviceState: "stopped", ownerReleased: false });
 		await manager.preflight(await command());
 		expect((await manager.getStatus()).stopUnconfirmed).toBe(true);
 		await expect(manager.prepareInstall(await command())).rejects.toThrow("unconfirmed");
-		expect(distribution.manifest).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
 		fixture.probe.mockResolvedValue({ ...probe, serviceState: "stopped", ownerReleased: true });
 		await manager.preflight(await command());
 		expect((await manager.getStatus()).stopUnconfirmed).toBe(false);
-		expect((await manager.prepareInstall(await command())).installation?.releaseId).toBe("v2.0.0");
+		expect((await manager.prepareInstall(await command())).state).toBe("connected");
+		expect((await manager.getCatalog()).records[0]?.binding?.releaseId).toBe("v2.0.0");
 	});
 
 	it("keeps an active record until its local bridge has exited during removal", async () => {

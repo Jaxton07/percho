@@ -65,6 +65,7 @@ import {
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "./remote-connection";
 import { claimActivation } from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions } from "./sessions";
+import { pushToast } from "./toasts";
 
 const environment: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "data" };
 beforeEach(() => {
@@ -90,6 +91,25 @@ afterEach(() => {
 	const store = useRemoteConnectionStore.getState();
 	store.accept({ revision: store.status.revision + 1, state: "disconnected" });
 	if (vi.isFakeTimers()) vi.useRealTimers();
+});
+
+it("does not announce a restart when an automatic update connects", () => {
+	useRemoteConnectionStore.setState({
+		catalog: { epoch: "", revision: -1, records: [], lastSuccessfulConnectionId: null },
+		status: {
+			revision: 1,
+			state: "connecting",
+			connectionId: "company",
+			environment,
+			instanceId: "old",
+			phase: "attaching",
+			runtimeUpdate: { fromReleaseId: "0.6", toReleaseId: "0.7" },
+		},
+	});
+	useRemoteConnectionStore
+		.getState()
+		.accept({ revision: 2, state: "connected", connectionId: "company", environment, instanceId: "new" });
+	expect(pushToast).not.toHaveBeenCalledWith("warning", "remote.restarted");
 });
 
 describe("remote command capture", () => {

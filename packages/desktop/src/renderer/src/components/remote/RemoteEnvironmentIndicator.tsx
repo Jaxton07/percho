@@ -1,4 +1,4 @@
-import { type EnvironmentRef, sameEnvironment } from "@percho/shared";
+import { type EnvironmentRef, isRemoteConnectionBusy, sameEnvironment } from "@percho/shared";
 import { useT } from "../../i18n";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { ServerIcon } from "../icons";
@@ -20,8 +20,18 @@ export function RemoteEnvironmentIndicator({ environment }: { environment: Envir
 	const alias =
 		record?.alias ??
 		(status.environment && sameEnvironment(status.environment, environment) ? status.alias : undefined);
+	const updating = status.connectionId === environment.connectionId && isRemoteConnectionBusy(status);
+	const failed =
+		status.failures?.[environment.connectionId] ||
+		(status.connectionId === environment.connectionId && status.state === "error");
+	const stateLabel =
+		updating && status.phase
+			? t(`remote.phase.${status.phase}`)
+			: failed
+				? t("remote.error")
+				: t("remote.disconnected");
 	const label = alias
-		? `${t("remote.label")} · ${alias}${online ? "" : ` · ${t("remote.disconnected")}`}`
+		? `${t("remote.label")} · ${alias}${online ? "" : ` · ${stateLabel}`}`
 		: t("remote.unavailableProject");
 	return (
 		<Tooltip label={label} align="end">
@@ -29,7 +39,7 @@ export function RemoteEnvironmentIndicator({ environment }: { environment: Envir
 				role="img"
 				aria-label={label}
 				data-remote-indicator
-				className="inline-flex shrink-0 items-center text-ink-faint"
+				className={`inline-flex shrink-0 items-center ${failed ? "text-err" : "text-ink-faint"}`}
 			>
 				<ServerIcon size={13} />
 			</span>

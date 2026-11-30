@@ -133,6 +133,19 @@ export const en: Messages = {
 		exit: "Cancel and exit",
 	},
 	remote: {
+		phase: {
+			checkingVersion: "Checking remote version…",
+			preparing: "Preparing update package…",
+			downloading: "Downloading update package…",
+			stoppingService: "Stopping old service; remote tasks will be interrupted…",
+			uploading: "Uploading update package…",
+			installing: "Installing remote service…",
+			starting: "Starting remote service…",
+			attaching: "Reconnecting…",
+			cancelling: "Cancelling…",
+		},
+		updateVersions: "Remote version → bundled version",
+		failedPhase: "Failed phase",
 		ux: {
 			listTitle: "SSH connections from this computer",
 			add: "Add",
@@ -189,6 +202,8 @@ export const en: Messages = {
 				hostKey: "Confirm the host identity in your terminal first",
 				identity: "Remote identity changed; connection blocked",
 				incompatible: "Remote service is incompatible",
+				newerRuntime:
+					"The remote version is newer. Update the desktop app; the remote service will not be downgraded.",
 				notInstalled: "Install the remote service first",
 				busy: "Another desktop controls this server",
 				requirements: "Remote prerequisites are not met",
@@ -256,6 +271,8 @@ export const en: Messages = {
 			identity:
 				"Remote identity changed. Old projects are blocked; verify before explicitly removing and adding the connection.",
 			incompatible: "The runtime is incompatible. Use the explicit stop and update flow.",
+			newerRuntime:
+				"The remote version is newer. Update the desktop app; the remote service will not be downgraded.",
 			notInstalled: "Install the runtime first. A check never installs it.",
 			busy: "Another client controls this service. Percho will not take over.",
 			requirements:
