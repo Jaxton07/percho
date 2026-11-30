@@ -469,13 +469,6 @@ export const zh = {
 	subagentReturn: {
 		paused: "子代理报告暂未送达，自动回流已暂停；结果仍可查看。检查会话状态后，发送消息或明确重试可继续。",
 	},
-	channelWakePause: {
-		stopped: "频道自动继续已暂停：任务已停止。",
-		protection: "频道自动继续已暂停：需要处理保护状态。",
-		failed: "频道自动继续已暂停：自动任务失败。",
-		unavailable: "频道自动继续已暂停：会话无法安全运行。",
-		resumeHint: "发送消息或明确重试后，可恢复后续自动协作。",
-	},
 	compaction: {
 		retrying: "正在重试摘要 {attempt}/{maxAttempts}",
 		paused: {

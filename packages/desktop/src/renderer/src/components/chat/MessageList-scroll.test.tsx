@@ -130,6 +130,7 @@ class TestResizeObserver {
 async function render() {
 	await act(async () => root.render(<MessageList />));
 }
+
 async function flushFrame() {
 	const pending = [...frames.values()];
 	frames.clear();
@@ -226,6 +227,15 @@ afterEach(async () => {
 	host.remove();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+});
+
+it("does not display internal channel wake pause notes or clear the underlying pause", async () => {
+	const pause = { reason: "stopped", message: "internal pause detail", timestamp: 1 };
+	fixture.transcripts.A = { ...fixture.transcripts.A, channelWakePause: pause };
+	await render();
+	expect(host.textContent).not.toContain("channelWakePause.");
+	expect(host.textContent).not.toContain(pause.message);
+	expect(fixture.transcripts.A.channelWakePause).toBe(pause);
 });
 
 describe("MessageList scroll regressions", () => {

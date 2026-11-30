@@ -76,7 +76,6 @@ export function SubagentPanel({ runs }: { runs: readonly SubagentRunData[] }) {
 						identity="subagent-panel"
 						status={runs.some((run) => isActiveSubagent(run.status)) ? "running" : "done"}
 						size={16}
-						monochrome
 					/>
 					<span className="min-w-0 truncate text-ui-13 font-medium text-ink-dim">
 						{t("message.subagent.panelTitle")}
