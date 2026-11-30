@@ -13,6 +13,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  download-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test mirror integrity and retention
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s scripts/download-server -p 'test_*.py'
+      - name: Check download server shell scripts
+        run: |
+          for script in scripts/download-server/*.sh; do
+            bash -n "$script"
+          done
+
   prepare:
     runs-on: ubuntu-latest
     outputs:
