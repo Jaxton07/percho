@@ -80,6 +80,8 @@ gh run watch "$release_run_id" --interval 30 --exit-status
 
 已有 main CI 打包可与 Release 并行，无需再等一轮；但 Release 尚不复用其检查结果，不能跳过自己的检查。正式版成为 latest，Beta/RC 不改变正式版 latest。官网由已有的独立 GitHub 自动部署链路更新，正常发版无需额外通知；主仓库的 `website` job 仅为可选的 Cloudflare hook。
 
+官网安装包在 GitHub 正式版完整公开后，由 `download-mirror` job 通过受限 SSH 触发同步；服务器每天兜底检查一次，保留最近 5 个已同步版本。配置、保留与恢复规则见[下载镜像](../scripts/download-server/README.md)。镜像故障不改变 GitHub Release 或 App 自动更新。
+
 ## 4. 核对公开结果
 
 workflow 成功后，一次取得公开元数据和小型报告，不重新下载整套安装包：

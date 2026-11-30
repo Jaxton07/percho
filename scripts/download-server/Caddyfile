@@ -1,0 +1,7 @@
+download.percho.org {
+	root * /srv/percho-downloads
+	header /latest/* Cache-Control "no-store"
+	@private path /.staging /.staging/* /.latest-next /.latest-next/*
+	respond @private 404
+	file_server
+}
