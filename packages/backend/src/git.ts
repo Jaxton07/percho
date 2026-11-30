@@ -22,7 +22,16 @@ async function git(cwd: string, args: string[], timeout = 5000): Promise<string>
 		).stdout.trim();
 	} catch (error) {
 		const failure = error as Error & { stderr?: string; code?: string | number };
-		throw Object.assign(new Error(failure.stderr?.trim() || failure.message), { code: failure.code });
+		const message = failure.stderr?.trim() || failure.message;
+		// Git 不可用（macOS 未装 Xcode 命令行工具、Windows 未装 Git 等）：统一报「Git unavailable」
+		if (
+			/xcode-select|developer tools/i.test(message) ||
+			/command not found.*git/i.test(message) ||
+			/is not recognized/i.test(message)
+		) {
+			throw Object.assign(new Error("Git unavailable"), { code: failure.code });
+		}
+		throw Object.assign(new Error(message), { code: failure.code });
 	}
 }
 
