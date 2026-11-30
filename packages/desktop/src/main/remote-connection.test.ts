@@ -287,6 +287,36 @@ describe("saved SSH intent and identity", () => {
 			expect(fixture.install).not.toHaveBeenCalled();
 		},
 	);
+	it("lets legacy bookmarks for the same target confirm their addresses without blocking each other", async () => {
+		const binding = {
+			environmentId: "data",
+			uid: probe.uid,
+			canonicalAgentDir: probe.agentDir,
+			node: probe.node,
+		};
+		await writeFile(
+			`${fixture.directory}/remote-connection.json`,
+			JSON.stringify({
+				version: 2,
+				catalogRevision: 0,
+				lastSuccessfulConnectionId: "one",
+				records: [
+					{ connectionId: "one", alias: "dev", revision: 0, binding },
+					{ connectionId: "two", alias: "backup", revision: 0, binding },
+				],
+			}),
+		);
+		fixture.resolveTarget.mockResolvedValue(probe.target);
+		for (const id of ["one", "two"]) {
+			const status = await manager.connect(await command(id));
+			expect(status.targetConfirmation?.target).toEqual(probe.target);
+			await manager.confirmTarget({ ...(await command(id)), token: status.targetConfirmation?.token ?? "" });
+			expect((await manager.getStatus()).state).toBe("connected");
+			await disconnect();
+		}
+		const catalog = await manager.getCatalog();
+		expect(catalog.records.map((record) => record.binding?.target)).toEqual([probe.target, probe.target]);
+	});
 	it("does not block a different effective target because another legacy bookmark lacks an address", async () => {
 		await writeFile(
 			`${fixture.directory}/remote-connection.json`,
@@ -361,6 +391,52 @@ describe("saved SSH intent and identity", () => {
 		await cancel;
 		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBe(id);
 		expect((await manager.getStatus()).state).toBe("disconnected");
+	});
+	it("keeps the previous successful connection when the new bridge closes during its catalog write", async () => {
+		const previous = await connect();
+		await disconnect();
+		const id = await add("other"),
+			gate = deferred<void>(),
+			entered = deferred<void>();
+		const original = JsonStore.prototype.write;
+		vi.spyOn(JsonStore.prototype, "write").mockImplementationOnce(async function (
+			this: JsonStore<unknown>,
+			value,
+		) {
+			entered.resolve();
+			await gate.promise;
+			return original.call(this, value);
+		});
+		const connecting = manager.connect(await command(id));
+		await entered.promise;
+		const call = fixture.connect.mock.calls.at(-1);
+		assert(call);
+		call[1].onClose();
+		gate.resolve();
+		await expect(connecting).rejects.toThrow("cancelled");
+		expect((await manager.getStatus()).state).toBe("error");
+		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBe(previous.connectionId);
+	});
+	it("cleans the ready route and notifications if saving the successful connection fails", async () => {
+		const previous = await connect();
+		await disconnect();
+		const id = await add("other"),
+			original = JsonStore.prototype.write;
+		fixture.detach.mockClear();
+		fixture.detachNotices.mockClear();
+		vi.spyOn(JsonStore.prototype, "write")
+			.mockImplementationOnce(original)
+			.mockRejectedValueOnce(new Error("success record write failed"));
+		await expect(manager.connect(await command(id))).rejects.toThrow("success record write failed");
+		expect((await manager.getStatus()).state).toBe("error");
+		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBe(previous.connectionId);
+		expect(fixture.detach).toHaveBeenCalledOnce();
+		expect(fixture.detachNotices).toHaveBeenCalledWith({
+			kind: "ssh",
+			connectionId: id,
+			environmentId: "data",
+		});
+		expect((await manager.connect(await command(id))).state).toBe("connected");
 	});
 	it("does not attach an executable route when the binding write fails", async () => {
 		const id = await add();
@@ -517,6 +593,20 @@ describe("automatic runtime upgrades", () => {
 		});
 		await expect(manager.connect(await command(alias))).rejects.toThrow("identity changed");
 		expect(fixture.maintain).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+	it("refuses inconsistent running version metadata before stopping or replacing the service", async () => {
+		const id = await add();
+		fixture.probe.mockResolvedValue({
+			...probe,
+			serviceState: "running",
+			installedReleaseId: "v0.6.10",
+			service: { ...runtimeInfo("v0.6.10"), runtimeVersion: "2.0.0" },
+		});
+		await expect(manager.connect(await command(id))).rejects.toThrow("Incompatible runtime release identity");
+		expect(fixture.download).not.toHaveBeenCalled();
+		expect(fixture.maintain).not.toHaveBeenCalled();
+		expect(fixture.selectRelease).not.toHaveBeenCalled();
 		expect(fixture.install).not.toHaveBeenCalled();
 	});
 	it("does not replace different release identities with equal SemVer precedence", async () => {

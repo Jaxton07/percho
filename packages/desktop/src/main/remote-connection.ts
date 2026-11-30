@@ -485,7 +485,7 @@ export class RemoteConnectionManager {
 			if (saved.connectionId === record.connectionId || !known) continue;
 			const target = known.target ?? (await resolveSshTarget(saved.alias, signal));
 			if (!targetEquals(target, probe.target)) continue;
-			if (!known.target)
+			if (!known.target && !record.binding)
 				throw new Error(
 					`Remote identity confirmation required for saved SSH connection ${saved.alias}; connect it before using a new alias`,
 				);
@@ -545,6 +545,8 @@ export class RemoteConnectionManager {
 		if (probe.installed && !probe.installedReleaseId) throw new Error("Invalid installed runtime version");
 		if (probe.serviceState === "running") {
 			if (!probe.service?.releaseId) throw new Error("Invalid running runtime version");
+			if (probe.service.releaseId !== `v${probe.service.runtimeVersion}`)
+				throw new Error("Incompatible runtime release identity and running version");
 			versions.push(probe.service.releaseId);
 		}
 		for (const release of versions) {
@@ -812,9 +814,16 @@ export class RemoteConnectionManager {
 					preflight: probe,
 					runtimeUpdate: this.status.runtimeUpdate,
 				});
+				this.publishCatalog(await this.catalog.markSuccessful(record.connectionId));
 			});
 			return this.status;
 		} catch (error) {
+			if (connection && this.connection === connection) {
+				if (environment) taskNotificationObserver.detach(environment);
+				this.detach?.();
+				this.detach = undefined;
+				this.connection = undefined;
+			}
 			await connection?.disconnect();
 			if (!this.current(generation)) return this.status;
 			this.fail(error, generation);
