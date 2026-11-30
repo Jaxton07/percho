@@ -7,6 +7,7 @@ import {
 	preflightSsh,
 	RemoteMutationUnknownError,
 	remoteAuthGuide,
+	resolveSshTarget,
 	SshRuntimeConnection,
 	selectSshRuntime,
 	sshFailureKind,
@@ -387,7 +388,8 @@ export class RemoteConnectionManager {
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
 			const probe = await preflightSsh(record.alias, signal);
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
-			this.checkIdentity(record, probe);
+			await this.checkIdentity(record, probe, signal);
+			if (!this.current(generation)) throw new Error("SSH check cancelled");
 			this.controller = undefined;
 			const maintenanceKey = maintenanceIdentityKey(probe);
 			if (probe.serviceState === "stopped" && probe.ownerReleased === true)
@@ -463,7 +465,11 @@ export class RemoteConnectionManager {
 		});
 		return this.run(record, generation, automatic);
 	}
-	private checkIdentity(record: RemoteConnectionRecord, probe: SshPreflight): void {
+	private async checkIdentity(
+		record: RemoteConnectionRecord,
+		probe: SshPreflight,
+		signal: AbortSignal,
+	): Promise<void> {
 		if (probe.agentDataExists && !probe.environmentId)
 			throw new Error("Remote identity missing from existing agent data; maintenance was refused");
 		if (
@@ -474,6 +480,22 @@ export class RemoteConnectionManager {
 				probe.service.canonicalAgentDir !== probe.agentDir)
 		)
 			throw new Error("Remote identity changed between stored data and the running service");
+		for (const saved of this.catalog.snapshot().records) {
+			const known = saved.binding;
+			if (saved.connectionId === record.connectionId || !known) continue;
+			const target = known.target ?? (await resolveSshTarget(saved.alias, signal));
+			if (!targetEquals(target, probe.target)) continue;
+			if (!known.target)
+				throw new Error(
+					`Remote identity confirmation required for saved SSH connection ${saved.alias}; connect it before using a new alias`,
+				);
+			if (
+				known.uid !== probe.uid ||
+				known.canonicalAgentDir !== probe.agentDir ||
+				known.environmentId !== probe.environmentId
+			)
+				throw new Error("Remote identity changed for an existing saved target; a new alias cannot rebind it");
+		}
 		const bound = record.binding;
 		if (!bound) return;
 		if (
@@ -526,10 +548,14 @@ export class RemoteConnectionManager {
 			versions.push(probe.service.releaseId);
 		}
 		for (const release of versions) {
-			if (release && compareRuntimeReleaseIds(release, manifest.releaseId) > 0)
+			if (!release) continue;
+			const order = compareRuntimeReleaseIds(release, manifest.releaseId);
+			if (order > 0)
 				throw new Error(
 					`NEWER_RUNTIME: Remote ${release} is newer than desktop runtime ${manifest.releaseId}; update the desktop application`,
 				);
+			if (order === 0 && release !== manifest.releaseId)
+				throw new Error("Incompatible runtime release identity with equal version precedence");
 		}
 		return probe.serviceState === "running"
 			? probe.service?.releaseId === manifest.releaseId
@@ -556,7 +582,8 @@ export class RemoteConnectionManager {
 			const probe = await preflightSsh(record.alias, signal);
 			if (!this.current(generation)) throw new Error("SSH connection cancelled");
 			checkSshRequirements(probe);
-			this.checkIdentity(record, probe);
+			await this.checkIdentity(record, probe, signal);
+			if (!this.current(generation)) throw new Error("SSH connection cancelled");
 			if (
 				maintenanceIdentityKey(probe) !== key ||
 				probe.home !== initial.home ||
@@ -637,7 +664,8 @@ export class RemoteConnectionManager {
 			let probe = await preflightSsh(record.alias, signal);
 			if (!this.current(generation)) return this.status;
 			checkSshRequirements(probe);
-			this.checkIdentity(record, probe);
+			await this.checkIdentity(record, probe, signal);
+			if (!this.current(generation)) return this.status;
 			const maintenanceKey = maintenanceIdentityKey(probe);
 			if (probe.serviceState === "stopped" && probe.ownerReleased === true)
 				this.unconfirmedStops.delete(maintenanceKey);
@@ -672,6 +700,12 @@ export class RemoteConnectionManager {
 			connection = await SshRuntimeConnection.connect(record.alias, {
 				signal,
 				expectedReleaseId: manifest.releaseId,
+				expectedArtifact: {
+					...manifest.artifacts[probe.arch as "arm64" | "x64"],
+					releaseId: manifest.releaseId,
+					arch: probe.arch,
+					protocol: manifest.protocol,
+				},
 				onPhase: (phase) => {
 					if (this.current(generation)) this.phase(generation, phase);
 				},

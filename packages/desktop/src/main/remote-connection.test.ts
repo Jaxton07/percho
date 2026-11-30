@@ -11,6 +11,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 const fixture = vi.hoisted(() => ({
 	directory: "",
 	probe: vi.fn(),
+	resolveTarget: vi.fn(),
 	connect: vi.fn(),
 	close: vi.fn(),
 	stop: vi.fn(),
@@ -48,6 +49,7 @@ vi.mock("@percho/backend", async () => {
 		...storage,
 		...ssh,
 		preflightSsh: fixture.probe,
+		resolveSshTarget: fixture.resolveTarget,
 		validateSshAlias: args.validateSshAlias,
 		RemoteMutationUnknownError: client.RemoteMutationUnknownError,
 		SshRuntimeConnection: { connect: fixture.connect },
@@ -261,6 +263,47 @@ describe("saved SSH intent and identity", () => {
 		await manager.confirmTarget({ ...(await command()), token: status.targetConfirmation?.token ?? "" });
 		expect((await manager.getStatus()).environment?.connectionId).toBe("old");
 	});
+	it.each(["data", "changed"])(
+		"requires the old target confirmation before a new alias can maintain a legacy binding (%s)",
+		async (environmentId) => {
+			await writeFile(
+				`${fixture.directory}/remote-connection.json`,
+				JSON.stringify({
+					connectionId: "old",
+					alias: "dev",
+					environmentId: "data",
+					uid: 1000,
+					canonicalAgentDir: probe.agentDir,
+					node: probe.node,
+				}),
+			);
+			const id = await add("new-alias");
+			fixture.resolveTarget.mockResolvedValue(probe.target);
+			fixture.probe.mockResolvedValue({ ...probe, environmentId, installedReleaseId: "v0.9.0" });
+			await expect(manager.connect(await command(id))).rejects.toThrow("identity confirmation");
+			expect(fixture.resolveTarget).toHaveBeenCalledWith("dev", expect.any(AbortSignal));
+			expect(fixture.maintain).not.toHaveBeenCalled();
+			expect(fixture.download).not.toHaveBeenCalled();
+			expect(fixture.install).not.toHaveBeenCalled();
+		},
+	);
+	it("does not block a different effective target because another legacy bookmark lacks an address", async () => {
+		await writeFile(
+			`${fixture.directory}/remote-connection.json`,
+			JSON.stringify({
+				connectionId: "old",
+				alias: "dev",
+				environmentId: "legacy-data",
+				uid: 1000,
+				canonicalAgentDir: probe.agentDir,
+				node: probe.node,
+			}),
+		);
+		const id = await add("other-server");
+		fixture.resolveTarget.mockResolvedValue({ ...probe.target, hostname: "old-server" });
+		expect((await manager.connect(await command(id))).state).toBe("connected");
+		expect(fixture.resolveTarget).toHaveBeenCalledWith("dev", expect.any(AbortSignal));
+	});
 	it("rejects a late success after a cancellation without changing the last-success pointer", async () => {
 		const wait = deferred<unknown>();
 		fixture.connect.mockImplementationOnce(() => wait.promise);
@@ -461,6 +504,27 @@ describe("multiple bookmarks and one active connection", () => {
 });
 
 describe("automatic runtime upgrades", () => {
+	it("does not let a new alias bypass the identity bound to the same effective target", async () => {
+		await connect();
+		await disconnect();
+		const alias = await add("new-alias");
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			environmentId: "replaced-data",
+			serviceState: "running",
+			service: { ...runtimeInfo("v0.6.10"), environmentId: "replaced-data" },
+		});
+		await expect(manager.connect(await command(alias))).rejects.toThrow("identity changed");
+		expect(fixture.maintain).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+	it("does not replace different release identities with equal SemVer precedence", async () => {
+		fixture.probe.mockResolvedValue({ ...probe, installedReleaseId: "v1.0.0+private" });
+		await expect(connect()).rejects.toThrow("release identity");
+		expect(fixture.download).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
 	it("retains stop uncertainty when cancelling after a maintenance stop was dispatched", async () => {
 		fixture.probe.mockResolvedValue({
 			...probe,

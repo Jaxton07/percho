@@ -392,7 +392,7 @@ export function RemoteConnectionPanel() {
 											{failure?.stopUnconfirmed
 												? t("remote.ux.stopUnconfirmed")
 												: t(`remote.ux.failure.${failure?.errorKind ?? "other"}`)}{" "}
-											{failure?.error} {failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)}{" "}
+											{failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)}{" "}
 											<button type="button" onClick={() => setDialog({ type: "details", record })}>
 												{t("remote.ux.details")}
 											</button>

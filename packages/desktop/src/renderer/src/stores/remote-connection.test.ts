@@ -112,6 +112,27 @@ it("does not announce a restart when an automatic update connects", () => {
 	expect(pushToast).not.toHaveBeenCalledWith("warning", "remote.restarted");
 });
 
+it("still reports an unexpected restart when version checking did not upgrade the runtime", () => {
+	useRemoteConnectionStore.setState({
+		catalog: { epoch: "", revision: -1, records: [], lastSuccessfulConnectionId: null },
+		status: {
+			revision: 1,
+			state: "connecting",
+			environment,
+			instanceId: "old",
+			runtimeUpdate: { fromReleaseId: "v0.7.3", toReleaseId: "v0.7.3" },
+		},
+	});
+	useRemoteConnectionStore.getState().accept({
+		revision: 2,
+		state: "connected",
+		environment,
+		instanceId: "new",
+		runtimeUpdate: { fromReleaseId: "v0.7.3", toReleaseId: "v0.7.3" },
+	});
+	expect(pushToast).toHaveBeenCalledWith("warning", "remote.restarted");
+});
+
 describe("remote command capture", () => {
 	it("does not forget a connection before its learned directory classification is saved", async () => {
 		const { onDailyDirectoriesChanged } = await import("../lib/daily");

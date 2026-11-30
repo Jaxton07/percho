@@ -88,7 +88,12 @@ export {
 	stopSshRuntime,
 	validateSshAlias,
 } from "./runtime/ssh";
-export { checkSshRequirements, preflightSsh, sshFailureKind } from "./runtime/ssh-preflight";
+export {
+	checkSshRequirements,
+	preflightSsh,
+	resolveSshTarget,
+	sshFailureKind,
+} from "./runtime/ssh-preflight";
 export {
 	assignEntryIds,
 	blockImages,

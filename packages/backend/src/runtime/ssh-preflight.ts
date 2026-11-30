@@ -86,7 +86,7 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=r
 })().catch(e=>{console.error(e.message);process.exitCode=1;});
 `;
 
-export async function preflightSsh(alias: string, signal: AbortSignal): Promise<SshPreflight> {
+export async function resolveSshTarget(alias: string, signal: AbortSignal): Promise<SshPreflight["target"]> {
 	validateSshAlias(alias);
 	const effective = await runSsh(["-G", "--", alias], signal);
 	const fields = new Map(
@@ -102,6 +102,11 @@ export async function preflightSsh(alias: string, signal: AbortSignal): Promise<
 	};
 	if (!target.hostname || !target.user || !target.port)
 		throw new Error("Invalid effective SSH configuration");
+	return target;
+}
+
+export async function preflightSsh(alias: string, signal: AbortSignal): Promise<SshPreflight> {
+	const target = await resolveSshTarget(alias, signal);
 	const output = await runSsh(
 		sshArguments(
 			alias,

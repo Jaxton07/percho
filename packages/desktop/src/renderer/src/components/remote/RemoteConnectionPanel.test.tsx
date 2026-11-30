@@ -90,7 +90,8 @@ it("shows actual update progress and retained failures without installation conf
 	const rows = document.querySelectorAll(".remote-row");
 	expect(rows[0]?.textContent).toContain("remote.phase.downloading");
 	expect(rows[0]?.querySelector('[aria-busy="true"]')).not.toBeNull();
-	expect(rows[1]?.textContent).toContain("upload broke");
+	expect(rows[1]?.textContent).toContain("remote.phase.uploading");
+	expect(rows[1]?.textContent).not.toContain("upload broke");
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
@@ -117,7 +118,10 @@ it("retains version failure details on the original connection after switching",
 			},
 		}),
 	);
-	expect(document.querySelector('[data-connection-id="a"]')?.textContent).toContain("newer server");
+	expect(document.querySelector('[data-connection-id="a"]')?.textContent).toContain(
+		"remote.ux.failure.newerRuntime",
+	);
+	expect(document.querySelector('[data-connection-id="a"]')?.textContent).not.toContain("newer server");
 	await act(async () =>
 		useRemoteConnectionStore.getState().accept({
 			epoch: "run",
@@ -290,6 +294,7 @@ it("does not hide an unrelated action failure behind a retained connection error
 	await click(document.querySelector('[role="switch"][aria-label="remote.connect second"]'));
 	expect(connect).toHaveBeenCalledWith("b");
 	expect(document.body.textContent).toContain("request rejected");
+	await click(document.querySelector('[data-connection-id="a"] .remote-error-line button'));
 	expect(document.body.textContent).toContain("old failure");
 });
 
@@ -309,8 +314,12 @@ it("does not duplicate an action rejection already reported in the connection ro
 	});
 	await act(async () => useRemoteConnectionStore.setState({ connect }));
 	await click(document.querySelector('[role="switch"][aria-label="remote.connect second"]'));
-	expect(document.querySelector('[data-connection-id="b"]')?.textContent).toContain("download failed");
+	expect(document.querySelector('[data-connection-id="b"]')?.textContent).toContain(
+		"remote.phase.downloading",
+	);
 	expect(document.querySelector(".remote-panel")?.textContent).not.toContain("Error invoking remote");
+	await click(document.querySelector('[data-connection-id="b"] .remote-error-line button'));
+	expect(document.body.textContent).toContain("download failed");
 });
 
 it("still requests first target identity confirmation", async () => {
