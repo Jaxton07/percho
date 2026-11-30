@@ -74,7 +74,9 @@ it("binds and removes with record revision and last-successful pointer", async (
 	const catalog = new RemoteCatalog("a", path);
 	const initial = await catalog.load();
 	const first = await catalog.add("dev", initial.revision);
-	const bound = await catalog.bind(first.connectionId, binding);
+	const saved = await catalog.bind(first.connectionId, binding);
+	expect(saved.lastSuccessfulConnectionId).toBeNull();
+	const bound = await catalog.markSuccessful(first.connectionId);
 	expect(bound.lastSuccessfulConnectionId).toBe(first.connectionId);
 	expect(catalog.record(first.connectionId).binding).toEqual(binding);
 	expect((await catalog.bind(first.connectionId, binding)).revision).toBe(bound.revision);
