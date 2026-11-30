@@ -15,6 +15,64 @@ vi.mock("../src/runtime/ssh-preflight", () => ({
 
 import { installSshRuntime } from "../src/runtime/install";
 
+it("rejects an oversized unterminated installation response", async () => {
+	const child = Object.assign(new EventEmitter(), {
+		stdout: new PassThrough(),
+		stderr: new PassThrough(),
+		stdin: new PassThrough(),
+		kill: vi.fn(),
+	});
+	mocks.spawn.mockReturnValue(child);
+	const probe = { alias: "host", serviceState: "stopped" } as SshPreflight;
+	mocks.preflight.mockResolvedValue(probe);
+	const result = installSshRuntime(
+		probe,
+		"unused",
+		{ releaseId: "v1.0.0", arch: "x64", bytes: 1, sha256: "hash", protocol: 3 },
+		new AbortController().signal,
+	);
+	const rejection = expect(result).rejects.toThrow("response exceeds limit");
+	await new Promise((resolve) => setImmediate(resolve));
+	child.stdout.write("x".repeat(16385));
+	child.emit("close", null);
+	await rejection;
+});
+
+it("reports installation only after the remote confirms receipt", async () => {
+	const child = Object.assign(new EventEmitter(), {
+		stdout: new PassThrough(),
+		stderr: new PassThrough(),
+		stdin: new PassThrough(),
+		kill: vi.fn(),
+	});
+	mocks.spawn.mockReturnValue(child);
+	const probe = { alias: "host", serviceState: "stopped" } as SshPreflight;
+	mocks.preflight.mockResolvedValue(probe);
+	const phases: string[] = [];
+	const result = installSshRuntime(
+		probe,
+		"unused",
+		{
+			releaseId: "v1.0.0",
+			arch: "x64",
+			bytes: 1,
+			sha256: "hash",
+			protocol: 3,
+		},
+		new AbortController().signal,
+		(phase) => phases.push(phase),
+	).catch(() => {});
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(phases).toEqual(["uploading"]);
+	child.stdout.write('{"phase":"inst');
+	expect(phases).toEqual(["uploading"]);
+	child.stdout.write('alling"}\n');
+	expect(phases).toEqual(["uploading", "installing"]);
+	child.emit("error", new Error("interrupted"));
+	child.emit("close", null);
+	await result;
+});
+
 it("waits for the installation child to close after an error", async () => {
 	const child = Object.assign(new EventEmitter(), {
 		stdout: new PassThrough(),

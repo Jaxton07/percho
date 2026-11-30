@@ -80,9 +80,9 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=r
     ownerReleased=cp.spawnSync('flock',['-n','-E','75','3'],{stdio:['ignore','ignore','ignore',ownerFd],timeout:2000}).status===0;
   }
  }catch{}finally{if(ownerFd!==undefined)try{fs.closeSync(ownerFd);}catch{ownerReleased=false;}}
- let installedReleaseId;try{const v=JSON.parse(fs.readFileSync(path.join(root,'installed.json'),'utf8'));if(!/^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/.test(v.releaseId))throw new Error('Invalid installed release');installedReleaseId=v.releaseId;}catch(e){if(e.code!=='ENOENT')throw e;}
+ let installedReleaseId;try{const v=JSON.parse(fs.readFileSync(path.join(root,'installed.json'),'utf8'));if(!/^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\\+[a-zA-Z0-9.-]+)?$/.test(v.releaseId))throw new Error('Invalid installed release');installedReleaseId=v.releaseId;}catch(e){if(e.code!=='ENOENT')throw e;}
  if(!installedReleaseId&&fs.existsSync(path.join(root,'releases/development/entry.mjs')))installedReleaseId='development';
- console.log(JSON.stringify({uid:process.getuid?.(),home,agentDir,environmentId,node:fs.realpathSync(process.execPath),nodeVersion:process.versions.node,platform:process.platform,arch:process.arch,glibc:process.report.getReport().header.glibcVersionRuntime||'',commands,installedReleaseId,installed:!!installedReleaseId&&fs.existsSync(path.join(root,'releases',installedReleaseId,'entry.mjs')),ownerReleased,...status}));
+ console.log(JSON.stringify({uid:process.getuid?.(),home,agentDir,agentDataExists:fs.existsSync(rawAgent),environmentId,node:fs.realpathSync(process.execPath),nodeVersion:process.versions.node,platform:process.platform,arch:process.arch,glibc:process.report.getReport().header.glibcVersionRuntime||'',commands,installedReleaseId,installed:!!installedReleaseId&&fs.existsSync(path.join(root,'releases',installedReleaseId,'entry.mjs')),ownerReleased,...status}));
 })().catch(e=>{console.error(e.message);process.exitCode=1;});
 `;
 
@@ -142,6 +142,7 @@ export function sshFailureKind(error: unknown): NonNullable<RemoteConnectionStat
 	if (/host key verification|REMOTE HOST IDENTIFICATION|host key has changed/i.test(text)) return "hostKey";
 	if (/permission denied|authentication failed|no supported authentication/i.test(text))
 		return "authentication";
+	if (/NEWER_RUNTIME/.test(text)) return "newerRuntime";
 	if (/identity changed|already bound/i.test(text)) return "identity";
 	if (/incompatible|INCOMPATIBLE/i.test(text)) return "incompatible";
 	if (/NOT_INSTALLED/.test(text)) return "notInstalled";

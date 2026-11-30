@@ -3,14 +3,26 @@ import { PassThrough } from "node:stream";
 import { executionContract, REMOTE_PROTOCOL_VERSION, type RuntimeInfo } from "@percho/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const fixture = vi.hoisted(() => ({ spawn: vi.fn(), info: undefined as unknown, stopConfirmed: true }));
+const fixture = vi.hoisted(() => ({
+	spawn: vi.fn(),
+	info: undefined as unknown,
+	stopConfirmed: true,
+	installedReleaseId: undefined as string | undefined,
+	preflightExtras: {} as Record<string, unknown>,
+	attachBusy: 0,
+	stopCalls: 0,
+}));
 vi.mock("node:child_process", () => ({ spawn: fixture.spawn }));
 
 import { readRuntimeFrames } from "../src/runtime/frames";
-import { SshRuntimeConnection, validateSshAlias } from "../src/runtime/ssh";
+import { SshRuntimeConnection, stopSshRuntime, validateSshAlias } from "../src/runtime/ssh";
 
 beforeEach(() => {
 	fixture.stopConfirmed = true;
+	fixture.installedReleaseId = undefined;
+	fixture.preflightExtras = {};
+	fixture.attachBusy = 0;
+	fixture.stopCalls = 0;
 	fixture.info = {
 		...executionContract(),
 		protocol: REMOTE_PROTOCOL_VERSION,
@@ -53,6 +65,8 @@ beforeEach(() => {
 						glibc: "2.35",
 						commands: { sh: true, tar: true, sha256sum: true, flock: true, setsid: true },
 						installed: true,
+						installedReleaseId: fixture.installedReleaseId,
+						...fixture.preflightExtras,
 					}),
 				);
 				child.emit("close", 0);
@@ -75,6 +89,14 @@ beforeEach(() => {
 				readRuntimeFrames(
 					(value) => {
 						const request = value as { type: string; id: string };
+						if (request.type === "attach" && fixture.attachBusy > 0) {
+							fixture.attachBusy--;
+							child.stdout.write(
+								`${JSON.stringify({ type: "result", id: request.id, code: "BUSY", error: "Runtime already controlled" })}\n`,
+							);
+							return;
+						}
+						if (request.type === "stop") fixture.stopCalls++;
 						child.stdout.write(
 							`${JSON.stringify({ type: "result", id: request.id, result: request.type === "attach" ? { info: fixture.info, epoch: 1 } : { ok: true } })}\n`,
 						);
@@ -89,6 +111,107 @@ beforeEach(() => {
 });
 
 describe("SSH runtime boundary", () => {
+	it("waits for a same-tag controller without requiring the business contract", async () => {
+		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0", methods: [] };
+		const service = { ...(fixture.info as RuntimeInfo), controller: { clientTag: "ours" } };
+		fixture.preflightExtras = {
+			serviceState: "running",
+			service,
+			agentDir: service.canonicalAgentDir,
+			environmentId: service.environmentId,
+		};
+		fixture.attachBusy = 1;
+		const probe = {
+			alias: "company",
+			target: { hostname: "server", user: "developer", port: "22" },
+			uid: 1000,
+			home: "/远端/用户",
+			node: "/usr/bin/node",
+			agentDir: service.canonicalAgentDir,
+			environmentId: service.environmentId,
+			serviceState: "running",
+			service,
+		} as import("@percho/shared").SshPreflight;
+		expect(await stopSshRuntime(probe, new AbortController().signal, "ours")).toBe("stopped");
+		expect(fixture.stopCalls).toBe(1);
+	});
+	it("marks other-controller busy as a stop not sent", async () => {
+		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0" };
+		const service = { ...(fixture.info as RuntimeInfo), controller: { clientTag: "other" } };
+		fixture.preflightExtras = {
+			serviceState: "running",
+			service,
+			agentDir: service.canonicalAgentDir,
+			environmentId: service.environmentId,
+		};
+		fixture.attachBusy = 1;
+		const probe = {
+			alias: "company",
+			target: { hostname: "server", user: "developer", port: "22" },
+			uid: 1000,
+			home: "/远端/用户",
+			node: "/usr/bin/node",
+			agentDir: service.canonicalAgentDir,
+			environmentId: service.environmentId,
+			serviceState: "running",
+			service,
+		} as import("@percho/shared").SshPreflight;
+		await expect(stopSshRuntime(probe, new AbortController().signal, "ours")).rejects.toThrow(
+			"STOP_NOT_SENT",
+		);
+		expect(fixture.stopCalls).toBe(0);
+	});
+	it("does not stop a changed attached instance", async () => {
+		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0" };
+		const service = { ...(fixture.info as RuntimeInfo), controller: null };
+		fixture.preflightExtras = {
+			serviceState: "running",
+			service,
+			agentDir: service.canonicalAgentDir,
+			environmentId: service.environmentId,
+		};
+		const probe = {
+			alias: "company",
+			target: { hostname: "server", user: "developer", port: "22" },
+			uid: 1000,
+			home: "/远端/用户",
+			node: "/usr/bin/node",
+			agentDir: service.canonicalAgentDir,
+			environmentId: service.environmentId,
+			serviceState: "running",
+			service,
+		} as import("@percho/shared").SshPreflight;
+		fixture.info = { ...(fixture.info as RuntimeInfo), instanceId: "replacement" };
+		expect(await stopSshRuntime(probe, new AbortController().signal, "ours")).toBe("changed");
+		expect(fixture.stopCalls).toBe(0);
+	});
+	it("starts the selected expected release using the locked bootstrap", async () => {
+		fixture.installedReleaseId = "v0.1.0";
+		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0" };
+		const original = fixture.spawn.getMockImplementation();
+		if (!original) throw new Error("Missing spawn mock");
+		fixture.spawn.mockImplementation((file: string, args: string[]) => {
+			if (args.at(-1)?.includes("START_LOCKED_RUNTIME")) {
+				const child = original(file, args);
+				queueMicrotask(() => {
+					child.stdout.write(JSON.stringify(fixture.info));
+					child.emit("close", 0);
+				});
+				return child;
+			}
+			return original(file, args);
+		});
+		const phases: string[] = [];
+		const connection = await SshRuntimeConnection.connect("company", {
+			signal: new AbortController().signal,
+			expectedReleaseId: "v0.1.0",
+			onPhase: (phase) => phases.push(phase),
+			onEvent: () => {},
+			onClose: () => {},
+		});
+		expect(phases).toEqual(["starting", "attaching"]);
+		await connection.disconnect();
+	});
 	it.each([true, false])("waits for local bridge exit after stop confirmation=%s", async (confirmed) => {
 		fixture.stopConfirmed = confirmed;
 		const connection = await SshRuntimeConnection.connect("company", {
