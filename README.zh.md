@@ -86,6 +86,12 @@ Percho 把官方 Pi SDK（`@earendil-works/pi-coding-agent`）跑在 Electron �
 >
 > Linux：首次运行前给 AppImage 加执行位（`chmod +x percho-linux-x86_64.AppImage`）；Ubuntu 22.04+/24.04+ 及衍生发行版需先安装 `libfuse2`（AppImage 依赖 FUSE 2 挂载，新版系统默认未装）。Linux 版在应用内下载并安装更新。
 
+## 社群交流
+
+欢迎加入 Percho 微信交流群，交流使用心得、反馈问题、分享想法。使用微信扫描下方二维码即可加入：
+
+<img src="docs/assets/img/percho-wechat-group.jpg" alt="Percho 微信交流群二维码" width="320">
+
 ## 开发
 
 前置要求：**Node.js >= 22.19**。
