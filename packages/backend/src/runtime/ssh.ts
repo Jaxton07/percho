@@ -14,6 +14,7 @@ import {
 	type SshPreflight,
 } from "@percho/shared";
 import { RuntimeClient } from "./client";
+import type { SshRuntimeArtifact } from "./install";
 import { START_SCRIPT } from "./maintenance-script";
 
 import { sshArguments, validateSshAlias } from "./ssh-arguments";
@@ -61,11 +62,14 @@ async function ensureStarted(
 	node: string,
 	releaseId: string,
 	probe?: SshPreflight,
+	artifact?: SshRuntimeArtifact,
 ): Promise<RuntimeInfo> {
 	const command = probe
-		? `exec ${shellQuote(node)} -e ${shellQuote(START_SCRIPT)} ${shellQuote(JSON.stringify({ releaseId, identity: { uid: probe.uid, home: probe.home, agentDir: probe.agentDir, environmentId: probe.environmentId } }))}`
+		? `exec ${shellQuote(node)} -e ${shellQuote(START_SCRIPT)} ${shellQuote(JSON.stringify({ releaseId, artifact, identity: { uid: probe.uid, home: probe.home, agentDir: probe.agentDir, environmentId: probe.environmentId } }))}`
 		: remoteCommand("start", node, releaseId);
-	return JSON.parse(await runSsh(sshArguments(alias, command), signal)) as RuntimeInfo;
+	return JSON.parse(
+		await runSsh(sshArguments(alias, command), signal, probe ? 120_000 : 25_000),
+	) as RuntimeInfo;
 }
 
 export function remoteAuthGuide(alias: string, node: string, releaseId = "development") {
@@ -238,6 +242,7 @@ export class SshRuntimeConnection {
 			clientTag?: string;
 			preflight?: SshPreflight;
 			expectedReleaseId?: string;
+			expectedArtifact?: SshRuntimeArtifact;
 			onPhase?: (phase: "starting" | "attaching") => void;
 		},
 	): Promise<SshRuntimeConnection> {
@@ -266,10 +271,16 @@ export class SshRuntimeConnection {
 				])
 		)
 			throw new Error("Remote identity changed since preflight; check again before connecting");
-		if (options.expectedReleaseId) {
+		const expectedReleaseId = options.expectedReleaseId ?? options.expectedArtifact?.releaseId;
+		if (options.expectedArtifact && options.expectedArtifact.releaseId !== expectedReleaseId)
+			throw new Error("Expected runtime artifact release differs from expected release");
+		if (expectedReleaseId) {
 			for (const version of [probe.installedReleaseId, probe.service?.releaseId]) {
-				if (version && compareRuntimeReleaseIds(version, options.expectedReleaseId) > 0)
-					throw new Error("NEWER_RUNTIME: Remote runtime is newer than target");
+				if (!version) continue;
+				const order = compareRuntimeReleaseIds(version, expectedReleaseId);
+				if (order > 0) throw new Error("NEWER_RUNTIME: Remote runtime is newer than target");
+				if (order === 0 && version !== expectedReleaseId)
+					throw new Error("Incompatible runtime release identity with equal version precedence");
 			}
 		}
 		if (probe.serviceState === "running") checkContract(probe.service as RuntimeInfo);
@@ -280,11 +291,7 @@ export class SshRuntimeConnection {
 		if (!probe.installed && probe.serviceState !== "running")
 			throw new Error("NOT_INSTALLED: Remote runtime is not installed; use Install and connect");
 		const releaseId = probe.service?.releaseId ?? probe.installedReleaseId ?? "development";
-		if (
-			options.expectedReleaseId &&
-			probe.serviceState !== "running" &&
-			releaseId !== options.expectedReleaseId
-		)
+		if (expectedReleaseId && probe.serviceState !== "running" && releaseId !== expectedReleaseId)
 			throw new Error("Installed runtime selection differs from expected release");
 		if (probe.serviceState !== "running") options.onPhase?.("starting");
 		const started =
@@ -295,7 +302,8 @@ export class SshRuntimeConnection {
 						options.signal,
 						probe.node,
 						releaseId,
-						options.expectedReleaseId ? probe : undefined,
+						expectedReleaseId ? probe : undefined,
+						options.expectedArtifact,
 					);
 		checkContract(started);
 		options.onPhase?.("attaching");
@@ -337,9 +345,9 @@ export class SshRuntimeConnection {
 			const attached = await client.attach(options.clientTag ?? randomUUID());
 			checkContract(attached.info);
 			if (
-				options.expectedReleaseId &&
-				(attached.info.releaseId !== options.expectedReleaseId ||
-					`v${attached.info.runtimeVersion}` !== options.expectedReleaseId)
+				expectedReleaseId &&
+				(attached.info.releaseId !== expectedReleaseId ||
+					`v${attached.info.runtimeVersion}` !== expectedReleaseId)
 			)
 				throw new Error("Remote runtime version differs from expected release");
 			if (

@@ -185,6 +185,18 @@ describe("SSH runtime boundary", () => {
 		expect(await stopSshRuntime(probe, new AbortController().signal, "ours")).toBe("changed");
 		expect(fixture.stopCalls).toBe(0);
 	});
+	it("rejects an equal-precedence different installed identity during fresh preflight", async () => {
+		fixture.installedReleaseId = "v0.1.0+private";
+		await expect(
+			SshRuntimeConnection.connect("company", {
+				signal: new AbortController().signal,
+				expectedReleaseId: "v0.1.0",
+				onEvent: () => {},
+				onClose: () => {},
+			}),
+		).rejects.toThrow("equal version precedence");
+		expect(fixture.spawn).toHaveBeenCalledTimes(2);
+	});
 	it("starts the selected expected release using the locked bootstrap", async () => {
 		fixture.installedReleaseId = "v0.1.0";
 		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0" };
@@ -205,11 +217,13 @@ describe("SSH runtime boundary", () => {
 		const connection = await SshRuntimeConnection.connect("company", {
 			signal: new AbortController().signal,
 			expectedReleaseId: "v0.1.0",
+			expectedArtifact: { releaseId: "v0.1.0", arch: "arm64", bytes: 1, sha256: "a".repeat(64), protocol: 3 },
 			onPhase: (phase) => phases.push(phase),
 			onEvent: () => {},
 			onClose: () => {},
 		});
 		expect(phases).toEqual(["starting", "attaching"]);
+		expect(fixture.spawn.mock.calls[2]?.[1].at(-1)).toContain("a".repeat(64));
 		await connection.disconnect();
 	});
 	it.each([true, false])("waits for local bridge exit after stop confirmation=%s", async (confirmed) => {

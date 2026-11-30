@@ -184,9 +184,10 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		set({ status, lastChecks });
 		if (environment && status.state === "connected") {
 			if (needsSynchronization) {
+				const update = status.runtimeUpdate ?? previous.runtimeUpdate;
+				const upgraded = update && update.fromReleaseId !== update.toReleaseId;
 				if (
-					!previous.runtimeUpdate &&
-					!status.runtimeUpdate &&
+					!upgraded &&
 					previous.instanceId &&
 					status.instanceId &&
 					previous.instanceId !== status.instanceId
