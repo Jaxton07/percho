@@ -86,6 +86,12 @@ Prebuilt installers are published on the [Releases](https://github.com/Jaxton07/
 >
 > On Linux: make the AppImage executable before first launch (`chmod +x percho-linux-x86_64.AppImage`). On Ubuntu 22.04+/24.04+ and derivatives, install `libfuse2` first — AppImages mount via FUSE 2, which is no longer preinstalled. Linux builds download and install updates in-app.
 
+## Community
+
+Join the Percho WeChat group to share tips, ask questions, and discuss ideas. Scan the QR code below with WeChat:
+
+<img src="docs/assets/img/percho-wechat-group.jpg" alt="Percho WeChat community group QR code" width="320">
+
 ## Development
 
 Prerequisites: **Node.js >= 22.19**.
