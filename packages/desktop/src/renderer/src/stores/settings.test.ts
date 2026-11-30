@@ -11,6 +11,7 @@ const piMock = vi.hoisted(() => ({
 	setChannelWatchEnabled: vi.fn(() => Promise.resolve()),
 	lanGetStatus: vi.fn(() => Promise.resolve(null)),
 	listProviders: vi.fn(() => Promise.resolve([])),
+	getModelDiagnostics: vi.fn(async (): Promise<string | null> => null),
 	getModelPrefs: vi.fn(() => Promise.resolve({ hiddenModels: {}, subagentModels: {} })),
 	listSubagents: vi.fn(() => Promise.resolve([])),
 }));

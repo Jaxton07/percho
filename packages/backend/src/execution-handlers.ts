@@ -82,6 +82,7 @@ export function createExecutionHandlers(
 		mcpConfigRemove: (input) => backend.removeMcpServer(input),
 		mcpReconnect: (input) => backend.reconnectMcpServer(input),
 		listProviders: ({ options }) => backend.settings.listProviders(options),
+		getModelDiagnostics: () => backend.settings.getModelDiagnostics(),
 		saveApiKey: ({ providerId, key }) => backend.settings.saveApiKey(providerId, key),
 		removeCredential: ({ providerId }) => backend.settings.removeCredential(providerId),
 		addCustomProvider: ({ input }) => backend.settings.addCustomProvider(input),

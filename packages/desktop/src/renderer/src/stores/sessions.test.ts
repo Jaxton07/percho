@@ -10,6 +10,22 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { subscribeImageInvalidation } from "../components/chat/history-image/image-invalidation";
 
+it("模型告警刷新只更新所属环境", () => {
+	const remote = { kind: "ssh" as const, connectionId: "diagnostic-remote", environmentId: "private" };
+	const local = {
+		sessionId: "diagnostic-local",
+		cwd: "/project",
+		active: true,
+		messageCount: 0,
+		createdAt: 1,
+		modelDiagnostic: "old",
+	};
+	const other = { ...local, sessionId: environmentEntityKey(remote, "other") };
+	useSessionsStore.setState({ sessions: [local, other] });
+	useSessionsStore.getState().setModelDiagnostic({ kind: "local" }, null);
+	expect(useSessionsStore.getState().sessions.map((meta) => meta.modelDiagnostic)).toEqual([null, "old"]);
+});
+
 /** window.pi 的 mock：sessions store 经 getPi() 访问，测试环境无 preload 注入 */
 const piMock = vi.hoisted(() => ({
 	createSession: vi.fn(),

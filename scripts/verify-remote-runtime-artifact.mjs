@@ -33,7 +33,7 @@ for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai"]) {
 	const pkg = JSON.parse(
 		await readFile(`/runtime/node_modules/@earendil-works/${name}/package.json`, "utf8"),
 	);
-	assert.equal(pkg.version, "1.5.1", `${name} resolved artifact version`);
+	assert.equal(pkg.version, "1.7.0", `${name} resolved artifact version`);
 }
 const sessionTypes = await readFile(
 	"/runtime/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts",

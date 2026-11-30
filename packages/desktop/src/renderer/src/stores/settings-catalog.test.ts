@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
 	listProviders: vi.fn(),
+	getModelDiagnostics: vi.fn(async (): Promise<string | null> => null),
 	listSubagents: vi.fn(),
 	getLoadedResources: vi.fn(),
 	getPermissionConfig: vi.fn(),
@@ -45,7 +46,11 @@ vi.mock("../api", () => ({
 const toasts = vi.hoisted(() => ({ pushToast: vi.fn() }));
 vi.mock("./toasts", () => ({ pushToast: toasts.pushToast }));
 // settings store 只用到 sessions store 的 activeSessionId + loadModels
-const sessionsState = vi.hoisted(() => ({ activeSessionId: null as string | null, loadModels: vi.fn() }));
+const sessionsState = vi.hoisted(() => ({
+	activeSessionId: null as string | null,
+	loadModels: vi.fn(),
+	setModelDiagnostic: vi.fn(),
+}));
 vi.mock("./sessions", () => ({ useSessionsStore: { getState: () => sessionsState } }));
 
 function deferred<T>() {
@@ -76,6 +81,7 @@ let store: typeof import("./settings").useSettingsStore;
 beforeEach(async () => {
 	vi.resetModules();
 	vi.resetAllMocks();
+	api.getModelDiagnostics.mockResolvedValue(null);
 	api.getPermissionConfig.mockResolvedValue({ enabled: true });
 	api.getChannelWatchConfig.mockResolvedValue({ enabled: true });
 	api.lanGetStatus.mockResolvedValue(null);
@@ -100,6 +106,18 @@ beforeEach(async () => {
 	sessionsState.activeSessionId = null;
 	sessionsState.loadModels = api.loadModels;
 	store = (await import("./settings")).useSettingsStore;
+});
+
+it("模型告警与目录一起更新，修复后清除而不隐藏仍可使用的模型", async () => {
+	api.listProviders.mockResolvedValue(providers("usable"));
+	api.getModelDiagnostics.mockResolvedValue("Provider composition failed");
+	await store.getState().refreshProvidersFromNetwork();
+	expect(store.getState().providers.map((p) => p.id)).toEqual(["usable"]);
+	expect(store.getState().modelDiagnostic).toBe("Provider composition failed");
+	expect(store.getState().error).toBeNull();
+	api.getModelDiagnostics.mockResolvedValue(null);
+	await store.getState().refreshProvidersFromNetwork();
+	expect(store.getState().modelDiagnostic).toBeNull();
 });
 
 describe("V03 settings consumer matrix (ticket 11 target)", () => {

@@ -19,7 +19,7 @@ test("runtime build lock retains production MCP and channel locks with build-onl
 	assert.equal(selected.lock.packages["node_modules/percho-semver-build"].version, semver.version);
 	assert.equal(selected.lock.packages["node_modules/percho-semver-build"].dev, true);
 	assert.equal(selected.manifest.dependencies["percho-semver-build"], undefined);
-	assert.equal(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].version, "1.5.1");
+	assert.equal(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].version, "1.7.0");
 	assert.notEqual(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].dev, true);
 	assert.equal(selected.manifest.dependencies["proper-lockfile"], "4.1.2");
 	assert.equal(selected.lock.packages["node_modules/proper-lockfile"].version, "4.1.2");

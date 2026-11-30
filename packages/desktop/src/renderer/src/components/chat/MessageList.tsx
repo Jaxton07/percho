@@ -42,6 +42,7 @@ import { type RailNode, railNodes, turnsInView } from "./message-rail";
 import { RetryNote } from "./RetryNote";
 import { type RowKind, RowPositions } from "./row-positions";
 import { SelectionToolbar } from "./SelectionToolbar";
+import { SessionModelDiagnostic } from "./SessionModelDiagnostic";
 import { SubagentRunCard } from "./SubagentRunCard";
 import { scrollIntentIsCurrent } from "./scroll-intent";
 import { TurnDiffChip } from "./TurnDiffChip";
@@ -764,6 +765,7 @@ export function MessageList() {
 						className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 pt-8 pb-16"
 					>
 						<HistoryImageRootProvider root={historyImageRoot}>
+							<SessionModelDiagnostic sessionId={activeSessionId} />
 							{/* 占位不参与原生滚动锚定选锚，锚点只会是真实行（否则窗口移动时锚定会钉在占位上失效） */}
 							{topSpacer > 0 && (
 								<div

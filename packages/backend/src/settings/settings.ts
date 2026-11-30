@@ -14,6 +14,7 @@ import type {
 	UpstreamModelsResult,
 } from "@percho/shared";
 import { JsonStore } from "../json-store";
+import { modelDiagnosticMessage } from "./model-diagnostics";
 import {
 	BASE_URL_PROBE_TIMEOUT_MS,
 	buildMetaIndex,
@@ -279,6 +280,11 @@ export class SettingsService {
 				};
 			})
 			.sort((a, b) => Number(b.configured) - Number(a.configured) || a.id.localeCompare(b.id));
+	}
+
+	/** Cached diagnostics: do not refresh a remote catalog to read a warning. */
+	async getModelDiagnostics(): Promise<string | null> {
+		return modelDiagnosticMessage((await this.getRuntime()).getError());
 	}
 
 	/** 保存 API key 到 auth.json（chmod 0600），立即生效 */

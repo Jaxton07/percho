@@ -9,6 +9,7 @@ import type { ReadOnlySessionView } from "./read-only-view";
 import { emitSessionShutdown } from "./shutdown";
 
 interface RegisteredSessionBase {
+	modelFallbackMessage?: string;
 	unsubscribe: () => void;
 	cwd: string;
 	/** 会话级权限确认队列（会话生命周期内唯一，随 entry 清理） */
@@ -133,6 +134,7 @@ export class SessionRegistry {
 			fallbackSessionTimes(session.sessionFile);
 		return {
 			sessionId: session.sessionId,
+			modelFallbackMessage: entry.modelFallbackMessage,
 			sessionFile: session.sessionFile, // 内存 manager 才为空，见上（路径≠已落盘）
 			cwd,
 			name: session.sessionName,

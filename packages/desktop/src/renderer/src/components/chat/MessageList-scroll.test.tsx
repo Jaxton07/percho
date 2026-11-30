@@ -25,9 +25,12 @@ vi.mock("@percho/shared", async (importOriginal) => {
 	};
 });
 vi.mock("../../stores/sessions", () => ({
-	useSessionsStore: Object.assign((select: any) => select({ activeSessionId: fixture.active }), {
-		getState: () => ({ activeSessionId: fixture.active, sessions: [] }),
-	}),
+	useSessionsStore: Object.assign(
+		(select: any) => select({ activeSessionId: fixture.active, sessions: [] }),
+		{
+			getState: () => ({ activeSessionId: fixture.active, sessions: [] }),
+		},
+	),
 }));
 vi.mock("../../stores/transcript", () => ({
 	selectTranscript: (state: any, id: string) => state.bySession[id],

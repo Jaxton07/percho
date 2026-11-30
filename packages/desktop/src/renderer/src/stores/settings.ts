@@ -49,6 +49,7 @@ interface SettingsStore {
 	/** 当前设置分类（/settings 命令可定位到指定面板） */
 	category: SettingsCategory;
 	providers: ProviderInfo[];
+	modelDiagnostic: string | null;
 	/** 用户级模型可见性与子代理模型覆盖（null = 未加载） */
 	modelPrefs: ModelPrefs | null;
 	subagents: SubagentInfo[];
@@ -111,9 +112,10 @@ interface SettingsStore {
 /** 目录请求来源（产出快照的那次请求；仅用于诊断与断言） */
 type CatalogSource = "local" | "network" | "mutation";
 
-/** 目录请求载荷：**只有 providers**（子代理清单有自己的发布路径，见 `loadSubagents`） */
+/** 目录及其 SDK 告警共用发布仲裁；子代理清单独立发布。 */
 interface CatalogPayload {
 	providers: ProviderInfo[];
+	modelDiagnostic: string | null;
 	source?: CatalogSource;
 }
 
@@ -288,15 +290,17 @@ function createSettingsStore(environment: EnvironmentRef) {
 
 		/** 目录（providers）走协调器：谁多发谁发、谁后开始谁赢，都在里面仲裁 */
 		const coordinator = createCatalogCoordinator({
-			load: async (kind) =>
-				kind === "network"
-					? {
-							providers: await getExecutionApi(environment).listProviders({
-								options: { forceNetwork: true },
-							}),
-						}
-					: { providers: await getExecutionApi(environment).listProviders({}) },
-			publish: ({ providers }) => set({ providers }),
+			load: async (kind) => {
+				const api = getExecutionApi(environment);
+				const providers = await api.listProviders(
+					kind === "network" ? { options: { forceNetwork: true } } : {},
+				);
+				return { providers, modelDiagnostic: await api.getModelDiagnostics() };
+			},
+			publish: ({ providers, modelDiagnostic }) => {
+				set({ providers, modelDiagnostic });
+				useSessionsStore.getState().setModelDiagnostic(environment, modelDiagnostic);
+			},
 			setFlags: (flags) => set(flags),
 		});
 
@@ -434,6 +438,7 @@ function createSettingsStore(environment: EnvironmentRef) {
 			category: "general",
 			providers: [],
 			modelPrefs: null,
+			modelDiagnostic: null,
 			subagents: [],
 			loading: false,
 			refreshing: false,
