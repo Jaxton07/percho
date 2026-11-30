@@ -25,6 +25,36 @@ let backend: PiBackend;
 let uiPluginsManager: UiPluginManager;
 let lanObserver: LanObserverHandle | undefined;
 
+// 过滤正常取消操作产生的 AbortError，避免弹出诊断对话框
+process.on("uncaughtException", (error) => {
+	if (
+		error instanceof Error &&
+		(error.name === "AbortError" ||
+			error.message.includes("aborted") ||
+			error.message.includes("Operation aborted"))
+	) {
+		log.debug("忽略取消操作产生的 AbortError", { message: error.message });
+		return;
+	}
+	// 其他未捕获异常记录日志，不阻止 Electron 默认处理（弹窗 + 崩溃报告）
+	log.error("未捕获异常", error);
+	// 注意：不要在这里 throw，会导致无限循环；让 Electron 默认处理器接管
+});
+
+process.on("unhandledRejection", (reason) => {
+	if (
+		reason instanceof Error &&
+		(reason.name === "AbortError" ||
+			reason.message.includes("aborted") ||
+			reason.message.includes("Operation aborted"))
+	) {
+		log.debug("忽略取消操作产生的未处理 Promise rejection", { message: reason.message });
+		return;
+	}
+	// 其他未处理 rejection 记录日志；Node.js 默认只打印警告，不终止进程
+	log.error("未处理的 Promise rejection", reason);
+});
+
 /**
  * 追加进每次会话系统提示词的桌面端段落（每次调用都付费，保持精简）。
  * 让 agent 知道自己跑在 Percho 桌面端、界面可被 UI 插件定制、以及定制流程与信任门。
