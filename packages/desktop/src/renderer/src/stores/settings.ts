@@ -27,6 +27,7 @@ import { create, useStore } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { useEnvironment } from "../environment-context";
+import { sessionBaselineToken } from "./session-event-boundary";
 import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 
@@ -116,6 +117,7 @@ type CatalogSource = "local" | "network" | "mutation";
 interface CatalogPayload {
 	providers: ProviderInfo[];
 	modelDiagnostic: string | null;
+	sessionTokens: Map<string, number | undefined>;
 	source?: CatalogSource;
 }
 
@@ -291,15 +293,21 @@ function createSettingsStore(environment: EnvironmentRef) {
 		/** 目录（providers）走协调器：谁多发谁发、谁后开始谁赢，都在里面仲裁 */
 		const coordinator = createCatalogCoordinator({
 			load: async (kind) => {
+				const sessionTokens = new Map(
+					useSessionsStore
+						.getState()
+						.sessions.map((meta) => [meta.sessionId, sessionBaselineToken(meta.sessionId)]),
+				);
 				const api = getExecutionApi(environment);
 				const providers = await api.listProviders(
 					kind === "network" ? { options: { forceNetwork: true } } : {},
 				);
-				return { providers, modelDiagnostic: await api.getModelDiagnostics() };
+				return { providers, modelDiagnostic: await api.getModelDiagnostics(), sessionTokens };
 			},
-			publish: ({ providers, modelDiagnostic }) => {
+			publish: ({ providers, modelDiagnostic, sessionTokens }) => {
 				set({ providers, modelDiagnostic });
-				useSessionsStore.getState().setModelDiagnostic(environment, modelDiagnostic);
+				// 重开或新基线已替换的会话保留自己的诊断，不能被迟到的目录结果覆盖。
+				useSessionsStore.getState().setModelDiagnostic(environment, modelDiagnostic, sessionTokens);
 			},
 			setFlags: (flags) => set(flags),
 		});

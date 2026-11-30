@@ -197,6 +197,7 @@ export class SettingsService {
 				signal: AbortSignal.timeout(NETWORK_REFRESH_TIMEOUT_MS),
 			});
 			if (result.aborted) throw new Error("刷新模型目录超时，请检查网络后重试");
+			if (result.errors.size > 0) throw new Error("刷新模型目录失败，请检查网络或服务商状态后重试");
 		} else {
 			// 默认纯本地：内置目录 + models-store.json 缓存（refresh 的 allowNetwork 缺省为 true，必须显式关）
 			await runtime.refresh({ allowNetwork: false });

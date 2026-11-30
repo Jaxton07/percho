@@ -684,8 +684,9 @@ export function MessageList() {
 
 	return (
 		<SessionViewContext.Provider value={activeSessionId}>
-			<div className="relative h-full">
+			<div className="relative flex h-full flex-col">
 				{centerOrbEnabled && <CenterOrb visible={shownWorking} />}
+				<SessionModelDiagnostic sessionId={activeSessionId} />
 				<div
 					ref={attachScroller}
 					onScroll={handleScroll}
@@ -714,7 +715,7 @@ export function MessageList() {
 					}}
 					onClickCapture={handleSummaryToggle}
 					style={{ "--edge-fade-size": "28px" } as CSSProperties}
-					className="edge-fade chat-scrollbar relative z-10 h-full overflow-x-hidden overflow-y-auto [overflow-anchor:auto] [scrollbar-gutter:stable]"
+					className="edge-fade chat-scrollbar relative z-10 min-h-0 flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:auto] [scrollbar-gutter:stable]"
 				>
 					{(transcript.history?.hasOlder ||
 						transcript.historyFetch?.error ||
@@ -765,7 +766,6 @@ export function MessageList() {
 						className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 pt-8 pb-16"
 					>
 						<HistoryImageRootProvider root={historyImageRoot}>
-							<SessionModelDiagnostic sessionId={activeSessionId} />
 							{/* 占位不参与原生滚动锚定选锚，锚点只会是真实行（否则窗口移动时锚定会钉在占位上失效） */}
 							{topSpacer > 0 && (
 								<div

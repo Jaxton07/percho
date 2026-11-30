@@ -31,6 +31,7 @@ vi.mock("../api", () => ({
 vi.mock("./sessions", () => ({
 	useSessionsStore: {
 		getState: () => ({
+			sessions: [],
 			loadModels: api.loadModels,
 			setModelDiagnostic: api.setModelDiagnostic,
 			activeSessionId: null,

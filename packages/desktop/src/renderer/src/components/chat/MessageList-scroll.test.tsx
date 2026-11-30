@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
 	windowed: false,
 	longWindow: false,
 	rail: false,
+	diagnostic: null as string | null,
 }));
 
 vi.mock("@percho/shared", async (importOriginal) => {
@@ -26,7 +27,11 @@ vi.mock("@percho/shared", async (importOriginal) => {
 });
 vi.mock("../../stores/sessions", () => ({
 	useSessionsStore: Object.assign(
-		(select: any) => select({ activeSessionId: fixture.active, sessions: [] }),
+		(select: any) =>
+			select({
+				activeSessionId: fixture.active,
+				sessions: [{ sessionId: fixture.active, modelDiagnostic: fixture.diagnostic }],
+			}),
 		{
 			getState: () => ({ activeSessionId: fixture.active, sessions: [] }),
 		},
@@ -185,6 +190,7 @@ beforeEach(async () => {
 	fixture.windowed = false;
 	fixture.longWindow = false;
 	fixture.rail = false;
+	fixture.diagnostic = null;
 	observers = [];
 	height = 1000;
 	rowShift = 0;
@@ -232,6 +238,19 @@ afterEach(async () => {
 });
 
 describe("MessageList scroll regressions", () => {
+	it("模型诊断在消息滚动区域外，展开时不占虚拟行坐标", async () => {
+		fixture.diagnostic = "long model warning\n".repeat(100);
+		await render();
+		const notice = host.querySelector("details[role=status]") as HTMLDetailsElement;
+		expect(notice).not.toBeNull();
+		expect(scroller().contains(notice)).toBe(false);
+		expect(host.querySelector("[data-chat-column]")?.contains(notice)).toBe(false);
+		await act(async () => {
+			notice.open = true;
+		});
+		await drainFrames();
+		expect(host.querySelector("[data-target=present]")).not.toBeNull();
+	});
 	it.each([
 		{ deltaY: 1, deltaX: 0 },
 		{ deltaY: 0, deltaX: 20 },

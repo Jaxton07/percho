@@ -45,8 +45,9 @@ vi.mock("../api", () => ({
 }));
 const toasts = vi.hoisted(() => ({ pushToast: vi.fn() }));
 vi.mock("./toasts", () => ({ pushToast: toasts.pushToast }));
-// settings store 只用到 sessions store 的 activeSessionId + loadModels
+// 目录同步还会捕获会话基线代次；这些目录仲裁用例不装配会话。
 const sessionsState = vi.hoisted(() => ({
+	sessions: [],
 	activeSessionId: null as string | null,
 	loadModels: vi.fn(),
 	setModelDiagnostic: vi.fn(),
