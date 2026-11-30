@@ -2,8 +2,8 @@ import { isActiveSubagent, type SubagentRunUi } from "@percho/shared";
 import { useLayoutEffect, useRef } from "react";
 import { createSubagentMotion, RESTING_EYES } from "./motion";
 
-/** Consecutive built-in identities use consecutive colors; legacy identities use a stable hash. */
-function colorIndex(identity: string): number {
+/** Stagger each worker's eye motion without assigning an identity color. */
+function motionOffset(identity: string): number {
 	const ordinal = /^A(\d+)$/.exec(identity);
 	if (ordinal) return (Number(ordinal[1]) - 1) % 6;
 	let hash = 0;
@@ -15,13 +15,11 @@ export function SubagentAvatar({
 	identity,
 	status,
 	size = 18,
-	monochrome = false,
 	label,
 }: {
 	identity: string;
 	status: SubagentRunUi["status"];
 	size?: number;
-	monochrome?: boolean;
 	label?: string;
 }) {
 	const svg = useRef<SVGSVGElement>(null);
@@ -40,7 +38,7 @@ export function SubagentAvatar({
 		if (!active) return;
 		const media = window.matchMedia("(prefers-reduced-motion: reduce)");
 		const advance = createSubagentMotion();
-		advance((colorIndex(identity) + Math.random()) / 4);
+		advance((motionOffset(identity) + Math.random()) / 4);
 		let visible = false;
 		let frame: number | undefined;
 		let last: number | undefined;
@@ -87,17 +85,8 @@ export function SubagentAvatar({
 			aria-label={label}
 			aria-hidden={label ? undefined : true}
 		>
-			<circle
-				r={monochrome ? 0.975 : 1}
-				fill={
-					monochrome
-						? "var(--color-subagent-avatar-neutral)"
-						: `var(--color-subagent-avatar-${colorIndex(identity) + 1})`
-				}
-				stroke={monochrome ? "var(--color-border)" : undefined}
-				strokeWidth={monochrome ? 0.05 : undefined}
-			/>
-			<g fill={monochrome ? "var(--color-subagent-avatar-neutral-eyes)" : "var(--color-subagent-eyes)"}>
+			<circle r={1} fill="var(--color-subagent-avatar)" />
+			<g fill="var(--color-subagent-eyes)">
 				<path ref={left} d={RESTING_EYES[0]} />
 				<path ref={right} d={RESTING_EYES[1]} />
 			</g>

@@ -492,13 +492,6 @@ export const en: Messages = {
 		paused:
 			"Subagent report delivery paused. Results remain available. Check the session, then send a message or explicitly retry to continue.",
 	},
-	channelWakePause: {
-		stopped: "Channel auto-continue paused: the task was stopped.",
-		protection: "Channel auto-continue paused: a protection needs attention.",
-		failed: "Channel auto-continue paused: the automatic task failed.",
-		unavailable: "Channel auto-continue paused: the session cannot run safely.",
-		resumeHint: "To resume future automatic collaboration, send a message or explicitly retry.",
-	},
 	compaction: {
 		retrying: "Retrying summary {attempt}/{maxAttempts}",
 		paused: {

@@ -20,7 +20,7 @@ vi.mock("../../i18n", () => ({
 import { SubagentRunCard } from "./SubagentRunCard";
 
 describe("子代理卡片文案", () => {
-	it.each(["zh", "en"])("%s 显示头像、Worker 编号和状态圆点，状态保留无障碍标记", (language) => {
+	it.each(["zh", "en"])("%s 显示头像、Worker 编号和运行波浪点，终态保留状态圆点与无障碍标记", (language) => {
 		fixture.language = language;
 		const runs = (["running", "queued", "done", "error", "aborted"] as const).map(
 			(status, i): SubagentRunUi => ({
@@ -52,7 +52,8 @@ describe("子代理卡片文案", () => {
 		expect(html).toContain('data-state="error"');
 		expect(html).toContain('data-state="aborted"');
 		expect(html.match(/data-subagent-avatar=""/g)).toHaveLength(5);
-		expect(html).not.toContain("subagent-dots");
+		expect(html.match(/class="subagent-dots"/g)).toHaveLength(2);
+		expect(html.match(/data-active="true"/g)).toHaveLength(2);
 		expect(html).toContain(`aria-label="${language === "zh" ? "已完成" : "Done"}"`);
 		expect(html).not.toContain("title=");
 		expect(html).not.toContain("message.subagent");
