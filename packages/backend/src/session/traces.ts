@@ -1,5 +1,6 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { createLogger } from "../log";
+import { slimBulkyEvent, slimMessageUpdate } from "./event-slim";
 import { TraceRecorder } from "./trace";
 
 const log = createLogger("backend");
@@ -19,9 +20,9 @@ export class SessionTraces {
 		}
 	}
 
-	/** 事件落盘（emitEvent 分发前调用） */
+	/** 主会话与子代理共用诊断投影，不依赖调用者先经过界面瘦身。 */
 	record(sessionId: string, event: AgentSessionEvent): void {
-		this.recorders.get(sessionId)?.record(event);
+		this.recorders.get(sessionId)?.record(traceEvent(event));
 	}
 
 	/** 自定义观测行（合成 type=trace_custom；reducer 遇未知类型 no-op，replay 安全）。
@@ -45,4 +46,39 @@ export class SessionTraces {
 		}
 		this.recorders.clear();
 	}
+}
+
+/** Keep delivery order and source identity; entry bodies belong to session history, not diagnostic copies. */
+function traceEvent(event: AgentSessionEvent): unknown {
+	if (event.type === "agent_end") return { type: "agent_end", willRetry: event.willRetry };
+	if (event.type === "message_update" && event.assistantMessageEvent.type === "toolcall_start") {
+		const { contentIndex, partial } = event.assistantMessageEvent;
+		return {
+			type: "message_update",
+			assistantMessageEvent: {
+				type: "toolcall_start",
+				contentIndex,
+				partial: {
+					content: partial.content.map((block) =>
+						block.type === "toolCall" ? { type: block.type, name: block.name } : { type: block.type },
+					),
+				},
+			},
+		};
+	}
+	if (event.type === "entry_appended") {
+		const { id, parentId, timestamp, type } = event.entry;
+		return {
+			type: "trace_custom",
+			kind: "entry_appended",
+			data: {
+				id,
+				parentId,
+				timestamp,
+				type,
+				...("customType" in event.entry ? { customType: event.entry.customType } : {}),
+			},
+		};
+	}
+	return slimBulkyEvent(slimMessageUpdate(event));
 }
