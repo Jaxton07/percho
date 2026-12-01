@@ -30,6 +30,7 @@ import {
 } from "@percho/shared";
 import { makePermissionGateExtension } from "../../permissions/extension";
 import type { PermissionGate, PermissionRequestMeta } from "../../permissions/gate";
+import { slimBulkyEvent, slimMessageUpdate } from "../../session/event-slim";
 import type { ExtensionDialogHost } from "../../session/extension-dialog-host";
 import { readSessionHeader } from "../../session/session-header";
 import type { SessionTraces } from "../../session/traces";
@@ -501,7 +502,8 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	// （正常结束 / 异常逃逸 / abort）都触发；agent_end 在 overflow 重试（willRetry）或异常时不算终结。
 	const endPromise = new Promise<void>((resolve) => {
 		unsubscribeEvents = session.subscribe((event: AgentSessionEvent) => {
-			deps.traces.record(session.sessionId, event);
+			// 与主会话 emitEvent 同口径：只瘦身 trace 副本（累积快照按 delta 条数平方放大），转发仍用原始事件
+			deps.traces.record(session.sessionId, slimBulkyEvent(slimMessageUpdate(event)) as AgentSessionEvent);
 			deps.onEvent?.(session.sessionId, event, handle.abort);
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
 			let observed = false;
