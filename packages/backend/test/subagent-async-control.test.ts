@@ -236,7 +236,7 @@ test("nested acceptance survives an outer script error and restores one current 
 		await expect
 			.poll(() => f.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
 			.toBe("done");
-		expect(await f.backend.closeSession(parent.sessionId)).toEqual({ closed: true });
+		await expect.poll(() => f.backend.closeSession(parent.sessionId)).toEqual({ closed: true });
 		await f.backend.openSession(parent.sessionFile ?? "");
 		const baseline = f.backend.getSessionBaseline(parent.sessionId);
 		const rows = baseline.transcript.messages.flatMap((m) => (m.kind === "subagent" ? m.runs : []));
