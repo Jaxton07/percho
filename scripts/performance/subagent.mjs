@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { outputDigest } from "../desktop-verification/artifacts.mjs";
 import { createCheckpoint } from "./checkpoint.mjs";
@@ -265,6 +266,7 @@ export async function runSubagent({
 											"new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve({position:document.querySelector('.chat-scrollbar').scrollTop,hovered:document.querySelector('[data-subagent-panel] button')?.matches(':hover'),active:(__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid]?.subagents??[]).filter(x=>x.title?.startsWith('Live delegate')&&x.status==='running').length}))))",
 										);
 										interactions.push({
+											at: Date.now(),
 											ms: performance.now() - start,
 											dispatchMs: dispatchedAt - start,
 											feedbackMs: performance.now() - dispatchedAt,
@@ -274,7 +276,21 @@ export async function runSubagent({
 									}
 									return interactions;
 								};
+								const collectorDelay = monitorEventLoopDelay({ resolution: 5 });
+								const collectorCpu = process.cpuUsage();
+								collectorDelay.enable();
 								const interactions = await collectInputs(parameters.interactions, parameters.durationMs);
+								collectorDelay.disable();
+								const inputMeasurements = {
+									collector: {
+										maxDelayMs: collectorDelay.max / 1e6,
+										p95DelayMs: collectorDelay.percentile(95) / 1e6,
+										cpuUsageUs: process.cpuUsage(collectorCpu),
+									},
+									main: await main.eval(
+										"({maxDelayMs:__subMeasure.delay.max/1e6,p95DelayMs:__subMeasure.delay.percentile(95)/1e6})",
+									),
+								};
 								const readUi = () =>
 									r.eval(
 										"(()=>{const d=__subPerf;d.tasks.push(...d.observer.takeRecords().map(e=>e.duration));return {frames:d.frames,longTasks:d.tasks,received:d.received,rows:document.querySelectorAll('[data-chat-row-key]').length,hidden:document.hidden}})()",
@@ -286,6 +302,7 @@ export async function runSubagent({
 										)
 									: undefined;
 								inProgress = {
+									inputMeasurements,
 									launch,
 									snapshots,
 									rate,
@@ -390,6 +407,7 @@ export async function runSubagent({
 									);
 								}
 								const sample = {
+									inputMeasurements,
 									traceWarm,
 									traceBefore,
 									traceDuring,
