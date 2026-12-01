@@ -308,7 +308,7 @@ export class SessionTraces {
 			let bytes = first.data.length,
 				count = 1;
 			let next = this.peek();
-			while (next?.writer === writer && bytes + next.data.length <= this.limits.batchBytes) {
+			while (next?.writer === writer && bytes + next.data.length <= this.limits.batchBytes - CONTROL_BYTES) {
 				this.take();
 				buffers.push(next.data);
 				bytes += next.data.length;

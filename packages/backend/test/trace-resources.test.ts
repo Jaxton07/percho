@@ -436,3 +436,28 @@ it("resumes maintenance after the wall clock is corrected backwards", async () =
 		await traces.disposeAll();
 	}
 });
+
+it("includes segment and loss markers in the actual one MiB write batch limit", async () => {
+	const root = await directory();
+	const writes: number[] = [];
+	const traces = new SessionTraces({
+		now: () => 1,
+		io: {
+			append: async (file, data) => {
+				writes.push(data.length);
+				await appendFile(file, data);
+			},
+		},
+	});
+	const envelope = Buffer.byteLength(
+		`${JSON.stringify({ ts: 1, type: "trace_custom", kind: "piece", data: { text: "" } })}\n`,
+	);
+	const text = "x".repeat(2048 - envelope);
+	await traces.start("batch", root);
+	for (let i = 0; i < 5000; i++) traces.recordCustom("batch", "piece", { text });
+	await traces.stop("batch");
+	await traces.disposeAll();
+	expect(traces.snapshot().droppedEvents).toBeGreaterThan(0);
+	expect(writes.length).toBeGreaterThan(1);
+	expect(Math.max(...writes)).toBeLessThanOrEqual(1024 ** 2);
+});

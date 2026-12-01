@@ -150,13 +150,17 @@ export async function inspectTraceBehavior(host, wait, signal) {
 	await new Promise((resolve) => setTimeout(resolve, 400));
 	await r.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -80 });
 	await new Promise((resolve) => setTimeout(resolve, 400));
+	await r.eval(
+		"(()=>{const p=[...document.querySelectorAll('.markdown-body p')].find(n=>n.textContent==='Selection stays readable');if(!p)throw Error('History selection probe missing');p.scrollIntoView({block:'center'});return true})()",
+	);
+	await r.eval("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
 	await r.eval(`(()=>{const e=document.querySelector('.chat-scrollbar'),box=e.getBoundingClientRect();
-		const node=[...e.querySelectorAll('.markdown-body')].find(n=>{const b=n.getBoundingClientRect();return b.width>0&&b.top>box.top+10&&b.bottom<box.bottom-10&&n.textContent.length>15});if(!node)throw Error('Visible paragraph missing');
+		const node=[...e.querySelectorAll('.markdown-body p')].find(n=>n.textContent==='Selection stays readable');if(!node)throw Error('History selection probe missing');const visible=node.getBoundingClientRect();if(!visible.width||visible.top<=box.top||visible.bottom>=box.bottom)throw Error('History paragraph not visible');
 		const range=document.createRange();range.selectNodeContents(node);const s=getSelection();s.removeAllRanges();s.addRange(range);const b=range.getBoundingClientRect();if(!b.width||!b.height)throw Error('Selection has no geometry');
 		window.__traceBehavior={node,text:s.toString(),anchor:b.top,top:e.scrollTop};return true})()`);
 	await new Promise((resolve) => setTimeout(resolve, 1200));
 	const retained = await r.eval(
-		`(()=>{const b=__traceBehavior,s=getSelection(),e=document.querySelector('.chat-scrollbar'),t=__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid];return {selection:s.toString()===b.text,connected:b.node.isConnected,detailOpen:__subPerf.detail.open,positionDelta:Math.abs(e.scrollTop-b.top),anchorDelta:Math.abs(s.getRangeAt(0).getBoundingClientRect().top-b.anchor),awayFromBottom:e.scrollHeight-e.clientHeight-e.scrollTop>50,parentStreaming:!!t.streaming?.text.includes('PERF_PARENT_STREAM')}})()`,
+		`(()=>{const b=__traceBehavior,s=getSelection(),e=document.querySelector('.chat-scrollbar'),t=__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid];return {selection:s.toString()===b.text,connected:b.node.isConnected,detailOpen:__subPerf.detail.open&&__subPerf.detail.isConnected,positionDelta:Math.abs(e.scrollTop-b.top),anchorDelta:Math.abs(s.getRangeAt(0).getBoundingClientRect().top-b.anchor),awayFromBottom:e.scrollHeight-e.clientHeight-e.scrollTop>50,parentStreaming:!!t.streaming?.text.includes('PERF_PARENT_STREAM')}})()`,
 	);
 	assert(
 		retained.selection &&
