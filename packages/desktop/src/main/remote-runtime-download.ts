@@ -64,6 +64,7 @@ export async function downloadRuntimeArtifact(
 	directory: string,
 	signal: AbortSignal,
 	request: typeof fetch = fetch,
+	onDownloading?: () => void,
 ): Promise<string> {
 	await mkdir(directory, { recursive: true, mode: 0o700 });
 	const destination = join(directory, `${item.sha256}.tar.gz`);
@@ -78,6 +79,8 @@ export async function downloadRuntimeArtifact(
 	if (signal.aborted) abort();
 	const timer = setTimeout(() => controller.abort(new Error("Official runtime download timed out")), 120_000);
 	try {
+		controller.signal.throwIfAborted();
+		onDownloading?.();
 		// Fetch follows GitHub's signed asset redirect. Every response is still checked against the bundled digest.
 		const response = await request(item.url, { signal: controller.signal, redirect: "follow" });
 		if (!response.ok || !response.body)

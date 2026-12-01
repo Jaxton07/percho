@@ -1,3 +1,4 @@
+import { isActiveSubagent } from "@percho/shared";
 import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useSessionsStore } from "../../stores/sessions";
@@ -5,7 +6,7 @@ import type { SubagentRunUi } from "../../stores/transcript";
 import { SubagentAvatar } from "./subagent-avatar/SubagentAvatar";
 import { SUBAGENT_STATUS_KEYS } from "./subagent-status";
 
-/** 子代理身份头像 + 标题与状态点；有会话文件时可点击打开。 */
+/** 子代理头像 + 标题；活动态使用波浪点，终态使用状态点。 */
 function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 	const t = useT();
 	// 走统一入口：它同步捕获父目标并只在「仍是最新导航意图」时记下返回关系（spec D4）
@@ -13,6 +14,7 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 
 	// runner 创建会话文件后即回填 sessionFile；运行中同样允许打开只读检视页。
 	const clickable = run.sessionFile != null;
+	const active = isActiveSubagent(run.status === "error" ? "failed" : run.status);
 	const statusLabel = t(
 		run.shortId && run.status === "done" ? "message.subagent.finished" : SUBAGENT_STATUS_KEYS[run.status],
 	);
@@ -37,7 +39,21 @@ function SubagentRunRow({ run, index }: { run: SubagentRunUi; index: number }) {
 			<SubagentAvatar identity={run.shortId ?? run.sessionFile ?? run.key} status={run.status} />
 			<span className="min-w-0 truncate text-ui-13 font-semibold">{label}</span>
 			<span className="subagent-slot shrink-0">
-				<span className="subagent-cap" data-state={run.status} role="img" aria-label={statusLabel} />
+				<span
+					className="subagent-cap"
+					data-state={run.status}
+					data-active={active || undefined}
+					role="img"
+					aria-label={statusLabel}
+				>
+					{active && (
+						<span className="subagent-dots" aria-hidden="true">
+							<i />
+							<i />
+							<i />
+						</span>
+					)}
+				</span>
 			</span>
 		</button>
 	);

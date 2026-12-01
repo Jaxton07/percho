@@ -184,7 +184,14 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		set({ status, lastChecks });
 		if (environment && status.state === "connected") {
 			if (needsSynchronization) {
-				if (previous.instanceId && status.instanceId && previous.instanceId !== status.instanceId)
+				const update = status.runtimeUpdate ?? previous.runtimeUpdate;
+				const upgraded = update && update.fromReleaseId !== update.toReleaseId;
+				if (
+					!upgraded &&
+					previous.instanceId &&
+					status.instanceId &&
+					previous.instanceId !== status.instanceId
+				)
 					pushToast("warning", "remote.restarted");
 				const generation = invalidateEnvironmentSessions(environment);
 				startSynchronization(environment, generation);

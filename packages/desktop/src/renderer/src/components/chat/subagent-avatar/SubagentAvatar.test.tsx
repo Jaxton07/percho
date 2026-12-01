@@ -112,24 +112,22 @@ it("pauses offscreen and while hidden, stays active when only unfocused, and hon
 	expect(frames.size).toBe(1);
 });
 
-it("keeps identity color through status changes and distinguishes successive workers", () => {
-	const colors = new Set<string | null>();
+it("uses the same theme-aware monochrome colors for every worker and status", () => {
 	for (let i = 1; i <= 6; i++) {
-		render("done", `A${i}`);
-		const color = node.querySelector("circle")?.getAttribute("fill") ?? null;
-		colors.add(color);
-		render("error", `A${i}`);
-		expect(node.querySelector("circle")?.getAttribute("fill")).toBe(color);
+		for (const status of ["running", "done", "error"] as const) {
+			render(status, `A${i}`);
+			expect(node.querySelector("circle")?.getAttribute("fill")).toBe("var(--color-subagent-avatar)");
+			expect(node.querySelector("g")?.getAttribute("fill")).toBe("var(--color-subagent-eyes)");
+		}
 	}
-	expect(colors.size).toBe(6);
 });
 
-it("uses a smaller avatar and a static white sphere with dark eyes for the panel header", () => {
+it("uses the same monochrome avatar at a smaller size for the panel header", () => {
 	render("done");
 	expect(node.querySelector("svg")?.getAttribute("width")).toBe("18");
-	act(() => root.render(<SubagentAvatar identity="subagent-panel" status="done" size={16} monochrome />));
-	expect(node.querySelector("circle")?.getAttribute("fill")).toBe("var(--color-subagent-avatar-neutral)");
-	expect(node.querySelector("g")?.getAttribute("fill")).toBe("var(--color-subagent-avatar-neutral-eyes)");
+	act(() => root.render(<SubagentAvatar identity="subagent-panel" status="done" size={16} />));
+	expect(node.querySelector("circle")?.getAttribute("fill")).toBe("var(--color-subagent-avatar)");
+	expect(node.querySelector("g")?.getAttribute("fill")).toBe("var(--color-subagent-eyes)");
 	expect(node.querySelector("svg")?.getAttribute("width")).toBe("16");
 	expect(paths()).toEqual(RESTING_EYES);
 	expect(frames.size).toBe(0);

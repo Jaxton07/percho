@@ -2,20 +2,27 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
 	checkSshRequirements,
+	inspectSshRuntimeRelease,
 	installSshRuntime,
 	preflightSsh,
 	RemoteMutationUnknownError,
 	remoteAuthGuide,
+	resolveSshTarget,
 	SshRuntimeConnection,
+	selectSshRuntime,
 	sshFailureKind,
+	stopSshRuntime,
 } from "@percho/backend";
 import {
+	compareRuntimeReleaseIds,
 	type EnvironmentRef,
 	isRemoteConnectionBusy,
 	type LoadedSessionSummary,
 	type MutationReceipt,
 	type RemoteAddCommand,
 	type RemoteCatalogSnapshot,
+	type RemoteConnectionFailure,
+	type RemoteConnectionPhase,
 	type RemoteConnectionRecord,
 	type RemoteConnectionStatus,
 	type RemoteRecordCommand,
@@ -63,15 +70,6 @@ const maintenanceIdentityKey = (
 		identity.target?.port,
 	]);
 
-type Installation = {
-	token: string;
-	recordId: string;
-	generation: number;
-	probe: SshPreflight;
-	manifest: RuntimeManifest;
-	archive: string;
-};
-
 /** One desktop-owned intent. Network work is cancellable; only short catalog commits are serialized. */
 export class RemoteConnectionManager {
 	private readonly epoch = randomUUID();
@@ -85,7 +83,7 @@ export class RemoteConnectionManager {
 	};
 	private generation = 0;
 	private mutations: Promise<void> = Promise.resolve();
-	private installation?: Installation;
+	private readonly failures: Record<string, RemoteConnectionFailure> = {};
 	private approvedTarget?: { recordId: string; generation: number; target: SshPreflight["target"] };
 	private controller?: AbortController;
 	private connection?: SshRuntimeConnection;
@@ -140,9 +138,22 @@ export class RemoteConnectionManager {
 						? join(process.resourcesPath, "remote-runtime/manifest.json")
 						: join(app.getAppPath(), "resources/remote-runtime/manifest.json"),
 				),
-			download: (item: RuntimeManifest["artifacts"]["arm64"], signal: AbortSignal) =>
-				downloadRuntimeArtifact(item, join(app.getPath("userData"), "runtime-downloads"), signal),
+			download: (
+				item: RuntimeManifest["artifacts"]["arm64"],
+				signal: AbortSignal,
+				onDownloading?: () => void,
+			) =>
+				downloadRuntimeArtifact(
+					item,
+					join(app.getPath("userData"), "runtime-downloads"),
+					signal,
+					fetch,
+					onDownloading,
+				),
 			install: installSshRuntime,
+			inspect: inspectSshRuntimeRelease,
+			select: selectSshRuntime,
+			stop: stopSshRuntime,
 		},
 	) {}
 
@@ -176,6 +187,15 @@ export class RemoteConnectionManager {
 		return this.loaded;
 	}
 	private update(patch: Omit<RemoteConnectionStatus, "revision">): RemoteConnectionStatus {
+		if (patch.state === "error" && patch.connectionId && patch.error) {
+			this.failures[patch.connectionId] = {
+				error: patch.error,
+				errorKind: patch.errorKind,
+				failedPhase: patch.failedPhase ?? patch.phase,
+				runtimeUpdate: patch.runtimeUpdate,
+				stopUnconfirmed: patch.stopUnconfirmed,
+			};
+		}
 		const record = patch.connectionId
 			? this.catalog.snapshot().records.find((r) => r.connectionId === patch.connectionId)
 			: undefined;
@@ -187,6 +207,7 @@ export class RemoteConnectionManager {
 			revision: this.status.revision + 1,
 			operations: [...this.uncertain.values()],
 			operationsTruncated: this.operationsTruncated,
+			failures: { ...this.failures },
 		};
 		sendToRenderer(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel, this.status);
 		return this.status;
@@ -206,7 +227,6 @@ export class RemoteConnectionManager {
 		if (this.status.environment) taskNotificationObserver.detach(this.status.environment);
 		clearTimeout(this.retryTimer);
 		this.retryTimer = undefined;
-		this.installation = undefined;
 		this.approvedTarget = undefined;
 		this.controller?.abort();
 		this.controller = undefined;
@@ -220,6 +240,7 @@ export class RemoteConnectionManager {
 		this.clearTransport();
 		this.generation++;
 		this.controller = new AbortController();
+		delete this.failures[record.connectionId];
 		this.update({
 			state,
 			connectionId: record.connectionId,
@@ -289,11 +310,15 @@ export class RemoteConnectionManager {
 				this.release();
 			}
 			const catalog = await this.catalog.remove(record.connectionId, record.revision);
+			delete this.failures[record.connectionId];
 			if (active) this.update({ state: "disconnected" });
 			return this.publishCatalog(catalog);
 		});
 	}
 	private release(): RemoteConnectionStatus {
+		const stopUnconfirmed =
+			this.status.stopUnconfirmed ||
+			this.unconfirmedStops.has(maintenanceIdentityKey(this.status.preflight ?? {}));
 		this.autoConnect = false;
 		this.generation++;
 		this.clearTransport();
@@ -302,7 +327,7 @@ export class RemoteConnectionManager {
 			connectionId: this.status.connectionId,
 			alias: this.status.alias,
 			environment: this.status.environment,
-			stopUnconfirmed: this.status.stopUnconfirmed,
+			stopUnconfirmed,
 		});
 	}
 	async disconnect(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
@@ -317,7 +342,7 @@ export class RemoteConnectionManager {
 				jobs.length > 0 &&
 				this.status.state !== "connected" &&
 				this.status.state !== "checking" &&
-				this.status.phase !== "preparing";
+				!["checkingVersion", "preparing", "downloading"].includes(this.status.phase ?? "");
 			this.autoConnect = false;
 			this.clearTransport();
 			this.update({
@@ -363,7 +388,8 @@ export class RemoteConnectionManager {
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
 			const probe = await preflightSsh(record.alias, signal);
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
-			this.checkIdentity(record, probe);
+			await this.checkIdentity(record, probe, signal);
+			if (!this.current(generation)) throw new Error("SSH check cancelled");
 			this.controller = undefined;
 			const maintenanceKey = maintenanceIdentityKey(probe);
 			if (probe.serviceState === "stopped" && probe.ownerReleased === true)
@@ -381,10 +407,11 @@ export class RemoteConnectionManager {
 		}
 	}
 	async connect(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
-		return this.start(command, false, false);
+		return this.start(command, false);
 	}
+	/** Compatibility entry for older renderers; installation is part of connecting now. */
 	async prepareInstall(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
-		return this.start(command, false, true);
+		return this.connect(command);
 	}
 	async reconnect(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
 		await this.ensure();
@@ -397,7 +424,7 @@ export class RemoteConnectionManager {
 			this.retryCount = 0;
 			return { record, generation: this.reserve(record, "connecting") };
 		});
-		return this.run(record, generation, false, false);
+		return this.run(record, generation, false);
 	}
 	async switchConnection(command: RemoteSwitchCommand): Promise<RemoteConnectionStatus> {
 		await this.ensure();
@@ -416,13 +443,9 @@ export class RemoteConnectionManager {
 			this.retryCount = 0;
 			return { record, generation: this.reserve(record, "connecting") };
 		});
-		return this.run(record, generation, false, false);
+		return this.run(record, generation, false);
 	}
-	private async start(
-		command: RemoteRecordCommand,
-		automatic: boolean,
-		forcePrepare: boolean,
-	): Promise<RemoteConnectionStatus> {
+	private async start(command: RemoteRecordCommand, automatic: boolean): Promise<RemoteConnectionStatus> {
 		await this.ensure();
 		const { record, generation } = await this.serial(() => {
 			const record = this.assert(command);
@@ -440,9 +463,39 @@ export class RemoteConnectionManager {
 			}
 			return { record, generation: this.reserve(record, "connecting") };
 		});
-		return this.run(record, generation, automatic, forcePrepare);
+		return this.run(record, generation, automatic);
 	}
-	private checkIdentity(record: RemoteConnectionRecord, probe: SshPreflight): void {
+	private async checkIdentity(
+		record: RemoteConnectionRecord,
+		probe: SshPreflight,
+		signal: AbortSignal,
+	): Promise<void> {
+		if (probe.agentDataExists && !probe.environmentId)
+			throw new Error("Remote identity missing from existing agent data; maintenance was refused");
+		if (
+			probe.serviceState === "running" &&
+			(!probe.environmentId ||
+				probe.service?.environmentId !== probe.environmentId ||
+				probe.service.uid !== probe.uid ||
+				probe.service.canonicalAgentDir !== probe.agentDir)
+		)
+			throw new Error("Remote identity changed between stored data and the running service");
+		for (const saved of this.catalog.snapshot().records) {
+			const known = saved.binding;
+			if (saved.connectionId === record.connectionId || !known) continue;
+			const target = known.target ?? (await resolveSshTarget(saved.alias, signal));
+			if (!targetEquals(target, probe.target)) continue;
+			if (!known.target && !record.binding)
+				throw new Error(
+					`Remote identity confirmation required for saved SSH connection ${saved.alias}; connect it before using a new alias`,
+				);
+			if (
+				known.uid !== probe.uid ||
+				known.canonicalAgentDir !== probe.agentDir ||
+				known.environmentId !== probe.environmentId
+			)
+				throw new Error("Remote identity changed for an existing saved target; a new alias cannot rebind it");
+		}
 		const bound = record.binding;
 		if (!bound) return;
 		if (
@@ -478,62 +531,128 @@ export class RemoteConnectionManager {
 			target: pending.target,
 		};
 		this.update({ ...this.status, state: "connecting", targetConfirmation: undefined });
-		return this.run(record, command.generation, false, false);
+		return this.run(record, command.generation, false);
 	}
-	installAndConnect(command: RemoteTokenCommand): Promise<RemoteConnectionStatus> {
-		return this.trackWork(command.generation, this.installConfirmed(command));
+	async installAndConnect(_command: RemoteTokenCommand): Promise<RemoteConnectionStatus> {
+		throw new Error("Installation confirmation expired; connect to install or upgrade automatically");
 	}
-	private async installConfirmed(command: RemoteTokenCommand): Promise<RemoteConnectionStatus> {
-		await this.ensure();
-		this.assert(command);
-		const plan = this.installation;
-		if (
-			!plan ||
-			plan.token !== command.token ||
-			plan.recordId !== command.connectionId ||
-			plan.generation !== command.generation ||
-			this.status.installation?.token !== command.token ||
-			!this.current(command.generation)
-		)
-			throw new Error("Installation confirmation expired; check the target again");
-		this.installation = undefined;
-		this.update({ ...this.status, state: "connecting", phase: "installing", installation: undefined });
-		try {
-			await this.authorizeIntent(this.controller!.signal);
-			if (!this.current(command.generation)) return this.status;
-			const artifact = plan.manifest.artifacts[plan.probe.arch as "arm64" | "x64"];
-			await this.distribution.install(
-				plan.probe,
-				plan.archive,
-				{
-					...artifact,
-					releaseId: plan.manifest.releaseId,
-					protocol: plan.manifest.protocol,
-					arch: plan.probe.arch,
-				},
-				this.controller!.signal,
-			);
-			if (!this.current(command.generation)) return this.status;
-			this.update({ ...this.status, state: "connecting", phase: undefined });
-			return await this.run(this.catalog.record(command.connectionId), command.generation, false, false);
-		} catch (error) {
-			this.fail(error, command.generation);
-			throw error;
+	private phase(generation: number, phase: RemoteConnectionPhase): void {
+		if (!this.current(generation)) throw new Error("SSH connection cancelled");
+		this.update({ ...this.status, phase });
+	}
+	private checkVersion(probe: SshPreflight, manifest: RuntimeManifest): boolean {
+		const versions = [probe.installedReleaseId];
+		if (probe.installed && !probe.installedReleaseId) throw new Error("Invalid installed runtime version");
+		if (probe.serviceState === "running") {
+			if (!probe.service?.releaseId) throw new Error("Invalid running runtime version");
+			if (probe.service.releaseId !== `v${probe.service.runtimeVersion}`)
+				throw new Error("Incompatible runtime release identity and running version");
+			versions.push(probe.service.releaseId);
 		}
+		for (const release of versions) {
+			if (!release) continue;
+			const order = compareRuntimeReleaseIds(release, manifest.releaseId);
+			if (order > 0)
+				throw new Error(
+					`NEWER_RUNTIME: Remote ${release} is newer than desktop runtime ${manifest.releaseId}; update the desktop application`,
+				);
+			if (order === 0 && release !== manifest.releaseId)
+				throw new Error("Incompatible runtime release identity with equal version precedence");
+		}
+		return probe.serviceState === "running"
+			? probe.service?.releaseId === manifest.releaseId
+			: probe.installed && probe.installedReleaseId === manifest.releaseId;
+	}
+	private async upgradeRuntime(
+		record: RemoteConnectionRecord,
+		initial: SshPreflight,
+		manifest: RuntimeManifest,
+		generation: number,
+		signal: AbortSignal,
+	): Promise<SshPreflight> {
+		const key = maintenanceIdentityKey(initial);
+		if (this.unconfirmedStops.has(key))
+			throw new Error("Remote service stop is unconfirmed; verify ownership release before installation");
+		const artifact = manifest.artifacts[initial.arch as "arm64" | "x64"];
+		const metadata = {
+			...artifact,
+			releaseId: manifest.releaseId,
+			protocol: manifest.protocol,
+			arch: initial.arch,
+		};
+		const fresh = async () => {
+			const probe = await preflightSsh(record.alias, signal);
+			if (!this.current(generation)) throw new Error("SSH connection cancelled");
+			checkSshRequirements(probe);
+			await this.checkIdentity(record, probe, signal);
+			if (!this.current(generation)) throw new Error("SSH connection cancelled");
+			if (
+				maintenanceIdentityKey(probe) !== key ||
+				probe.home !== initial.home ||
+				probe.node !== initial.node ||
+				probe.nodeVersion !== initial.nodeVersion
+			)
+				throw new Error("Remote identity changed during runtime preparation");
+			this.update({ ...this.status, preflight: probe });
+			return probe;
+		};
+		this.phase(generation, "preparing");
+		const existing = await this.distribution.inspect(initial, metadata, signal);
+		let archive: string | undefined;
+		if (!existing) {
+			archive = await this.distribution.download(artifact, signal, () => {
+				if (this.current(generation)) this.phase(generation, "downloading");
+			});
+		}
+		for (let attempt = 0; attempt < 3; attempt++) {
+			let probe = await fresh();
+			if (this.checkVersion(probe, manifest)) return probe;
+			await this.authorizeIntent(signal);
+			if (probe.serviceState === "running") {
+				this.phase(generation, "stoppingService");
+				this.unconfirmedStops.add(key);
+				let outcome: "stopped" | "changed";
+				try {
+					outcome = await this.distribution.stop(probe, signal, this.clientTag);
+				} catch (error) {
+					if (sshFailureKind(error) === "busy" || message(error).includes("STOP_NOT_SENT"))
+						this.unconfirmedStops.delete(key);
+					throw error;
+				}
+				this.unconfirmedStops.delete(key);
+				if (outcome === "changed") continue;
+				probe = await fresh();
+				if (this.checkVersion(probe, manifest)) return probe;
+			}
+			if (probe.serviceState !== "stopped")
+				throw new Error("Runtime owner may be active but unreachable; verify ownership before installation");
+			this.phase(generation, existing ? "installing" : "preparing");
+			const selected = await this.distribution.select(probe, metadata, signal);
+			if (!selected) {
+				if (!archive) throw new Error("Prepared runtime package disappeared; retry the connection");
+				this.phase(generation, "uploading");
+				await this.distribution.install(probe, archive, metadata, signal, (phase) => {
+					if (this.current(generation)) this.phase(generation, phase);
+				});
+			}
+			probe = await fresh();
+			if (!this.checkVersion(probe, manifest))
+				throw new Error("Remote installation result is unconfirmed; check the target before retrying");
+			return probe;
+		}
+		throw new Error("Remote runtime kept changing during maintenance; retry the connection");
 	}
 	private run(
 		record: RemoteConnectionRecord,
 		generation: number,
 		automatic: boolean,
-		forcePrepare: boolean,
 	): Promise<RemoteConnectionStatus> {
-		return this.trackWork(generation, this.performRun(record, generation, automatic, forcePrepare));
+		return this.trackWork(generation, this.performRun(record, generation, automatic));
 	}
 	private async performRun(
 		record: RemoteConnectionRecord,
 		generation: number,
 		automatic: boolean,
-		forcePrepare: boolean,
 	): Promise<RemoteConnectionStatus> {
 		let connection: SshRuntimeConnection | undefined;
 		let environment: EnvironmentRef | undefined;
@@ -543,11 +662,12 @@ export class RemoteConnectionManager {
 		try {
 			await this.closing;
 			await this.authorizeIntent(signal);
-			if (!this.current(generation)) return this.status;
-			const probe = await preflightSsh(record.alias, signal);
+			this.phase(generation, "checkingVersion");
+			let probe = await preflightSsh(record.alias, signal);
 			if (!this.current(generation)) return this.status;
 			checkSshRequirements(probe);
-			this.checkIdentity(record, probe);
+			await this.checkIdentity(record, probe, signal);
+			if (!this.current(generation)) return this.status;
 			const maintenanceKey = maintenanceIdentityKey(probe);
 			if (probe.serviceState === "stopped" && probe.ownerReleased === true)
 				this.unconfirmedStops.delete(maintenanceKey);
@@ -561,41 +681,36 @@ export class RemoteConnectionManager {
 				return this.update({
 					...this.status,
 					state: "disconnected",
+					phase: undefined,
 					targetConfirmation: { token: randomUUID(), target: probe.target },
 				});
 			}
-			if (forcePrepare || (!probe.installed && probe.serviceState !== "running")) {
-				if (this.unconfirmedStops.has(maintenanceKey))
-					throw new Error(
-						"Remote service stop is unconfirmed; verify ownership release before preparing installation",
-					);
-				if (automatic) throw new Error("NOT_INSTALLED: Open the connection dialog to confirm installation");
-				if (probe.serviceState && probe.serviceState !== "stopped")
-					throw new Error(
-						"Explicitly stop the remote service and verify ownership release before installation",
-					);
-				this.update({ ...this.status, phase: "preparing" });
-				const manifest = await this.distribution.manifest();
-				if (!this.current(generation)) return this.status;
-				const artifact = manifest.artifacts[probe.arch as "arm64" | "x64"];
-				const archive = await this.distribution.download(artifact, signal);
-				if (!this.current(generation)) return this.status;
-				const token = randomUUID();
-				this.installation = { token, recordId: record.connectionId, generation, probe, manifest, archive };
-				return this.update({
-					...this.status,
-					state: "disconnected",
-					phase: undefined,
-					installation: {
-						token,
-						releaseId: manifest.releaseId,
-						bytes: artifact.bytes,
-						directory: `${probe.home}/.percho/releases/${manifest.releaseId}`,
-					},
-				});
-			}
+			const manifest = await this.distribution.manifest();
+			if (!this.current(generation)) return this.status;
+			this.update({
+				...this.status,
+				runtimeUpdate: {
+					fromReleaseId: probe.service?.releaseId ?? probe.installedReleaseId,
+					toReleaseId: manifest.releaseId,
+				},
+			});
+			const matching = this.checkVersion(probe, manifest);
+			if (this.unconfirmedStops.has(maintenanceKey))
+				throw new Error("Remote service stop is unconfirmed; verify ownership release before connecting");
+			if (!matching) probe = await this.upgradeRuntime(record, probe, manifest, generation, signal);
+			this.phase(generation, probe.serviceState === "running" ? "attaching" : "starting");
 			connection = await SshRuntimeConnection.connect(record.alias, {
 				signal,
+				expectedReleaseId: manifest.releaseId,
+				expectedArtifact: {
+					...manifest.artifacts[probe.arch as "arm64" | "x64"],
+					releaseId: manifest.releaseId,
+					arch: probe.arch,
+					protocol: manifest.protocol,
+				},
+				onPhase: (phase) => {
+					if (this.current(generation)) this.phase(generation, phase);
+				},
 				clientTag: this.clientTag,
 				preflight: probe,
 				onEvent: (method, payload) => {
@@ -652,6 +767,8 @@ export class RemoteConnectionManager {
 						record.binding.canonicalAgentDir !== info.canonicalAgentDir))
 			)
 				throw new Error("Remote identity changed; existing projects cannot be rebound automatically");
+			if (info.releaseId !== manifest.releaseId || info.runtimeVersion !== manifest.runtimeVersion)
+				throw new Error("Remote runtime changed during connection; expected the desktop runtime version");
 			const target = connection;
 			await this.serial(async () => {
 				if (!this.current(generation) || closed) throw new Error("Remote connection cancelled");
@@ -695,10 +812,18 @@ export class RemoteConnectionManager {
 					environment,
 					instanceId: info.instanceId,
 					preflight: probe,
+					runtimeUpdate: this.status.runtimeUpdate,
 				});
+				this.publishCatalog(await this.catalog.markSuccessful(record.connectionId));
 			});
 			return this.status;
 		} catch (error) {
+			if (connection && this.connection === connection) {
+				if (environment) taskNotificationObserver.detach(environment);
+				this.detach?.();
+				this.detach = undefined;
+				this.connection = undefined;
+			}
 			await connection?.disconnect();
 			if (!this.current(generation)) return this.status;
 			this.fail(error, generation);
@@ -708,10 +833,11 @@ export class RemoteConnectionManager {
 	}
 	private fail(error: unknown, generation: number): void {
 		if (!this.current(generation)) return;
-		this.installation = undefined;
 		this.update({
 			...this.status,
 			state: "error",
+			failedPhase: this.status.phase,
+			stopUnconfirmed: this.unconfirmedStops.has(maintenanceIdentityKey(this.status.preflight ?? {})),
 			phase: undefined,
 			installation: undefined,
 			targetConfirmation: undefined,
@@ -729,7 +855,7 @@ export class RemoteConnectionManager {
 		this.retryTimer = setTimeout(() => {
 			this.retryTimer = undefined;
 			if (this.autoConnect && command.generation === this.generation)
-				void this.start(command, true, false).catch(() => {});
+				void this.start(command, true).catch(() => {});
 		}, delay);
 	}
 	startAutoConnect(authorize: () => Promise<void>): void {
@@ -749,7 +875,6 @@ export class RemoteConnectionManager {
 				void this.start(
 					{ epoch: this.epoch, generation: this.generation, connectionId: record.connectionId },
 					true,
-					false,
 				).catch(() => {});
 		});
 	}

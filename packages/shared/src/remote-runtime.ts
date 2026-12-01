@@ -80,8 +80,9 @@ export interface SshPreflight {
 	installedReleaseId?: string;
 	agentDir?: string;
 	environmentId?: string;
+	agentDataExists?: boolean;
 	serviceState?: "running" | "stopped" | "unreachable";
-	service?: RuntimeInfo;
+	service?: RuntimeInfo & { controller?: { clientTag: string } | null };
 }
 /** Desktop-owned saved records; a bookmark is not an executable environment. */
 export interface RemoteConnectionBinding {
@@ -132,13 +133,34 @@ export interface RemoteEventBoundary {
 	epoch: string;
 	generation: number;
 }
+export type RemoteConnectionPhase =
+	| "checkingVersion"
+	| "preparing"
+	| "downloading"
+	| "stoppingService"
+	| "uploading"
+	| "installing"
+	| "starting"
+	| "attaching"
+	| "cancelling";
+export interface RemoteConnectionFailure {
+	error: string;
+	errorKind?: RemoteConnectionStatus["errorKind"];
+	failedPhase?: RemoteConnectionPhase;
+	runtimeUpdate?: { fromReleaseId?: string; toReleaseId: string };
+	stopUnconfirmed?: boolean;
+}
 export interface RemoteConnectionStatus {
 	revision: number;
 	/** Absent only in initial renderer/legacy test snapshots; main always supplies these. */
 	epoch?: string;
 	generation?: number;
 	connectionId?: string;
-	phase?: "preparing" | "installing" | "cancelling";
+	phase?: RemoteConnectionPhase;
+	failedPhase?: RemoteConnectionPhase;
+	runtimeUpdate?: { fromReleaseId?: string; toReleaseId: string };
+	/** In-process diagnostics, retained per saved connection across target switches. */
+	failures?: Record<string, RemoteConnectionFailure>;
 	targetConfirmation?: { token: string; target: SshPreflight["target"] };
 	stopUnconfirmed?: boolean;
 	cancelledUncertain?: boolean;
@@ -152,6 +174,7 @@ export interface RemoteConnectionStatus {
 		| "hostKey"
 		| "identity"
 		| "incompatible"
+		| "newerRuntime"
 		| "notInstalled"
 		| "busy"
 		| "requirements"

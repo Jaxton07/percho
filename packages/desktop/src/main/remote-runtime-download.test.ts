@@ -38,6 +38,16 @@ it("downloads exactly the trusted bytes, atomically caches them, and revalidates
 	expect(request).toHaveBeenCalledTimes(2);
 	expect(await readdir(root)).toEqual([`${artifact.sha256}.tar.gz`]);
 });
+it("reports downloading only when transferring rather than reusing a verified cache", async () => {
+	const root = await directory();
+	const downloading = vi.fn();
+	const request = vi.fn().mockResolvedValue(new Response(body));
+	await downloadRuntimeArtifact(artifact, root, new AbortController().signal, request, downloading);
+	expect(downloading).toHaveBeenCalledTimes(1);
+	downloading.mockClear();
+	await downloadRuntimeArtifact(artifact, root, new AbortController().signal, request, downloading);
+	expect(downloading).not.toHaveBeenCalled();
+});
 it("rejects failed, short, excessive, incorrect-digest and cancelled downloads without a partial artifact", async () => {
 	for (const response of [
 		new Response("failure", { status: 404 }),

@@ -275,13 +275,16 @@ export class RemoteCatalog {
 		const { catalog } = await this.change((data) => {
 			const record = data.records.find((item) => item.connectionId === id);
 			if (!record) throw new Error("SSH connection not found");
-			if (
-				JSON.stringify(record.binding) === JSON.stringify(binding) &&
-				data.lastSuccessfulConnectionId === id
-			)
-				return;
+			if (JSON.stringify(record.binding) === JSON.stringify(binding)) return;
 			record.binding = structuredClone(binding);
 			record.revision++;
+		});
+		return catalog;
+	}
+	async markSuccessful(id: string): Promise<RemoteCatalogSnapshot> {
+		const { catalog } = await this.change((data) => {
+			if (!data.records.some((record) => record.connectionId === id && record.binding))
+				throw new Error("SSH connection has no confirmed binding");
 			data.lastSuccessfulConnectionId = id;
 		});
 		return catalog;

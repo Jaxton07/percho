@@ -54,6 +54,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # SDK find/grep tests must not depend on downloading tools during execution.
+      - name: Install SDK search tools
+        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck

@@ -10,6 +10,7 @@ vi.mock("../../api", () => ({ getPi: () => ({ remoteListSshAliases: discover }) 
 
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { RemoteConnectionPanel } from "./RemoteConnectionDialog";
+import { RemoteEnvironmentIndicator } from "./RemoteEnvironmentIndicator";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -58,7 +59,7 @@ async function mount(connected = false) {
 		await act(async () => root.unmount());
 		container.remove();
 	};
-	return { capture, switchConnection, forget, connect };
+	return { capture, switchConnection, forget, connect, root };
 }
 async function click(element: Element | null) {
 	expect(element).not.toBeNull();
@@ -69,6 +70,284 @@ async function click(element: Element | null) {
 function button(text: string) {
 	return [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text) ?? null;
 }
+
+it("shows actual update progress and retained failures without installation confirmation", async () => {
+	await mount();
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "connecting",
+				connectionId: "a",
+				phase: "downloading",
+				runtimeUpdate: { fromReleaseId: "0.6", toReleaseId: "0.7" },
+				failures: { b: { error: "upload broke", failedPhase: "uploading" } },
+			},
+		}),
+	);
+	const rows = document.querySelectorAll(".remote-row");
+	expect(rows[0]?.textContent).toContain("remote.phase.downloading");
+	expect(rows[0]?.querySelector('[aria-busy="true"]')).not.toBeNull();
+	expect(rows[1]?.textContent).toContain("remote.phase.uploading");
+	expect(rows[1]?.textContent).not.toContain("upload broke");
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("retains version failure details on the original connection after switching", async () => {
+	await mount();
+	await act(async () =>
+		useRemoteConnectionStore.getState().accept({
+			epoch: "run",
+			generation: 2,
+			revision: 2,
+			state: "error",
+			connectionId: "a",
+			error: "newer server",
+			errorKind: "newerRuntime",
+			failedPhase: "checkingVersion",
+			runtimeUpdate: { fromReleaseId: "0.9", toReleaseId: "0.7" },
+			failures: {
+				a: {
+					error: "newer server",
+					errorKind: "newerRuntime",
+					failedPhase: "checkingVersion",
+					runtimeUpdate: { fromReleaseId: "0.9", toReleaseId: "0.7" },
+				},
+			},
+		}),
+	);
+	expect(document.querySelector('[data-connection-id="a"]')?.textContent).toContain(
+		"remote.ux.failure.newerRuntime",
+	);
+	expect(document.querySelector('[data-connection-id="a"]')?.textContent).not.toContain("newer server");
+	await act(async () =>
+		useRemoteConnectionStore.getState().accept({
+			epoch: "run",
+			generation: 3,
+			revision: 3,
+			state: "disconnected",
+			connectionId: "b",
+			failures: {
+				a: {
+					error: "newer server",
+					errorKind: "newerRuntime",
+					failedPhase: "checkingVersion",
+					runtimeUpdate: { fromReleaseId: "0.9", toReleaseId: "0.7" },
+				},
+			},
+		}),
+	);
+	const first = document.querySelector('[data-connection-id="a"]');
+	expect(first?.textContent).toContain("remote.ux.failure.newerRuntime");
+	expect(first?.textContent).not.toContain("remote.ux.retry");
+	await click(first?.querySelector('[aria-label="remote.ux.more first"]') ?? null);
+	await click(button("remote.ux.details"));
+	expect(document.body.textContent).toContain("0.9 → 0.7");
+	expect(document.body.textContent).toContain("remote.phase.checkingVersion");
+	expect(document.body.textContent).toContain("newer server");
+	expect(document.body.textContent).toContain("remote.ux.lastChecked");
+	expect(button("remote.prepareUpdate")).toBeNull();
+});
+
+it.each([
+	"checkingVersion",
+	"preparing",
+	"downloading",
+	"stoppingService",
+	"uploading",
+	"installing",
+	"starting",
+	"attaching",
+	"cancelling",
+] as const)("renders the real %s phase with accessible activity", async (phase) => {
+	await mount();
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "connecting",
+				connectionId: "a",
+				phase,
+			},
+		}),
+	);
+	const row = document.querySelector('[data-connection-id="a"]');
+	expect(row?.querySelector('[role="status"]')?.textContent).toContain(`remote.phase.${phase}`);
+	expect(row?.querySelector('[role="status"]')?.getAttribute("aria-busy")).toBe("true");
+	expect(row?.querySelector(".remote-spinner")).not.toBeNull();
+	expect(row?.textContent).not.toMatch(/\d+%/);
+	if (phase === "cancelling")
+		expect(row?.querySelector<HTMLButtonElement>(".remote-actions button")?.disabled).toBe(true);
+});
+
+it("keeps updating with settings closed and shows the current phase immediately on reopening", async () => {
+	const { root } = await mount();
+	const disconnect = vi.fn();
+	await act(async () => useRemoteConnectionStore.setState({ disconnect }));
+	await act(async () =>
+		useRemoteConnectionStore.getState().accept({
+			epoch: "run",
+			generation: 2,
+			revision: 2,
+			state: "connecting",
+			connectionId: "a",
+			phase: "downloading",
+		}),
+	);
+	await act(async () => root.render(null));
+	expect(useRemoteConnectionStore.getState().open).toBe(false);
+	await act(async () =>
+		useRemoteConnectionStore.getState().accept({
+			epoch: "run",
+			generation: 2,
+			revision: 3,
+			state: "connecting",
+			connectionId: "a",
+			phase: "stoppingService",
+		}),
+	);
+	expect(disconnect).not.toHaveBeenCalled();
+	await act(async () => root.render(<RemoteConnectionPanel />));
+	expect(document.querySelector('[data-connection-id="a"]')?.textContent).toContain(
+		"remote.phase.stoppingService",
+	);
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("reflects update and retained error in the existing workbench indicator", async () => {
+	const { root } = await mount();
+	const environment = { kind: "ssh" as const, connectionId: "a", environmentId: "env-a" };
+	await act(async () => {
+		useRemoteConnectionStore.setState({
+			catalog: {
+				epoch: "run",
+				revision: 1,
+				lastSuccessfulConnectionId: null,
+				records: [
+					{
+						connectionId: "a",
+						alias: "first",
+						revision: 1,
+						binding: {
+							environmentId: "env-a",
+							uid: 1,
+							canonicalAgentDir: "/a",
+							node: "/node",
+							target: { hostname: "host", user: "user", port: "22" },
+						},
+					},
+				],
+			},
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "connecting",
+				connectionId: "a",
+				phase: "uploading",
+			},
+		});
+		root.render(<RemoteEnvironmentIndicator environment={environment} />);
+	});
+	const indicator = () => document.querySelector("[data-remote-indicator]");
+	expect(indicator()?.getAttribute("aria-label")).toContain("remote.phase.uploading");
+	expect(indicator()?.classList.contains("text-err")).toBe(false);
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				epoch: "run",
+				generation: 3,
+				revision: 3,
+				state: "disconnected",
+				connectionId: "b",
+				failures: { a: { error: "upload failed", failedPhase: "uploading" } },
+			},
+		}),
+	);
+	expect(indicator()?.getAttribute("aria-label")).toContain("remote.error");
+	expect(indicator()?.classList.contains("text-err")).toBe(true);
+});
+
+it("does not hide an unrelated action failure behind a retained connection error", async () => {
+	await mount();
+	const connect = vi.fn(async () => {
+		throw new Error("request rejected");
+	});
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			connect,
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "error",
+				connectionId: "a",
+				error: "old failure",
+				failures: { a: { error: "old failure" } },
+			},
+		}),
+	);
+	await click(document.querySelector('[role="switch"][aria-label="remote.connect second"]'));
+	expect(connect).toHaveBeenCalledWith("b");
+	expect(document.body.textContent).toContain("request rejected");
+	await click(document.querySelector('[data-connection-id="a"] .remote-error-line button'));
+	expect(document.body.textContent).toContain("old failure");
+});
+
+it("does not duplicate an action rejection already reported in the connection row", async () => {
+	await mount();
+	const connect = vi.fn(async () => {
+		useRemoteConnectionStore.getState().accept({
+			epoch: "run",
+			generation: 2,
+			revision: 2,
+			state: "error",
+			connectionId: "b",
+			error: "download failed",
+			failures: { b: { error: "download failed", failedPhase: "downloading" } },
+		});
+		throw new Error("Error invoking remote: download failed");
+	});
+	await act(async () => useRemoteConnectionStore.setState({ connect }));
+	await click(document.querySelector('[role="switch"][aria-label="remote.connect second"]'));
+	expect(document.querySelector('[data-connection-id="b"]')?.textContent).toContain(
+		"remote.phase.downloading",
+	);
+	expect(document.querySelector(".remote-panel")?.textContent).not.toContain("Error invoking remote");
+	await click(document.querySelector('[data-connection-id="b"] .remote-error-line button'));
+	expect(document.body.textContent).toContain("download failed");
+});
+
+it("still requests first target identity confirmation", async () => {
+	const { capture } = await mount();
+	const confirmTarget = vi.fn(async () => {});
+	await act(async () => useRemoteConnectionStore.setState({ confirmTarget }));
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "connecting",
+				connectionId: "a",
+				targetConfirmation: {
+					token: "target-first",
+					target: { hostname: "example", user: "alice", port: "22" },
+				},
+			},
+		}),
+	);
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("alice@example:22");
+	await click(button("remote.ux.confirmTarget"));
+	expect(capture).toHaveBeenCalledWith("a");
+	expect(confirmTarget).toHaveBeenCalledWith(
+		expect.objectContaining({ connectionId: "a", token: "target-first" }),
+	);
+});
 
 it("keeps the parent settings open when Escape closes the portal menu", async () => {
 	await mount();

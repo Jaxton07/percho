@@ -129,6 +129,19 @@ export const zh = {
 		exit: "取消并退出",
 	},
 	remote: {
+		phase: {
+			checkingVersion: "正在检查远端版本…",
+			preparing: "正在准备更新包…",
+			downloading: "正在下载更新包…",
+			stoppingService: "正在停止旧服务，远端任务将中断…",
+			uploading: "正在上传更新包…",
+			installing: "正在安装远端服务…",
+			starting: "正在启动远端服务…",
+			attaching: "正在重新连接…",
+			cancelling: "正在取消…",
+		},
+		updateVersions: "远端版本 → 配套版本",
+		failedPhase: "失败阶段",
 		ux: {
 			listTitle: "来自此电脑的 SSH 连接",
 			add: "添加",
@@ -184,6 +197,7 @@ export const zh = {
 				hostKey: "请先在终端确认主机身份",
 				identity: "远端身份变化，已阻止连接",
 				incompatible: "远端服务版本不兼容",
+				newerRuntime: "远端版本高于桌面配套版本，请升级桌面应用；不会自动降级。",
 				notInstalled: "需要先安装远端服务",
 				busy: "服务器正被另一桌面使用",
 				requirements: "远端运行前提不满足",
@@ -245,6 +259,7 @@ export const zh = {
 			hostKey: "请在外部 SSH 工具中核验主机密钥；应用不会修改 known_hosts。",
 			identity: "目标身份已变化，已阻止旧项目连接。请核验后显式删除原连接再添加。",
 			incompatible: "服务版本不兼容，请使用明确的停机更新流程。",
+			newerRuntime: "远端版本高于桌面配套版本，请升级桌面应用；不会自动降级。",
 			notInstalled: "请先安装运行包，检测不会自动安装。",
 			busy: "服务已被其他客户端占用；不会抢占控制权。",
 			requirements: "请自行准备兼容的 Node 与基础命令，然后重新检测；应用不会修改服务器环境。",
@@ -454,13 +469,6 @@ export const zh = {
 	channelWake: { continued: "因频道 {topics} 新消息自动继续" },
 	subagentReturn: {
 		paused: "子代理报告暂未送达，自动回流已暂停；结果仍可查看。检查会话状态后，发送消息或明确重试可继续。",
-	},
-	channelWakePause: {
-		stopped: "频道自动继续已暂停：任务已停止。",
-		protection: "频道自动继续已暂停：需要处理保护状态。",
-		failed: "频道自动继续已暂停：自动任务失败。",
-		unavailable: "频道自动继续已暂停：会话无法安全运行。",
-		resumeHint: "发送消息或明确重试后，可恢复后续自动协作。",
 	},
 	compaction: {
 		retrying: "正在重试摘要 {attempt}/{maxAttempts}",
