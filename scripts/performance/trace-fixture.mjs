@@ -139,13 +139,35 @@ export async function inspectTraceBehavior(host, wait, signal) {
 	await wait(
 		"visible tool detail",
 		() =>
-			r.eval(
-				"[...document.querySelectorAll('.chat-scrollbar details')].some(d=>d.textContent.includes('probe.txt'))",
-			),
+			r.eval('!!document.querySelector(\'details[data-view-key^="tool:"][data-view-key*=":detail-call:"]\')'),
 		signal,
 	);
 	await r.eval(
-		"(()=>{const d=[...document.querySelectorAll('.chat-scrollbar details')].find(d=>d.textContent.includes('probe.txt'));d.open=true;__subPerf.detail=d;return true})()",
+		"(()=>{const d=document.querySelector('details[data-view-key^=\"tool:\"][data-view-key*=\":detail-call:\"]');__subPerf.detailKey=d.dataset.viewKey;d.querySelector('summary').scrollIntoView({block:'center',behavior:'instant'});return true})()",
+	);
+	await r.eval("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+	const toggle = await r.eval(
+		"(()=>{const d=[...document.querySelectorAll('details')].find(d=>d.dataset.viewKey===__subPerf.detailKey);const b=d.querySelector('summary').getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()",
+	);
+	await r.send("Input.dispatchMouseEvent", {
+		type: "mousePressed",
+		...toggle,
+		button: "left",
+		clickCount: 1,
+	});
+	await r.send("Input.dispatchMouseEvent", {
+		type: "mouseReleased",
+		...toggle,
+		button: "left",
+		clickCount: 1,
+	});
+	await wait(
+		"history tool opened",
+		() =>
+			r.eval(
+				"[...document.querySelectorAll('details')].some(d=>d.dataset.viewKey===__subPerf.detailKey&&d.open)",
+			),
+		signal,
 	);
 	await new Promise((resolve) => setTimeout(resolve, 400));
 	await r.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -80 });
@@ -160,7 +182,7 @@ export async function inspectTraceBehavior(host, wait, signal) {
 		window.__traceBehavior={node,text:s.toString(),anchor:b.top,top:e.scrollTop};return true})()`);
 	await new Promise((resolve) => setTimeout(resolve, 1200));
 	const retained = await r.eval(
-		`(()=>{const b=__traceBehavior,s=getSelection(),e=document.querySelector('.chat-scrollbar'),t=__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid];return {selection:s.toString()===b.text,connected:b.node.isConnected,detailOpen:__subPerf.detail.open&&__subPerf.detail.isConnected,positionDelta:Math.abs(e.scrollTop-b.top),anchorDelta:Math.abs(s.getRangeAt(0).getBoundingClientRect().top-b.anchor),awayFromBottom:e.scrollHeight-e.clientHeight-e.scrollTop>50,parentStreaming:!!t.streaming?.text.includes('PERF_PARENT_STREAM')}})()`,
+		`(()=>{const b=__traceBehavior,s=getSelection(),e=document.querySelector('.chat-scrollbar'),t=__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid],detail=[...document.querySelectorAll('details')].find(d=>d.dataset.viewKey===__subPerf.detailKey);return {selection:s.toString()===b.text,connected:b.node.isConnected,detailOpen:!!detail?.open&&detail.isConnected,positionDelta:Math.abs(e.scrollTop-b.top),anchorDelta:Math.abs(s.getRangeAt(0).getBoundingClientRect().top-b.anchor),awayFromBottom:e.scrollHeight-e.clientHeight-e.scrollTop>50,parentStreaming:!!t.streaming?.text.includes('PERF_PARENT_STREAM')}})()`,
 	);
 	assert(
 		retained.selection &&
@@ -170,7 +192,7 @@ export async function inspectTraceBehavior(host, wait, signal) {
 			retained.parentStreaming &&
 			retained.anchorDelta < 2 &&
 			retained.positionDelta < 2,
-		"Live progress preserves selected history and expanded tool",
+		`Live progress preserves selected history and expanded tool: ${JSON.stringify(retained)}`,
 	);
 	const child = await r.eval(
 		"(async()=>{const d=__subPerf,s=d.m.diagSessions.getState(),run=d.m.diagTranscripts.getState().bySession[d.sid].subagents.find(x=>x.title==='Live delegate 1');d.previousActivity=run.activity?.lastActivityAt??0;await s.openSubagentSession(run.sessionFile);const state=d.m.diagSessions.getState();d.child=state.activeSessionId;return {readOnly:state.sessions.find(x=>x.sessionId===d.child)?.readOnly}})()",
