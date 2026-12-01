@@ -1,0 +1,46 @@
+name: Sync downloads to R2
+
+on:
+  workflow_call:
+    inputs:
+      optional_failure:
+        type: boolean
+        default: false
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: percho-r2-download-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: https://fe2e5a788d90c629cf350c29afee56f7.r2.cloudflarestorage.com
+      R2_BUCKET: percho-downloads
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install R2 client
+        run: python3 -m pip install -r scripts/download-server/requirements.txt
+      - name: Verify sync behavior
+        run: python3 -m unittest discover -s scripts/download-server -p 'test_*.py'
+      - name: Publish the two latest stable releases
+        id: publish
+        continue-on-error: ${{ inputs.optional_failure || false }}
+        run: python3 scripts/download-server/sync_r2.py --root "$RUNNER_TEMP/percho-downloads"
+      - name: Report sync failure
+        if: steps.publish.outcome == 'failure'
+        run: echo "::warning::R2 sync failed. GitHub Release remains available; the daily fallback will retry."
