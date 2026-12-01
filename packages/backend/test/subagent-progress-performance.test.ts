@@ -95,3 +95,42 @@ test("a new SDK instance cannot inherit another instance's current delegation fa
 	expect(first.group.snapshot(second.parent)).toMatchObject([{ report: "Second instance", round: 2 }]);
 	expect(first.group.snapshot(first.parent)).toMatchObject([{ report: "First instance", round: 1 }]);
 });
+
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
+test("reloading the same SDK manager with identical entry IDs replaces the current facts", async () => {
+	const { manager, append, group, parent } = fixture();
+	append(1, "done", "Before reload");
+	expect(group.snapshot(parent)[0].report).toBe("Before reload");
+	const base = resolve("../../.local/tmp/subagent-projection-reload");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "case-"));
+	try {
+		const entries = structuredClone(manager.getEntries());
+		for (const entry of entries) {
+			if (entry.type === "custom" && entry.customType === UI_RESULT_CUSTOM_TYPE)
+				(entry.data as UiResult).payload = {
+					kind: "subagent",
+					runs: [
+						{
+							agent: "worker",
+							shortId: "A1",
+							parentSessionId: parent.sessionId,
+							status: "done",
+							report: "After reload",
+						},
+					],
+				};
+		}
+		const file = join(root, "session.jsonl");
+		await writeFile(
+			file,
+			[manager.getHeader(), ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+		);
+		manager.setSessionFile(file);
+		expect(group.snapshot(parent)).toMatchObject([{ report: "After reload" }]);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

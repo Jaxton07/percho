@@ -7,6 +7,7 @@ type Source = Pick<SessionManager, "getLeafId" | "getEntry" | "getBranch">;
 export class CurrentUiResults {
 	private source?: Source;
 	private leaf: string | null = null;
+	private leafEntry?: SessionEntry;
 	private projection = new UiResultProjection();
 
 	read(source: Source) {
@@ -22,24 +23,27 @@ export class CurrentUiResults {
 	clear(): void {
 		this.source = undefined;
 		this.leaf = null;
+		this.leafEntry = undefined;
 		this.projection = new UiResultProjection();
 	}
 
 	private synchronize(source: Source): void {
 		const leaf = source.getLeafId();
-		if (this.source === source && this.leaf === leaf) return;
+		const leafEntry = leaf ? source.getEntry(leaf) : undefined;
+		if (this.source === source && this.leaf === leaf && this.leafEntry === leafEntry) return;
 		const appended: SessionEntry[] = [];
-		let entry = leaf ? source.getEntry(leaf) : undefined;
+		let entry = leafEntry;
 		if (this.source === source) {
 			while (entry && entry.id !== this.leaf) {
 				appended.push(entry);
 				entry = entry.parentId ? source.getEntry(entry.parentId) : undefined;
 			}
 		}
-		const continuous = this.source === source && (this.leaf === null || entry?.id === this.leaf);
+		const continuous = this.source === source && (this.leaf === null || entry === this.leafEntry);
 		if (!continuous) this.projection = new UiResultProjection();
 		for (const next of continuous ? appended.reverse() : source.getBranch()) this.projection.append(next);
 		this.source = source;
 		this.leaf = leaf;
+		this.leafEntry = leafEntry;
 	}
 }

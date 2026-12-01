@@ -109,12 +109,11 @@ const UI_FIELDS = [
 	"index",
 	"model",
 	"thinkingLevel",
-	"tokens",
 	"exitCode",
 	"artifactsDir",
 	"sessionFile",
 ] as const satisfies readonly (keyof SubagentRunUi)[];
-/** UI messages carry card fields; full activity remains in the parent's subagent facts. */
+/** Cards do not consume usage or activity; those remain current in the parent's subagent facts. */
 export function sameSubagentUi(a: SubagentRunUi, b: SubagentRunUi): boolean {
-	return UI_FIELDS.every((key) => a[key] === b[key]) && sameSummary(a.summary, b.summary);
+	return UI_FIELDS.every((key) => a[key] === b[key]);
 }

@@ -43,6 +43,8 @@ test("new activity is readable without invalidating unrelated history, streaming
 	};
 	state = reduceEvent(state, { type: "subagent_update", runs: [run, other] });
 	const changed = structuredClone(run);
+	changed.tokens = 20;
+	changed.usage = { input: 1, output: 20, cacheRead: 0, cacheWrite: 0, contextPeak: 21, estimatedCostUsd: 0 };
 	changed.activity = {
 		scope: "current-round",
 		lastActivityAt: 2,
@@ -51,12 +53,24 @@ test("new activity is readable without invalidating unrelated history, streaming
 	};
 	const next = reduceEvent(state, { type: "subagent_update", runs: [changed, structuredClone(other)] });
 	expect(next.subagents?.[0]?.activity?.lastActivityAt).toBe(2);
+	expect(next.subagents?.[0]?.tokens).toBe(20);
+	expect(next.subagents?.[0]?.usage?.output).toBe(20);
 	expect(next.subagents?.[1]).toBe(state.subagents?.[1]);
 	expect(next.messages).toBe(state.messages);
 	expect(next.streaming).toBe(state.streaming);
-	const finished = reduceEvent(next, {
+	const usageOnly = {
+		...changed,
+		tokens: 40,
+		usage: { ...changed.usage, output: 40 },
+		summary: { durationMs: 100, failedCommands: 0, commands: [], changedFiles: [] },
+	};
+	const observed = reduceEvent(next, { type: "subagent_update", runs: [usageOnly, other] });
+	expect(observed.subagents?.[0]).toMatchObject({ tokens: 40, usage: { output: 40 } });
+	expect(observed.messages).toBe(next.messages);
+	expect(observed.streaming).toBe(next.streaming);
+	const finished = reduceEvent(observed, {
 		type: "subagent_update",
-		runs: [{ ...changed, status: "done", sessionFile: "/synthetic/child.jsonl" }, other],
+		runs: [{ ...usageOnly, status: "done", sessionFile: "/synthetic/child.jsonl" }, other],
 	});
 	expect(finished.messages).not.toBe(next.messages);
 	expect(finished.messages[0]).toMatchObject({
