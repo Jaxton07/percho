@@ -88,3 +88,38 @@ describe("Git bound to its repository", () => {
 		await expect(getGitBranch(`${root}/missing`)).rejects.toThrow();
 	});
 });
+
+describe("Git unavailable is reported as one actionable message", () => {
+	afterEach(() => {
+		vi.doUnmock("node:child_process");
+		vi.resetModules();
+	});
+	/** 模块顶层已 promisify(execFile)：必须在 import 之前 mock，才能替换绑定的实现。 */
+	const mockFailure = (error: Error & { stderr?: string; code?: string | number }) => {
+		vi.resetModules();
+		vi.doMock("node:child_process", () => ({
+			execFile: (
+				_file: string,
+				_args: string[],
+				_options: unknown,
+				callback: (err: unknown, stdout: string, stderr: string) => void,
+			) => callback(error, "", error.stderr ?? ""),
+		}));
+	};
+	it("reports Git unavailable when the executable is missing (ENOENT, any platform)", async () => {
+		mockFailure(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }));
+		const { listGitBranches } = await import("../src/git");
+		await expect(listGitBranches(process.cwd())).rejects.toThrow("Git unavailable");
+	});
+	it("reports Git unavailable when macOS reports missing developer tools", async () => {
+		mockFailure(
+			Object.assign(new Error("Command failed"), {
+				stderr:
+					"xcode-select: note: No developer tools were found, requesting install. See `man xcode-select`.",
+				code: 1,
+			}),
+		);
+		const { getGitBranch } = await import("../src/git");
+		await expect(getGitBranch(process.cwd())).rejects.toThrow("Git unavailable");
+	});
+});
