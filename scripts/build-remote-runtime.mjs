@@ -107,14 +107,20 @@ try {
 		logLevel: "warning",
 	});
 	await copyFile(join(repo, "packages/backend/src/runtime/entry.mjs"), join(stage, "entry.mjs"));
+	// Offline verification cannot resolve dependencies from the checkout.
 	await build({
 		absWorkingDir: repo,
-		entryPoints: ["packages/shared/src/transcript/index.ts"],
+		entryPoints: {
+			"recovery-projection": "packages/shared/src/transcript/index.ts",
+			"installer-bootstrap": "packages/backend/src/runtime/install-script.ts",
+		},
 		bundle: true,
 		platform: "node",
 		format: "esm",
 		target: "node22",
-		outfile: join(out, "recovery-projection.mjs"),
+		outdir: out,
+		outExtension: { ".js": ".mjs" },
+		alias: runtimeBuildAliases(repo, stage),
 		logLevel: "warning",
 	});
 	const tools = JSON.parse(await readFile(join(repo, "scripts/remote-runtime/tools.json"), "utf8"));

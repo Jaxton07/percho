@@ -53,7 +53,7 @@ jobs:
           docker run --rm --platform "$PLATFORM" --network none \
             --tmpfs /state:mode=0700,exec \
             -v "$PWD/scripts:/verify:ro" \
-            -v "$PWD/packages/backend/src/runtime/install-script.ts:/bootstrap.mjs:ro" \
+            -v "$PWD/.local/runtime-${ARTIFACT_ARCH}/installer-bootstrap.mjs:/bootstrap.mjs:ro" \
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}:/artifacts:ro" \
             percho-runtime-build node /verify/verify-remote-runtime-install.mjs
       - name: Prepare Node Current compatibility environment
@@ -68,7 +68,7 @@ jobs:
           docker run --rm --platform "$PLATFORM" --network none \
             --tmpfs /state:mode=0700,exec \
             -v "$PWD/scripts:/verify:ro" \
-            -v "$PWD/packages/backend/src/runtime/install-script.ts:/bootstrap.mjs:ro" \
+            -v "$PWD/.local/runtime-${ARTIFACT_ARCH}/installer-bootstrap.mjs:/bootstrap.mjs:ro" \
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}:/artifacts:ro" \
             percho-runtime-current node /verify/verify-remote-runtime-install.mjs
       - uses: actions/upload-artifact@v7
