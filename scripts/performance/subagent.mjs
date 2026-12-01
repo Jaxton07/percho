@@ -56,6 +56,10 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 					},
 					async (host) => {
 						const { renderer: r, main } = host;
+						// CDP's awaitPromise does not root the promise during renderer GC.
+						const evaluate = r.eval.bind(r);
+						r.eval = (expression) =>
+							evaluate(`(window.__subPerfPending=Promise.resolve().then(()=>(${expression})))`);
 						const call = (method, args) =>
 							r.eval(
 								`window.pi.forEnvironment({kind:'local'}).${method}(${args === undefined ? "" : JSON.stringify(args)})`,
