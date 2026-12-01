@@ -27,7 +27,7 @@ npm run perf -- history
 npm run perf -- run --suite large-text --profile full --label before-large-text
 ```
 
-`trace-resources` 可用 `--scenario=stalled` 等单独复跑指定故障场景。
+`trace-resources` 可用 `--scenario=stalled` 等单独复跑指定故障场景，逗号分隔可串行复跑多个场景。
 
 诊断故障测试只替换私有宿主的诊断文件 I/O，不拖慢会话正文保存；使用稀疏文件的逻辑长度触发 8 GiB 配额，避免占满物理磁盘。它验证输入 p95 ≤50ms、帧 p95 ≤两个刷新周期；每次启动先独立校准 60 个空闲帧间隔，负载和恢复共用该基准，不用掉帧后的中位数放宽门槛。保留最大值、派发/反馈分段、主线程延迟、缺口计数及排队/在途/磁盘预留。长参数的进度依据真实 SDK 增量，不用卡片摘要的更新频率替代；全停、清理和恢复状态可从原始数据核对。不同故障或不同输入不能直接作为同一前后基线。
 

@@ -8,8 +8,11 @@ const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.ceil(va
 
 export async function runTraceResources(context) {
 	const available = ["normal-read", "normal-write", "slow", "stalled", "stalled-read", "cleanup", "startup"];
-	assert(!context.scenario || available.includes(context.scenario), "Unknown trace resource scenario");
-	const scenarios = context.scenario ? [context.scenario] : available;
+	const scenarios = context.scenario ? context.scenario.split(",") : available;
+	assert(
+		scenarios.every((name) => available.includes(name)) && new Set(scenarios).size === scenarios.length,
+		"Unknown or duplicate trace resource scenario",
+	);
 	const results = [];
 	for (const scenario of scenarios) {
 		console.log(`Trace resource scenario: ${scenario}`);
