@@ -23,11 +23,13 @@ async function git(cwd: string, args: string[], timeout = 5000): Promise<string>
 	} catch (error) {
 		const failure = error as Error & { stderr?: string; code?: string | number };
 		const message = failure.stderr?.trim() || failure.message;
-		// Git 不可用（macOS 未装 Xcode 命令行工具、Windows 未装 Git 等）：统一报「Git unavailable」
+		// Git 不可用（未安装 / macOS 未装 Xcode 命令行工具）：统一报「Git unavailable」
+		// ENOENT/EACCES 是 execFile 找不到可执行文件的标准错误码（Windows/Linux 未装 Git 走这里）
 		if (
+			failure.code === "ENOENT" ||
+			failure.code === "EACCES" ||
 			/xcode-select|developer tools/i.test(message) ||
-			/command not found.*git/i.test(message) ||
-			/is not recognized/i.test(message)
+			/command not found.*git/i.test(message)
 		) {
 			throw Object.assign(new Error("Git unavailable"), { code: failure.code });
 		}
