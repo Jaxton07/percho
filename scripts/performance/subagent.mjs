@@ -32,6 +32,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 		centralAnimation: "absent",
 		workers: 5,
 		historicalWorkers: 30,
+		inputDelivery: "ordered-concurrent-pair",
 	};
 	const root = join(runDir, "work/subagent");
 	await mkdir(root, { mode: 0o700 });
@@ -39,7 +40,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 	const samples = [];
 	let viewport;
 	const save = (status) =>
-		checkpoint.save({ version: 1, status, mode: "built-renderer", parameters, viewport, samples });
+		checkpoint.save({ version: 2, status, mode: "built-renderer", parameters, viewport, samples });
 	await save("running");
 	try {
 		for (let launch = 1; launch <= parameters.launches; launch++) {
@@ -108,6 +109,12 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 							`(async()=>{window.__subPerf={m:await import(${JSON.stringify(host.moduleFile)})};const p=__subPerf.m.diagPrefs;if('centerOrbEnabled' in p.getState())p.setState({centerOrbEnabled:false});p.setState({sidebarCollapsed:true});window.resizeTo(1440,960);return true})()`,
 						);
 						await r.send("Performance.enable");
+						await r.send("Emulation.setDeviceMetricsOverride", {
+							width: 1440,
+							height: 860,
+							deviceScaleFactor: 2,
+							mobile: false,
+						});
 						await r.send("Emulation.setEmulatedMedia", {
 							features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
 						});
@@ -141,7 +148,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 									`(()=>{const b=__perfBackend(),group=b.subagentGroups.get(b.registry.get(${JSON.stringify(sid)}).modeRef);if(!group)throw new Error('Missing real subagent group');const original=group.snapshot;const delay=process.getBuiltinModule('perf_hooks').monitorEventLoopDelay({resolution:5});globalThis.__subMeasure={group,original,times:[],delay};group.snapshot=function(parent){const t=performance.now();try{return original.call(this,parent)}finally{__subMeasure.times.push(performance.now()-t)}};delay.enable();return true})()`,
 								);
 								await r.eval(
-									`(()=>{const d=__subPerf;d.received=0;d.frames=[];d.tasks=[];d.last=0;d.off=window.pi.forEnvironment({kind:'local'}).onEvent(e=>{if(e.sessionId===d.sid&&e.event.type==='subagent_update')d.received++});d.observer=new PerformanceObserver(l=>d.tasks.push(...l.getEntries().map(e=>e.duration)));d.observer.observe({entryTypes:['longtask']});const tick=t=>{if(d.last)d.frames.push(t-d.last);d.last=t;d.raf=requestAnimationFrame(tick)};d.raf=requestAnimationFrame(tick);d.started=performance.now();return true})()`,
+									`(()=>{const d=__subPerf;d.received=0;d.frames=[];d.tasks=[];d.last=0;d.off=d.m.diagApi({kind:'local'}).onEvent(e=>{if(e.sessionId===d.sid&&e.event.type==='subagent_update')d.received++});d.observer=new PerformanceObserver(l=>d.tasks.push(...l.getEntries().map(e=>e.duration)));d.observer.observe({entryTypes:['longtask']});const tick=t=>{if(d.last)d.frames.push(t-d.last);d.last=t;d.raf=requestAnimationFrame(tick)};d.raf=requestAnimationFrame(tick);d.started=performance.now();return true})()`,
 								);
 								await call("prompt", {
 									sessionId: sid,
@@ -180,31 +187,39 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 								const point = await r.eval(
 									"(()=>{const e=document.querySelector('.chat-scrollbar');const r=e.getBoundingClientRect();return {x:r.left+r.width*.55,y:r.top+r.height*.4}})()",
 								);
-								const interactions = [];
-								const began = performance.now();
-								for (
-									let i = 0;
-									i < parameters.interactions || performance.now() - began < parameters.durationMs;
-									i++
-								) {
-									signal?.throwIfAborted();
-									const start = performance.now();
-									await r.send("Input.dispatchMouseEvent", {
-										type: "mouseWheel",
-										...point,
-										deltaX: 0,
-										deltaY: i % 40 < 20 ? -65 : 65,
-									});
-									await r.send("Input.dispatchMouseEvent", {
-										type: "mouseMoved",
-										...(i % 2 ? point : hover),
-									});
-									const feedback = await r.eval(
-										"new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve({position:document.querySelector('.chat-scrollbar').scrollTop,hovered:document.querySelector('[data-subagent-panel] button')?.matches(':hover'),active:(__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid]?.subagents??[]).filter(x=>x.title?.startsWith('Live delegate')&&x.status==='running').length}))))",
-									);
-									interactions.push({ ms: performance.now() - start, ...feedback });
-									await pause(Math.max(0, 40 - (performance.now() - start)));
-								}
+								const collectInputs = async (count, durationMs) => {
+									const interactions = [];
+									const began = performance.now();
+									for (let i = 0; i < count || performance.now() - began < durationMs; i++) {
+										signal?.throwIfAborted();
+										const start = performance.now();
+										const wheel = r.send("Input.dispatchMouseEvent", {
+											type: "mouseWheel",
+											...point,
+											deltaX: 0,
+											deltaY: i % 40 < 20 ? -65 : 65,
+										});
+										const move = r.send("Input.dispatchMouseEvent", {
+											type: "mouseMoved",
+											...(i % 2 ? point : hover),
+										});
+										// Preserve wire order without adding a compositor acknowledgement between inputs.
+										await Promise.all([wheel, move]);
+										const dispatchedAt = performance.now();
+										const feedback = await r.eval(
+											"new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve({position:document.querySelector('.chat-scrollbar').scrollTop,hovered:document.querySelector('[data-subagent-panel] button')?.matches(':hover'),active:(__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid]?.subagents??[]).filter(x=>x.title?.startsWith('Live delegate')&&x.status==='running').length}))))",
+										);
+										interactions.push({
+											ms: performance.now() - start,
+											dispatchMs: dispatchedAt - start,
+											feedbackMs: performance.now() - dispatchedAt,
+											...feedback,
+										});
+										await pause(Math.max(0, 40 - (performance.now() - start)));
+									}
+									return interactions;
+								};
+								const interactions = await collectInputs(parameters.interactions, parameters.durationMs);
 								const ui = await r.eval(
 									"(()=>{const d=__subPerf;cancelAnimationFrame(d.raf);d.tasks.push(...d.observer.takeRecords().map(e=>e.duration));d.observer.disconnect();d.off();return {frames:d.frames,longTasks:d.tasks,received:d.received,rows:document.querySelectorAll('[data-chat-row-key]').length,hidden:document.hidden}})()",
 								);
@@ -233,6 +248,8 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 								const projection = await main.eval(
 									`(()=>{const d=__subMeasure;d.delay.disable();const parent=d.group.boundParent;const batch=[];for(let i=0;i<31;i++){const t=performance.now();d.original.call(d.group,parent);batch.push(performance.now()-t)}d.group.snapshot=d.original;return {times:d.times,batch,eventLoopMaxMs:d.delay.max/1e6,eventLoopP95Ms:d.delay.percentile(95)/1e6}})()`,
 								);
+								const settledInteractions = await collectInputs(80, 0);
+								assert(settledInteractions.every((sample) => sample.active === 0));
 								const saved = (await readFile(file, "utf8")).trim().split("\n").map(JSON.parse);
 								const latest = new Map();
 								for (const entry of saved)
@@ -258,11 +275,13 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 									startup,
 									startupMain,
 									interactions,
+									settledInteractions,
 									inputP95Ms: percentile(
 										interactions.map((x) => x.ms),
 										0.95,
 									),
 									frameP95Ms: percentile(ui.frames, 0.95),
+									refreshPeriodMs: percentile(ui.frames, 0.5),
 									projectionP95Ms: percentile(projection.batch, 0.95),
 									batch31Ms: projection.batch.reduce((a, b) => a + b, 0),
 								};
@@ -298,7 +317,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 		hash.update(await readFile(join(repo, `scripts/performance/${name}.mjs`)));
 	return {
 		status: "passed",
-		contract: { version: 1, mode: "built-renderer", fixtureHash: hash.digest("hex"), parameters, viewport },
+		contract: { version: 2, mode: "built-renderer", fixtureHash: hash.digest("hex"), parameters, viewport },
 		metrics: samples.flatMap((s) =>
 			["inputP95Ms", "frameP95Ms", "projectionP95Ms", "batch31Ms"].map((name) => ({
 				name: `${s.snapshots}.${s.rate}.${s.launch}.${name}`,
