@@ -101,8 +101,8 @@ app.whenReady().then(async () => {
 
 		backend = new PiBackend({
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
-			// Windows 默认启用 PowerShell（SDK 默认只有 bash，Windows 上大概率没装）
-			tools: process.platform === "win32" ? ["read", "bash", "powershell", "edit", "write"] : undefined,
+			// Windows 默认追加 PowerShell；纯名称数组会被 SDK 当成白名单，过滤掉扩展工具。
+			tools: process.platform === "win32" ? ["+powershell"] : undefined,
 			// 桌面端集成：UI 插件技能目录和系统提示词段落
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),
