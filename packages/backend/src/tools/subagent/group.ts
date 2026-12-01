@@ -198,21 +198,29 @@ export class SubagentGroup {
 		const delivered = this.reports?.delivered();
 		for (const ref of this.pendingReturns.values())
 			if (delivered?.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
+		if (!this.pendingReturns.size) return [];
 		const owned = this.snapshots(parent);
-		// Latest cards describe the current round. Read older terminal rounds from the same SDK branch.
-		const records = uiResultHistory(parent.sessionManager.getBranch())
-			.map((record) => record.data)
-			.reverse();
+		let records: UiResult[] | undefined;
 		return [...this.pendingReturns.values()]
 			.sort((a, b) => Number(a.shortId.slice(1)) - Number(b.shortId.slice(1)) || a.round - b.round)
 			.flatMap((ref) => {
-				if (
-					!owned.some(
-						(record) =>
-							record.data.sourceEntryId === ref.sourceEntryId && record.data.toolCallId === ref.toolCallId,
-					)
-				)
-					return [];
+				const current = owned.find(
+					(record) =>
+						record.data.sourceEntryId === ref.sourceEntryId && record.data.toolCallId === ref.toolCallId,
+				)?.data;
+				if (current?.payload.kind !== "subagent") return [];
+				const matches = (run: SubagentRunData) =>
+					run.shortId === ref.shortId &&
+					run.round === ref.round &&
+					run.childSessionId === ref.childSessionId &&
+					run.parentSessionId === parent.sessionId &&
+					!isActiveSubagent(run.status);
+				const latest = current.payload.runs.find(matches);
+				if (latest) return [{ run: latest, ref }];
+				// Only an older pending round needs a historical lookup; current facts are already authenticated.
+				records ??= uiResultHistory(parent.sessionManager.getBranch())
+					.map((record) => record.data)
+					.reverse();
 				const run = records
 					.flatMap((record) =>
 						record?.sourceEntryId === ref.sourceEntryId &&
@@ -221,14 +229,7 @@ export class SubagentGroup {
 							? record.payload.runs
 							: [],
 					)
-					.find(
-						(run) =>
-							run.shortId === ref.shortId &&
-							run.round === ref.round &&
-							run.childSessionId === ref.childSessionId &&
-							run.parentSessionId === parent.sessionId &&
-							!isActiveSubagent(run.status),
-					);
+					.find(matches);
 				return run ? [{ run, ref }] : [];
 			});
 	}
