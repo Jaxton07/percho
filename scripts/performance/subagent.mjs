@@ -57,7 +57,12 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 					async (host) => {
 						const { renderer: r, main } = host;
 						// Read explicit completion, rather than CDP awaitPromise during renderer GC.
-						const evaluate = r.eval.bind(r);
+						const evaluateSync = async (client, expression) => {
+							const response = await client.send("Runtime.evaluate", { expression, returnByValue: true });
+							assert(!response.exceptionDetails, response.exceptionDetails?.text);
+							return response.result?.value;
+						};
+						main.eval = (expression) => evaluateSync(main, expression);
 						r.eval = async (expression) => {
 							await r.send("Runtime.evaluate", {
 								expression: `(()=>{window.__subPerfCall={pending:true};window.__subPerfPending=Promise.resolve().then(()=>(${expression})).then(value=>{window.__subPerfCall={value}},error=>{window.__subPerfCall={error:String(error)}});return true})()`,
@@ -65,7 +70,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 							});
 							const deadline = Date.now() + 30000;
 							for (;;) {
-								const result = await evaluate("window.__subPerfCall");
+								const result = await evaluateSync(r, "window.__subPerfCall");
 								if (!result.pending) {
 									assert(!result.error, result.error);
 									return result.value;
