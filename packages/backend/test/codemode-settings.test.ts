@@ -7,6 +7,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
 import {
 	codemodeSessionOptions,
@@ -69,6 +70,74 @@ it.each([undefined, ["read", "tool_search"], ["+grep", "-write"]])(
 		expect(settings.getDefaultTools()).toEqual([...before, "codemode"]);
 	},
 );
+
+it("PowerShell 替换 Bash，创建与重载均保留扩展与宿主自定义工具", async () => {
+	const dir = isolatedDir();
+	const settings = SettingsManager.inMemory();
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: dir,
+		agentDir: dir,
+		settingsManager: settings,
+		noSkills: true,
+		noPromptTemplates: true,
+		noThemes: true,
+		extensionFactories: [
+			{ name: "codemode", builtin: true, factory: createCodemodeExtension() },
+			{
+				name: "probe",
+				factory: (pi) =>
+					pi.registerTool({
+						name: "ext_probe",
+						label: "Extension probe",
+						description: "Regression-test extension tool",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: undefined }),
+					}),
+			},
+		],
+	});
+	await resourceLoader.reload();
+	const options = codemodeSessionOptions(settings, dir);
+	const { session } = await createAgentSession({
+		cwd: dir,
+		agentDir: dir,
+		tools: ["-bash", "+powershell"],
+		customTools: [
+			{
+				name: "host_probe",
+				label: "Host probe",
+				description: "Regression-test host custom tool",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [{ type: "text", text: "ok" }], details: undefined }),
+			},
+		],
+		settingsManager: settings,
+		resourceLoader,
+		sessionManager: SessionManager.inMemory(dir),
+		...options,
+	});
+	const expectedTools = [
+		"read",
+		"edit",
+		"write",
+		"grep",
+		"find",
+		"ls",
+		"codemode",
+		"powershell",
+		"ext_probe",
+		"host_probe",
+	];
+	try {
+		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedTools));
+		expect(session.getActiveToolNames()).not.toContain("bash");
+		await session.reload();
+		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedTools));
+		expect(session.getActiveToolNames()).not.toContain("bash");
+	} finally {
+		session.dispose();
+	}
+});
 
 it.each([true, false])("真实 SDK 的激活与排除行为：enabled=%s", async (enabled) => {
 	const dir = isolatedDir();
