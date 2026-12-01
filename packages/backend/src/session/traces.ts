@@ -391,6 +391,8 @@ export class SessionTraces {
 			writer.pending--;
 			this.lose(reason);
 		}
+		this.queue = this.queue.filter((entry) => entry !== undefined);
+		this.head = 0;
 		this.finished(writer);
 	}
 
