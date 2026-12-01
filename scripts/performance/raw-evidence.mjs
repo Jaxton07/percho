@@ -9,6 +9,18 @@ const rows = (value, validate) =>
 export function validRawEvidence(name, data) {
 	if (!completed(data)) return false;
 	switch (name) {
+		case "subagent":
+			return (
+				data.mode === "built-renderer" &&
+				object(data.viewport) &&
+				rows(
+					data.samples,
+					(row) =>
+						row.received > 0 &&
+						[row.inputP95Ms, row.projectionP95Ms, row.batch31Ms].every(number) &&
+						rows(row.interactions, (input) => number(input.ms) && number(input.position)),
+				)
+			);
 		case "minimap":
 			return (
 				text(data.mode) &&

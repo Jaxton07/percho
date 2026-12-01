@@ -17,7 +17,7 @@ const exec = promisify(execFile);
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const help = `Percho performance tests (macOS desktop, POSIX Node catalog)
 
-npm run perf -- run [--profile=quick|full] [--suite=minimap,rendering,large-text,switch,images,catalog] [--label=text] [--keep-work]
+npm run perf -- run [--profile=quick|full] [--suite=minimap,rendering,large-text,subagent,switch,images,catalog] [--label=text] [--keep-work]
 npm run perf -- history [--json]
 npm run perf -- compare <id> [--baseline=<id>] [--suite=large-text] [--json]
 npm run perf -- baseline set <id>

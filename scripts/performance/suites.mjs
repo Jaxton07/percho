@@ -7,8 +7,9 @@ import { desktopOverrides, withDesktop } from "./desktop.mjs";
 import { runLargeText } from "./large-text.mjs";
 import { measurementFingerprint } from "./measurement.mjs";
 import { summarizeRenderingRuns } from "./rendering-report.mjs";
+import { runSubagent } from "./subagent.mjs";
 
-export const SUITES = ["minimap", "rendering", "large-text", "switch", "images", "catalog"];
+export const SUITES = ["minimap", "rendering", "large-text", "subagent", "switch", "images", "catalog"];
 export const defaults = (profile) =>
 	profile === "full" ? [...SUITES] : ["minimap", "large-text", "catalog"];
 export const metric = (name, value, unit = "ms", lowerIsBetter = true) => ({
@@ -346,6 +347,7 @@ export async function runSuite(name, context) {
 		images: (ctx) => switchSuite(ctx, true),
 		catalog,
 		"large-text": runLargeText,
+		subagent: runSubagent,
 	};
 	if (!Object.hasOwn(runners, name)) throw new Error(`Unknown performance suite: ${name}`);
 	const runner = runners[name];

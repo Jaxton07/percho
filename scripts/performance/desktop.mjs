@@ -124,7 +124,7 @@ async function prepare(repo, directory, owner, kind) {
 	const code = `${await readFile(moduleFile, "utf8")}\nexport {useSessionsStore as diagSessions,useTranscriptStore as diagTranscripts,reloadSessionHistory as diagReload,useUiPreferencesStore as diagPrefs,useUiStore as diagUi,getExecutionApi as diagApi,emptyTranscript as diagEmpty,reduceEvent as diagReduce,useSessionViewStore as diagViews,useI18nStore as diagI18n,isHistoryReady as diagHistoryReady,isHistoryReady as diagReady,LOCAL_ENVIRONMENT as diagLocal};\n`;
 	await transform(code, { loader: "js", format: "esm" });
 	await writeFile(moduleFile, code, { mode: 0o600 });
-	if (kind === "large-text") {
+	if (kind === "large-text" || kind === "subagent") {
 		const mainFile = join(host, "out/main/index.js");
 		assert.equal(await realpath(mainFile), mainFile, "Main bundle must be private");
 		const mainCode = await readFile(mainFile, "utf8");
@@ -178,9 +178,10 @@ async function startDesktop(
 		});
 	assert(["built-renderer", "dev"].includes(mode), "Unknown desktop mode");
 	assert(
-		(mode === "built-renderer" ? ["minimap", "rendering", "large-text"] : ["switch", "images"]).includes(
-			kind,
-		),
+		(mode === "built-renderer"
+			? ["minimap", "rendering", "large-text", "subagent"]
+			: ["switch", "images"]
+		).includes(kind),
 		"Unsupported desktop kind",
 	);
 	repo = await realpath(resolve(repo));
