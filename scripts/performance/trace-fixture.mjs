@@ -61,9 +61,10 @@ export function traceHistory(...args) {
 }
 
 export async function installTraceFault(host, scenario) {
+	const mode = scenario === "stalled-read" ? "stalled" : scenario;
 	await host.main.eval(`(()=>{
 		const traces=__perfBackend().traces;
-		const d=globalThis.__traceMeasure={scenario:${JSON.stringify(scenario)},mode:${JSON.stringify(scenario)},startupMs:${JSON.stringify(host.startupMs ?? null)},events:0,characters:0,tools:0,samples:[],initial:traces.snapshot()};
+		const d=globalThis.__traceMeasure={scenario:${JSON.stringify(scenario)},mode:${JSON.stringify(mode)},startupMs:${JSON.stringify(host.startupMs ?? null)},events:0,characters:0,tools:0,samples:[],initial:traces.snapshot()};
 		d.append=traces.io.append;d.unlink=traces.io.unlink;d.record=traces.record;
 		d.gate=new Promise(resolve=>{d.release=resolve});
 		traces.io.append=async(...args)=>{if(d.mode==='stalled')await d.gate;else if(d.mode==='slow')await new Promise(r=>setTimeout(r,2000));return d.append(...args)};
@@ -81,8 +82,9 @@ export async function installTraceFault(host, scenario) {
 }
 
 export async function warmTraceFault(host, model, scenario, wait, signal) {
-	if (scenario === "stalled") {
+	if (scenario.startsWith("stalled")) {
 		model.setChunkDelay(2);
+		if (scenario === "stalled-read") model.setRate(2000);
 		await wait(
 			"actual eight MiB diagnostic overflow",
 			async () => {
@@ -93,6 +95,7 @@ export async function warmTraceFault(host, model, scenario, wait, signal) {
 			90000,
 		);
 		model.setChunkDelay(40);
+		model.setRate(34);
 	}
 	if (scenario === "cleanup")
 		await wait(

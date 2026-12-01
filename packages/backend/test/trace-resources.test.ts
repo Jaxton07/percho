@@ -175,7 +175,9 @@ it("does not write beyond a blocked disk budget and resumes after deletion recov
 	await traces.disposeAll();
 	expect(traces.snapshot().diskBytes).toBeLessThanOrEqual(2048);
 	expect(traces.snapshot().inventory).toBe("ready");
-	expect(await readFile(join(project, "traces/trace-new.jsonl"), "utf8")).toContain("agent_start");
+	const recovered = await readFile(join(project, "traces/trace-new.jsonl"), "utf8");
+	expect(recovered).toContain("agent_start");
+	expect(recovered).toContain("diagnostic_loss");
 });
 
 it("replaces the old per-session archive count with the global disk budget", async () => {

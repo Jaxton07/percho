@@ -28,7 +28,6 @@ interface Writer {
 	closed: boolean;
 	pending: number;
 	inFlight: boolean;
-	losses: Partial<Record<LossReason, number>>;
 	newline: boolean;
 	timedOut: boolean;
 	done: Promise<void>;
@@ -63,6 +62,7 @@ export class SessionTraces {
 	private queuedBytes = 0;
 	private inFlightBytes = 0;
 	private droppedEvents = 0;
+	private losses: Partial<Record<LossReason, number>> = {};
 	private lastError: string | undefined;
 	private closeTimeouts = 0;
 	private timer: ReturnType<typeof setInterval> | undefined;
@@ -101,7 +101,6 @@ export class SessionTraces {
 			closed: false,
 			pending: 0,
 			inFlight: false,
-			losses: {},
 			newline: false,
 			timedOut: false,
 			done,
@@ -212,10 +211,10 @@ export class SessionTraces {
 		while (this.queuedBytes + this.inFlightBytes + data.length > available) {
 			const dropped = this.take();
 			if (!dropped) {
-				this.lose(writer, "buffer_overflow");
+				this.lose("buffer_overflow");
 				return;
 			}
-			this.lose(dropped.writer, "buffer_overflow");
+			this.lose("buffer_overflow");
 			this.finished(dropped.writer);
 		}
 		this.queue.push({ writer, data, acceptedAt: this.now() });
@@ -231,6 +230,7 @@ export class SessionTraces {
 			if (!entry) continue;
 			this.queuedBytes -= entry.data.length;
 			entry.writer.pending--;
+			this.compact();
 			return entry;
 		}
 		this.queue = [];
@@ -240,6 +240,11 @@ export class SessionTraces {
 
 	private peek(): Pending | undefined {
 		while (this.head < this.queue.length && !this.queue[this.head]) this.head++;
+		this.compact();
+		return this.queue[this.head];
+	}
+
+	private compact() {
 		if (this.head === this.queue.length) {
 			this.queue = [];
 			this.head = 0;
@@ -247,12 +252,11 @@ export class SessionTraces {
 			this.queue = this.queue.slice(this.head);
 			this.head = 0;
 		}
-		return this.queue[this.head];
 	}
 
-	private lose(writer: Writer, reason: LossReason, count = 1) {
+	private lose(reason: LossReason, count = 1) {
 		this.droppedEvents += count;
-		writer.losses[reason] = (writer.losses[reason] ?? 0) + count;
+		this.losses[reason] = (this.losses[reason] ?? 0) + count;
 	}
 
 	private schedule() {
@@ -311,13 +315,13 @@ export class SessionTraces {
 				count++;
 				next = this.peek();
 			}
-			const losses = writer.losses;
-			writer.losses = {};
+			const losses = this.losses;
+			this.losses = {};
 			if (Object.keys(losses).length) {
 				const dropped = Object.values(losses).reduce((n, value) => n + value, 0);
 				buffers.unshift(
 					encodeTrace(
-						{ type: "trace_gap", reason: "diagnostic_loss", dropped, reasons: losses },
+						{ type: "trace_gap", scope: "execution", reason: "diagnostic_loss", dropped, reasons: losses },
 						this.now(),
 						CONTROL_BYTES / 2,
 					),
@@ -333,16 +337,16 @@ export class SessionTraces {
 			try {
 				const cleaning = this.deletions.has(writer.file);
 				if (cleaning || !(await this.files.append(writer.file, writer.id, data, first.acceptedAt))) {
-					this.lose(writer, cleaning ? "cleanup_pending" : "capacity", count);
+					this.lose(cleaning ? "cleanup_pending" : "capacity", count);
 					for (const [reason, amount] of Object.entries(losses))
-						writer.losses[reason as LossReason] = (writer.losses[reason as LossReason] ?? 0) + amount;
+						this.losses[reason as LossReason] = (this.losses[reason as LossReason] ?? 0) + amount;
 				}
 				this.lastError = undefined;
 			} catch (error) {
 				writer.newline = true;
 				for (const [reason, count] of Object.entries(losses))
-					writer.losses[reason as LossReason] = (writer.losses[reason as LossReason] ?? 0) + count;
-				this.lose(writer, "write_failed", count);
+					this.losses[reason as LossReason] = (this.losses[reason as LossReason] ?? 0) + count;
+				this.lose("write_failed", count);
 				this.lastError = String(error).slice(0, 256);
 			} finally {
 				this.inFlightBytes = 0;
@@ -385,7 +389,7 @@ export class SessionTraces {
 			this.queue[i] = undefined;
 			this.queuedBytes -= entry.data.length;
 			writer.pending--;
-			this.lose(writer, reason);
+			this.lose(reason);
 		}
 		this.finished(writer);
 	}

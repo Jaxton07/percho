@@ -120,6 +120,9 @@ export async function subagentModel({ writeContent, streamParent = false } = {})
 		setChunkDelay(ms) {
 			configuration.chunkDelayMs = ms;
 		},
+		setRate(rate) {
+			configuration.rate = rate;
+		},
 		release() {
 			configuration.released = true;
 		},

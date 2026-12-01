@@ -18,7 +18,7 @@ const sha = (value) => createHash("sha256").update(value).digest("hex");
 const help = `Percho performance tests (macOS desktop, POSIX Node catalog)
 
 npm run perf -- run [--profile=quick|full] [--suite=minimap,rendering,large-text,subagent,trace-resources,switch,images,catalog] [--label=text] [--keep-work]
-npm run perf -- run --suite=trace-resources [--scenario=normal-read|normal-write|slow|stalled|cleanup|startup] [--profile=full]
+npm run perf -- run --suite=trace-resources [--scenario=normal-read|normal-write|slow|stalled|stalled-read|cleanup|startup] [--profile=full]
 npm run perf -- history [--json]
 npm run perf -- compare <id> [--baseline=<id>] [--suite=large-text] [--json]
 npm run perf -- baseline set <id>

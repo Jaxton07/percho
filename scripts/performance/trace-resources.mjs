@@ -7,7 +7,7 @@ import { runSubagent } from "./subagent.mjs";
 const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1] ?? 0;
 
 export async function runTraceResources(context) {
-	const available = ["normal-read", "normal-write", "slow", "stalled", "cleanup", "startup"];
+	const available = ["normal-read", "normal-write", "slow", "stalled", "stalled-read", "cleanup", "startup"];
 	assert(!context.scenario || available.includes(context.scenario), "Unknown trace resource scenario");
 	const scenarios = context.scenario ? [context.scenario] : available;
 	const results = [];
@@ -38,7 +38,7 @@ export async function runTraceResources(context) {
 					`${scenario}: recovery input budget exceeded`,
 				);
 				assert(
-					percentile(sample.recovery.frames, 0.95) <= 2 * percentile(sample.recovery.frames, 0.5),
+					percentile(sample.recovery.frames, 0.95) <= 2 * sample.refreshPeriodMs,
 					`${scenario}: recovery frame budget exceeded`,
 				);
 			}

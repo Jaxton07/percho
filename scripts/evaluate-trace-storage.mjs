@@ -35,19 +35,36 @@ assert(capturedFiles.length > 0);
 const captured = Buffer.concat(await Promise.all(capturedFiles.map((file) => readFile(file))));
 const rows = captured.toString("utf8").trim().split("\n").map(JSON.parse);
 const phases = {};
+const argumentCopies = {};
 for (const row of rows) {
 	const type = row.type === "message_update" ? `message_update.${row.assistantMessageEvent.type}` : row.type;
 	phases[type] ??= { events: 0, bytes: 0 };
 	const phase = phases[type];
 	phase.events++;
 	phase.bytes += Buffer.byteLength(`${JSON.stringify(row)}\n`);
+	const argumentsInPhase = [];
+	if (
+		row.type === "message_update" &&
+		row.assistantMessageEvent.type === "toolcall_end" &&
+		row.assistantMessageEvent.toolCall.name === "write"
+	)
+		argumentsInPhase.push(row.assistantMessageEvent.toolCall.arguments);
+	if (row.type === "tool_execution_start" && row.toolName === "write") argumentsInPhase.push(row.args);
+	if (["message_end", "turn_end"].includes(row.type))
+		for (const block of row.message?.content ?? [])
+			if (block.type === "toolCall" && block.name === "write") argumentsInPhase.push(block.arguments);
+	for (const args of argumentsInPhase) {
+		argumentCopies[type] ??= { copies: 0, bytes: 0 };
+		argumentCopies[type].copies++;
+		argumentCopies[type].bytes += Buffer.byteLength(JSON.stringify(args));
+	}
 }
 // Actual project sources, rather than a repeated sentence, represent ordinary large write arguments.
 const sourceFiles = (await files(join(repo, "packages/backend/src"), (file) => file.endsWith(".ts"))).slice(
 	0,
 	80,
 );
-const code = (await Promise.all(sourceFiles.map((file) => readFile(file, "utf8")))).join("\n");
+const code = await Promise.all(sourceFiles.map((file) => readFile(file, "utf8")));
 let seed = 0x205;
 const noise = Buffer.alloc(2 * 1024 ** 2);
 for (let i = 0; i < noise.length; i++) {
@@ -62,7 +79,7 @@ const json = (content) =>
 	);
 const samples = {
 	captured,
-	"source-code": json(code),
+	"source-code": Buffer.concat(code.map(json)),
 	"incompressible-base64": json(noise.toString("base64")),
 	"repeated-text-only-stress": json("测试内容\n".repeat(200000)),
 };
@@ -177,6 +194,7 @@ await writeFile(
 			capturedBytes: captured.length,
 			capturedEvents: rows.length,
 			phases,
+			argumentCopies,
 			sourceFiles,
 			measurements,
 			failures,

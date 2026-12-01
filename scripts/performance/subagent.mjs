@@ -75,7 +75,7 @@ export async function runSubagent({
 	try {
 		for (let launch = 1; launch <= parameters.launches; launch++) {
 			const writeContent =
-				traceScenario && traceScenario !== "normal-read"
+				traceScenario && !traceScenario.endsWith("-read")
 					? (await readFile(join(repo, "packages/backend/src/session/traces.ts"), "utf8")).repeat(8)
 					: undefined;
 			const model = await subagentModel({ writeContent, streamParent: !!traceScenario });
@@ -163,6 +163,10 @@ export async function runSubagent({
 						);
 						if (viewport) assert.deepEqual(currentViewport, viewport);
 						viewport = currentViewport;
+						const idleFrames = await r.eval(
+							"new Promise(resolve=>{const frames=[];let last;const tick=t=>{if(last)frames.push(t-last);last=t;if(frames.length===60)resolve(frames);else requestAnimationFrame(tick)};requestAnimationFrame(tick)})",
+						);
+						const refreshPeriodMs = percentile(idleFrames, 0.5);
 						const buildHash = await outputDigest(host.hostDir);
 						for (const snapshots of parameters.snapshots)
 							for (const rate of parameters.rates) {
@@ -293,7 +297,7 @@ export async function runSubagent({
 								};
 								await save("running");
 								let recovery;
-								if (traceScenario && ["slow", "stalled", "cleanup"].includes(traceScenario)) {
+								if (traceScenario && ["slow", "stalled", "stalled-read", "cleanup"].includes(traceScenario)) {
 									await recoverTraceFault(host, wait, signal);
 									await r.eval(
 										"(()=>{const d=__subPerf;d.frames=[];d.tasks=[];d.last=0;d.received=0;return true})()",
@@ -316,7 +320,7 @@ export async function runSubagent({
 											traceDuring.characters > traceBefore.characters + 100000,
 										"Actual SDK arguments progress during diagnostic fault",
 									);
-								if (traceScenario === "stalled")
+								if (traceScenario?.startsWith("stalled"))
 									assert(
 										traceDuring.droppedEvents > traceBefore.droppedEvents,
 										"Diagnostic drops must continue during actual full-buffer input sampling",
@@ -410,7 +414,8 @@ export async function runSubagent({
 										0.95,
 									),
 									frameP95Ms: percentile(ui.frames, 0.95),
-									refreshPeriodMs: percentile(ui.frames, 0.5),
+									refreshPeriodMs,
+									idleFrames,
 									projectionP95Ms: percentile(projection.batch, 0.95),
 									batch31Ms: projection.batch.reduce((a, b) => a + b, 0),
 								};
