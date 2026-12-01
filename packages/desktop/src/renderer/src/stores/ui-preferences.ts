@@ -17,8 +17,6 @@ import { pushToast } from "./toasts";
 interface UiPreferencesStore {
 	taskNotificationsEnabled: boolean;
 	setTaskNotificationsEnabled: (enabled: boolean) => Promise<void>;
-	/** 中央状态动画：任务运行时对话区中央显示放大 orb（z-20 文字层之上 + canvas 一体遮罩压文字）；与 Working/Thinking 行前小 orb 解耦，小 orb 恒显示 */
-	centerOrbEnabled: boolean;
 	/** 置顶会话（id，新置顶在前）：**v8 起就是顶栏胶囊的内容**（左栏只靠图钉标记，不改顺序） */
 	pinnedSessions: string[];
 	/** 顶栏显隐（设置页开关，默认开）：关闭后导航全落在左侧栏 */
@@ -50,7 +48,6 @@ interface UiPreferencesStore {
 	codeFontSize: number;
 	/** 启动时从 ui-state.json 恢复（main.tsx 在 render 前 await，避免开关状态闪现） */
 	init: () => Promise<void>;
-	setCenterOrbEnabled: (enabled: boolean) => void;
 	/** 置顶 / 取消置顶（新置顶排最左） */
 	togglePin: (sessionId: string) => void;
 	setBarSessionsVisible: (visible: boolean) => void;
@@ -97,7 +94,6 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 			pushToast("warning", "notifications.saveFailed");
 		}
 	},
-	centerOrbEnabled: false,
 	pinnedSessions: [],
 	barSessionsVisible: true,
 	sessionRailEnabled: false,
@@ -121,7 +117,6 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 		set({
 			taskNotificationsEnabled:
 				typeof saved?.taskNotificationsEnabled === "boolean" ? saved.taskNotificationsEnabled : true,
-			centerOrbEnabled: saved?.centerOrbEnabled ?? false,
 			pinnedSessions: saved?.pinnedSessions ?? [],
 			barSessionsVisible: saved?.barSessionsVisible ?? true,
 			sessionRailEnabled: saved?.sessionRailEnabled ?? false,
@@ -137,11 +132,6 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 		});
 		// **首帧前生效**：main.tsx 在 render 前 await init，所以这里写完变量才画第一帧，不会闪一下默认字号
 		applyFontScales(uiFontSize, codeFontSize);
-	},
-
-	setCenterOrbEnabled: (enabled) => {
-		set({ centerOrbEnabled: enabled });
-		persistPatch({ centerOrbEnabled: enabled });
 	},
 
 	setBarSessionsVisible: (visible) => {

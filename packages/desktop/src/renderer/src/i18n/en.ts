@@ -972,9 +972,6 @@ export const en: Messages = {
 		sessionRail: "Right session rail",
 		sessionRailHint:
 			"A column of short lines at the right edge of the chat area (off by default): hover or focus expands one leftward into a capsule with its title and status. The rail and the top bar show the same temporary workspace; turning both off clears it (running tasks are unaffected — they just stop being recorded).",
-		centerOrb: "Centered status animation",
-		centerOrbHint:
-			"While a task is running, shows an enlarged status animation at the center of the conversation area (above the text, with a translucent scrim dimming whatever is behind it). Only controls the centered animation — the small orb before the Working/Thinking row always stays.",
 		lan: {
 			title: "Cross-device",
 			hint: "View live agent progress from your phone on a trusted local network. Off by default; the access token rotates every time it is enabled.",

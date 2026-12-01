@@ -33,7 +33,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	fontVars.clear();
 	useUiPreferencesStore.setState({
-		centerOrbEnabled: false,
 		pinnedSessions: [],
 		barSessionsVisible: true,
 		sessionRailEnabled: false,
@@ -65,31 +64,18 @@ describe("useUiPreferencesStore", () => {
 		expect(useUiPreferencesStore.getState().taskNotificationsEnabled).toBe(true);
 		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { taskNotificationsEnabled: true } });
 	});
-	it("默认关闭（旧版本 ui-state 无该字段）", () => {
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(false);
-	});
-
-	it("init 从 ui-state 恢复开关", async () => {
-		piMock.loadUiState.mockResolvedValue({ centerOrbEnabled: true });
-		await useUiPreferencesStore.getState().init();
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(true);
-	});
-
-	it("init 加载失败或字段缺失时回落默认关闭", async () => {
-		piMock.loadUiState.mockRejectedValue(new Error("no file"));
-		await useUiPreferencesStore.getState().init();
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(false);
-
-		piMock.loadUiState.mockResolvedValue({});
-		await useUiPreferencesStore.getState().init();
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(false);
-	});
-
-	it("切换开关即持久化补丁", () => {
-		useUiPreferencesStore.getState().setCenterOrbEnabled(true);
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(true);
-		expect(piMock.saveUiState).toHaveBeenCalledWith({ state: { centerOrbEnabled: true } });
-	});
+	it.each([true, false, undefined])(
+		"ignores the removed centered animation preference (%s) without losing other settings",
+		async (legacy) => {
+			piMock.loadUiState.mockResolvedValue({ centerOrbEnabled: legacy, barSessionsVisible: false });
+			await useUiPreferencesStore.getState().init();
+			expect(useUiPreferencesStore.getState()).not.toHaveProperty("centerOrbEnabled");
+			expect(useUiPreferencesStore.getState()).not.toHaveProperty("setCenterOrbEnabled");
+			expect(useUiPreferencesStore.getState().barSessionsVisible).toBe(false);
+			useUiPreferencesStore.getState().setBarSessionsVisible(true);
+			expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { barSessionsVisible: true } });
+		},
+	);
 
 	describe("左侧栏", () => {
 		it("默认收起 + 显示顶栏（旧版本 ui-state 无这些字段）", async () => {
