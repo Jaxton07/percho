@@ -1,50 +1,405 @@
+import { dirname, join, resolve } from "node:path";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { createLogger } from "../log";
 import { slimBulkyEvent, slimMessageUpdate } from "./event-slim";
-import { TraceRecorder } from "./trace";
+import { encodeTrace } from "./trace-encoding";
+import { TraceFiles } from "./trace-files";
+import { type TraceIO, traceIO } from "./trace-io";
+import { TRACE_LIMITS, type TraceLimits } from "./trace-policy";
 
-const log = createLogger("backend");
+const CONTROL_BYTES = 1024;
+export interface TraceOptions {
+	agentDir?: string;
+	limits?: Partial<TraceLimits>;
+	io?: Partial<TraceIO>;
+	now?: () => number;
+}
 
-/** 会话事件 trace 的生命周期管理（每会话一个 recorder，与会话同目录） */
+type LossReason =
+	| "buffer_overflow"
+	| "write_failed"
+	| "close_timeout"
+	| "capacity"
+	| "deleted"
+	| "cleanup_pending";
+interface Writer {
+	id: string;
+	file: string;
+	closed: boolean;
+	pending: number;
+	inFlight: boolean;
+	losses: Partial<Record<LossReason, number>>;
+	newline: boolean;
+	timedOut: boolean;
+	done: Promise<void>;
+	finish: () => void;
+}
+interface Pending {
+	writer: Writer;
+	data: Buffer;
+	acceptedAt: number;
+}
+
+interface Deletion {
+	id: string;
+	directory: string;
+	nextAttempt: number;
+	done: Promise<void>;
+	finish: () => void;
+}
+
+/** One bounded queue and one writer for every session owned by this backend. */
 export class SessionTraces {
-	private readonly recorders = new Map<string, TraceRecorder>();
+	readonly io: TraceIO;
+	private readonly files: TraceFiles;
+	private readonly limits;
+	private readonly now;
+	private readonly current = new Map<string, Writer>();
+	private readonly owners = new WeakMap<object, Writer>();
+	private readonly writers = new Set<Writer>();
+	private readonly deletions = new Map<string, Deletion>();
+	private queue: Array<Pending | undefined> = [];
+	private head = 0;
+	private queuedBytes = 0;
+	private inFlightBytes = 0;
+	private droppedEvents = 0;
+	private lastError: string | undefined;
+	private closeTimeouts = 0;
+	private timer: ReturnType<typeof setInterval> | undefined;
+	private scheduled: ReturnType<typeof setImmediate> | undefined;
+	private flushing: Promise<void> | undefined;
+	private disposal: Promise<void> | undefined;
+	private disposed = false;
+	private started = false;
 
-	/** 为会话建立 trace（与会话同目录）；失败只告警不中断 */
-	async start(sessionId: string, sessionDir: string | undefined): Promise<void> {
-		if (!sessionDir) return;
+	constructor(private readonly options: TraceOptions = {}) {
+		this.io = { ...traceIO, ...options.io };
+		this.limits = { ...TRACE_LIMITS, ...options.limits };
+		this.now = options.now ?? Date.now;
+		this.files = new TraceFiles(options.agentDir, this.io, this.limits, this.now);
+	}
+
+	initialize(): void {
+		if (this.disposed) return;
+		this.started = true;
+		this.ensureTimer();
+		this.schedule();
+	}
+
+	async start(id: string, directory: string | undefined, owner?: object): Promise<void> {
+		if (!directory || this.disposed) return;
+		const file = resolve(directory, "traces", `trace-${id}.jsonl`);
+		const previous = this.current.get(id);
+		if (previous) this.close(previous);
+		let finish!: () => void;
+		const done = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const writer: Writer = {
+			id,
+			file,
+			closed: false,
+			pending: 0,
+			inFlight: false,
+			losses: {},
+			newline: false,
+			timedOut: false,
+			done,
+			finish,
+		};
+		this.current.set(id, writer);
+		if (owner) this.owners.set(owner, writer);
+		this.writers.add(writer);
+		this.files.register(directory);
+		this.initialize();
+	}
+
+	record(id: string, event: AgentSessionEvent, owner?: object): void {
+		const writer = owner ? this.owners.get(owner) : this.current.get(id);
+		if (writer && writer.id === id && !writer.closed && !this.disposed)
+			this.enqueue(writer, encodeTrace(traceEvent(event), this.now(), this.limits.maxEventBytes));
+	}
+
+	recordCustom(id: string, kind: string, data: unknown, owner?: object): void {
+		const writer = owner ? this.owners.get(owner) : this.current.get(id);
+		if (writer && writer.id === id && !writer.closed && !this.disposed)
+			this.enqueue(
+				writer,
+				encodeTrace({ type: "trace_custom", kind, data }, this.now(), this.limits.maxEventBytes),
+			);
+	}
+
+	snapshot() {
+		const disk = this.files.snapshot();
+		return {
+			...disk,
+			queuedBytes: this.queuedBytes,
+			inFlightBytes: this.inFlightBytes + disk.controlBytes,
+			droppedEvents: this.droppedEvents,
+			lastError: this.lastError ?? disk.lastError,
+			closeTimeouts: this.closeTimeouts,
+			activeWriters: this.current.size,
+			pendingWriters: this.writers.size,
+			pendingDeletions: this.deletions.size,
+		};
+	}
+
+	async stop(id: string, owner?: object): Promise<void> {
+		const writer = owner ? this.owners.get(owner) : this.current.get(id);
+		if (!writer || writer.id !== id) return;
+		this.close(writer);
+		if (writer.timedOut) return;
+		void this.flush();
+		if (!(await this.within(writer.done))) {
+			this.closeTimeouts++;
+			writer.timedOut = true;
+			this.discard(writer, "close_timeout");
+		}
+	}
+
+	async remove(id: string, sessionFile: string): Promise<void> {
+		if (this.disposed) return;
+		const directory = dirname(resolve(sessionFile));
+		const file = join(directory, "traces", `trace-${id}.jsonl`);
+		let alreadyTimedOut = false;
+		for (const writer of this.writers) {
+			if (writer.id !== id || writer.file !== file) continue;
+			alreadyTimedOut ||= writer.timedOut;
+			this.close(writer);
+			this.discard(writer, "deleted");
+		}
+		let request = this.deletions.get(file);
+		if (!request) {
+			let finish!: () => void;
+			const done = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			request = { id, directory, nextAttempt: 0, done, finish };
+			this.deletions.set(file, request);
+		}
+		this.files.register(directory);
+		this.initialize();
+		void this.flush();
+		if (!alreadyTimedOut && !(await this.within(request.done))) {
+			for (const writer of this.writers) if (writer.id === id && writer.file === file) writer.timedOut = true;
+		}
+	}
+
+	disposeAll(): Promise<void> {
+		if (this.disposal) return this.disposal;
+		this.disposed = true;
+		if (this.scheduled) clearImmediate(this.scheduled);
+		this.scheduled = undefined;
+		if (this.timer) clearInterval(this.timer);
+		this.timer = undefined;
+		for (const writer of this.writers) this.close(writer);
+		if (this.started) void this.flush();
+		this.disposal = (async () => {
+			const timedOut = [...this.writers].some((writer) => writer.timedOut);
+			if (
+				timedOut ||
+				!(await this.within(Promise.all([this.flushing, ...[...this.writers].map((writer) => writer.done)])))
+			) {
+				this.closeTimeouts++;
+				for (const writer of this.writers) this.discard(writer, "close_timeout");
+			}
+		})();
+		return this.disposal;
+	}
+
+	private enqueue(writer: Writer, data: Buffer): void {
+		const available = this.limits.maxBufferBytes - CONTROL_BYTES;
+		while (this.queuedBytes + this.inFlightBytes + data.length > available) {
+			const dropped = this.take();
+			if (!dropped) {
+				this.lose(writer, "buffer_overflow");
+				return;
+			}
+			this.lose(dropped.writer, "buffer_overflow");
+			this.finished(dropped.writer);
+		}
+		this.queue.push({ writer, data, acceptedAt: this.now() });
+		this.queuedBytes += data.length;
+		writer.pending++;
+		if (this.queuedBytes >= this.limits.batchBytes || this.queue.length - this.head >= 128) this.schedule();
+	}
+
+	private take(): Pending | undefined {
+		while (this.head < this.queue.length) {
+			const entry = this.queue[this.head];
+			this.queue[this.head++] = undefined;
+			if (!entry) continue;
+			this.queuedBytes -= entry.data.length;
+			entry.writer.pending--;
+			return entry;
+		}
+		this.queue = [];
+		this.head = 0;
+		return undefined;
+	}
+
+	private peek(): Pending | undefined {
+		while (this.head < this.queue.length && !this.queue[this.head]) this.head++;
+		if (this.head === this.queue.length) {
+			this.queue = [];
+			this.head = 0;
+		} else if (this.head >= 4096 && this.head > this.queue.length / 2) {
+			this.queue = this.queue.slice(this.head);
+			this.head = 0;
+		}
+		return this.queue[this.head];
+	}
+
+	private lose(writer: Writer, reason: LossReason, count = 1) {
+		this.droppedEvents += count;
+		writer.losses[reason] = (writer.losses[reason] ?? 0) + count;
+	}
+
+	private schedule() {
+		if (this.scheduled || this.flushing) return;
+		this.scheduled = setImmediate(() => {
+			this.scheduled = undefined;
+			void this.flush();
+		});
+		this.scheduled.unref();
+	}
+
+	private ensureTimer() {
+		if (this.timer) return;
+		this.timer = setInterval(() => {
+			void this.flush();
+		}, this.limits.flushIntervalMs);
+		this.timer.unref();
+	}
+
+	private flush(): Promise<void> {
+		if (this.flushing) return this.flushing;
+		this.flushing = this.writeQueue().finally(() => {
+			this.flushing = undefined;
+			if (this.peek()) this.schedule();
+			if (
+				!this.options.agentDir &&
+				this.current.size === 0 &&
+				this.writers.size === 0 &&
+				this.deletions.size === 0 &&
+				this.timer
+			) {
+				clearInterval(this.timer);
+				this.timer = undefined;
+			}
+		});
+		return this.flushing;
+	}
+
+	private async writeQueue(): Promise<void> {
+		await this.files.maintain();
+		await this.removeFiles();
+		while (this.peek()) {
+			await this.files.maintain();
+			await this.removeFiles();
+			const first = this.take();
+			if (!first) break;
+			const writer = first.writer;
+			const buffers = [first.data];
+			let bytes = first.data.length,
+				count = 1;
+			let next = this.peek();
+			while (next?.writer === writer && bytes + next.data.length <= this.limits.batchBytes) {
+				this.take();
+				buffers.push(next.data);
+				bytes += next.data.length;
+				count++;
+				next = this.peek();
+			}
+			const losses = writer.losses;
+			writer.losses = {};
+			if (Object.keys(losses).length) {
+				const dropped = Object.values(losses).reduce((n, value) => n + value, 0);
+				buffers.unshift(
+					encodeTrace(
+						{ type: "trace_gap", reason: "diagnostic_loss", dropped, reasons: losses },
+						this.now(),
+						CONTROL_BYTES / 2,
+					),
+				);
+			}
+			if (writer.newline) {
+				buffers.unshift(Buffer.from("\n"));
+				writer.newline = false;
+			}
+			const data = Buffer.concat(buffers);
+			writer.inFlight = true;
+			this.inFlightBytes = data.length;
+			try {
+				const cleaning = this.deletions.has(writer.file);
+				if (cleaning || !(await this.files.append(writer.file, writer.id, data, first.acceptedAt))) {
+					this.lose(writer, cleaning ? "cleanup_pending" : "capacity", count);
+					for (const [reason, amount] of Object.entries(losses))
+						writer.losses[reason as LossReason] = (writer.losses[reason as LossReason] ?? 0) + amount;
+				}
+				this.lastError = undefined;
+			} catch (error) {
+				writer.newline = true;
+				for (const [reason, count] of Object.entries(losses))
+					writer.losses[reason as LossReason] = (writer.losses[reason as LossReason] ?? 0) + count;
+				this.lose(writer, "write_failed", count);
+				this.lastError = String(error).slice(0, 256);
+			} finally {
+				this.inFlightBytes = 0;
+				writer.inFlight = false;
+				this.finished(writer);
+			}
+			await yieldToLoop();
+		}
+		await this.removeFiles();
+	}
+
+	private async removeFiles() {
+		for (const [file, request] of this.deletions) {
+			if (request.nextAttempt - this.now() > 5000) request.nextAttempt = 0;
+			if (request.nextAttempt > this.now()) continue;
+			if (await this.files.remove(request.id, request.directory)) {
+				this.deletions.delete(file);
+				request.finish();
+			} else request.nextAttempt = this.now() + 5000;
+		}
+	}
+
+	private close(writer: Writer) {
+		writer.closed = true;
+		if (this.current.get(writer.id) === writer) this.current.delete(writer.id);
+		this.finished(writer);
+	}
+
+	private finished(writer: Writer) {
+		if (writer.closed && writer.pending === 0 && !writer.inFlight) {
+			this.writers.delete(writer);
+			writer.finish();
+		}
+	}
+
+	private discard(writer: Writer, reason: LossReason) {
+		for (let i = this.head; i < this.queue.length; i++) {
+			const entry = this.queue[i];
+			if (entry?.writer !== writer) continue;
+			this.queue[i] = undefined;
+			this.queuedBytes -= entry.data.length;
+			writer.pending--;
+			this.lose(writer, reason);
+		}
+		this.finished(writer);
+	}
+
+	private async within(work: Promise<unknown>): Promise<boolean> {
+		let timer!: ReturnType<typeof setTimeout>;
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), this.limits.closeTimeoutMs);
+		});
 		try {
-			const recorder = await TraceRecorder.create(sessionDir, sessionId);
-			this.recorders.set(sessionId, recorder);
-		} catch (err) {
-			log.warn("trace create failed", sessionId, err);
+			return await Promise.race([work.then(() => true), timeout]);
+		} finally {
+			clearTimeout(timer);
 		}
-	}
-
-	/** 主会话与子代理共用诊断投影，不依赖调用者先经过界面瘦身。 */
-	record(sessionId: string, event: AgentSessionEvent): void {
-		this.recorders.get(sessionId)?.record(traceEvent(event));
-	}
-
-	/** 自定义观测行（合成 type=trace_custom；reducer 遇未知类型 no-op，replay 安全）。
-	 *  不走 emitEvent → 不进 IPC/不进 UI——只落 trace 供灰度分析脚本直读（如蒸发批次） */
-	recordCustom(sessionId: string, kind: string, data: unknown): void {
-		this.recorders.get(sessionId)?.record({ type: "trace_custom", kind, data, ts: Date.now() });
-	}
-
-	/** 停止并落盘 trace */
-	async stop(sessionId: string): Promise<void> {
-		const recorder = this.recorders.get(sessionId);
-		if (!recorder) return;
-		this.recorders.delete(sessionId);
-		await recorder.close();
-	}
-
-	/** 关闭全部（app 退出） */
-	disposeAll(): void {
-		for (const recorder of this.recorders.values()) {
-			void recorder.close();
-		}
-		this.recorders.clear();
 	}
 }
 

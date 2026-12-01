@@ -8,6 +8,16 @@ import { createCheckpoint } from "./checkpoint.mjs";
 import { desktopOverrides, withDesktop } from "./desktop.mjs";
 import { SUBAGENT_PROVIDER, subagentHistory } from "./subagent-fixture.mjs";
 import { subagentModel } from "./subagent-model.mjs";
+import {
+	finishTraceFault,
+	inspectTraceBehavior,
+	installTraceFault,
+	recoverTraceFault,
+	seedTraceDisk,
+	traceHistory,
+	verifyTraceFiles,
+	warmTraceFault,
+} from "./trace-fixture.mjs";
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1] ?? 0;
@@ -21,30 +31,54 @@ async function wait(label, test, signal, timeout = 45000) {
 	throw new Error(`Subagent performance: ${label} timed out`);
 }
 
-export async function runSubagent({ repo, runDir, profile, env, signal, cleanupResults }) {
+export async function runSubagent({
+	repo,
+	runDir,
+	profile,
+	env,
+	signal,
+	cleanupResults,
+	traceScenario,
+	launches,
+}) {
 	const full = profile === "full";
 	const parameters = {
-		launches: full ? 3 : 1,
-		snapshots: full ? [500, 1500, 3500] : [3500],
-		rates: [25, 34],
+		launches: launches ?? (full ? 3 : 1),
+		snapshots: traceScenario ? [1500] : full ? [500, 1500, 3500] : [3500],
+		rates: traceScenario ? [34] : [25, 34],
 		interactions: 220,
 		durationMs: 10000,
 		centralAnimation: "absent",
 		workers: 5,
 		historicalWorkers: 30,
 		inputDelivery: "ordered-concurrent-pair",
+		...(traceScenario ? { traceScenario } : {}),
 	};
-	const root = join(runDir, "work/subagent");
+	const artifact = traceScenario ? `trace-resources-${traceScenario}` : "subagent";
+	const root = join(runDir, "work", artifact);
 	await mkdir(root, { mode: 0o700 });
-	const checkpoint = createCheckpoint(join(runDir, "raw/subagent.json"));
+	const checkpoint = createCheckpoint(join(runDir, "raw", `${artifact}.json`));
 	const samples = [];
 	let viewport;
+	let inProgress;
 	const save = (status) =>
-		checkpoint.save({ version: 2, status, mode: "built-renderer", parameters, viewport, samples });
+		checkpoint.save({
+			version: 2,
+			status,
+			mode: "built-renderer",
+			parameters,
+			viewport,
+			samples,
+			inProgress,
+		});
 	await save("running");
 	try {
 		for (let launch = 1; launch <= parameters.launches; launch++) {
-			const model = await subagentModel();
+			const writeContent =
+				traceScenario && traceScenario !== "normal-read"
+					? (await readFile(join(repo, "packages/backend/src/session/traces.ts"), "utf8")).repeat(8)
+					: undefined;
+			const model = await subagentModel({ writeContent, streamParent: !!traceScenario });
 			try {
 				await withDesktop(
 					{
@@ -54,6 +88,8 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 						env: desktopOverrides(env),
 						signal,
 						cleanupResults,
+						beforeLaunch:
+							traceScenario === "startup" ? (host) => seedTraceDisk(host.agentDir, traceScenario) : undefined,
 					},
 					async (host) => {
 						const { renderer: r, main } = host;
@@ -84,7 +120,8 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 							r.eval(
 								`window.pi.forEnvironment({kind:'local'}).${method}(${args === undefined ? "" : JSON.stringify(args)})`,
 							);
-						const cwd = join(host.agentDir, "project");
+						if (traceScenario) await installTraceFault(host, traceScenario);
+						const cwd = join(host.agentDir, "..", "project");
 						await mkdir(cwd);
 						await writeFile(join(cwd, "probe.txt"), "Synthetic read result\n");
 						new ProjectTrustStore(host.agentDir).set(cwd, true);
@@ -102,7 +139,9 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 								api: "openai-completions",
 								apiKey: "private-fixture",
 								baseUrl: model.url,
-								models: [{ id: "fixture", contextWindow: 128000, maxTokens: 2048 }],
+								models: [
+									{ id: "fixture", contextWindow: traceScenario ? 8_000_000 : 128000, maxTokens: 2048 },
+								],
 							},
 						});
 						await r.eval(
@@ -132,7 +171,10 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 								const sid = `subagent-performance-${snapshots}-${rate}`;
 								const file = join(host.agentDir, "sessions", `${sid}.jsonl`);
 								await mkdir(join(host.agentDir, "sessions"), { recursive: true });
-								await writeFile(file, subagentHistory(cwd, snapshots, sid), { flag: "wx", mode: 0o600 });
+								await writeFile(file, (traceScenario ? traceHistory : subagentHistory)(cwd, snapshots, sid), {
+									flag: "wx",
+									mode: 0o600,
+								});
 								await r.eval(
 									`(async()=>{const d=__subPerf;const opened=await d.m.diagSessions.getState().openFromHistory(${JSON.stringify(file)});d.sid=opened.meta.sessionId;return true})()`,
 								);
@@ -162,6 +204,10 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 										),
 									signal,
 								);
+								const traceWarm = traceScenario
+									? await warmTraceFault(host, model, traceScenario, wait, signal)
+									: undefined;
+								const behavior = traceScenario ? await inspectTraceBehavior(host, wait, signal) : undefined;
 								const expanded = snapshots === 1500 || rate === 34;
 								if (expanded)
 									await r.eval(
@@ -181,6 +227,11 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 								const startupMain = await main.eval(
 									"(()=>{const d=__subMeasure;const times=d.times;d.times=[];d.delay.reset();return {times}})()",
 								);
+								const traceBefore = traceScenario
+									? await main.eval(
+											"({events:__traceMeasure.events,characters:__traceMeasure.characters,tools:__traceMeasure.tools,...__perfBackend().traces.snapshot()})",
+										)
+									: undefined;
 								const hover = await r.eval(
 									"(()=>{const r=document.querySelector('[data-subagent-panel] button').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()",
 								);
@@ -220,10 +271,56 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 									return interactions;
 								};
 								const interactions = await collectInputs(parameters.interactions, parameters.durationMs);
-								const ui = await r.eval(
-									"(()=>{const d=__subPerf;cancelAnimationFrame(d.raf);d.tasks.push(...d.observer.takeRecords().map(e=>e.duration));d.observer.disconnect();d.off();return {frames:d.frames,longTasks:d.tasks,received:d.received,rows:document.querySelectorAll('[data-chat-row-key]').length,hidden:document.hidden}})()",
+								const readUi = () =>
+									r.eval(
+										"(()=>{const d=__subPerf;d.tasks.push(...d.observer.takeRecords().map(e=>e.duration));return {frames:d.frames,longTasks:d.tasks,received:d.received,rows:document.querySelectorAll('[data-chat-row-key]').length,hidden:document.hidden}})()",
+									);
+								const ui = await readUi();
+								const traceDuring = traceScenario
+									? await main.eval(
+											"({events:__traceMeasure.events,characters:__traceMeasure.characters,tools:__traceMeasure.tools,...__perfBackend().traces.snapshot()})",
+										)
+									: undefined;
+								inProgress = {
+									launch,
+									snapshots,
+									rate,
+									ui,
+									interactions,
+									traceBefore,
+									traceDuring,
+									behavior,
+								};
+								await save("running");
+								let recovery;
+								if (traceScenario && ["slow", "stalled", "cleanup"].includes(traceScenario)) {
+									await recoverTraceFault(host, wait, signal);
+									await r.eval(
+										"(()=>{const d=__subPerf;d.frames=[];d.tasks=[];d.last=0;d.received=0;return true})()",
+									);
+									const inputs = await collectInputs(parameters.interactions, parameters.durationMs);
+									recovery = {
+										interactions: inputs,
+										...(await readUi()),
+										snapshot: await main.eval("__perfBackend().traces.snapshot()"),
+									};
+									assert(inputs.every((x) => x.active === 5));
+								}
+								await r.eval(
+									"(()=>{const d=__subPerf;cancelAnimationFrame(d.raf);d.observer.disconnect();d.off();return true})()",
 								);
-								assert(ui.received > 100, "Real progress events must arrive");
+								if (!writeContent) assert(ui.received > 100, "Real progress events must arrive");
+								if (writeContent)
+									assert(
+										traceDuring.events > traceBefore.events + 100 &&
+											traceDuring.characters > traceBefore.characters + 100000,
+										"Actual SDK arguments progress during diagnostic fault",
+									);
+								if (traceScenario === "stalled")
+									assert(
+										traceDuring.droppedEvents > traceBefore.droppedEvents,
+										"Diagnostic drops must continue during actual full-buffer input sampling",
+									);
 								assert(
 									interactions.every((x) => x.active === 5),
 									"Workers must remain active throughout every input sample",
@@ -263,7 +360,39 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 									"Real persisted terminal states",
 								);
 								model.check();
+								const trace = traceScenario ? await finishTraceFault(host) : undefined;
+								const actualFiles = traceScenario
+									? await verifyTraceFiles(
+											cwd,
+											writeContent,
+											[...latest.values()].filter((run) => run.title?.startsWith("Live delegate")),
+											file,
+										)
+									: undefined;
+								if (traceScenario) {
+									await r.eval(
+										"(async()=>{const d=__subPerf;d.m.diagSessions.getState().activateNewSessionDraft();await d.m.diagSessions.getState().closeSession(d.sid);return true})()",
+									);
+									await r.eval(
+										`(async()=>{await __subPerf.m.diagSessions.getState().openFromHistory(${JSON.stringify(file)});return true})()`,
+									);
+									await wait(
+										"reopened terminal reports",
+										() =>
+											r.eval(
+												"__subPerf.m.diagHistoryReady(__subPerf.sid)&&(__subPerf.m.diagTranscripts.getState().bySession[__subPerf.sid]?.subagents??[]).filter(x=>x.title?.startsWith('Live delegate')&&x.status==='done'&&x.report?.includes('PERF_REPORT')).length===5",
+											),
+										signal,
+									);
+								}
 								const sample = {
+									traceWarm,
+									traceBefore,
+									traceDuring,
+									trace,
+									actualFiles,
+									behavior,
+									recovery,
 									status: "passed",
 									launch,
 									snapshots,
@@ -286,6 +415,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 									batch31Ms: projection.batch.reduce((a, b) => a + b, 0),
 								};
 								samples.push(sample);
+								inProgress = undefined;
 								await save("running");
 								console.log(
 									JSON.stringify({
@@ -326,7 +456,7 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 				lowerIsBetter: true,
 			})),
 		),
-		rawFiles: ["raw/subagent.json"],
+		rawFiles: [`raw/${artifact}.json`],
 		notes: [
 			"Real SDK progress and persistence; loopback model fixture. Numeric budgets are reported, not inferred from execution success.",
 		],

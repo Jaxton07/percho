@@ -167,7 +167,7 @@ export async function withDesktop(options, callback) {
 }
 
 async function startDesktop(
-	{ repo, directory, mode = "built-renderer", kind = "minimap", env = {}, signal },
+	{ repo, directory, mode = "built-renderer", kind = "minimap", env = {}, signal, beforeLaunch },
 	callback,
 	cleanupResult,
 ) {
@@ -314,6 +314,7 @@ async function startDesktop(
 				executable: prepared.executable,
 			});
 		} else Object.assign(host, { hostDir: join(repo, "packages/desktop"), executable: process.execPath });
+		await beforeLaunch?.(host);
 		const args = [
 			`--remote-debugging-port=${cdpPort}`,
 			`--inspect=${inspectPort}`,
@@ -322,6 +323,7 @@ async function startDesktop(
 		const command = mode === "dev" ? process.execPath : host.executable;
 		const launchArgs =
 			mode === "dev" ? [join(repo, "scripts/dev-desktop.mjs"), ...args] : [host.hostDir, ...args];
+		const launchStarted = performance.now();
 		child = spawn(command, launchArgs, {
 			cwd: mode === "dev" ? repo : join(repo, "packages/desktop"),
 			env: cleanEnv,
@@ -395,6 +397,7 @@ async function startDesktop(
 			assert(Date.now() < deadline, "Desktop startup timed out");
 			await pause(100);
 		}
+		host.startupMs = performance.now() - launchStarted;
 		return await runOwnedTask(
 			{
 				signal,

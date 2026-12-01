@@ -17,6 +17,8 @@ export async function measurementFingerprint(repo) {
 			"subagent",
 			"subagent-fixture",
 			"subagent-model",
+			"trace-fixture",
+			"trace-resources",
 			"rendering-report",
 			"measurement",
 			"artifacts",

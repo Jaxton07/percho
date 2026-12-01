@@ -148,7 +148,7 @@ afterEach(async () => {
 	for (const handle of handles.values()) await handle.abort();
 	for (const session of sessions) session.dispose();
 	deps.gate.dispose();
-	traces.disposeAll();
+	await traces.disposeAll();
 	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 	rmSync(root, { recursive: true, force: true });

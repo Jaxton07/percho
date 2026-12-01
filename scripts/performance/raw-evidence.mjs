@@ -9,6 +9,7 @@ const rows = (value, validate) =>
 export function validRawEvidence(name, data) {
 	if (!completed(data)) return false;
 	switch (name) {
+		case "trace-resources":
 		case "subagent":
 			return (
 				data.mode === "built-renderer" &&
@@ -16,7 +17,8 @@ export function validRawEvidence(name, data) {
 				rows(
 					data.samples,
 					(row) =>
-						row.received > 0 &&
+						(row.received > 0 ||
+							(name === "trace-resources" && row.traceDuring?.events > row.traceBefore?.events)) &&
 						[row.inputP95Ms, row.projectionP95Ms, row.batch31Ms].every(number) &&
 						rows(row.interactions, (input) => number(input.ms) && number(input.position)),
 				)
