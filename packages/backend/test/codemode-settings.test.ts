@@ -71,7 +71,7 @@ it.each([undefined, ["read", "tool_search"], ["+grep", "-write"]])(
 	},
 );
 
-it("PowerShell 工具修饰符保留扩展与宿主自定义工具", async () => {
+it("PowerShell 替换 Bash，创建与重载均保留扩展与宿主自定义工具", async () => {
 	const dir = isolatedDir();
 	const settings = SettingsManager.inMemory();
 	const resourceLoader = new DefaultResourceLoader({
@@ -101,7 +101,7 @@ it("PowerShell 工具修饰符保留扩展与宿主自定义工具", async () =>
 	const { session } = await createAgentSession({
 		cwd: dir,
 		agentDir: dir,
-		tools: ["+powershell"],
+		tools: ["-bash", "+powershell"],
 		customTools: [
 			{
 				name: "host_probe",
@@ -116,22 +116,24 @@ it("PowerShell 工具修饰符保留扩展与宿主自定义工具", async () =>
 		sessionManager: SessionManager.inMemory(dir),
 		...options,
 	});
+	const expectedTools = [
+		"read",
+		"edit",
+		"write",
+		"grep",
+		"find",
+		"ls",
+		"codemode",
+		"powershell",
+		"ext_probe",
+		"host_probe",
+	];
 	try {
-		expect(session.getActiveToolNames()).toEqual(
-			expect.arrayContaining([
-				"read",
-				"bash",
-				"edit",
-				"write",
-				"grep",
-				"find",
-				"ls",
-				"codemode",
-				"powershell",
-				"ext_probe",
-				"host_probe",
-			]),
-		);
+		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedTools));
+		expect(session.getActiveToolNames()).not.toContain("bash");
+		await session.reload();
+		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedTools));
+		expect(session.getActiveToolNames()).not.toContain("bash");
 	} finally {
 		session.dispose();
 	}
