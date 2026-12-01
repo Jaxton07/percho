@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Install R2 test dependencies
+        run: python3 -m pip install -r scripts/download-server/requirements.txt
       - name: Test mirror integrity and retention
         env:
           PYTHONDONTWRITEBYTECODE: "1"

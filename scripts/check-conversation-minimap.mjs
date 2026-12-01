@@ -200,7 +200,7 @@ async function run() {
 				: `(async()=>{const [{useSessionsStore:s},{useTranscriptStore:t},h,{useUiPreferencesStore:p},{useUiStore:u}]=await Promise.all([import('/src/stores/sessions.ts'),import('/src/stores/transcript.ts'),import('/src/stores/session-history.ts'),import('/src/stores/ui-preferences.ts'),import('/src/stores/ui.ts')]);window.__minimap={s,t,h,p,u};return true})()`,
 		);
 		await renderer.eval(
-			"(()=>{const {p,u}=__minimap;p.setState({centerOrbEnabled:false,sidebarCollapsed:true});u.getState().setDiffSidebarOpen(false);window.resizeTo(1440,960);return true})()",
+			"(()=>{const {p,u}=__minimap;p.setState({sidebarCollapsed:true});u.getState().setDiffSidebarOpen(false);window.resizeTo(1440,960);return true})()",
 		);
 		await renderer.eval(
 			`(()=>{const d=__minimap;d.start=()=>{d.frames=[];d.tasks=[];d.last=0;d.observer=new PerformanceObserver(l=>d.tasks.push(...l.getEntries().map(x=>x.duration)));d.observer.observe({entryTypes:['longtask']});const tick=t=>{if(d.last)d.frames.push(t-d.last);d.last=t;d.raf=requestAnimationFrame(tick)};d.raf=requestAnimationFrame(tick)};d.finish=()=>{cancelAnimationFrame(d.raf);d.tasks.push(...d.observer.takeRecords().map(x=>x.duration));d.observer.disconnect();return {frames:d.frames,longTasks:d.tasks,rows:document.querySelectorAll('[data-chat-row-key]').length,railMounted:document.querySelectorAll('[data-rail-index]').length}};return true})()`,

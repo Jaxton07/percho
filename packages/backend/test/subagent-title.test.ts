@@ -218,7 +218,7 @@ async function fixture(responseGate?: { started: () => void; released: Promise<v
 			await session.abort();
 			session.dispose();
 			gate.dispose();
-			traces.disposeAll();
+			await traces.disposeAll();
 			await runtime.settleCredentialWrites();
 			vi.restoreAllMocks();
 			vi.unstubAllEnvs();

@@ -319,6 +319,8 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 	const existing = pool.get(key);
 	if (existing) return existing;
 	const raw = pi.forEnvironment(environment);
+	const eventListeners = new Set<(payload: unknown) => void>();
+	let offEvents: (() => void) | undefined;
 	const entries: Array<[string, unknown]> = Object.entries(CHANNEL_TABLE)
 		.filter(([, def]) => def.scope === "environment")
 		.map(([method]) => [
@@ -364,6 +366,22 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 				) => () => void;
 				if (typeof subscribe !== "function")
 					throw new Error(`Execution environment does not support ${method}`);
+				if (method === "onEvent") {
+					// Cross contextBridge and scope the full progress snapshot once per environment.
+					const listener = (payload: unknown) => cb(payload);
+					eventListeners.add(listener);
+					offEvents ??= subscribe((payload) => {
+						const scoped = eventFor(method, payload, environment);
+						for (const notify of [...eventListeners]) notify(scoped);
+					});
+					return () => {
+						eventListeners.delete(listener);
+						if (!eventListeners.size) {
+							offEvents?.();
+							offEvents = undefined;
+						}
+					};
+				}
 				return subscribe((payload) => cb(eventFor(method, payload, environment)));
 			},
 		]);

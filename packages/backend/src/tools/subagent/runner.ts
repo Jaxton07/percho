@@ -501,7 +501,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	// （正常结束 / 异常逃逸 / abort）都触发；agent_end 在 overflow 重试（willRetry）或异常时不算终结。
 	const endPromise = new Promise<void>((resolve) => {
 		unsubscribeEvents = session.subscribe((event: AgentSessionEvent) => {
-			deps.traces.record(session.sessionId, event);
+			deps.traces.record(session.sessionId, event, session);
 			deps.onEvent?.(session.sessionId, event, handle.abort);
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
 			let observed = false;
@@ -568,7 +568,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		}
 		// Publish only the real loadout; deferred tools remain callable without being declared.
 		input.onProgress?.(result);
-		await deps.traces.start(session.sessionId, session.sessionManager.getSessionDir());
+		await deps.traces.start(session.sessionId, session.sessionManager.getSessionDir(), session);
 		input.onReady?.(async (message) => {
 			if (aborted || input.signal?.aborted || disposed) throw new Error("Subagent has stopped");
 			if (!session.isStreaming)
@@ -607,8 +607,8 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			unsubscribeEvents?.();
 			input.signal?.removeEventListener("abort", abort);
 			result.summary = summarizeSubagentRun({ getBranch: currentBranch }, Date.now() - startedAt);
-			deps.traces.recordCustom?.(session.sessionId, "subagent_summary", result.summary);
-			await deps.traces.stop(session.sessionId);
+			deps.traces.recordCustom?.(session.sessionId, "subagent_summary", result.summary, session);
+			await deps.traces.stop(session.sessionId, session);
 		} finally {
 			try {
 				handle.dispose();

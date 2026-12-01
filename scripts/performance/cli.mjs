@@ -17,7 +17,8 @@ const exec = promisify(execFile);
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const help = `Percho performance tests (macOS desktop, POSIX Node catalog)
 
-npm run perf -- run [--profile=quick|full] [--suite=minimap,rendering,large-text,switch,images,catalog] [--label=text] [--keep-work]
+npm run perf -- run [--profile=quick|full] [--suite=minimap,rendering,large-text,subagent,trace-resources,switch,images,catalog] [--label=text] [--keep-work]
+npm run perf -- run --suite=trace-resources [--scenario=normal-read|normal-write|slow|stalled|stalled-read|cleanup|startup] [--profile=full]
 npm run perf -- history [--json]
 npm run perf -- compare <id> [--baseline=<id>] [--suite=large-text] [--json]
 npm run perf -- baseline set <id>
@@ -36,6 +37,7 @@ function parse(argv) {
 		options: {
 			profile: { type: "string", default: "quick" },
 			suite: { type: "string" },
+			scenario: { type: "string" },
 			label: { type: "string", default: "" },
 			baseline: { type: "string" },
 			file: { type: "string" },
@@ -52,6 +54,8 @@ function parse(argv) {
 	const suites = values.suite ? values.suite.split(",") : defaults(values.profile);
 	if (suites.some((name) => !SUITES.includes(name)) || new Set(suites).size !== suites.length)
 		throw new Error("Unknown or duplicated performance suite");
+	if (values.scenario && (suites.length !== 1 || suites[0] !== "trace-resources"))
+		throw new Error("--scenario requires --suite=trace-resources");
 	return { ...values, command: positionals[0], positional: positionals.slice(1), suites };
 }
 async function provenance(repo) {
@@ -203,6 +207,7 @@ async function execute(repo, store, options) {
 					repo,
 					runDir,
 					profile: options.profile,
+					scenario: options.scenario,
 					env,
 					runCommand,
 					cleanupResults,

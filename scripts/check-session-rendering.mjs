@@ -115,7 +115,7 @@ try {
 		window.__renderDiag={sessions,transcripts,ui,prefs,core,getExecutionApi};
 		window.__renderDiag.received=0;
 		window.__renderDiag.off=window.pi.forEnvironment({kind:'local'}).onEvent(()=>{window.__renderDiag.received++});
-		prefs.setState({centerOrbEnabled:true,sidebarCollapsed:false});
+		prefs.setState({sidebarCollapsed:false});
 		window.resizeTo(1280,900);
 	})()`);
 	const events = renderingFixture(toolCount);

@@ -51,7 +51,7 @@ vi.mock("../../stores/session-history-paging", () => ({
 }));
 vi.mock("../../stores/ui-preferences", () => ({
 	useUiPreferencesStore: (select: any) =>
-		select({ centerOrbEnabled: false, codeFontSize: 14, uiFontSize: 14, sessionRailEnabled: false }),
+		select({ codeFontSize: 14, uiFontSize: 14, sessionRailEnabled: false }),
 }));
 vi.mock("../../stores/session-workspace", () => ({
 	useSessionWorkspaceStore: (select: any) => select({ members: [] }),
@@ -95,7 +95,6 @@ vi.mock("./virtual-window", () => ({
 	}),
 }));
 vi.mock("./SelectionToolbar", () => ({ SelectionToolbar: () => null }));
-vi.mock("./CenterOrb", () => ({ CenterOrb: () => null }));
 vi.mock("./RetryNote", () => ({ RetryNote: () => null }));
 vi.mock("./MetaGroup", () => ({ MetaGroup: () => null }));
 vi.mock("./SubagentRunCard", () => ({ SubagentRunCard: () => null }));

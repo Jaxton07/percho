@@ -53,6 +53,16 @@ def prune(root, current):
         shutil.rmtree(old)
 
 
+def release_manifest(release):
+    by_name = {asset["name"]: asset for asset in release["assets"]}
+    return {
+        "tag": release["tag_name"],
+        "published_at": release["published_at"],
+        "github_url": release["html_url"],
+        "assets": [{key: by_name[name][key] for key in ("name", "size", "digest")} for name in FILES],
+    }
+
+
 def sync_release(release, root=ROOT):
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
@@ -80,12 +90,7 @@ def sync_release(release, root=ROOT):
             for asset in assets:
                 print(f"Downloading {tag}/{asset['name']}", flush=True)
                 download(asset, staging / asset["name"])
-            manifest = {
-                "tag": tag,
-                "published_at": release["published_at"],
-                "github_url": release["html_url"],
-                "assets": [{key: asset[key] for key in ("name", "size", "digest")} for asset in assets],
-            }
+            manifest = release_manifest(release)
             (staging / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
             # TemporaryDirectory is private by default; published files must be readable by Caddy.
             staging.chmod(0o755)

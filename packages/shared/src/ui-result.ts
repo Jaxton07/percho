@@ -187,70 +187,89 @@ export function readUiResultEntry(entry: unknown): UiResult | null {
 	return e.type === "custom" && e.customType === UI_RESULT_CUSTOM_TYPE ? readUiResult(e.data) : null;
 }
 
-/** Only accept records attached to a real tool call on the supplied authoritative branch. */
-export function uiResultHistory(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
-	const calls = new Map<string, Map<string, string>>();
-	const result: Array<{ entryId: string; data: UiResult }> = [];
-	for (const raw of entries) {
-		const e = raw as { id?: string; type?: string; message?: { role?: string; content?: unknown } };
-		if (e.type === "message" && e.id && e.message?.role === "assistant" && Array.isArray(e.message.content)) {
-			calls.set(
-				e.id,
-				new Map(e.message.content.filter((b) => b?.type === "toolCall").map((b) => [b.id, b.name])),
-			);
-		}
-		const data = readUiResultEntry(raw);
-		if (!data) continue;
-		const rootName = calls.get(data.sourceEntryId)?.get(data.rootToolCallId);
-		const nested = data.toolCallId !== data.rootToolCallId;
-		if (
-			nested
-				? rootName !== "codemode" || !data.toolCallId.startsWith(`${data.rootToolCallId}/`)
-				: !(
-						(rootName === "todo" && data.payload.kind === "todo") ||
-						(rootName === "subagent" && data.payload.kind === "subagent")
-					)
-		)
-			continue;
-		result.push({ entryId: (raw as { id: string }).id, data });
+type UiResultRecord = { entryId: string; data: UiResult };
+type UiResultSources = Map<string, Map<string, string>>;
+
+function readAuthenticatedResult(raw: unknown, calls: UiResultSources): UiResultRecord | null {
+	const e = raw as { id?: string; type?: string; message?: { role?: string; content?: unknown } };
+	if (e.type === "message" && e.id && e.message?.role === "assistant" && Array.isArray(e.message.content)) {
+		const tools = e.message.content.filter((block) => block?.type === "toolCall");
+		if (tools.length) calls.set(e.id, new Map(tools.map((block) => [block.id, block.name])));
 	}
-	return result;
+	const data = readUiResultEntry(raw);
+	if (!data) return null;
+	const rootName = calls.get(data.sourceEntryId)?.get(data.rootToolCallId);
+	const nested = data.toolCallId !== data.rootToolCallId;
+	if (
+		nested
+			? rootName !== "codemode" || !data.toolCallId.startsWith(`${data.rootToolCallId}/`)
+			: !(
+					(rootName === "todo" && data.payload.kind === "todo") ||
+					(rootName === "subagent" && data.payload.kind === "subagent")
+				)
+	)
+		return null;
+	return { entryId: (raw as { id: string }).id, data };
 }
 
-/** Current UI projection; historical readers retain the authenticated individual records above. */
-export function uiResultEntries(entries: readonly unknown[]): Array<{ entryId: string; data: UiResult }> {
-	const byCall = new Map<string, { entryId: string; data: UiResult }>();
-	const result: Array<{ entryId: string; data: UiResult }> = [];
-	for (const record of uiResultHistory(entries)) {
+/** All authenticated records, including the original individual rounds. */
+export function uiResultHistory(entries: readonly unknown[]): UiResultRecord[] {
+	const calls: UiResultSources = new Map();
+	return entries.flatMap((entry) => {
+		const record = readAuthenticatedResult(entry, calls);
+		return record ? [record] : [];
+	});
+}
+
+/** Pure incremental interpretation; no SDK, IO, global state or historical payload copies. */
+export class UiResultProjection {
+	private readonly calls: UiResultSources = new Map();
+	private readonly latest = new Map<string, UiResultRecord>();
+
+	hasSource(entryId: string): boolean {
+		return this.calls.has(entryId);
+	}
+
+	append(entry: unknown): void {
+		const record = readAuthenticatedResult(entry, this.calls);
+		if (!record) return;
 		const { data } = record;
 		const key = `${data.sourceEntryId}:${data.toolCallId}`;
-		const previous = byCall.get(key);
-		if (previous) {
-			// Async delegations append new snapshots of the same accepted call. Other payloads stay one-shot.
-			if (data.payload.kind === "subagent" && data.payload.runs.every((run) => run.shortId)) {
-				const earlier = previous.data;
-				const previousRuns = earlier.payload.kind === "subagent" ? earlier.payload.runs : [];
-				const runs = data.payload.runs.map((run) => {
-					const prior = previousRuns.find((candidate) => candidate.shortId === run.shortId);
-					return prior &&
-						((prior.round ?? 0) > (run.round ?? 0) ||
-							(prior.round === run.round && !isActiveSubagent(prior.status) && isActiveSubagent(run.status)))
-						? prior
-						: run;
-				});
-				previous.entryId = record.entryId;
-				previous.data = {
+		const previous = this.latest.get(key);
+		if (!previous) {
+			this.latest.set(key, record);
+		} else if (data.payload.kind === "subagent" && data.payload.runs.every((run) => run.shortId)) {
+			const earlier = previous.data;
+			const previousRuns = earlier.payload.kind === "subagent" ? earlier.payload.runs : [];
+			const runs = data.payload.runs.map((run) => {
+				const prior = previousRuns.find((candidate) => candidate.shortId === run.shortId);
+				return prior &&
+					((prior.round ?? 0) > (run.round ?? 0) ||
+						(prior.round === run.round && !isActiveSubagent(prior.status) && isActiveSubagent(run.status)))
+					? prior
+					: run;
+			});
+			this.latest.set(key, {
+				entryId: record.entryId,
+				data: {
 					...data,
 					timestamp: Math.max(earlier.timestamp, data.timestamp),
 					payload: { kind: "subagent", runs },
-				};
-			}
-		} else {
-			byCall.set(key, record);
-			result.push(record);
+				},
+			});
 		}
 	}
-	return result;
+
+	values(): UiResultRecord[] {
+		return [...this.latest.values()];
+	}
+}
+
+/** Current projection and runtime progress share the same source and round rules. */
+export function uiResultEntries(entries: readonly unknown[]): UiResultRecord[] {
+	const projection = new UiResultProjection();
+	for (const entry of entries) projection.append(entry);
+	return projection.values();
 }
 
 /** Successful snapshots supersede their later SDK toolResult copies, including explicit []. */

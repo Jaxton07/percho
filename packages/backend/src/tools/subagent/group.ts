@@ -14,7 +14,6 @@ import {
 	UI_RESULT_CUSTOM_TYPE,
 	UI_RESULT_VERSION,
 	type UiResult,
-	uiResultEntries,
 	uiResultHistory,
 } from "@percho/shared";
 import type {
@@ -23,6 +22,7 @@ import type {
 	DeliveryResult,
 	DeliverySource,
 } from "../../session/automatic-delivery";
+import { CurrentUiResults } from "../../session/current-ui-results";
 import { readSessionIdentitySync } from "../../session/session-header";
 import { confirmProjectAgents, discoverAgents, findAgent, type SubagentDefinition } from "./agents";
 import { diagnosticText } from "./observation";
@@ -50,6 +50,7 @@ type Execution = {
 
 /** One writable parent owns one scheduler. Durable facts live only in that parent's SDK entries. */
 export class SubagentGroup {
+	private readonly currentResults = new CurrentUiResults();
 	private readonly sources = new Map<string, Source>();
 	private readonly executions = new Map<string, Execution>();
 	private running = 0;
@@ -197,21 +198,29 @@ export class SubagentGroup {
 		const delivered = this.reports?.delivered();
 		for (const ref of this.pendingReturns.values())
 			if (delivered?.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
+		if (!this.pendingReturns.size) return [];
 		const owned = this.snapshots(parent);
-		// Latest cards describe the current round. Read older terminal rounds from the same SDK branch.
-		const records = uiResultHistory(parent.sessionManager.getBranch())
-			.map((record) => record.data)
-			.reverse();
+		let records: UiResult[] | undefined;
 		return [...this.pendingReturns.values()]
 			.sort((a, b) => Number(a.shortId.slice(1)) - Number(b.shortId.slice(1)) || a.round - b.round)
 			.flatMap((ref) => {
-				if (
-					!owned.some(
-						(record) =>
-							record.data.sourceEntryId === ref.sourceEntryId && record.data.toolCallId === ref.toolCallId,
-					)
-				)
-					return [];
+				const current = owned.find(
+					(record) =>
+						record.data.sourceEntryId === ref.sourceEntryId && record.data.toolCallId === ref.toolCallId,
+				)?.data;
+				if (current?.payload.kind !== "subagent") return [];
+				const matches = (run: SubagentRunData) =>
+					run.shortId === ref.shortId &&
+					run.round === ref.round &&
+					run.childSessionId === ref.childSessionId &&
+					run.parentSessionId === parent.sessionId &&
+					!isActiveSubagent(run.status);
+				const latest = current.payload.runs.find(matches);
+				if (latest) return [{ run: latest, ref }];
+				// Only an older pending round needs a historical lookup; current facts are already authenticated.
+				records ??= uiResultHistory(parent.sessionManager.getBranch())
+					.map((record) => record.data)
+					.reverse();
 				const run = records
 					.flatMap((record) =>
 						record?.sourceEntryId === ref.sourceEntryId &&
@@ -220,14 +229,7 @@ export class SubagentGroup {
 							? record.payload.runs
 							: [],
 					)
-					.find(
-						(run) =>
-							run.shortId === ref.shortId &&
-							run.round === ref.round &&
-							run.childSessionId === ref.childSessionId &&
-							run.parentSessionId === parent.sessionId &&
-							!isActiveSubagent(run.status),
-					);
+					.find(matches);
 				return run ? [{ run, ref }] : [];
 			});
 	}
@@ -332,11 +334,13 @@ export class SubagentGroup {
 	}
 
 	private snapshots(parent: AgentSession) {
-		return uiResultEntries(parent.sessionManager.getBranch()).filter(
-			(r) =>
-				r.data.payload.kind === "subagent" &&
-				r.data.payload.runs.every((run) => run.parentSessionId === parent.sessionId),
-		);
+		return this.currentResults
+			.read(parent.sessionManager)
+			.filter(
+				(r) =>
+					r.data.payload.kind === "subagent" &&
+					r.data.payload.runs.every((run) => run.parentSessionId === parent.sessionId),
+			);
 	}
 
 	list(ctx: ExtensionContext): SubagentRunData[] {
@@ -609,7 +613,7 @@ export class SubagentGroup {
 
 	private persist(call: Call, ctx: ExtensionContext): void {
 		const parent = this.parent(ctx);
-		if (!parent.sessionManager.getBranch().some((entry) => entry.id === call.source.sourceEntryId))
+		if (!this.currentResults.hasSource(parent.sessionManager, call.source.sourceEntryId))
 			throw new Error("Subagent source branch is no longer current");
 		const runs = extractSubagentRuns({ results: call.results });
 		if (!runs) throw new Error("Missing accepted subagent facts");
@@ -741,7 +745,7 @@ export class SubagentGroup {
 				checkToolCall: (name) => {
 					controller.signal.throwIfAborted();
 					const owner = this.checkedParent(ctx);
-					if (!owner.sessionManager.getBranch().some((entry) => entry.id === call.source.sourceEntryId))
+					if (!this.currentResults.hasSource(owner.sessionManager, call.source.sourceEntryId))
 						throw new Error("Subagent source branch is no longer current");
 					if (![...owner.getActiveToolNames(), ...owner.getCallableToolNames()].includes(name))
 						throw new Error(`Parent no longer allows tool ${name}`);
@@ -833,6 +837,7 @@ export class SubagentGroup {
 		this.closing = true;
 		this.shutdownPromise ??= this.stopAll().finally(() => {
 			this.closed = true;
+			this.currentResults.clear();
 		});
 		return this.shutdownPromise;
 	}

@@ -6,6 +6,7 @@ import { modelGenerationStats } from "../model-generation";
 import type { ImageInput, SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
 import { extractSubagentRuns, subagentUiStatus } from "../subagent";
+import { sameSubagentData, sameSubagentUi } from "../subagent-equality";
 import { readSubagentInputText } from "../subagent-input";
 import { extractTodos, TODO_TOOL_NAME } from "../todo";
 import {
@@ -308,25 +309,47 @@ export type ReducedEventTypeName = (typeof REDUCED_EVENT_TYPES)[number];
  * pi 事件 → UI 状态 reducer。
  * 事件经 IPC 原样转发（AgentSessionEvent），本函数纯函数化应用。
  */
+function mapStable<T>(items: T[], project: (item: T) => T): T[] {
+	const next = items.map(project);
+	return next.every((item, index) => item === items[index]) ? items : next;
+}
+
 export function applySubagentSnapshot(
 	state: SessionTranscriptState,
 	runs: import("../subagent").SubagentRunData[],
 ): SessionTranscriptState {
-	const current = new Map(runs.filter((run) => run.shortId).map((run) => [run.shortId, run]));
+	const previous = state.subagents;
+	const byId = new Map((previous ?? []).filter((run) => run.shortId).map((run) => [run.shortId, run]));
+	const canonical = runs.map((run, index) => {
+		const prior = run.shortId ? byId.get(run.shortId) : previous?.[index];
+		return prior && sameSubagentData(prior, run) ? prior : run;
+	});
+	const subagents =
+		previous &&
+		previous.length === canonical.length &&
+		canonical.every((run, index) => run === previous[index])
+			? previous
+			: canonical;
+	const current = new Map(subagents.filter((run) => run.shortId).map((run) => [run.shortId, run]));
 	const update = (run: SubagentRunUi): SubagentRunUi => {
 		const next = run.shortId && current.get(run.shortId);
-		return next ? { ...run, ...next, status: subagentUiStatus(next.status) } : run;
+		if (!next) return run;
+		const candidate = { ...run, ...next, status: subagentUiStatus(next.status) };
+		return sameSubagentUi(run, candidate) ? run : candidate;
 	};
-	return {
-		...state,
-		subagents: runs,
-		messages: state.messages.map((message) =>
-			message.kind === "subagent" ? { ...message, runs: message.runs.map(update) } : message,
-		),
-		streaming: state.streaming
-			? { ...state.streaming, subagentRuns: state.streaming.subagentRuns.map(update) }
-			: null,
-	};
+	const messages = mapStable(state.messages, (message) => {
+		if (message.kind !== "subagent") return message;
+		const updated = mapStable(message.runs, update);
+		return updated === message.runs ? message : { ...message, runs: updated };
+	});
+	let streaming = state.streaming;
+	if (streaming) {
+		const updated = mapStable(streaming.subagentRuns, update);
+		if (updated !== streaming.subagentRuns) streaming = { ...streaming, subagentRuns: updated };
+	}
+	return subagents === previous && messages === state.messages && streaming === state.streaming
+		? state
+		: { ...state, subagents, messages, streaming };
 }
 
 export function reduceEvent(state: SessionTranscriptState, event: SessionEvent): SessionTranscriptState {

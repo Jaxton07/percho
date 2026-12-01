@@ -155,7 +155,6 @@ import { KeyedSingleFlight } from "./session/single-flight";
 import { SessionSourceSnapshots } from "./session/source-snapshot";
 import { StreamGuard } from "./session/stream-guard";
 import { measureSessionSwitch, recordSessionSwitchPayload } from "./session/switch-diagnostics";
-import { TraceRecorder } from "./session/trace";
 import { SessionTraces } from "./session/traces";
 import { makeUiContext } from "./session/ui-context";
 import { CacheWarmingSettings } from "./settings/cache-warming";
@@ -402,6 +401,7 @@ export class PiBackend {
 			]);
 			for (const result of [...channels, ...workers])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
+			await this.traces.disposeAll();
 			this.dispose();
 			if (this.shutdownFailures.length)
 				throw new AggregateError(this.shutdownFailures, "Remote SDK shutdown did not complete cleanly");
@@ -1133,7 +1133,7 @@ export class PiBackend {
 		(requestId) => this.publishInteraction(this.trustResolvedEmitter, { requestId }),
 	);
 	/** 会话事件 trace（JSONL，离线可重放） */
-	private readonly traces = new SessionTraces();
+	private readonly traces = new SessionTraces({ agentDir: getAgentDir() });
 	private readonly streamGuard = new StreamGuard();
 	private readonly historyGate = new SessionHydrationGate();
 	private readonly historyTokens = new WeakMap<PermissionModeRef, string>();
@@ -1549,7 +1549,9 @@ export class PiBackend {
 		factories.push(
 			makeCompactionGuardExtension({
 				reporter: (sessionId, observation) => {
-					this.traces.recordCustom(sessionId, "compaction_guard", observation);
+					const entry = this.registry.get(sessionId);
+					if (entry && entry.modeRef === modeRef)
+						this.traces.recordCustom(sessionId, "compaction_guard", observation, entry.session);
 				},
 			}),
 		);
@@ -1594,11 +1596,18 @@ export class PiBackend {
 				},
 				onError: (source, error) => {
 					log.warn("ui result append failed", source, error);
-					this.traces.recordCustom(source.sessionId, "ui_result_persistence_error", {
-						toolCallId: source.toolCallId,
-						kind: source.kind,
-						error: error instanceof Error ? error.message : String(error),
-					});
+					const entry = this.registry.get(source.sessionId);
+					if (entry && entry.modeRef === modeRef)
+						this.traces.recordCustom(
+							source.sessionId,
+							"ui_result_persistence_error",
+							{
+								toolCallId: source.toolCallId,
+								kind: source.kind,
+								error: error instanceof Error ? error.message : String(error),
+							},
+							entry.session,
+						);
 				},
 			}),
 		);
@@ -1637,11 +1646,16 @@ export class PiBackend {
 			if (err.event === "session_shutdown") this.shutdownErrors.get(session)?.push(err);
 			log.error("extension error", sessionId, err);
 			try {
-				this.traces.recordCustom(sessionId, "extension_error", {
-					path: err.extensionPath,
-					event: err.event,
-					error: err.error,
-				});
+				this.traces.recordCustom(
+					sessionId,
+					"extension_error",
+					{
+						path: err.extensionPath,
+						event: err.event,
+						error: err.error,
+					},
+					session,
+				);
 			} catch {
 				// trace 不可用不影响扩展运行
 			}
@@ -1882,7 +1896,12 @@ export class PiBackend {
 	private emitEvent(
 		sessionId: string,
 		event: SessionEvent,
-		options: { forward?: boolean; recordTrace?: boolean; abort?: () => Promise<void> } = {},
+		options: {
+			forward?: boolean;
+			recordTrace?: boolean;
+			abort?: () => Promise<void>;
+			traceOwner?: object;
+		} = {},
 	): void {
 		const rawUser =
 			event.type === "message_start" && event.message.role === "user" ? event.message : undefined;
@@ -1944,11 +1963,12 @@ export class PiBackend {
 			event.type !== "subagent_update" &&
 			event.type !== "channel_wake_pause"
 		)
-			this.traces.record(sessionId, event);
+			this.traces.record(sessionId, event, options.traceOwner);
 		this.publishEvent(sessionId, event, options.forward, rawUser, rawToolResult);
 	}
 
 	async init(): Promise<void> {
+		this.traces.initialize();
 		await this.getModelRuntime();
 	}
 
@@ -2407,7 +2427,7 @@ export class PiBackend {
 					run.state = reduced.state;
 					if (reduced.outcome) run.outcome = reduced.outcome;
 				}
-				this.emitEvent(session.sessionId, event);
+				this.emitEvent(session.sessionId, event, { traceOwner: session });
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
 			this.constructionGates.delete(gate);
@@ -2459,7 +2479,8 @@ export class PiBackend {
 				});
 				throw error;
 			}
-			if (!readOnly) await this.traces.start(session.sessionId, session.sessionManager.getSessionDir());
+			if (!readOnly)
+				await this.traces.start(session.sessionId, session.sessionManager.getSessionDir(), session);
 			this.assertRunning();
 			return session;
 		} catch (error) {
@@ -2786,7 +2807,7 @@ export class PiBackend {
 			}
 			this.historyGate.cancel(entry.session.sessionId, this.historyToken(entry.modeRef));
 			this.afterSessionDispose(entry);
-			if (!entry.readOnly) await this.traces.stop(entry.session.sessionId);
+			if (!entry.readOnly) await this.traces.stop(entry.session.sessionId, entry.session);
 			this.registry.deleteStrict(entry.session.sessionId);
 		})();
 		this.sessionDisposals.set(entry, disposal);
@@ -2859,7 +2880,7 @@ export class PiBackend {
 			failures.push(error);
 		}
 		try {
-			if (!entry.readOnly) await this.traces.stop(sessionId);
+			if (!entry.readOnly) await this.traces.stop(sessionId, entry.session);
 		} catch (error) {
 			failures.push(error);
 		}
@@ -3004,7 +3025,6 @@ export class PiBackend {
 			} else if (checked.status !== "missing" || !sessionFile)
 				throw new Error("Session identity unavailable or ambiguous");
 		}
-		const sessionDir = entry?.session.sessionManager.getSessionDir();
 		const requestedFile = sessionFile ?? loadedFile;
 		const file = requestedFile
 			? (this.options.localSessionPaths?.resolveFile(requestedFile, true) ?? requestedFile)
@@ -3080,7 +3100,7 @@ export class PiBackend {
 		});
 		this.sourceSnapshots.invalidateOwner(sessionId);
 		await this.media.deleteOwner(sessionId);
-		if (sessionDir) await TraceRecorder.removeAll(sessionDir, sessionId);
+		await this.traces.remove(sessionId, file);
 		await channelService.completeMaintenance(sessionId, operationId, "deleted");
 		this.channelSubs.delete(sessionId);
 		log.info("session deleted", sessionId);

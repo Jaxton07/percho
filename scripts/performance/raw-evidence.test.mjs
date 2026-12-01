@@ -3,6 +3,21 @@ import { test } from "node:test";
 import { validRawEvidence } from "./raw-evidence.mjs";
 
 const examples = {
+	subagent: {
+		status: "passed",
+		mode: "built-renderer",
+		viewport: { width: 1440, height: 960, dpr: 2 },
+		samples: [
+			{
+				status: "passed",
+				received: 100,
+				inputP95Ms: 20,
+				projectionP95Ms: 1,
+				batch31Ms: 30,
+				interactions: [{ ms: 20, position: 1 }],
+			},
+		],
+	},
 	minimap: {
 		mode: "built-renderer",
 		window: { width: 800, height: 600, dpr: 1 },

@@ -3,7 +3,6 @@ import {
 	type ChatRow,
 	deriveTurnChanges,
 	deriveTurnTimings,
-	isAgentWorking,
 	truncateDetail,
 } from "@percho/shared";
 import {
@@ -17,6 +16,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useT } from "../../i18n";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { Slot } from "../../plugins/Slot";
@@ -31,7 +31,6 @@ import { useSessionsStore } from "../../stores/sessions";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionViewContext } from "../ui/DeferredDetails";
-import { CenterOrb } from "./CenterOrb";
 import { ErrorCard } from "./ErrorCard";
 import { HistoryImageRootProvider } from "./history-image/history-image-root";
 import { thumbnailService } from "./history-image/history-image-service";
@@ -48,7 +47,6 @@ import { scrollIntentIsCurrent } from "./scroll-intent";
 import { TurnDiffChip } from "./TurnDiffChip";
 import { useNativeSelectionRange } from "./use-native-selection-range";
 import { restoreRowAnchor, useRowGeometry } from "./use-row-geometry";
-import { useShownWorking } from "./use-shown-working";
 import { windowFor } from "./virtual-window";
 
 /** 距底 ≤ 此值视为「在底部」，自动恢复跟随 */
@@ -88,21 +86,20 @@ const rowKind = (row: ChatRow): RowKind =>
 export function MessageList() {
 	const t = useT();
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
-	const transcript = useTranscriptStore((s) => selectTranscript(s, activeSessionId));
+	const transcript = useTranscriptStore(
+		useShallow((state) => {
+			// Full activity belongs to the task panel; history only needs its own display fields.
+			const { subagents: _subagents, ...display } = selectTranscript(state, activeSessionId);
+			return display;
+		}),
+	);
 	const streaming = transcript.streaming;
 	const historyGeneration = transcript.history?.generation ?? transcript.baselineRevision;
 	const historyError = transcript.historyFetch?.error ?? transcript.historyLoadError;
 	const historyTooLarge = historyError?.includes("HISTORY_PAGE_TOO_LARGE") ?? false;
-	const agentWorking = isAgentWorking(transcript);
 
-	const centerOrbEnabled = useUiPreferencesStore((s) => s.centerOrbEnabled);
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
 	const uiFontSize = useUiPreferencesStore((s) => s.uiFontSize);
-	const shownWorking = useShownWorking(
-		agentWorking,
-		transcript.compacting || Boolean(streaming?.text) || !transcript.agentActive,
-		activeSessionId,
-	);
 
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
@@ -687,7 +684,6 @@ export function MessageList() {
 	return (
 		<SessionViewContext.Provider value={activeSessionId}>
 			<div className="relative flex h-full flex-col">
-				{centerOrbEnabled && <CenterOrb visible={shownWorking} />}
 				<SessionModelDiagnostic sessionId={activeSessionId} />
 				<div
 					ref={attachScroller}

@@ -103,6 +103,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			let unseenCompletion = prev.unseenCompletion;
 			if (next.agentActive) unseenCompletion = false;
 			else if (prev.agentActive && !opts?.isActiveViewing) unseenCompletion = true;
+			if (current && next === prev && unseenCompletion === prev.unseenCompletion) return state;
 			return {
 				bySession: {
 					...state.bySession,

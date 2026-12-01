@@ -108,8 +108,6 @@ function AppearanceBasics() {
 	const setBarSessionsVisible = useUiPreferencesStore((s) => s.setBarSessionsVisible);
 	const sessionRailEnabled = useUiPreferencesStore((s) => s.sessionRailEnabled);
 	const setSessionRailEnabled = useUiPreferencesStore((s) => s.setSessionRailEnabled);
-	const centerOrbEnabled = useUiPreferencesStore((s) => s.centerOrbEnabled);
-	const setCenterOrbEnabled = useUiPreferencesStore((s) => s.setCenterOrbEnabled);
 	const uiFontSize = useUiPreferencesStore((s) => s.uiFontSize);
 	const setUiFontSize = useUiPreferencesStore((s) => s.setUiFontSize);
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
@@ -230,12 +228,6 @@ function AppearanceBasics() {
 					onCheckedChange={setSessionRailEnabled}
 				/>
 			)}
-			<SettingsSwitchRow
-				title={t("settings.centerOrb")}
-				hint={t("settings.centerOrbHint")}
-				checked={centerOrbEnabled}
-				onCheckedChange={setCenterOrbEnabled}
-			/>
 		</div>
 	);
 }

@@ -17,7 +17,7 @@ export async function connect(port, { select, timeoutMs = 45000 } = {}) {
 		if (!p) return;
 		pending.delete(msg.id);
 		clearTimeout(p.timer);
-		msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
+		msg.error ? p.reject(new Error(`${p.method}: ${msg.error.message}`)) : p.resolve(msg.result);
 	});
 	await new Promise((r, j) => {
 		const timer = setTimeout(() => {
@@ -55,7 +55,7 @@ export async function connect(port, { select, timeoutMs = 45000 } = {}) {
 					pending.delete(id);
 					reject(Object.assign(new Error(`CDP timeout: ${method}`), { code: "CDP_TIMEOUT" }));
 				}, timeoutMs);
-			pending.set(id, { resolve, reject, timer });
+			pending.set(id, { resolve, reject, timer, method });
 			ws.send(JSON.stringify({ id, method, params }));
 		});
 	return {

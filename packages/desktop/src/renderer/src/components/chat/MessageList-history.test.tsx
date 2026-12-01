@@ -19,8 +19,7 @@ vi.mock("../../stores/sessions", () => ({
 	),
 }));
 vi.mock("../../stores/ui-preferences", () => ({
-	useUiPreferencesStore: (select: any) =>
-		select({ centerOrbEnabled: false, codeFontSize: 14, uiFontSize: 14 }),
+	useUiPreferencesStore: (select: any) => select({ codeFontSize: 14, uiFontSize: 14 }),
 }));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../lib/use-edge-fade", () => ({ useEdgeFade: () => {} }));
@@ -37,7 +36,6 @@ vi.mock("../ui/DeferredDetails", async () => ({
 vi.mock("./MessageItem", () => ({ MessageItem: ({ message }: any) => <div>{message.id}</div> }));
 vi.mock("./MessageRail", () => ({ MessageRail: () => null }));
 vi.mock("./SelectionToolbar", () => ({ SelectionToolbar: () => null }));
-vi.mock("./CenterOrb", () => ({ CenterOrb: () => null }));
 vi.mock("./RetryNote", () => ({ RetryNote: () => null }));
 vi.mock("./MetaGroup", () => ({ MetaGroup: () => null }));
 vi.mock("./SubagentRunCard", () => ({ SubagentRunCard: () => null }));

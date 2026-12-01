@@ -10,7 +10,7 @@ const HYSTERESIS_MS = 1500;
  * resetKey（可选）变化时：清 pending timer、立即以当前 working 重置，跳过缓冲——
  * MessageList 不随会话 remount，旧会话的滞后状态不得泄漏到新会话；
  * MetaGroup 组已按会话 key remount，无需传。
- * MetaGroup 标题行与 CenterOrb 中央动画共用同一节奏，两者显隐一致。
+ * MetaGroup 标题行的运行提示保留缓冲，避免工具间隙闪烁。
  */
 export function useShownWorking(working: boolean, endImmediately = false, resetKey?: string | null): boolean {
 	const [shownWorking, setShownWorking] = useState(working);

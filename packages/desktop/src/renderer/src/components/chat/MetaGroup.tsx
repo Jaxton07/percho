@@ -118,9 +118,7 @@ export const MetaGroup = memo(function MetaGroup({
 	const segments = useMemo(() => summarizeCategories(items, subagentCount), [items, subagentCount]);
 
 	// 滞后缓冲：working 信号消失后需保持缓冲才显示 worked（turn 间隙内不闪烁）；
-	// 与 CenterOrb 中央动画共用同一 hook，两处显隐节奏一致
 	const shownWorking = useShownWorking(working, endImmediately);
-	// 状态行小 orb 恒显示：中央动画开关（centerOrbEnabled）与本行解耦，互不让位
 
 	const content = () =>
 		items.flatMap((item, i) => [

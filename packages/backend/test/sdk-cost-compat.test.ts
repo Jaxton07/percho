@@ -149,7 +149,7 @@ describe("SDK 实报费用", () => {
 		} finally {
 			factory.prepare = () => {};
 			gate.dispose();
-			traces.disposeAll();
+			await traces.disposeAll();
 			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = previous;
 			rmSync(root, { recursive: true, force: true });
