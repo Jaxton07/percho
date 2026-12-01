@@ -143,6 +143,7 @@ vi.mock("./api", () => ({ getPi: () => fixture.local }));
 import { CHANNEL_TABLE, SUBSCRIPTION_TABLE } from "@percho/shared";
 import { createEnvironmentApi } from "../../preload/environment-api";
 import { getExecutionApi, subscribeExecutionEnvironments } from "./environment-api";
+
 import { registerEnvironment } from "./environment-registry";
 import { NEW_SESSION_DRAFT_KEY, newSessionDraftKey, useDraftStore } from "./stores/drafts";
 import { acceptSessionEvent } from "./stores/session-event-boundary";
@@ -155,6 +156,26 @@ import {
 	useSessionsStore,
 } from "./stores/sessions";
 import { useTranscriptStore } from "./stores/transcript";
+
+it("shares one event bridge per environment and releases it with the last subscriber", () => {
+	const api = getExecutionApi(LOCAL_ENVIRONMENT);
+	const first = vi.fn();
+	const second = vi.fn();
+	const offFirst = api.onEvent(first);
+	const offSecond = api.onEvent(second);
+	expect(fixture.local.events.size).toBe(1);
+	const event = { sessionId: "same-id", sequence: 1, event: { type: "subagent_update", runs: [] } };
+	for (const notify of fixture.local.events) notify(event);
+	expect(first).toHaveBeenCalledTimes(1);
+	expect(second).toHaveBeenCalledTimes(1);
+	offFirst();
+	expect(fixture.local.events.size).toBe(1);
+	offSecond();
+	expect(fixture.local.events.size).toBe(0);
+	const offAgain = api.onEvent(first);
+	expect(fixture.local.events.size).toBe(1);
+	offAgain();
+});
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "remote-data" };
 const disposers: Array<() => void> = [];
