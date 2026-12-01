@@ -56,10 +56,24 @@ export async function runSubagent({ repo, runDir, profile, env, signal, cleanupR
 					},
 					async (host) => {
 						const { renderer: r, main } = host;
-						// CDP's awaitPromise does not root the promise during renderer GC.
+						// Read explicit completion, rather than CDP awaitPromise during renderer GC.
 						const evaluate = r.eval.bind(r);
-						r.eval = (expression) =>
-							evaluate(`(window.__subPerfPending=Promise.resolve().then(()=>(${expression})))`);
+						r.eval = async (expression) => {
+							await r.send("Runtime.evaluate", {
+								expression: `(()=>{window.__subPerfCall={pending:true};window.__subPerfPending=Promise.resolve().then(()=>(${expression})).then(value=>{window.__subPerfCall={value}},error=>{window.__subPerfCall={error:String(error)}});return true})()`,
+								returnByValue: true,
+							});
+							const deadline = Date.now() + 30000;
+							for (;;) {
+								const result = await evaluate("window.__subPerfCall");
+								if (!result.pending) {
+									assert(!result.error, result.error);
+									return result.value;
+								}
+								assert(Date.now() < deadline, "Subagent evaluation timed out");
+								await pause(2);
+							}
+						};
 						const call = (method, args) =>
 							r.eval(
 								`window.pi.forEnvironment({kind:'local'}).${method}(${args === undefined ? "" : JSON.stringify(args)})`,
