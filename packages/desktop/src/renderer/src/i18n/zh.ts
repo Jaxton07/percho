@@ -483,6 +483,7 @@ export const zh = {
 		done: "已压缩上下文",
 		cancelled: "已取消压缩",
 		failed: "压缩失败：{error}",
+		errorTitle: "上下文压缩失败",
 		/** 历史回放专用：磁盘 compaction entry 不存压缩后估值，只能给「压缩前 x」 */
 		tokensBefore: "压缩前 {tokens}",
 		summary: "摘要",
@@ -505,6 +506,7 @@ export const zh = {
 		dir: "此目录",
 	},
 	interaction: {
+		responseFailed: "提交应答失败",
 		cancel: "取消",
 		submit: "提交",
 		yes: "是",
@@ -543,8 +545,9 @@ export const zh = {
 		scrollToBottom: "回到底部",
 		historyLoading: "正在读取更早记录…",
 		historyLoadEarlier: "显示更早记录",
-		historyLoadFailed: "历史读取失败，可重试或重新读取当前会话。",
-		historyTooLarge: "完整轮次超出分页上限，内容未截断。可选择读取完整历史。",
+		historyLoadFailed: "历史读取失败",
+		historyTooLarge: "历史页面超出容量限制",
+		historyTooLargeHint: "内容未截断，可选择读取完整历史。",
 		historyReload: "重新读取当前历史",
 		historyLoadFull: "读取完整历史（可能较慢）",
 		fromParentAgent: "来自主代理",
@@ -618,6 +621,7 @@ export const zh = {
 	// 其余同时覆盖 markstream 内置 UI 文案（Preview/Source/Copy/Close 等，走它自己的全局字典）
 	mermaid: {
 		renderFailed: "图表渲染失败",
+		copyFailed: "复制失败，请选中源码手动复制。",
 		rendering: "渲染中…",
 		preview: "预览",
 		source: "源码",

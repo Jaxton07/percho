@@ -1,3 +1,4 @@
+import { truncateDetail } from "@percho/shared";
 import {
 	MermaidBlockNode,
 	type MermaidBlockNodeProps,
@@ -6,7 +7,8 @@ import {
 } from "markstream-react";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { type Language, translate, useI18nStore, useT } from "../../i18n";
-import { ChevronRightIcon, CopyIcon, ErrorCircleIcon } from "../icons";
+import { CopyIcon } from "../icons";
+import { ErrorCard } from "./ErrorCard";
 
 /**
  * mermaid 图表卡（markstream 的 code_block + language=mermaid 节点，走 customComponents 接管）。
@@ -103,12 +105,14 @@ export function MermaidBlock(props: MermaidBlockNodeProps) {
 	const streaming = Boolean(props.node.loading);
 	const [failure, setFailure] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
+	const [copyFailed, setCopyFailed] = useState(false);
 
 	// 源码更新（流式续写、重新生成）先清掉旧失败态，避免旧错误停在界面上
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 仅在源码变化时重置
 	useEffect(() => {
 		setFailure(null);
 		setCopied(false);
+		setCopyFailed(false);
 	}, [code]);
 
 	// 库内部 render 阶段抛错（parse 已通过）也归到同一个失败态
@@ -134,9 +138,11 @@ export function MermaidBlock(props: MermaidBlockNodeProps) {
 		try {
 			await navigator.clipboard.writeText(code);
 			setCopied(true);
+			setCopyFailed(false);
 			window.setTimeout(() => setCopied(false), 1800);
 		} catch {
-			// 剪贴板不可用（权限/非安全上下文）：静默
+			setCopied(false);
+			setCopyFailed(true);
 		}
 	};
 
@@ -149,28 +155,31 @@ export function MermaidBlock(props: MermaidBlockNodeProps) {
 		>
 			<MermaidBlockNode {...props} {...MERMAID_PROPS} onRenderError={handleRenderError} />
 			{failure && (
-				<details className="error-note drawer-details md-mermaid-fail">
-					<summary>
-						<span className="error-note-sev text-err">
-							<ErrorCircleIcon size={14} />
-						</span>
-						<span className="error-note-title truncate">{t("mermaid.renderFailed")}</span>
-						<span className="error-note-meta">{failure}</span>
-						<span className="error-note-chev">
-							<ChevronRightIcon size={13} />
-						</span>
-					</summary>
-					<div className="error-note-body">
-						<pre className="error-note-detail md-mermaid-fail-code">{code}</pre>
-						<div className="error-note-actions">
-							<button type="button" className="error-note-act" onClick={copySource}>
-								<CopyIcon size={12} />
-								{t("mermaid.copy")}
-							</button>
-							<span className={`error-note-copied${copied ? " on" : ""}`}>{t("mermaid.copied")}</span>
-						</div>
-					</div>
-				</details>
+				<div className="md-mermaid-fail">
+					<ErrorCard
+						title={t("mermaid.renderFailed")}
+						severity="error"
+						detail={truncateDetail(failure)}
+						hint={
+							<>
+								<span className="error-note-detail md-mermaid-fail-code block whitespace-pre-wrap select-text">
+									{code}
+								</span>
+								{copyFailed && <span role="status">{t("mermaid.copyFailed")}</span>}
+							</>
+						}
+						copy={false}
+						actions={
+							<>
+								<button type="button" className="error-note-act" onClick={copySource}>
+									<CopyIcon size={12} />
+									{t("mermaid.copy")}
+								</button>
+								<span className={`error-note-copied${copied ? " on" : ""}`}>{t("mermaid.copied")}</span>
+							</>
+						}
+					/>
+				</div>
 			)}
 		</div>
 	);

@@ -181,6 +181,7 @@ describe("历史图片：外盒几何与三态占位（阶段 3 接线后）", (
 		);
 		expect(imgTags(failed)).toHaveLength(0);
 		expect(failed).toContain('data-history-image="error"');
+		expect(failed).toContain("error-note-sev");
 		expect(failed).toContain("图片加载失败");
 		expect(failed).toContain("重新加载");
 	});

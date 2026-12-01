@@ -70,7 +70,7 @@ async function setup() {
 	const backend = new PiBackend({ permissionGates: false });
 	const meta = await backend.createSession({ cwd: fixture.root });
 	const entry = (backend as unknown as { registry: SessionRegistry }).registry.get(meta.sessionId);
-	if (!entry) throw new Error("missing session");
+	if (!entry || entry.readOnly) throw new Error("missing writable session");
 	const session = entry.session;
 	const service = await (
 		backend as unknown as { channelService(cwd: string, root: string): Promise<ChannelService> }
@@ -78,7 +78,7 @@ async function setup() {
 	await service.manage({ sessionId: meta.sessionId }, { action: "create", topic: "work" });
 	await service.manage({ sessionId: "other" }, { action: "subscribe", topic: "work" });
 	session.agent.state.model = model;
-	vi.spyOn(session.modelRuntime, "checkAuth").mockResolvedValue({ type: "api_key", key: "fixture" });
+	vi.spyOn(session.modelRuntime, "checkAuth").mockResolvedValue({ type: "api_key", source: "fixture" });
 	const requests: unknown[][] = [];
 	let fail = false;
 	session.agent.streamFunction = async (_model, context) => {
@@ -148,7 +148,7 @@ test("failed real turn retries with one fresh transient unread projection", asyn
 	}
 }, 30000);
 
-test("posting during a real SDK compaction pause neither starts nor resumes a request", async () => {
+test("posting during a real SDK compaction neither starts a request nor consumes unread messages", async () => {
 	const f = await setup();
 	try {
 		let starts = 0;
@@ -156,21 +156,37 @@ test("posting during a real SDK compaction pause neither starts nor resumes a re
 			if (event.type === "agent_start") starts++;
 		});
 		try {
-			f.session.settingsManager.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 50 } });
-			await f.session.setModel({ ...model, contextWindow: 2000 });
-			await f.session.prompt("oversized ".repeat(3000));
-			expect(f.session.compactionPause).not.toBeNull();
-			const pause = f.session.compactionPause;
-			const beforeStarts = starts,
-				beforeRequests = f.requests.length;
-			await f.post("arrived while paused");
-			expect(starts).toBe(beforeStarts);
-			expect(f.requests).toHaveLength(beforeRequests);
-			expect(f.session.compactionPause).toEqual(pause);
-			await f.session.setModel(model);
-			await f.session.prompt("resume manually");
-			expect(f.session.compactionPause).toBeNull();
-			expect(f.requests.length).toBeGreaterThan(beforeRequests);
+			for (let i = 0; i < 4; i++) await f.session.prompt(`history ${i} ${"text ".repeat(300)}`);
+			let signalStarted!: () => void;
+			let release!: () => void;
+			const started = new Promise<void>((resolve) => {
+				signalStarted = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const stream = f.session.agent.streamFunction;
+			f.session.agent.streamFunction = async (...args) => {
+				signalStarted();
+				await gate;
+				return stream(...args);
+			};
+			const compact = f.session.compact();
+			try {
+				await started;
+				const beforeStarts = starts;
+				const beforeRequests = f.requests.length;
+				await f.post("arrived during compaction");
+				expect(starts).toBe(beforeStarts);
+				expect(f.requests).toHaveLength(beforeRequests);
+				expect((await f.service.snapshot(f.id)).find((x) => x.topic === "work")?.unread).toBe(1);
+			} finally {
+				release();
+			}
+			await compact;
+			expect(f.session.sessionManager.getEntries().some((e) => e.type === "compaction")).toBe(true);
+			expect((await f.service.snapshot(f.id)).find((x) => x.topic === "work")?.unread).toBe(1);
+			await f.session.prompt("continue normally");
 			checkProjection(f.requests.at(-1), 1);
 			checkNotPersisted(f.session);
 		} finally {

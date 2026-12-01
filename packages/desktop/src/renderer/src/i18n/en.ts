@@ -506,6 +506,7 @@ export const en: Messages = {
 		done: "Context compacted",
 		cancelled: "Compaction cancelled",
 		failed: "Compaction failed: {error}",
+		errorTitle: "Context compaction failed",
 		/** Replay-only: the persisted compaction entry has no post-compaction estimate */
 		tokensBefore: "before {tokens}",
 		summary: "Summary",
@@ -520,6 +521,7 @@ export const en: Messages = {
 		dir: "This dir",
 	},
 	interaction: {
+		responseFailed: "Failed to submit response",
 		cancel: "Cancel",
 		submit: "Submit",
 		yes: "Yes",
@@ -567,9 +569,9 @@ export const en: Messages = {
 		scrollToBottom: "Back to bottom",
 		historyLoading: "Loading earlier history…",
 		historyLoadEarlier: "Show earlier history",
-		historyLoadFailed: "History could not be loaded. Retry or reload this session.",
-		historyTooLarge:
-			"A complete round exceeds the page limit. Nothing was truncated. You can load the full history.",
+		historyLoadFailed: "Could not load history",
+		historyTooLarge: "History page exceeds the size limit",
+		historyTooLargeHint: "Nothing was truncated. You can load the full history.",
 		historyReload: "Reload current history",
 		historyLoadFull: "Load full history (may be slow)",
 		fromParentAgent: "From parent agent",
@@ -642,6 +644,7 @@ export const en: Messages = {
 	// 与 zh.ts 同形；markstream 内置 UI 文案（Preview/Source/Copy/Close…）由这里覆盖
 	mermaid: {
 		renderFailed: "Diagram failed to render",
+		copyFailed: "Copy failed. Select and copy the source manually.",
 		rendering: "Rendering…",
 		preview: "Preview",
 		source: "Source",

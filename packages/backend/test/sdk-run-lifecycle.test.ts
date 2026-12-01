@@ -1325,7 +1325,7 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 	});
 });
 
-describe("SDK 1.5.1 real offline tools", () => {
+describe("SDK 1.7.0 real offline tools", () => {
 	it.each([false, true])(
 		"MCP read-only calls bypass confirmation; unannotated calls require it: allow=%s",
 		async (allow) => {

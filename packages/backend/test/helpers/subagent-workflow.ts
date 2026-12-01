@@ -4,9 +4,10 @@ import {
 	type AssistantMessage,
 	type Context,
 	createAssistantMessageEventStream,
+	type JsonObject,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { expect, vi } from "vitest";
+import { vi } from "vitest";
 import { PiBackend } from "../../src/pi-backend";
 
 export function latch() {
@@ -36,7 +37,7 @@ export function reply(content: AssistantMessage["content"], aborted = false): As
 	};
 }
 export const textReply = (text: string) => reply([{ type: "text", text }]);
-export const callReply = (name: string, args: object, id = name) =>
+export const callReply = (name: string, args: JsonObject, id = name) =>
 	reply([{ type: "toolCall", id, name, arguments: args }]);
 export const isParentReport = (message: Context["messages"][number]) =>
 	message.role === "user" &&
@@ -98,18 +99,13 @@ export async function workflow(
 		const finish = (message: AssistantMessage) => {
 			if (finished) return;
 			finished = true;
-			if (message.stopReason === "error") {
-				stream.push({ type: "error", reason: "error", error: message });
+			if (message.stopReason === "error" || message.stopReason === "aborted") {
+				stream.push({ type: "error", reason: message.stopReason, error: message });
 				return;
 			}
 			stream.push({
 				type: "done",
-				reason:
-					message.stopReason === "toolUse"
-						? "toolUse"
-						: message.stopReason === "aborted"
-							? "aborted"
-							: "stop",
+				reason: message.stopReason === "toolUse" ? "toolUse" : "stop",
 				message,
 			});
 		};
@@ -144,11 +140,17 @@ export async function workflow(
 		requests,
 		create: () => backend.createSession({ cwd, provider: "async-fixture", modelId: "fixture" }),
 		async run(id: string, text: string) {
-			await backend.prompt(id, text);
-			await expect
-				.poll(() => backend.getLoadedSessions().find((s) => s.meta.sessionId === id)?.streaming)
-				.toBe(false);
-			return backend.getSessionBaseline(id);
+			const settled = latch();
+			const unsubscribe = backend.onEvent((sessionId, event) => {
+				if (sessionId === id && event.type === "agent_settled") settled.resolve();
+			});
+			try {
+				await backend.prompt(id, text);
+				await settled.promise;
+				return backend.getSessionBaseline(id);
+			} finally {
+				unsubscribe();
+			}
 		},
 		async close() {
 			try {

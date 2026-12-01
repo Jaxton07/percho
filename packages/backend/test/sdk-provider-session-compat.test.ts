@@ -109,7 +109,7 @@ it("公开预热不会改写 Anthropic 主会话 thread", async () => {
 		expect(requests).toHaveLength(2);
 		expect(requests[0].sessionId).toBe(manager.getSessionId());
 		expect(requests[0].body.thread.type).toBe("create");
-		// SDK 1.5.1 复用 sessionId，通过 disableContinuation 禁用 thread 而非换 id。
+		// SDK 1.7.0 复用 sessionId，通过 disableContinuation 禁用 thread 而非换 id。
 		expect(requests[1].sessionId).toBe(requests[0].sessionId);
 		expect(requests[1].disableContinuation).toBe(true);
 		expect(requests[1].body.thread).toBeUndefined();
