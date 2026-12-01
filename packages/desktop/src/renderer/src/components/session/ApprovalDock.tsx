@@ -1,9 +1,10 @@
-import type { PermissionRequest } from "@percho/shared";
+import { type PermissionRequest, truncateDetail } from "@percho/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { useCanAnswerInteraction } from "../../stores/interactions";
 import { useTranscriptStore } from "../../stores/transcript";
+import { ErrorCard } from "../chat/ErrorCard";
 import { WarningIcon } from "../icons";
 
 /** 退出动画时长，与 globals.css 的 dock-exit（approval-exit）同步 */
@@ -37,6 +38,7 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 		if (request) {
 			setShown(request);
 			setLeaving(false);
+			setError(null);
 			return;
 		}
 		if (!shown) return;
@@ -58,7 +60,7 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 				await getExecutionApi(shown.id).respondPermission({ requestId: shown.id, answer });
 				resolvePermission(sessionId, shown.id);
 			} catch (err) {
-				setError(err instanceof Error ? err.message : String(err));
+				setError(truncateDetail(err instanceof Error ? err.message : String(err)));
 			} finally {
 				setSending(false);
 			}
@@ -70,7 +72,11 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 	useEffect(() => {
 		if (!shown || leaving || !sessionId) return;
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable=true]")) return;
+			if (
+				e.target instanceof Element &&
+				e.target.closest("input, textarea, [contenteditable=true], details, button")
+			)
+				return;
 			if (
 				[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
 					(dialog) => dialog !== cardRef.current,
@@ -109,16 +115,16 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 		<div className="relative z-20 shrink-0 px-6 pb-3">
 			<div className="mx-auto max-w-[760px]">
 				{!canAnswer && <p className="mb-2 text-ui-12 text-ink-faint">{t("remote.waitingForConnection")}</p>}
-				<fieldset disabled={!canAnswer || sending} className="contents">
-					<div
-						key={shown.id}
-						ref={cardRef}
-						role="dialog"
-						aria-modal
-						className={`flex flex-col gap-2.5 rounded-[14px] bg-surface px-3.5 pt-3 pb-2.5 shadow-soft outline-none ${
-							leaving ? "dock-exit" : "dock-in"
-						}`}
-					>
+				<div
+					key={shown.id}
+					ref={cardRef}
+					role="dialog"
+					aria-modal
+					className={`flex flex-col gap-2.5 rounded-[14px] bg-surface px-3.5 pt-3 pb-2.5 shadow-soft outline-none ${
+						leaving ? "dock-exit" : "dock-in"
+					}`}
+				>
+					<fieldset disabled={!canAnswer || sending} className="contents">
 						<div className="flex min-h-5 items-center gap-2">
 							<span className="flex-none text-warn" aria-hidden="true">
 								<WarningIcon />
@@ -135,9 +141,6 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 						<p className="max-h-32 overflow-y-auto rounded-lg bg-hover p-2.5 font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-2 select-text">
 							{shown.message}
 						</p>
-						{error && (
-							<p className="rounded-lg bg-hover px-2.5 py-1.5 text-ui-12 break-all text-err">{error}</p>
-						)}
 						<div className="flex flex-wrap items-center gap-0.5">
 							<span className="text-ui-11 text-ink-faint">
 								{shown.suggestDir
@@ -157,8 +160,9 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 								</GhostAction>
 							</div>
 						</div>
-					</div>
-				</fieldset>
+					</fieldset>
+					{error && <ErrorCard title={t("interaction.responseFailed")} severity="error" detail={error} />}
+				</div>
 			</div>
 		</div>
 	);

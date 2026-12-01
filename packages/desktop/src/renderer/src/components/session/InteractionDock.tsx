@@ -1,9 +1,10 @@
-import type { ExtensionDialogRequest, ExtensionDialogRespond } from "@percho/shared";
+import { type ExtensionDialogRequest, type ExtensionDialogRespond, truncateDetail } from "@percho/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { useCanAnswerInteraction } from "../../stores/interactions";
 import { useTranscriptStore } from "../../stores/transcript";
+import { ErrorCard } from "../chat/ErrorCard";
 import { ClockIcon, FileTextIcon, HelpIcon, PencilIcon } from "../icons";
 
 /** 退出动画时长，与 globals.css 的 dock-exit（approval-exit）同步 */
@@ -130,7 +131,7 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 				await getExecutionApi(shown.id).respondExtensionDialog({ requestId: shown.id, answer });
 				resolveExtensionDialog(sessionId, shown.id);
 			} catch (err) {
-				setError(err instanceof Error ? err.message : String(err));
+				setError(truncateDetail(err instanceof Error ? err.message : String(err)));
 			} finally {
 				setSending(false);
 			}
@@ -142,6 +143,7 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 
 	// 卡片键盘：Esc=取消（stopPropagation 防触发全局中止/关面板）；select 另吃 ↑↓/Enter/数字
 	const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		if (e.target instanceof Element && e.target.closest("details")) return;
 		if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
@@ -184,19 +186,19 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 		<div className="relative z-20 shrink-0 px-6 pb-3">
 			<div className="mx-auto max-w-[760px]">
 				{!canAnswer && <p className="mb-2 text-ui-12 text-ink-faint">{t("remote.waitingForConnection")}</p>}
-				<fieldset disabled={!canAnswer || sending} className="contents">
-					<div
-						key={shown.id}
-						ref={cardRef}
-						// eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 聚焦容器吃键盘（select 方向键/数字直选）
-						tabIndex={-1}
-						role="dialog"
-						aria-modal
-						onKeyDown={onKeyDown}
-						className={`dock-in flex flex-col gap-2.5 rounded-[14px] bg-surface px-3.5 pt-3 pb-2.5 shadow-soft outline-none ${
-							leaving ? "dock-exit" : ""
-						}`}
-					>
+				<div
+					key={shown.id}
+					ref={cardRef}
+					// eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 聚焦容器吃键盘（select 方向键/数字直选）
+					tabIndex={-1}
+					role="dialog"
+					aria-modal
+					onKeyDown={onKeyDown}
+					className={`dock-in flex flex-col gap-2.5 rounded-[14px] bg-surface px-3.5 pt-3 pb-2.5 shadow-soft outline-none ${
+						leaving ? "dock-exit" : ""
+					}`}
+				>
+					<fieldset disabled={!canAnswer || sending} className="contents">
 						<div className="flex min-h-5 items-center gap-2">
 							<span className="flex-none text-accent" aria-hidden="true">
 								<Glyph />
@@ -251,10 +253,6 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 							</p>
 						)}
 
-						{error && (
-							<p className="rounded-lg bg-hover px-2.5 py-1.5 text-ui-12 break-all text-err">{error}</p>
-						)}
-
 						<div className="flex items-center gap-0.5">
 							<span className="text-ui-11 text-ink-faint">{hint}</span>
 							<div className="ml-auto flex items-center gap-0.5">
@@ -293,8 +291,9 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 								)}
 							</div>
 						</div>
-					</div>
-				</fieldset>
+					</fieldset>
+					{error && <ErrorCard title={t("interaction.responseFailed")} severity="error" detail={error} />}
+				</div>
 			</div>
 		</div>
 	);

@@ -142,6 +142,7 @@ async function fixture(
 		const stream = createAssistantMessageEventStream();
 		if (result.stopReason === "error" || result.stopReason === "aborted")
 			stream.push({ type: "error", reason: result.stopReason, error: result });
+		else if (result.stopReason === "pending") throw new Error("pending is not a terminal response");
 		else stream.push({ type: "done", reason: result.stopReason, message: result });
 		return stream;
 	};
@@ -293,13 +294,8 @@ describe("compaction cross-scenario regressions", () => {
 			f.requests.length = 0;
 			f.setNormal(async () => answer("continued", 100));
 			await f.session.prompt("continue after selection");
-			if (change === "same" || change === "back-to-original") {
-				expect(f.requests).toEqual([]);
-				expect(f.session.compactionPause?.reason).toBe("nothing-to-compact");
-			} else {
-				expect(f.session.compactionPause).toBeNull();
-				expect(f.requests.map((request) => request.summary)).toEqual([false]);
-			}
+			expect(f.session.compactionPause).toBeNull();
+			expect(f.requests.map((request) => request.summary)).toEqual([false]);
 		},
 	);
 
@@ -345,13 +341,8 @@ describe("compaction cross-scenario regressions", () => {
 			f.requests.length = 0;
 			f.setNormal(async () => answer("continued", 100));
 			await f.session.prompt("virtual selection continuation");
-			if (changed) {
-				expect(f.session.compactionPause).toBeNull();
-				expect(f.requests.map((request) => request.summary)).toEqual([false]);
-			} else {
-				expect(f.requests).toEqual([]);
-				expect(f.session.compactionPause?.reason).toBe("nothing-to-compact");
-			}
+			expect(f.session.compactionPause).toBeNull();
+			expect(f.requests.map((request) => request.summary)).toEqual([false]);
 		},
 	);
 
@@ -371,15 +362,16 @@ describe("compaction cross-scenario regressions", () => {
 			const selection = virtualModel();
 			await f.session.setModel(selection);
 			f.requests.length = 0;
-			let usageAtPause: ReturnType<AgentSession["getContextUsage"]>;
-			f.session.subscribe((event) => {
-				if (event.type === "compaction_pause" && event.pause) usageAtPause = f.session.getContextUsage();
+			let usageAtDispatch: ReturnType<AgentSession["getContextUsage"]>;
+			f.setNormal(async () => {
+				usageAtDispatch = f.session.getContextUsage();
+				return { ...answer("route reply", 100), model: nextModel.id };
 			});
 			await f.session.prompt("pending input ".repeat(3_000));
-			expect(f.session.compactionPause?.reason).toBe("nothing-to-compact");
-			expect(f.requests).toEqual([]);
+			expect(f.session.compactionPause).toBeNull();
+			expect(f.requests.map((request) => request.summary)).toEqual([false]);
 			const usage = f.session.getContextUsage();
-			expect(usageAtPause).toEqual(usage);
+			expect(usageAtDispatch?.contextWindow).toBe(nextModel.contextWindow);
 			expect(usage?.contextWindow).toBe(nextModel.contextWindow);
 			expect(usage?.tokens).toBeLessThan(20_000);
 			expect(previousUsage.tokens).toBeGreaterThan(90_000);
@@ -406,7 +398,8 @@ describe("compaction cross-scenario regressions", () => {
 				await f.session.navigateTree(pausedLeaf);
 			} else if (change === "policy") f.session.setCompactionPolicy(f.policy);
 			else await f.session.reload();
-			expect(f.session.getContextUsage()).toEqual(previousUsage);
+			expect(f.session.getContextUsage()?.contextWindow).toBe(model.contextWindow);
+			expect(f.session.getContextUsage()?.tokens).toBeLessThan(20_000);
 		},
 	);
 
@@ -453,18 +446,18 @@ describe("compaction cross-scenario regressions", () => {
 		expect(f.session.getContextUsage()?.tokens).toBeGreaterThan(160_000);
 		f.requests.length = 0;
 		await f.session.prompt("over threshold again");
-		expect(f.session.compactionPause?.reason).toBe("nothing-to-compact");
-		expect(f.requests).toEqual([]);
+		expect(f.session.compactionPause).toBeNull();
+		expect(f.requests.map((request) => request.summary)).toEqual([false]);
 	});
 
-	it("keeps a genuinely oversized projection blocked after switching models", async () => {
+	it("dispatches an oversized projection after switching models without a host pause", async () => {
 		const f = await fixture({ usage: 100 });
 		await f.session.compact();
 		f.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 20_000 } });
 		await f.session.setModel({ ...model, id: "new-model" });
 		await f.session.prompt("new input ".repeat(100_000));
-		expect(f.session.compactionPause).not.toBeNull();
-		expect(f.requests.filter((request) => !request.summary)).toEqual([]);
+		expect(f.session.compactionPause).toBeNull();
+		expect(f.requests.filter((request) => !request.summary)).toHaveLength(1);
 	});
 
 	it("saves input on normal routing failure and allows an ordinary manual retry", async () => {
@@ -506,7 +499,7 @@ describe("compaction cross-scenario regressions", () => {
 			f.session.modelRuntime.getPhysicalModel = () => undefined;
 			await f.session.setModel(virtualModel());
 			const running = f.session.prompt("newest human correction");
-			await vi.runAllTimersAsync();
+			await vi.advanceTimersByTimeAsync(10_000);
 			await running;
 			expect(route).toHaveBeenCalledTimes(2);
 			expect(f.requests).toHaveLength(1);
@@ -522,7 +515,7 @@ describe("compaction cross-scenario regressions", () => {
 	});
 
 	it.each(["cancel", "model", "branch"] as const)(
-		"retains input without a fake model failure if routing rejects after %s",
+		"preserves cancellation and reports routing errors after %s",
 		async (operation) => {
 			const f = await fixture({ usage: 100 });
 			const target = f.sm.getBranch()[1].id;
@@ -547,17 +540,22 @@ describe("compaction cross-scenario regressions", () => {
 			await running;
 			await stopping;
 			expect(f.requests).toEqual([]);
-			expect(f.events.some((event) => event.type === "message_end")).toBe(false);
-			expect(f.session.getFollowUpMessages()).toEqual(["retain rejected route input"]);
-			expect(f.session.compactionPause?.reason ?? null).toBe(
-				operation === "cancel" ? null : "context-changed",
-			);
+			if (operation === "cancel") {
+				expect(
+					f.events.some((event) => event.type === "message_end" && event.message.role === "assistant"),
+				).toBe(false);
+				expect(f.session.getFollowUpMessages()).toEqual(["retain rejected route input"]);
+			} else {
+				expect(JSON.stringify(f.sm.buildSessionProjection().messages)).toContain("late route failure");
+				expect(f.session.getFollowUpMessages()).toEqual([]);
+			}
+			expect(f.session.compactionPause).toBeNull();
 			expect(f.session.isIdle).toBe(true);
 		},
 	);
 
 	it.each([false, true])(
-		"withdraws published paused inputs before resuming, branch changed: %s",
+		"clears queued input after a model change without resurrecting it, branch changed: %s",
 		async (branch) => {
 			const f = await fixture({ usage: 100 });
 			const target = f.sm.getBranch()[1].id;
@@ -569,20 +567,19 @@ describe("compaction cross-scenario regressions", () => {
 					change = false;
 					await f.session.setModel({ ...model, contextWindow: 1_000_000 });
 				}
-				return update;
+				return update ?? undefined;
 			};
 			await f.session.prompt("withdraw this paused directive");
-			expect(f.session.compactionPause?.reason).toBe("context-changed");
-			const before = f.sm.getEntries().length;
+			expect(f.session.compactionPause).toBeNull();
+			expect(JSON.stringify(f.requests[0].messages)).toContain("withdraw this paused directive");
+			await f.session.abort();
+			await f.session.sendUserMessage("withdraw queued directive", { deliverAs: "followUp" });
 			if (branch) await f.session.navigateTree(target);
-			expect(f.session.clearQueue().followUp).toEqual(["withdraw this paused directive"]);
-			const after = f.sm.getEntries().length;
+			expect(f.session.clearQueue().followUp).toEqual(["withdraw queued directive"]);
 			f.session.clearQueue();
-			expect(f.sm.getEntries()).toHaveLength(after);
-			if (!branch) expect(after).toBe(before + 1);
 			await f.session.prompt("new instruction replaces withdrawn draft");
 			const text = JSON.stringify(f.requests.at(-1)?.messages);
-			expect(text).not.toContain("withdraw this paused directive");
+			expect(text).not.toContain("withdraw queued directive");
 			expect(text).toContain("new instruction replaces withdrawn draft");
 			expect(text).toContain("old 0");
 			expect(JSON.stringify(f.sm.getEntries())).toContain("withdraw this paused directive");
@@ -661,7 +658,7 @@ describe("request boundary compaction", () => {
 		expect(decision(limit)).toEqual({ trigger: true, thresholdTokens: limit });
 	});
 
-	it("compacts before the first request, keeps the native settings unchanged, and does not compact after completion", async () => {
+	it("compacts before the first request and keeps the native settings unchanged", async () => {
 		const f = await fixture();
 		const settings = f.session.settingsManager.getSettings();
 		await f.session.prompt("new request");
@@ -674,28 +671,17 @@ describe("request boundary compaction", () => {
 		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
-	it("pauses on a permanent failure without committing partial summaries or consuming inputs; a human message resumes all inputs together", async () => {
+	it("continues the original request after permanent summary failure without a host pause", async () => {
 		const f = await fixture();
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("modify configuration");
-		expect(f.session.compactionPause?.reason).toBe("failed");
+		expect(f.session.compactionPause).toBeNull();
 		expect(f.sm.getBranch().some((e) => e.type === "compaction")).toBe(false);
-		expect(f.session.getFollowUpMessages()).toEqual(["modify configuration"]);
-		expect(f.requests.every((r) => r.summary)).toBe(true);
-		const calls = f.requests.length;
-		await f.session.sendUserMessage("automatic wake", { deliverAs: "followUp" });
-		expect(f.requests).toHaveLength(calls);
-		f.setSummary(async () => answer("short summary"));
-		await f.session.prompt("do not modify, only inspect");
-		const request = f.requests.find((r) => !r.summary);
-		const serialized = JSON.stringify(request);
-		for (const text of ["modify configuration", "automatic wake", "do not modify, only inspect"]) {
-			expect(serialized.split(text)).toHaveLength(2);
-		}
-		expect(serialized.indexOf("modify configuration")).toBeLessThan(serialized.indexOf("automatic wake"));
-		expect(serialized.indexOf("automatic wake")).toBeLessThan(
-			serialized.indexOf("do not modify, only inspect"),
-		);
+		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
+		expect(JSON.stringify(f.requests[1].messages).split("modify configuration")).toHaveLength(2);
+		expect(
+			f.events.some((event) => event.type === "compaction_end" && event.errorMessage?.includes("401")),
+		).toBe(true);
 		expect(f.session.getFollowUpMessages()).toEqual([]);
 		expect(f.session.compactionPause).toBeNull();
 		expect(f.events.at(-1)?.type).toBe("agent_settled");
@@ -703,7 +689,7 @@ describe("request boundary compaction", () => {
 	});
 
 	it.each(["creation", "result"] as const)(
-		"retries thrown network faults during %s with exact 2/4/8/16/32 second waits",
+		"does not retry a thrown summary %s failure when retries are disabled",
 		async (fault) => {
 			const f = await fixture();
 			let attempts = 0;
@@ -716,35 +702,29 @@ describe("request boundary compaction", () => {
 				const stream = f.session.agent.streamFunction;
 				f.session.agent.streamFunction = async (...args) => {
 					const result = await stream(...args);
-					result.result = async () => {
-						throw new Error("fetch failed", { cause: { code: "ECONNRESET" } });
-					};
+					if (JSON.stringify(args[1].messages[0]).includes("context summarization assistant")) {
+						result.result = async () => {
+							throw new Error("fetch failed");
+						};
+					}
 					return result;
 				};
 			}
-			vi.useFakeTimers();
-			try {
-				const running = f.session.prompt("continue");
-				await vi.advanceTimersByTimeAsync(0);
-				expect(attempts).toBe(1);
-				for (const [index, delay] of [2000, 4000, 8000, 16000, 32000].entries()) {
-					await vi.advanceTimersByTimeAsync(delay - 1);
-					expect(attempts).toBe(index + 1);
-					await vi.advanceTimersByTimeAsync(1);
-					expect(attempts).toBe(index + 2);
-				}
-				await running;
-				expect(f.session.compactionPause?.reason).toBe("failed");
-				expect(
-					f.events
-						.filter((event) => event.type === "summarization_retry_scheduled")
-						.map((event) => event.delayMs),
-				).toEqual([2000, 4000, 8000, 16000, 32000]);
-			} finally {
-				vi.useRealTimers();
-			}
+			await f.session.prompt("continue");
+			expect(attempts).toBe(1);
+			expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
+			expect(f.events.some((e) => e.type === "summarization_retry_scheduled")).toBe(false);
+			expect(f.session.compactionPause).toBeNull();
 		},
 	);
+
+	it("attempts compaction before dispatching an oversized first input", async () => {
+		const f = await fixture({ usage: 100 });
+		await f.session.prompt("x".repeat(650_000));
+		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
+		expect(JSON.stringify(f.requests.at(-1)?.messages)).toContain("x".repeat(650_000));
+		expect(f.session.compactionPause).toBeNull();
+	});
 
 	it("does not auto-compact or pause when the native switch is off", async () => {
 		const f = await fixture({ native: false });
@@ -753,19 +733,18 @@ describe("request boundary compaction", () => {
 		expect(f.session.compactionPause).toBeNull();
 	});
 
-	it("gives each split-summary part its own five retries without restarting the first part", async () => {
+	it("does not retry the first split-summary part when retries are disabled", async () => {
 		const f = await fixture({ split: true });
-		f.policy.retry.baseDelayMs = 1;
 		let attempts = 0;
 		f.setSummary(async () => {
 			attempts++;
-			return attempts % 6 === 0 ? answer("short summary") : answer("", 0, "fetch failed");
+			return answer("", 0, "fetch failed");
 		});
 		await f.session.prompt("continue");
-		expect(attempts).toBe(12);
-		expect(f.session.compactionPause).toBeNull();
-		expect(f.sm.getBranch().filter((e) => e.type === "compaction")).toHaveLength(1);
-		expect(f.requests.filter((r) => !r.summary)).toHaveLength(1);
+		expect(attempts).toBe(1);
+		expect(f.sm.getBranch().filter((e) => e.type === "compaction")).toHaveLength(0);
+		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
+		expect(f.events.some((e) => e.type === "summarization_retry_scheduled")).toBe(false);
 	});
 
 	it("honors larger original reserves and exact threshold edges without inventing an unknown window", () => {
@@ -816,21 +795,20 @@ describe("request boundary compaction", () => {
 			}
 			let responses = 0;
 			f.setNormal(async () => {
-				if (responses++ > 0) return answer("finished");
+				const turn = responses++;
+				if (turn >= 2) return answer("finished");
 				return {
-					...answer("", 170_000),
+					...answer("", turn === 0 ? 100 : 170_000),
 					stopReason: "toolUse",
-					content: [{ type: "toolCall", id: "probe-1", name: "probe", arguments: {} }],
+					content: [{ type: "toolCall", id: `probe-${turn}`, name: "probe", arguments: {} }],
 				};
 			});
 			await f.session.prompt("use probe");
-			expect(execute).toHaveBeenCalledTimes(1);
-			expect(f.requests[0].summary).toBe(false);
-			expect(f.requests.at(-1)?.summary).toBe(false);
-			expect(f.requests.slice(1, -1).every((r) => r.summary)).toBe(true);
-			expect(f.requests.slice(1, -1).length).toBeGreaterThan(0);
-			const tool = f.events.findIndex((e) => e.type === "tool_execution_end");
-			expect(f.events.findIndex((e) => e.type === "compaction_start")).toBeGreaterThan(tool);
+			expect(execute).toHaveBeenCalledTimes(2);
+			expect(f.requests.map((r) => r.summary)).toEqual([false, false, true, false]);
+			const tools = f.events.flatMap((event, index) => (event.type === "tool_execution_end" ? [index] : []));
+			expect(tools).toHaveLength(2);
+			expect(f.events.findIndex((e) => e.type === "compaction_start")).toBeGreaterThan(tools[1]);
 		},
 	);
 
@@ -841,76 +819,76 @@ describe("request boundary compaction", () => {
 		await f.session.prompt("continue");
 		expect(parts).toBe(2);
 		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toEqual([]);
-		expect(f.session.compactionPause?.reason).toBe("failed");
-		expect(f.requests.every((r) => r.summary)).toBe(true);
+		expect(f.session.compactionPause).toBeNull();
+		expect(f.requests.map((r) => r.summary)).toEqual([true, true, false]);
 	});
 
-	it("pauses after one successful compaction if the pending input still exceeds the line", async () => {
+	it("dispatches an oversized input after successful compaction without a host pause", async () => {
 		const f = await fixture();
 		await f.session.prompt("x".repeat(650_000));
-		expect(f.session.compactionPause?.reason).toBe("still-over-threshold");
+		expect(f.session.compactionPause).toBeNull();
 		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
-		expect(f.requests.every((r) => r.summary)).toBe(true);
-		expect(f.session.getFollowUpMessages()[0]).toHaveLength(650_000);
+		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
+		expect(JSON.stringify(f.requests[1].messages)).toContain("x".repeat(650_000));
+		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
-	it("stops during retry backoff without another attempt or settled compaction", async () => {
+	it("stops an in-flight summary without committing it or dispatching the request", async () => {
 		const f = await fixture();
-		let attempts = 0;
-		let stopped: Promise<void> | undefined;
+		const entered = deferred<void>();
+		const release = deferred<void>();
 		f.setSummary(async () => {
-			attempts++;
-			return answer("", 0, "fetch failed");
+			entered.resolve();
+			await release.promise;
+			return answer("late summary");
 		});
-		f.session.subscribe((event) => {
-			if (event.type === "summarization_retry_scheduled") stopped = f.session.abort();
-		});
-		await f.session.prompt("continue");
+		const running = f.session.prompt("continue");
+		await entered.promise;
+		const stopped = f.session.abort();
+		release.resolve();
+		await running;
 		await stopped;
-		expect(attempts).toBe(1);
 		expect(f.session.isIdle).toBe(true);
 		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
-		expect(f.events.filter((e) => e.type === "compaction_start")).toHaveLength(1);
-		const count = f.requests.length;
-		await f.session.sendUserMessage("automatic wake", { deliverAs: "followUp" });
-		expect(f.requests).toHaveLength(count);
-		f.setSummary(async () => answer("short summary"));
-		await f.session.prompt("resume after stop");
+		expect(f.requests.map((r) => r.summary)).toEqual([true]);
 		expect(f.session.compactionPause).toBeNull();
-		expect(f.requests.at(-1)?.summary).toBe(false);
 	});
 
-	it("routes overflow recovery failures through the same pause, even with queued messages", async () => {
+	it("consumes queued messages after overflow recovery failure without a host pause", async () => {
 		const f = await fixture({ usage: 100 });
+		let sent = false;
 		f.setNormal(async () => {
+			if (sent) return answer("queued response");
+			sent = true;
 			f.session.agent.followUp({ role: "user", content: "queued", timestamp: Date.now() });
 			return answer("", 0, "Your input exceeds the context window of this model");
 		});
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("continue");
-		expect(f.session.compactionPause?.reason).toBe("failed");
-		expect(f.requests.filter((r) => !r.summary)).toHaveLength(1);
-		expect(f.session.getFollowUpMessages()).toContain("queued");
+		expect(f.session.compactionPause).toBeNull();
+		expect(f.requests.filter((r) => !r.summary)).toHaveLength(3);
+		expect(JSON.stringify(f.requests.at(-1)?.messages).split('queued"')).toHaveLength(2);
+		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
-	it("does not compact after a completed response even if its reported usage exceeds the window", async () => {
+	it("allows native compaction after a completed response exceeds the window", async () => {
 		const f = await fixture({ usage: 100 });
 		f.setNormal(async () => answer("complete", 210_000));
 		await f.session.prompt("continue");
-		expect(f.requests.map((r) => r.summary)).toEqual([false]);
+		expect(f.requests.map((r) => r.summary)).toEqual([false, true]);
 		expect(f.session.compactionPause).toBeNull();
 	});
 
-	it("discards a summary if the model changes before commit", async () => {
+	it("commits a summary if the model changes before commit", async () => {
 		const f = await fixture();
 		f.setSummary(async () => {
 			await f.session.setModel({ ...model, contextWindow: 1_000_000 });
 			return answer("summary for old model");
 		});
 		await f.session.prompt("continue");
-		expect(f.sm.getBranch().some((e) => e.type === "compaction")).toBe(false);
-		expect(f.session.compactionPause?.reason).toBe("context-changed");
-		expect(f.requests.every((r) => r.summary)).toBe(true);
+		expect(f.sm.getBranch().some((e) => e.type === "compaction")).toBe(true);
+		expect(f.session.compactionPause).toBeNull();
+		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
 	});
 
 	it("keeps duplicate directives separate across failed recovery attempts", async () => {
@@ -918,14 +896,14 @@ describe("request boundary compaction", () => {
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("same directive");
 		await f.session.prompt("same directive");
-		expect(f.session.getFollowUpMessages()).toEqual(["same directive", "same directive"]);
-		f.setSummary(async () => answer("short summary"));
-		await f.session.prompt("resume");
-		expect(JSON.stringify(f.requests.at(-1)?.messages).match(/same directive/g)).toHaveLength(2);
+		expect(f.session.getFollowUpMessages()).toEqual([]);
+		const normal = f.requests.filter((request) => !request.summary);
+		expect(normal).toHaveLength(2);
+		expect(JSON.stringify(normal[1].messages).match(/same directive/g)).toHaveLength(2);
 		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
-	it("discards a summary if the branch changes before commit", async () => {
+	it("commits a summary if the branch changes before commit", async () => {
 		const f = await fixture();
 		const first = f.sm.getBranch()[0].id;
 		f.setSummary(async () => {
@@ -933,11 +911,11 @@ describe("request boundary compaction", () => {
 			return answer("old branch summary");
 		});
 		await f.session.prompt("continue");
-		expect(f.sm.getEntries().some((e) => e.type === "compaction")).toBe(false);
-		expect(f.session.compactionPause?.reason).toBe("context-changed");
+		expect(f.sm.getEntries().some((e) => e.type === "compaction")).toBe(true);
+		expect(f.session.compactionPause).toBeNull();
 	});
 
-	it("restores the authoritative pause and queue in both snapshots, and refuses GC", async () => {
+	it("reports no pause or queue after failure and allows idle GC", async () => {
 		const f = await fixture();
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("pending");
@@ -954,51 +932,40 @@ describe("request boundary compaction", () => {
 		const count = f.requests.length;
 		expect(backend.getLoadedSessions()[0].compactionPause).toEqual(f.session.compactionPause);
 		expect(backend.getSessionBaseline(f.session.sessionId).transcript).toMatchObject({
-			compactionPause: { reason: "failed" },
-			followUpQueue: ["pending"],
+			compactionPause: null,
+			followUpQueue: [],
 		});
-		expect(await backend.closeSession(f.session.sessionId, "gc")).toEqual({ closed: false });
+		expect(await backend.closeSession(f.session.sessionId, "gc")).toEqual({ closed: true });
 		expect(f.requests).toHaveLength(count);
 		registry.delete(f.session.sessionId);
 		backend.dispose();
 	});
 
-	it("includes accepted corrections and attachments during recovery in a single dispatch", async () => {
+	it("consumes queued corrections and attachments once during a summary", async () => {
 		const f = await fixture();
-		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
-		await f.session.prompt("old pending instruction");
 		const image = { type: "image" as const, data: "isolated-image-payload", mimeType: "image/png" };
+		const entered = deferred<void>();
+		const release = deferred<void>();
+		f.setSummary(async () => {
+			entered.resolve();
+			await release.promise;
+			return answer("short summary");
+		});
+		const running = f.session.prompt("original instruction");
+		await entered.promise;
 		f.session.agent.followUp({
 			role: "user",
 			timestamp: Date.now(),
 			content: [{ type: "text", text: "attachment" }, image],
 		});
-		let entered = () => {};
-		const started = new Promise<void>((resolve) => {
-			entered = resolve;
-		});
-		let release = () => {};
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		let summaries = 0;
-		f.setSummary(async () => {
-			summaries++;
-			entered();
-			await gate;
-			return answer("short summary");
-		});
-		const recovering = f.session.prompt("resume");
-		await started;
 		await f.session.prompt("latest correction", { streamingBehavior: "followUp" });
-		expect(summaries).toBe(1);
-		release();
-		await recovering;
-		expect(f.requests.filter((r) => !r.summary)).toHaveLength(1);
-		const text = JSON.stringify(f.requests.at(-1)?.messages);
-		expect(text).toContain(image.data);
-		expect(text.indexOf("old pending instruction")).toBeLessThan(text.indexOf("resume"));
-		expect(text.indexOf("resume")).toBeLessThan(text.indexOf("latest correction"));
+		release.resolve();
+		await running;
+		const normal = f.requests.filter((r) => !r.summary);
+		const text = JSON.stringify(normal.at(-1)?.messages);
+		for (const value of ["original instruction", "attachment", image.data, "latest correction"]) {
+			expect(text.split(value)).toHaveLength(2);
+		}
 		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
@@ -1014,12 +981,7 @@ describe("request boundary compaction", () => {
 		await f.session.prompt("larger window");
 		expect(f.requests.map((r) => r.summary)).toEqual([false]);
 		expect(manager.getCompactionSettings(model).reserveTokens).toBe(16_384);
-		expect(f.policy.retry).toEqual({
-			enabled: true,
-			maxRetries: 5,
-			baseDelayMs: 2000,
-			maxAgentDelayMs: 32000,
-		});
+		expect(manager.getRetrySettings().enabled).toBe(false);
 	});
 
 	it("keeps explicit overflow recovery bounded even if the retried normal request still overflows", async () => {
@@ -1028,10 +990,10 @@ describe("request boundary compaction", () => {
 		await f.session.prompt("continue");
 		expect(f.requests.filter((r) => !r.summary)).toHaveLength(2);
 		expect(f.sm.getBranch().filter((e) => e.type === "compaction")).toHaveLength(1);
-		expect(f.session.compactionPause?.reason).toBe("failed");
+		expect(f.session.compactionPause).toBeNull();
 	});
 
-	it("does not restore withdrawn queue items when a recovery is interrupted after message publication", async () => {
+	it("keeps an already dispatched input after clearing the queue during preparation", async () => {
 		const f = await fixture();
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("withdraw this directive");
@@ -1044,28 +1006,28 @@ describe("request boundary compaction", () => {
 				clear = false;
 				f.session.clearQueue();
 			}
-			return update;
+			return update ?? undefined;
 		};
 		await f.session.prompt("resume");
-		expect(f.requests.every((r) => r.summary)).toBe(true);
-		expect(f.session.getFollowUpMessages()).toEqual(["resume"]);
+		expect(f.session.getFollowUpMessages()).toEqual([]);
 		await f.session.prompt("inspect only");
 		expect(f.requests.at(-1)?.summary).toBe(false);
-		expect(JSON.stringify(f.requests.at(-1)?.messages)).not.toContain("withdraw this directive");
+		expect(JSON.stringify(f.requests.at(-1)?.messages).split("withdraw this directive")).toHaveLength(2);
 	});
 
-	it("checks the dispatch snapshot synchronously after the asynchronous request preparation returns", async () => {
+	it("dispatches after a model change during asynchronous request preparation", async () => {
 		const f = await fixture({ usage: 100 });
 		const prepare = f.session.agent.prepareRequest;
 		f.session.agent.prepareRequest = async (request, signal) => {
 			const update = await prepare?.(request, signal);
 			await f.session.setModel({ ...model, contextWindow: 1_000_000 });
-			return update;
+			return update ?? undefined;
 		};
 		await f.session.prompt("continue");
-		expect(f.requests).toEqual([]);
-		expect(f.session.compactionPause?.reason).toBe("context-changed");
-		expect(f.session.getFollowUpMessages()).toEqual(["continue"]);
+		expect(f.requests).toHaveLength(1);
+		expect(JSON.stringify(f.requests[0].messages)).toContain("continue");
+		expect(f.session.compactionPause).toBeNull();
+		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
 	it("retains next-turn and steering custom payloads across a failed preparation", async () => {
@@ -1081,13 +1043,9 @@ describe("request boundary compaction", () => {
 		});
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("pending user");
-		expect(f.requests.every((request) => request.summary)).toBe(true);
-		f.setSummary(async () => answer("short summary"));
-		await f.session.prompt("resume");
 		const requests = f.requests.filter((request) => !request.summary);
-		expect(requests).toHaveLength(1);
-		for (const text of ["next-turn evidence", "steering evidence", "pending user", "resume"]) {
-			expect(JSON.stringify(requests[0].messages).split(text)).toHaveLength(2);
+		for (const text of ["next-turn evidence", "steering evidence", "pending user"]) {
+			expect(JSON.stringify(requests.at(-1)?.messages).split(text)).toHaveLength(2);
 		}
 		expect(f.session.agent.getQueuedMessages()).toEqual([]);
 	});
@@ -1116,7 +1074,8 @@ describe("request boundary compaction", () => {
 		} finally {
 			release();
 		}
-		await running;
+		if (operation === "dispose") await expect(running).rejects.toThrow("Session is disposed");
+		else await running;
 		if (operation === "reload") {
 			expect(f.sm.getEntries().some((entry) => entry.type === "compaction")).toBe(true);
 			expect(f.requests.filter((request) => !request.summary)).toHaveLength(1);
@@ -1155,7 +1114,7 @@ describe("request boundary compaction", () => {
 	});
 
 	it.each([false, true])(
-		"reconciles published pending inputs after pause, branch changed: %s",
+		"preserves duplicate inputs and attachments after model and branch changes: %s",
 		async (changeBranch) => {
 			const f = await fixture({ usage: 100 });
 			const target = f.sm.getBranch()[1].id;
@@ -1167,10 +1126,10 @@ describe("request boundary compaction", () => {
 					change = false;
 					await f.session.setModel({ ...model, contextWindow: 1_000_000 });
 				}
-				return update;
+				return update ?? undefined;
 			};
 			await f.session.prompt("retain this directive");
-			expect(f.session.compactionPause?.reason).toBe("context-changed");
+			expect(f.session.compactionPause).toBeNull();
 			const image = { type: "image" as const, data: "isolated-image-data", mimeType: "image/png" };
 			f.session.agent.followUp({
 				role: "user",
@@ -1180,9 +1139,9 @@ describe("request boundary compaction", () => {
 			if (changeBranch) await f.session.navigateTree(target);
 			await f.session.prompt("latest correction");
 			const normal = f.requests.filter((request) => !request.summary);
-			expect(normal).toHaveLength(1);
-			const text = JSON.stringify(normal[0].messages);
-			expect(text.split("retain this directive")).toHaveLength(3);
+			expect(normal).toHaveLength(2);
+			const text = JSON.stringify(normal[1].messages);
+			expect(text.split("retain this directive")).toHaveLength(changeBranch ? 2 : 3);
 			expect(text).toContain(image.data);
 			expect(text.indexOf("retain this directive")).toBeLessThan(text.indexOf("latest correction"));
 			expect(f.session.agent.getQueuedMessages()).toEqual([]);
@@ -1239,7 +1198,7 @@ describe("request boundary compaction", () => {
 	);
 
 	it.each(["cancel", "model", "branch"] as const)(
-		"discards a virtual route after %s during routing",
+		"preserves cancellation and otherwise dispatches a virtual route after %s during routing",
 		async (operation) => {
 			const f = await fixture({ usage: 100 });
 			const target = f.sm.getBranch()[1].id;
@@ -1263,22 +1222,16 @@ describe("request boundary compaction", () => {
 			release.resolve();
 			await running;
 			await stopping;
-			expect(f.requests).toEqual([]);
+			expect(f.requests).toHaveLength(operation === "cancel" ? 0 : 1);
 			expect(f.session.isIdle).toBe(true);
-			expect(f.session.compactionPause?.reason ?? null).toBe(
-				operation === "cancel" ? null : "context-changed",
-			);
-			expect(
-				f.sm
-					.getBranch()
-					.some((entry) => entry.type === "custom" && entry.customType === "pi.virtual-model-state"),
-			).toBe(false);
-			expect(f.session.getFollowUpMessages()).toContain("pending routed input");
+			expect(f.session.compactionPause).toBeNull();
+			if (operation === "cancel") expect(f.session.getFollowUpMessages()).toContain("pending routed input");
+			else expect(JSON.stringify(f.requests[0].messages)).toContain("pending routed input");
 		},
 	);
 
 	it.each(["auth", "route"] as const)(
-		"shares the per-summary budget across %s preparation and stream failures",
+		"reports thrown %s preparation failures without scheduled retries when disabled",
 		async (phase) => {
 			const f = await fixture();
 			let preparations = 0;
@@ -1287,87 +1240,60 @@ describe("request boundary compaction", () => {
 				f.session.agent.streamFunction = streamSimple;
 				f.session.modelRuntime.getAuth = async () => {
 					preparations++;
-					throw new Error("fetch failed", { cause: { code: "ECONNRESET" } });
+					throw new Error("fetch failed");
 				};
 			} else {
 				f.session.modelRuntime.resolveModel = async (_model, _messages, options) => {
 					if (options.reason === "direct") {
 						preparations++;
-						if (preparations <= 2) throw new Error("fetch failed");
+						throw new Error("fetch failed");
 					}
 					return { model, thinkingLevel: "off" };
 				};
 				await f.session.setModel(virtualModel());
-				f.setSummary(async () => answer("", 0, "fetch failed"));
 			}
-			vi.useFakeTimers();
-			try {
-				const running = f.session.prompt("temporary summary preparation failure");
-				await vi.advanceTimersByTimeAsync(0);
-				expect(preparations).toBe(1);
-				for (const [index, delay] of [2000, 4000, 8000, 16000, 32000].entries()) {
-					await vi.advanceTimersByTimeAsync(delay - 1);
-					expect(preparations).toBe(index + 1);
-					await vi.advanceTimersByTimeAsync(1);
-					expect(preparations).toBe(index + 2);
-				}
-				await running;
-				expect(
-					f.events
-						.filter((event) => event.type === "summarization_retry_scheduled")
-						.map((event) => event.delayMs),
-				).toEqual([2000, 4000, 8000, 16000, 32000]);
-				expect(f.session.compactionPause?.reason).toBe("failed");
-				if (phase === "route") expect(f.requests.filter((request) => request.summary)).toHaveLength(4);
-			} finally {
-				vi.useRealTimers();
-			}
+			await f.session.prompt("temporary summary preparation failure");
+			expect(preparations).toBe(2);
+			expect(f.events.filter((event) => event.type === "compaction_start")).toHaveLength(2);
+			expect(f.events.some((event) => event.type === "summarization_retry_scheduled")).toBe(false);
+			expect(f.session.compactionPause).toBeNull();
+			expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
 		},
 	);
 
-	it("retries only the second split part when its summary routing fails", async () => {
+	it("uses one summary route for both parts of a successful split summary", async () => {
 		const f = await fixture({ split: true });
-		f.policy.retry.baseDelayMs = 1;
 		let preparations = 0;
 		f.session.modelRuntime.resolveModel = async (_model, _messages, options) => {
-			if (options.reason === "direct" && ++preparations > 1 && preparations < 5)
-				throw new Error("fetch failed");
+			if (options.reason === "direct") preparations++;
 			return { model, thinkingLevel: "off" };
 		};
 		await f.session.setModel(virtualModel());
 		await f.session.prompt("split routed summary");
-		expect(preparations).toBe(5);
-		expect(f.requests.filter((request) => request.summary)).toHaveLength(2);
-		expect(f.requests.filter((request) => !request.summary)).toHaveLength(1);
+		expect(preparations).toBe(1);
+		expect(f.requests.map((request) => request.summary)).toEqual([true, true, false]);
+		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
 		expect(f.session.compactionPause).toBeNull();
 	});
 
-	it.each(["permanent", "cancel"] as const)(
-		"does not retry summary preparation after %s",
-		async (operation) => {
-			const f = await fixture();
-			let preparations = 0;
-			f.session.modelRuntime.resolveModel = async (_model, _messages, options) => {
-				if (options.reason === "direct") {
-					preparations++;
-					throw new Error(operation === "permanent" ? "401 Unauthorized" : "fetch failed");
-				}
-				return { model, thinkingLevel: "off" };
-			};
-			await f.session.setModel(virtualModel());
-			let stopping: Promise<void> | undefined;
-			if (operation === "cancel")
-				f.session.subscribe((event) => {
-					if (event.type === "summarization_retry_scheduled") stopping = f.session.abort();
-				});
-			await f.session.prompt("summary preparation should stop");
-			await stopping;
-			expect(preparations).toBe(1);
-			expect(f.requests).toEqual([]);
-			expect(f.session.isIdle).toBe(true);
-			expect(f.session.compactionPause?.reason ?? null).toBe(operation === "cancel" ? null : "failed");
-		},
-	);
+	it("reports permanent summary route failure and continues the normal request", async () => {
+		const f = await fixture();
+		let preparations = 0;
+		f.session.modelRuntime.resolveModel = async (_model, _messages, options) => {
+			if (options.reason === "direct") {
+				preparations++;
+				throw new Error("401 Unauthorized");
+			}
+			return { model, thinkingLevel: "off" };
+		};
+		await f.session.setModel(virtualModel());
+		await f.session.prompt("summary preparation should stop");
+		expect(preparations).toBe(2);
+		expect(f.requests.map((request) => request.summary)).toEqual([false]);
+		expect(f.session.isIdle).toBe(true);
+		expect(f.session.compactionPause).toBeNull();
+	});
+
 	it("checks the physical route after overflow recovery without a second compaction", async () => {
 		const f = await fixture({ usage: 100 });
 		const reasons: string[] = [];
@@ -1389,7 +1315,7 @@ describe("request boundary compaction", () => {
 		expect(f.session.compactionPause).toBeNull();
 	});
 
-	it("does not stream a summary after its slow route ignores cancellation and returns late", async () => {
+	it("does not commit a summary after its slow route ignores cancellation and returns late", async () => {
 		const f = await fixture();
 		const entered = deferred<void>(),
 			release = deferred<void>();
@@ -1407,7 +1333,8 @@ describe("request boundary compaction", () => {
 		release.resolve();
 		await running;
 		await stopping;
-		expect(f.requests).toEqual([]);
+		expect(f.requests.map((request) => request.summary)).toEqual([true]);
+		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
 		expect(f.events.some((event) => event.type === "summarization_retry_scheduled")).toBe(false);
 		expect(f.session.compactionPause).toBeNull();
 		expect(f.session.isIdle).toBe(true);

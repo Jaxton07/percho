@@ -1,10 +1,11 @@
-import { type ChartResult, chartHasData } from "@percho/shared";
+import { type ChartResult, chartHasData, truncateDetail } from "@percho/shared";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../../i18n";
 import { useEdgeFade } from "../../../lib/use-edge-fade";
 import { CloseIcon, CopyIcon, ExpandArrowIcon } from "../../icons";
 import { Tooltip } from "../../ui/Tooltip";
+import { ErrorCard } from "../ErrorCard";
 import { loadChartEngine } from "./chart-loader";
 import { chartPalettes } from "./palettes";
 
@@ -26,14 +27,18 @@ function ChartCanvas({
 	const handle = useRef<Handle | null>(null);
 	const selectedRef = useRef(selected);
 	selectedRef.current = selected;
-	const [failedView, setFailedView] = useState<{ chart: ChartResult; selected: Selection } | null>(null);
+	const [failedView, setFailedView] = useState<{
+		chart: ChartResult;
+		selected: Selection;
+		detail: string;
+	} | null>(null);
 	const failed = failedView !== null && failedView.chart === chart && failedView.selected === selected;
 	const draw = useCallback(
 		(operation: () => void) => {
 			try {
 				operation();
-			} catch {
-				setFailedView({ chart, selected: selectedRef.current });
+			} catch (error) {
+				setFailedView({ chart, selected: selectedRef.current, detail: truncateDetail(String(error)) });
 			}
 		},
 		[chart],
@@ -60,8 +65,9 @@ function ChartCanvas({
 					handle.current = mountChart(target, chart, { selected: selectedRef.current, visiblePercentLabel });
 				});
 			},
-			() => {
-				if (active) setFailedView({ chart, selected: selectedRef.current });
+			(error) => {
+				if (active)
+					setFailedView({ chart, selected: selectedRef.current, detail: truncateDetail(String(error)) });
 			},
 		);
 		return () => {
@@ -77,7 +83,18 @@ function ChartCanvas({
 	}, [draw, selected]);
 	return (
 		<>
-			{failed && <p className="py-12 text-center text-ui-13 text-ink-dim">{t("tool.chart.displayError")}</p>}
+			{failed && (
+				<ErrorCard
+					title={t("tool.chart.displayError")}
+					severity="error"
+					detail={failedView.detail}
+					actions={
+						<button type="button" className="error-note-act" onClick={() => setFailedView(null)}>
+							{t("message.imageRetry")}
+						</button>
+					}
+				/>
+			)}
 			<div
 				ref={element}
 				role="img"
@@ -360,11 +377,13 @@ export const ChartCard = memo(
 				{chart.option.title?.subtext && (
 					<p className="line-clamp-3 break-words text-ui-11 text-ink-dim">{chart.option.title.subtext}</p>
 				)}
-				{feedback && (
+				{feedback === "copyFailed" ? (
+					<ErrorCard title={t("tool.chart.copyFailed")} severity="error" />
+				) : feedback === "copied" ? (
 					<p role="status" className="text-ui-11 text-ink-dim">
-						{t(`tool.chart.${feedback}`)}
+						{t("tool.chart.copied")}
 					</p>
-				)}
+				) : null}
 				{source ? (
 					<Configuration json={json} />
 				) : !hasData ? (

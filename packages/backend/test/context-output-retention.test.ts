@@ -46,9 +46,9 @@ test.each([
 		const session = await app.create();
 		await app.run(session.sessionId, `Earlier completed turn ${"Earlier facts. ".repeat(100)}`);
 		await app.run(session.sessionId, `SEED_BUDGET ${"Saved earlier user facts. ".repeat(100)}`);
-		expect(summaries).toBe(0);
+		expect(summaries).toBe(scenario.summary ? 1 : 0);
 		await app.run(session.sessionId, "Continue with one new request");
-		expect(summaries > 0).toBe(scenario.summary);
+		expect(summaries).toBe(scenario.summary ? 1 : 0);
 		expect(await readFile(path, "utf8")).toBe(JSON.stringify(settings));
 	} finally {
 		await app.close();
@@ -154,13 +154,13 @@ test("one production session keeps original output before the 80% line and prese
 		await writeFile(join(app.cwd, "integrated.txt"), original);
 		const session = await app.create();
 		await app.run(session.sessionId, "MAKE_LONG save the actual output");
-		await app.run(session.sessionId, "KEEP_LONG use the original facts before normal compression");
-		expect(summaries).toBe(0);
-		expect(beforeCompaction?.content).toEqual([{ type: "text", text: original }]);
 		const prefix = await readFile(session.sessionFile as string, "utf8");
+		await app.run(session.sessionId, "KEEP_LONG use the original facts before normal compression");
+		expect(summaries).toBe(1);
+		expect(beforeCompaction?.content).toEqual([{ type: "text", text: original }]);
 		await app.run(session.sessionId, "AFTER_COMPACTION continue from the summary after the normal threshold");
 		expect(reasons).toEqual(["threshold"]);
-		expect(summaries).toBeGreaterThan(0);
+		expect(summaries).toBe(1);
 		expect(afterCompaction).toBeUndefined();
 		const saved = await readFile(session.sessionFile as string, "utf8");
 		expect(saved.startsWith(prefix)).toBe(true);

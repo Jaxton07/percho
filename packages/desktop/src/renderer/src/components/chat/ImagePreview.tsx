@@ -2,6 +2,7 @@ import { type DisplayImage, type ImageInput, isReferenceImage } from "@percho/sh
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
+import { ErrorCircleIcon } from "../icons";
 import { subscribeImageInvalidation } from "./history-image/image-invalidation";
 import { imageReader } from "./history-image/image-reader";
 
@@ -38,6 +39,11 @@ export function ImagePreviewOverlay({
 	const current = list[index];
 	const [resolved, setResolved] = useState<{ image: DisplayImage; src: string } | null>(null);
 	const [failed, setFailed] = useState(false);
+	// 切换图片时清除上一张的解码失败。
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 仅在图片变化时重置
+	useEffect(() => {
+		setFailed(false);
+	}, [current]);
 	useEffect(() => {
 		if (!current || !isReferenceImage(current)) return;
 		let disposed = false;
@@ -115,15 +121,21 @@ export function ImagePreviewOverlay({
 			className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-8"
 			onClick={onClose}
 		>
-			{src ? (
+			{src && !failed ? (
 				<img
 					src={src}
 					alt={t("message.image")}
 					className="max-h-full max-w-full rounded-lg object-contain"
 					decoding="async"
+					onError={() => setFailed(true)}
 				/>
 			) : (
-				<span className="text-ui-13 text-white/80">
+				<span className="flex items-center gap-2 text-ui-13 text-white/80">
+					{failed && (
+						<span className="error-note-sev text-err">
+							<ErrorCircleIcon />
+						</span>
+					)}
 					{t(failed ? "message.imageLoadError" : "message.imagePending")}
 				</span>
 			)}
