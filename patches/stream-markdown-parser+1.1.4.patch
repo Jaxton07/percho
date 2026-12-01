@@ -1,0 +1,122 @@
+diff --git a/node_modules/stream-markdown-parser/dist/index.js b/node_modules/stream-markdown-parser/dist/index.js
+index 2c6cf82..d01f140 100644
+--- a/node_modules/stream-markdown-parser/dist/index.js
++++ b/node_modules/stream-markdown-parser/dist/index.js
+@@ -14065,6 +14065,8 @@
+ 		inlineToken$1.children = [];
+ 		s.push("paragraph_close", "p", -1);
+ 	};
++	// Inline rules revisit one parse state at every marker; build its exclusion ranges once.
++	const inlineMathRanges = new WeakMap();
+ 	const mathInline = (state, silent) => {
+ 		const s = state;
+ 		const strict = !!mathOpts?.strictDelimiters;
+@@ -14092,6 +14094,18 @@
+ 				return true;
+ 			}
+ 		}
++		let ranges = inlineMathRanges.get(s);
++		if (!ranges || ranges.src !== s.src) {
++			const hasMath = s.src.includes("$") || s.src.includes("\\(");
++			ranges = {
++				src: s.src,
++				hasMath,
++				codeSpanRanges: hasMath ? buildCodeSpanRanges(s.src) : [],
++				imageRanges: hasMath ? buildImageRanges(s.src, allowLoading) : []
++			};
++			inlineMathRanges.set(s, ranges);
++		}
++		if (!ranges.hasMath) return false;
+ 		const delimiters = [
+ 			["$$", "$$"],
+ 			["$", "$"],
+@@ -14104,8 +14118,7 @@
+ 		const initialPos = currentStart;
+ 		for (const [open, close] of delimiters) {
+ 			const src = s.src;
+-			const codeSpanRanges = buildCodeSpanRanges(src);
+-			const imageRanges = buildImageRanges(src, allowLoading);
++			const { codeSpanRanges, imageRanges } = ranges;
+ 			let foundAny = false;
+ 			if (open === "$$" && searchPos !== initialPos) searchPos = initialPos;
+ 			let lastIndex = -1;
+@@ -15545,7 +15558,8 @@
+ 
+ //#endregion
+ //#region src/parser/inline-parsers/index.ts
+-const STRIKETHROUGH_RE = /[^~]*~{2,}[^~]+/;
++// These boolean checks need only the marker and its next character, not a greedy prefix/run.
++const STRIKETHROUGH_RE = /~~[^~]/;
+ const HAS_STRONG_RE = /\*\*/;
+ const INLINE_REPARSE_MARKER_RE = /[[_*^~]/;
+ const ESCAPED_PUNCTUATION_RE = /\\([\\()[\]`$|*_\-!])/g;
+@@ -15902,7 +15916,7 @@
+ 				index: idx
+ 			});
+ 		}
+-		if (/[^*]*\*[^*]+/.test(content)) {
++		if (/\*[^*]/.test(content)) {
+ 			const idx = rawSource ? findNextUnescapedAsterisk(rawSource, 0) : content.indexOf("*");
+ 			if (rawSource && idx === -1) return false;
+ 			if (idx !== -1) markerCandidates.push({
+diff --git a/node_modules/stream-markdown-parser/dist/index.cjs b/node_modules/stream-markdown-parser/dist/index.cjs
+index db2c47f..257b76c 100644
+--- a/node_modules/stream-markdown-parser/dist/index.cjs
++++ b/node_modules/stream-markdown-parser/dist/index.cjs
+@@ -14066,6 +14066,8 @@
+ 		inlineToken$1.children = [];
+ 		s.push("paragraph_close", "p", -1);
+ 	};
++	// Inline rules revisit one parse state at every marker; build its exclusion ranges once.
++	const inlineMathRanges = new WeakMap();
+ 	const mathInline = (state, silent) => {
+ 		const s = state;
+ 		const strict = !!mathOpts?.strictDelimiters;
+@@ -14093,6 +14095,18 @@
+ 				return true;
+ 			}
+ 		}
++		let ranges = inlineMathRanges.get(s);
++		if (!ranges || ranges.src !== s.src) {
++			const hasMath = s.src.includes("$") || s.src.includes("\\(");
++			ranges = {
++				src: s.src,
++				hasMath,
++				codeSpanRanges: hasMath ? buildCodeSpanRanges(s.src) : [],
++				imageRanges: hasMath ? buildImageRanges(s.src, allowLoading) : []
++			};
++			inlineMathRanges.set(s, ranges);
++		}
++		if (!ranges.hasMath) return false;
+ 		const delimiters = [
+ 			["$$", "$$"],
+ 			["$", "$"],
+@@ -14105,8 +14119,7 @@
+ 		const initialPos = currentStart;
+ 		for (const [open, close] of delimiters) {
+ 			const src = s.src;
+-			const codeSpanRanges = buildCodeSpanRanges(src);
+-			const imageRanges = buildImageRanges(src, allowLoading);
++			const { codeSpanRanges, imageRanges } = ranges;
+ 			let foundAny = false;
+ 			if (open === "$$" && searchPos !== initialPos) searchPos = initialPos;
+ 			let lastIndex = -1;
+@@ -15546,7 +15559,8 @@
+ 
+ //#endregion
+ //#region src/parser/inline-parsers/index.ts
+-const STRIKETHROUGH_RE = /[^~]*~{2,}[^~]+/;
++// These boolean checks need only the marker and its next character, not a greedy prefix/run.
++const STRIKETHROUGH_RE = /~~[^~]/;
+ const HAS_STRONG_RE = /\*\*/;
+ const INLINE_REPARSE_MARKER_RE = /[[_*^~]/;
+ const ESCAPED_PUNCTUATION_RE = /\\([\\()[\]`$|*_\-!])/g;
+@@ -15903,7 +15917,7 @@
+ 				index: idx
+ 			});
+ 		}
+-		if (/[^*]*\*[^*]+/.test(content)) {
++		if (/\*[^*]/.test(content)) {
+ 			const idx = rawSource ? findNextUnescapedAsterisk(rawSource, 0) : content.indexOf("*");
+ 			if (rawSource && idx === -1) return false;
+ 			if (idx !== -1) markerCandidates.push({
