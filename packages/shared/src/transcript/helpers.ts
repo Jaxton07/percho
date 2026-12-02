@@ -36,10 +36,9 @@ export function emptyStreaming(): StreamingState {
 }
 
 /** Keep results on their root tool's side of the existing first-body anchor. */
-export function splitStreamingResults(streaming: StreamingState) {
+export function splitStreamingResults(streaming: StreamingState, textBlockIndex = streaming.textBlockIndex) {
 	const beforeBody = (result: { blockIndex?: number }) =>
-		streaming.textBlockIndex == null ||
-		(result.blockIndex != null && result.blockIndex < streaming.textBlockIndex);
+		textBlockIndex == null || (result.blockIndex != null && result.blockIndex < textBlockIndex);
 	const runs: Array<{ run: SubagentRunUi; blockIndex?: number; callOrder: number }> =
 		streaming.subagentRuns.map((run) => ({ run, callOrder: 0 }));
 	for (const placement of Object.values(streaming.subagentByToolCallId)) {

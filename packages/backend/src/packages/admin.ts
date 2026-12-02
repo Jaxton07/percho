@@ -6,8 +6,15 @@ import type {
 	CatalogSearchResult,
 	ConfiguredPackageInfo,
 	PackageUpdateInfo,
+	PackageUpdateResult,
 } from "@percho/shared";
-import { NPM_NOT_FOUND_SENTINEL, npmSourceToPackageName } from "@percho/shared";
+import {
+	isExactPackageVersion,
+	isNewerVersion,
+	NPM_NOT_FOUND_SENTINEL,
+	npmSourceToPackageName,
+	updatableNpmPackageName,
+} from "@percho/shared";
 import { createLogger } from "../log";
 import { fetchPackageCatalog } from "./catalog";
 
@@ -23,6 +30,7 @@ export { NPM_NOT_FOUND_SENTINEL };
 export interface PackageContext {
 	cwd: string;
 	projectTrusted: boolean;
+	validate?: () => void;
 }
 
 /** 判断错误是否为 spawn npm ENOENT（GUI 启动 PATH 不含 npm 安装目录时的典型报错，issue #18） */
@@ -144,6 +152,77 @@ export class PackageAdmin {
 			if (!removed) throw new Error(`Package not installed: ${source}`);
 		});
 		log.info("package removed", source, { scope });
+	}
+
+	async updatePackage(
+		source: string,
+		scope: "user" | "project",
+		targetVersion: string,
+		context?: PackageContext,
+	): Promise<PackageUpdateResult> {
+		const work = this.mutationQueue.then(async (): Promise<PackageUpdateResult> => {
+			let stage: "context" | "before-install" | "install" | "verify" = "before-install";
+			let from: string | undefined;
+			let to: string | undefined;
+			try {
+				stage = "context";
+				if (scope === "project" && !context?.projectTrusted)
+					throw new Error("Project package update requires a trusted session");
+				context?.validate?.();
+				stage = "before-install";
+				const name = updatableNpmPackageName(source);
+				if (!name || !isExactPackageVersion(targetVersion))
+					throw new Error("Invalid package source or target version");
+				const { packageManager } = this.createPackageManager(scope === "project" ? context : undefined);
+				const entry = packageManager
+					.listConfiguredPackages()
+					.find((p) => p.source === source && p.scope === scope);
+				if (!entry) throw new Error(`Package not configured: ${source}`);
+				from = await this.readInstalledVersion(entry.installedPath);
+				if (!from || !isExactPackageVersion(from))
+					throw new Error(`Installed package version unavailable: ${source}`);
+				if (!isNewerVersion(targetVersion, from)) return { status: "skipped", from, to: from };
+				stage = "context";
+				context?.validate?.();
+				stage = "install";
+				await packageManager.install(`npm:${name}@${targetVersion}`, { local: scope === "project" });
+				stage = "verify";
+				const fresh = this.createPackageManager(scope === "project" ? context : undefined).packageManager;
+				const installed = fresh
+					.listConfiguredPackages()
+					.find((p) => p.source === source && p.scope === scope);
+				to = await this.readInstalledVersion(installed?.installedPath);
+				if (!to || !isExactPackageVersion(to))
+					throw new Error(`Installed package version unavailable after update: ${source}`);
+				if (to !== from && to !== targetVersion)
+					throw new Error(`Installed version ${to} does not match target ${targetVersion}`);
+				let reload: { reloaded: number; busy: number; failed: number };
+				try {
+					const report = (await this.deps.reloadIdleSessions(
+						scope === "project" ? context?.cwd : undefined,
+					)) as { reloaded: number; skipped: { reason: string }[] };
+					reload = {
+						reloaded: report.reloaded,
+						busy: report.skipped.filter((s) => s.reason !== "failed").length,
+						failed: report.skipped.filter((s) => s.reason === "failed").length,
+					};
+				} catch (err) {
+					log.warn("package reload failed", err);
+					reload = { reloaded: 0, busy: 0, failed: 1 };
+				}
+				return { status: to === from ? "unchanged" : "updated", from, to, reload };
+			} catch (err) {
+				let error = err instanceof Error ? err.message : String(err);
+				if (isNpmSpawnEnoent(err))
+					error = `${NPM_NOT_FOUND_SENTINEL}: npm executable not found on PATH (install Node.js, then restart the app)`;
+				return { status: "failed", stage, error, ...(from ? { from } : {}), ...(to ? { to } : {}) };
+			}
+		});
+		this.mutationQueue = work.then(
+			() => {},
+			() => {},
+		);
+		return work;
 	}
 
 	/** 复用 SDK 的路径解析，覆盖项目安装和旧全局安装目录。 */

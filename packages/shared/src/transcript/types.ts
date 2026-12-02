@@ -193,7 +193,7 @@ export interface StreamingState {
 	rawToolOutputs?: Record<string, string>;
 	/** 到达顺序的活动序列（thinking / tool call 穿插），预览行数据源 */
 	activity: ActivityEntry[];
-	/** 首个 text 块的 contentIndex（正文起点锚）；null = 本 turn 尚无正文。同 turn 的工具按
+	/** 首个非纯空白 text 块的 contentIndex（正文起点锚）；null = 本 turn 尚无可见正文。同 turn 的工具按
 	 * blockIndex 与之比较分「正文前/正文后」——否则平铺模型会把正文后的工具（如
 	 * “任务完成，清空列表”+todo clear）倒挂到正文上方并进前一个折叠组，时序反转 */
 	textBlockIndex: number | null;

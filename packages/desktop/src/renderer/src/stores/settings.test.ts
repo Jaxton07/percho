@@ -15,6 +15,13 @@ const piMock = vi.hoisted(() => ({
 	getModelDiagnostics: vi.fn(async (): Promise<string | null> => null),
 	getModelPrefs: vi.fn(() => Promise.resolve({ hiddenModels: {}, subagentModels: {} })),
 	listSubagents: vi.fn(() => Promise.resolve([])),
+	loadUiState: vi.fn(async () => null),
+	getLoadedResources: vi.fn(async () => ({
+		skills: [],
+		skillDiagnostics: [],
+		extensions: [],
+		extensionErrors: [],
+	})),
 }));
 vi.mock("../api", () => ({
 	getPi: () =>
@@ -96,6 +103,23 @@ function resetStore() {
 beforeEach(() => {
 	vi.clearAllMocks();
 	resetStore();
+});
+
+it("does not refresh another project's resources when a package mutation finishes after switching", async () => {
+	useSessionsStore.setState({ activeSessionId: "project-a" });
+	let finish!: (value: never[]) => void;
+	piMock.listProviders.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+	);
+	const pending = useSettingsStore.getState().refreshAfterMutation("packages", "project-a");
+	await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+	useSessionsStore.setState({ activeSessionId: "project-b" });
+	finish([]);
+	await pending;
+	expect(piMock.getLoadedResources).not.toHaveBeenCalled();
 });
 
 describe("settings store：channelWatchEnabled（乐观更新 + 失败回滚）", () => {

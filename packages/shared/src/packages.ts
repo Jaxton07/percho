@@ -56,6 +56,35 @@ export interface PackageUpdateInfo {
 	latest: string;
 }
 
+export type PackageUpdateResult =
+	| {
+			status: "updated" | "unchanged" | "skipped";
+			from: string;
+			to: string;
+			reload?: { reloaded: number; busy: number; failed: number };
+	  }
+	| {
+			status: "failed";
+			stage: "context" | "before-install" | "install" | "verify";
+			error: string;
+			from?: string;
+			to?: string;
+	  };
+
+export function isExactPackageVersion(version: string): boolean {
+	return Boolean(
+		valid(version) && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version),
+	);
+}
+
+/** Only unpinned and latest npm sources are eligible for updates. */
+export function updatableNpmPackageName(source: string): string | null {
+	const match = /^npm:((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@latest)?$/.exec(source);
+	const name = match?.[1];
+	if (!name || name.length > 214 || name === "node_modules" || name === "favicon.ico") return null;
+	return name;
+}
+
 export function isNewerVersion(latest: string, installed: string): boolean {
 	return Boolean(valid(latest) && valid(installed) && gt(latest, installed));
 }

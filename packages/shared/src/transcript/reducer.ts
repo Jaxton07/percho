@@ -106,8 +106,8 @@ function applyAssistantMessageUpdate(streaming: StreamingState, e: AssistantStre
 			return {
 				...streaming,
 				text,
-				// 首个非空正文块位置 = 正文起点锚
-				textBlockIndex: text ? (streaming.textBlockIndex ?? e.contentIndex) : null,
+				// 首个非纯空白正文块位置 = 正文起点锚；原始空白仍保留在 text 中。
+				textBlockIndex: text.trim() ? (streaming.textBlockIndex ?? e.contentIndex) : null,
 			};
 		}
 		case "thinking_delta":
@@ -191,7 +191,9 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 	const hasResponse = (response as { role?: unknown } | undefined)?.role === "assistant";
 	const generation = hasResponse ? modelGenerationStats(response) : undefined;
 	const messages = [...state.messages];
-	const split = splitStreamingResults(streaming);
+	const hasVisibleText = Boolean(streaming.text.trim());
+	const textIdx = hasVisibleText ? streaming.textBlockIndex : null;
+	const split = splitStreamingResults(streaming, textIdx);
 	const runsMessage = (runs: SubagentRunUi[]): UIMessage[] =>
 		runs.length ? [{ kind: "subagent", id: newMessageId(), runs, timestamp: Date.now() }] : [];
 	const imageMessages = (images: StreamingState["pendingImages"]): UIMessage[] =>
@@ -205,13 +207,12 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 		}));
 	const before = [...runsMessage(split.beforeRuns), ...imageMessages(split.beforeImages)];
 	const after = [...runsMessage(split.afterRuns), ...imageMessages(split.afterImages)];
-	const textIdx = streaming.textBlockIndex;
 	const postTools = textIdx == null ? [] : streaming.tools.filter((t) => (t.blockIndex ?? 0) > textIdx);
 	const preTools =
 		textIdx == null ? streaming.tools : streaming.tools.filter((t) => (t.blockIndex ?? 0) < textIdx);
 	const hasMain = streaming.text || streaming.thinking || preTools.length || hasResponse;
 	if (hasMain) {
-		if (streaming.text && before.length) {
+		if (hasVisibleText && before.length) {
 			const hasMeta = streaming.thinking.length > 0 || preTools.length > 0;
 			if (hasMeta)
 				messages.push({
@@ -435,7 +436,9 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 					if (existing) tools[index] = { ...existing, ...fields };
 					else tools.push({ ...fields, key: newToolKey(), output: "", state: "running" });
 				});
-				const textBlockIndex = message.content.findIndex((block) => block.type === "text" && !!block.text);
+				const textBlockIndex = message.content.findIndex(
+					(block) => block.type === "text" && block.text.trim(),
+				);
 				return {
 					...streaming,
 					text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(""),

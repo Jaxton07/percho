@@ -33,6 +33,7 @@ import type {
 	CatalogSearchResult,
 	ConfiguredPackageInfo,
 	PackageUpdateInfo,
+	PackageUpdateResult,
 } from "./packages";
 import type {
 	MutationReceipt,
@@ -575,6 +576,19 @@ export const PACKAGES_CHANNELS = {
 	)<{ source: string; scope: "user" | "project"; sessionId?: string }, void>({
 		source: input.text,
 		scope: input.oneOf("user", "project"),
+		sessionId: input.optional(input.id),
+	}),
+	updatePackage: ch(
+		"packages:update",
+		"environment",
+		"mutation",
+	)<
+		{ source: string; scope: "user" | "project"; targetVersion: string; sessionId?: string },
+		PackageUpdateResult
+	>({
+		source: input.text,
+		scope: input.oneOf("user", "project"),
+		targetVersion: input.text,
 		sessionId: input.optional(input.id),
 	}),
 	/** 列出 settings.json 已配置的包（「已安装」态匹配用） */
