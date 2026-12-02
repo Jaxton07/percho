@@ -66,6 +66,30 @@ describe("频道自动继续回放", () => {
 	});
 });
 
+describe("空白文本的工具回放边界", () => {
+	const tool = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
+
+	it("纯空白两侧的工具不拆分，保留原文本", () => {
+		const result = toSessionMessages([
+			{ role: "assistant", content: [tool("a"), { type: "text", text: " \n\t" }, tool("b")] },
+		]);
+		expect(result).toHaveLength(1);
+		expect(result[0]).toMatchObject({ text: " \n\t", tools: [{ id: "a" }, { id: "b" }] });
+	});
+
+	it("空白后的工具仍在可见正文之前，正文后的工具单独排列", () => {
+		const result = toSessionMessages([
+			{
+				role: "assistant",
+				content: [{ type: "text", text: " \n" }, tool("a"), { type: "text", text: "正文" }, tool("b")],
+			},
+		]);
+		expect(result).toHaveLength(2);
+		expect(result[0]).toMatchObject({ text: " \n正文", tools: [{ id: "a" }] });
+		expect(result[1]).toMatchObject({ text: "", tools: [{ id: "b" }] });
+	});
+});
+
 describe("模型生成统计回放", () => {
 	it("从历史文件保留普通回复、工具回复和空内容回复的统计，拆分片段不重复计量", () => {
 		const messages = [

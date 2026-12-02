@@ -37,7 +37,7 @@ export function projectUiResults(
 			sources.set(current, {
 				calls: new Map(content.flatMap((b, i) => (b?.type === "toolCall" ? [[b.id, i] as const] : []))),
 				bodyIndex: content.findIndex(
-					(b) => b?.type === "text" && typeof b.text === "string" && b.text.length > 0,
+					(b) => b?.type === "text" && typeof b.text === "string" && b.text.trim().length > 0,
 				),
 				charts: [],
 				displays: [],
@@ -163,7 +163,7 @@ export function projectUiResults(
 					: [],
 			),
 		]);
-		if (original.text && display.before.length) {
+		if (original.text.trim() && display.before.length) {
 			result.push({
 				...original,
 				text: "",

@@ -337,9 +337,9 @@ export function toSessionMessages(
 				for (const tool of tools) toolById.set(tool.id, tool);
 				const text = blockText(raw.content);
 				const generation = modelGenerationStats(raw);
-				// 正文后的工具（块序在首个 text 块之后，同 turn 内 text→toolCall 交错）：拆成独立 meta 消息
+				// 正文后的工具（块序在首个非空白 text 块之后，同 turn 内 text→toolCall 交错）：拆成独立 meta 消息
 				// 排在正文消息之后，与 renderer finalizeStreaming 的拆分一致——否则渲染时会被倒挂到正文上方
-				const textIndex = content.findIndex((c) => c?.type === "text" && c.text);
+				const textIndex = content.findIndex((c) => c?.type === "text" && c.text?.trim());
 				const postBlocks = text && textIndex >= 0 ? toolBlocks.filter((b) => b.index > textIndex) : [];
 				if (postBlocks.length > 0) {
 					const preTools = toolBlocks.filter((b) => b.index < textIndex).map((b) => b.tool);

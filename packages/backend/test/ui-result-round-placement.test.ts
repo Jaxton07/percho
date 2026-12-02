@@ -9,6 +9,56 @@ const text = { type: "text" as const, text: "answer" };
 const later = { type: "toolCall" as const, id: "later", name: "read", arguments: {} };
 
 describe("同轮结果位置", () => {
+	it("子代理间的纯空白不拆组或重复插入结果", () => {
+		const manager = SessionManager.inMemory();
+		const second = { ...root, id: "second" };
+		const source = manager.appendMessage({
+			role: "assistant",
+			timestamp: 1,
+			content: [root, { type: "text", text: " \n" }, second],
+		} as AssistantMessage);
+		for (const [id, agent] of [
+			["root", "first"],
+			["second", "second"],
+		]) {
+			manager.appendCustomEntry(UI_RESULT_CUSTOM_TYPE, {
+				version: 1,
+				sourceEntryId: source,
+				rootToolCallId: id,
+				toolCallId: `${id}/0`,
+				order: 0,
+				timestamp: 2,
+				payload: { kind: "subagent", runs: [{ agent, status: "done" }] },
+			});
+		}
+		const history = toBranchSessionMessages(manager.getBranch());
+		expect(history.filter((m) => m.role === "assistant")).toHaveLength(1);
+		expect(history.filter((m) => m.role === "subagent")).toMatchObject([
+			{ runs: [{ agent: "first" }, { agent: "second" }] },
+		]);
+	});
+
+	it("空白后的子代理排在可见正文前，保留正文原样", () => {
+		const manager = SessionManager.inMemory();
+		const source = manager.appendMessage({
+			role: "assistant",
+			timestamp: 1,
+			content: [{ type: "text", text: " \n" }, root, text],
+		} as AssistantMessage);
+		manager.appendCustomEntry(UI_RESULT_CUSTOM_TYPE, {
+			version: 1,
+			sourceEntryId: source,
+			rootToolCallId: "root",
+			toolCallId: "root/0",
+			order: 0,
+			timestamp: 2,
+			payload: { kind: "subagent", runs: [{ agent: "worker", status: "done" }] },
+		});
+		const history = toBranchSessionMessages(manager.getBranch());
+		expect(history.map((m) => m.role)).toEqual(["assistant", "subagent", "assistant"]);
+		expect(history[0]).toMatchObject({ text: "", tools: [{ id: "root" }] });
+		expect(history[2]).toMatchObject({ text: " \nanswer", tools: [] });
+	});
 	it.each([true, false])("嵌套图片位于所属正文侧，pre=%s", (pre) => {
 		const manager = SessionManager.inMemory();
 		const source = manager.appendMessage({
