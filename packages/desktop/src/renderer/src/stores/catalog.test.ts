@@ -33,7 +33,7 @@ function resetStore() {
 		installErrors: {},
 		removingSources: {},
 		removeErrors: {},
-		configuredPackages: null,
+		inventory: null,
 	});
 }
 

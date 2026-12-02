@@ -1,8 +1,8 @@
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { type AgentSession, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { NPM_NOT_FOUND_SENTINEL } from "@percho/shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const external = vi.hoisted(() => ({
 	install: vi.fn(),
@@ -14,10 +14,18 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
 	return {
 		...actual,
-		SettingsManager: { create: external.settings },
+		SettingsManager: {
+			create: external.settings,
+			fromStorage: actual.SettingsManager.fromStorage.bind(actual.SettingsManager),
+		},
 		DefaultPackageManager: class {
-			constructor(options: unknown) {
+			private readonly settings: {
+				getGlobalSettings: () => { packages?: string[] };
+				getProjectSettings: () => { packages?: string[] };
+			};
+			constructor(options: { settingsManager: typeof this.settings }) {
 				external.options.push(options);
+				this.settings = options.settingsManager;
 			}
 			installAndPersist(source: string) {
 				return external.install(source);
@@ -25,8 +33,17 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 			removeAndPersist(source: string, options: unknown) {
 				return external.remove(source, options);
 			}
+			remove(source: string, options: unknown) {
+				return external.remove(source, options);
+			}
 			listConfiguredPackages() {
-				return [];
+				return [
+					...(this.settings.getGlobalSettings().packages ?? []).map((source) => ({ source, scope: "user" })),
+					...(this.settings.getProjectSettings().packages ?? []).map((source) => ({
+						source,
+						scope: "project",
+					})),
+				];
 			}
 		},
 	};
@@ -34,37 +51,68 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 
 import { isNpmSpawnEnoent, PackageAdmin } from "../src/packages/admin";
 import { PiBackend } from "../src/pi-backend";
+import { builtinCapabilities } from "../src/project/builtin-extensions";
 import type { SessionRegistry } from "../src/session/registry";
 
+let fixtureRoot: string;
 beforeEach(() => {
+	const base = resolve(".local/tmp/packages-admin-tests");
+	mkdirSync(base, { recursive: true });
+	fixtureRoot = mkdtempSync(join(base, "case-"));
+	vi.stubEnv("PI_CODING_AGENT_DIR", fixtureRoot);
+	const settings = JSON.stringify({ packages: ["npm:demo", "npm:@scope/demo"] });
+	writeFileSync(join(fixtureRoot, "settings.json"), settings);
+	for (const name of ["package-admin-cwd", "package-own"]) {
+		const pi = join(fixtureRoot, name, ".pi");
+		mkdirSync(pi, { recursive: true });
+		writeFileSync(join(pi, "settings.json"), settings);
+	}
 	external.install.mockReset().mockResolvedValue(undefined);
 	external.remove.mockReset().mockResolvedValue(true);
-	external.settings.mockReset().mockReturnValue({ drainErrors: () => [], flush: async () => {} });
+	external.settings.mockReset().mockReturnValue({
+		drainErrors: () => [],
+		flush: async () => {},
+		getProjectSettings: () => ({ packages: ["npm:demo", "npm:@scope/demo"] }),
+		setProjectPackages: () => {},
+	});
 	external.options = [];
 });
+afterEach(() => {
+	vi.unstubAllEnvs();
+	rmSync(fixtureRoot, { recursive: true, force: true });
+});
+
+function userPackages(packages: string[]) {
+	writeFileSync(join(fixtureRoot, "settings.json"), JSON.stringify({ packages }));
+}
 
 // Only external SDK install/persist is mocked. No npm spawn, downloads or registry replacement.
 describe("PackageAdmin public mutations", () => {
 	it("install/remove delegate once with fresh settings and the captured project context", async () => {
 		const reloadIdleSessions = vi.fn().mockResolvedValue({ reloaded: 2, skipped: [] });
-		const cwd = join(tmpdir(), "package-admin-cwd");
+		const cwd = join(fixtureRoot, "package-admin-cwd");
 		const admin = new PackageAdmin({ reloadIdleSessions, defaultCwd: cwd });
 		expect(external.options).toHaveLength(0);
+		userPackages([]);
 		await expect(admin.installPackage("@scope/demo")).resolves.toBeUndefined();
 		expect(external.install).toHaveBeenCalledWith("npm:@scope/demo");
 		expect(reloadIdleSessions).toHaveBeenCalledTimes(1);
-		expect(external.options).toHaveLength(1);
-		expect(external.options[0]).toMatchObject({ cwd, agentDir: getAgentDir() });
+		expect(external.options[0]).toMatchObject({
+			cwd,
+			agentDir: getAgentDir(),
+			builtinExtensions: builtinCapabilities()
+				.filter((item) => item.available)
+				.map((item) => item.id),
+		});
 		await expect(
 			admin.removePackage("npm:@scope/demo", "project", { cwd, projectTrusted: true }),
 		).resolves.toBeUndefined();
 		expect(external.remove).toHaveBeenCalledWith("npm:@scope/demo", { local: true });
 		expect(reloadIdleSessions).toHaveBeenCalledTimes(2);
 		expect(reloadIdleSessions).toHaveBeenLastCalledWith(cwd);
-		expect(external.options).toHaveLength(2);
+		userPackages(["npm:@scope/demo"]);
 		await admin.removePackage("npm:@scope/demo", "user");
 		expect(external.remove).toHaveBeenLastCalledWith("npm:@scope/demo", { local: false });
-		expect(external.options).toHaveLength(3);
 	});
 	it("invalid name, install/remove failure and not-installed never trigger reload", async () => {
 		const reloadIdleSessions = vi.fn();
@@ -72,8 +120,10 @@ describe("PackageAdmin public mutations", () => {
 		await expect(admin.installPackage("../bad")).rejects.toThrow("Invalid package name");
 		expect(external.options).toHaveLength(0);
 		const failure = new Error("install failure");
+		userPackages([]);
 		external.install.mockRejectedValueOnce(failure);
 		await expect(admin.installPackage("demo")).rejects.toBe(failure);
+		userPackages(["npm:demo"]);
 		external.remove.mockRejectedValueOnce(failure);
 		await expect(admin.removePackage("npm:demo", "user")).rejects.toBe(failure);
 		external.remove.mockResolvedValueOnce(false);
@@ -85,6 +135,7 @@ describe("PackageAdmin public mutations", () => {
 		async (kind) => {
 			const reloadIdleSessions = vi.fn();
 			const admin = new PackageAdmin({ reloadIdleSessions });
+			if (kind === "install") userPackages([]);
 			external[kind].mockRejectedValueOnce(new Error("spawn npm ENOENT"));
 			const operation =
 				kind === "install" ? admin.installPackage("demo") : admin.removePackage("npm:demo", "user");
@@ -112,7 +163,7 @@ function backendWithSessions(sessions: AgentSession[]) {
 	const backend = new PiBackend();
 	const registry = (backend as unknown as { registry: SessionRegistry }).registry;
 	for (const session of sessions)
-		registry.add({ session, unsubscribe: () => {}, cwd: join(tmpdir(), "package-cwd") });
+		registry.add({ session, unsubscribe: () => {}, cwd: join(fixtureRoot, "package-cwd") });
 	return backend;
 }
 
@@ -125,7 +176,7 @@ describe("PackageAdmin real backend reload wiring", () => {
 		const ownEntry = registry.get("own");
 		const otherEntry = registry.get("other");
 		if (!ownEntry || !otherEntry) throw new Error("Missing fixture session");
-		const cwd = join(process.cwd(), ".local/tmp/package-own");
+		const cwd = join(fixtureRoot, "package-own");
 		ownEntry.cwd = cwd;
 		otherEntry.cwd = join(process.cwd(), ".local/tmp/package-other");
 		await backend.packages.removePackage("npm:demo", "project", { cwd, projectTrusted: true });
@@ -146,6 +197,7 @@ describe("PackageAdmin real backend reload wiring", () => {
 				failed.session,
 				later.session,
 			]);
+			if (kind === "install") userPackages([]);
 			const result =
 				kind === "install"
 					? backend.packages.installPackage("demo")
@@ -171,6 +223,7 @@ describe("PackageAdmin real backend reload wiring", () => {
 			const nextState = { sessionId: "next", isStreaming: false, isCompacting: false };
 			const next = stubSession(nextState);
 			const backend = backendWithSessions([first.session, next.session]);
+			userPackages([]);
 			const operation = backend.packages.installPackage("demo");
 			try {
 				await vi.waitFor(() => expect(first.reload).toHaveBeenCalledTimes(1));

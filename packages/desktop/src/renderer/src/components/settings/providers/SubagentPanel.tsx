@@ -1,7 +1,8 @@
 import { isSubagentPackage, THINKING_LEVELS } from "@percho/shared";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { getExecutionApi } from "../../../environment-api";
+import { useEnvironment } from "../../../environment-context";
 import { type MessageKey, useT } from "../../../i18n";
-import { useCatalogStore } from "../../../stores/catalog";
 import { useSessionsStore } from "../../../stores/sessions";
 import { useSettingsStore } from "../../../stores/settings";
 import { Select } from "../../ui/Select";
@@ -28,22 +29,31 @@ export function SubagentPanel() {
 	const setSubagentThinking = useSettingsStore((s) => s.setSubagentThinking);
 	const setSubagentPreferBuiltin = useSettingsStore((s) => s.setSubagentPreferBuiltin);
 	const models = useSessionsStore((s) => s.models);
-	const configuredPackages = useCatalogStore((s) =>
-		s.configuredSessionId === null ? s.configuredPackages : null,
-	);
-	const refreshConfiguredPackages = useCatalogStore((s) => s.refreshConfiguredPackages);
+	const environment = useEnvironment();
+	const [conflicts, setConflicts] = useState<string[]>([]);
 
-	// 全局执行器提示只读用户级安装，不沿用其他项目的清单。
+	// 这里只生成用户级提示，不更改扩展页独立的项目选择或清单。
 	useEffect(() => {
-		void refreshConfiguredPackages(null);
-	}, [refreshConfiguredPackages]);
+		let cancelled = false;
+		void getExecutionApi(environment)
+			.getPackageInventory({})
+			.then(
+				(result) => {
+					if (!cancelled && !result.userError)
+						setConflicts(subagentPackageNames(result.packages.filter((pkg) => pkg.scope === "user")));
+				},
+				() => {},
+			);
+		return () => {
+			cancelled = true;
+		};
+	}, [environment]);
 
 	if (loading && prefs === null) {
 		return <p className="py-8 text-center text-ui-13 text-ink-faint">{t("settings.loading")}</p>;
 	}
 
 	const preferBuiltin = prefs?.subagentPreferBuiltin !== false;
-	const conflicts = subagentPackageNames(configuredPackages);
 	const thinkingLabel = (level: string) => t(`thinkingLevels.${level}` as MessageKey);
 
 	return (

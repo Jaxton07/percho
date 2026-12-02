@@ -6,6 +6,7 @@
 
 - `pi-backend.ts` 是门面，`project/builtin-extensions.ts` 负责官方内置扩展接入；`Model` / `ThinkingLevel` 类型从 `@earendil-works/pi-ai` 导入。
 - 扩展 UI 用 `session.bindExtensions` 注入，目前主会话绑定 `mode:"rpc"`，不依赖权限门开关。实际可用能力见 [扩展 UI](extension-ui.md)，不能宣称完整 TUI 兼容。
+- `DefaultPackageManager.resolve()` 默认会补装缺失来源，且按项目优先去重，不是管理页的只读安装清单。管理读取使用公开配置枚举与静态文件，不初始化扩展。SDK 1.7.0 没有公开 Git 来源身份解析和本地扩展发现函数；静态读取沿同版本的 `hosted-git-info`、`ignore` 规则适配，升级时必须重核来源写法、项目资源覆写、忽略规则及真实 SDK 安装路径的对照夹具，不能改成私有路径导入或假设相近写法必然同源。
 - **`AgentSession.dispose()` 不发送 `session_shutdown`**。官方 MCP 扩展依赖该事件关连接，单独 dispose 会遗留 stdio 子进程。复用 `session/shutdown.ts` 的公开 API 桥接，先 shutdown 再 dispose。
 - 远端明确停服务先设置不可逆停止标记，取消构造中与已注册会话的等待交互、停止频道服务、清空队列并 abort；等待在途构造/请求和公开 `session_shutdown` 完成后再 dispose。清理失败或超时不宣称停止，专用服务的所有者文件描述符一直保留到进程真正退出，避免旧定时器在锁释放后运行。本机退出保留同步兜底。
 - 自动内存卸载在整个异步关闭期间持有 SDK 空闲租约，不主动取消未完成的预热或其他受理责任；普通用户关闭保留原有取消/清理语义，不让缓存配置绑架显式关闭。重载的宿主预检仍保留，SDK 也会在 shutdown 前拒绝忙碌 reload；所有未成功的重载都进入报告，不仅是预检跳过。

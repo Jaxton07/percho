@@ -46,6 +46,14 @@ const fixture = vi.hoisted(() => {
 				deleted: ["same-id"],
 				failed: [{ sessionId: "other", error: "literal error" }],
 			})),
+			getPackageInventory: vi.fn(async () => ({
+				packages: [],
+				project: { path: "/same/project" },
+			})),
+			getBuiltinCapabilities: vi.fn(async () => [
+				{ id: "codemode", name: "codemode", description: "Code execution", available: true },
+			]),
+			removePackage: vi.fn(async () => {}),
 			updatePackage: vi.fn(
 				async (): Promise<import("@percho/shared").PackageUpdateResult> => ({
 					status: "failed",
@@ -590,18 +598,49 @@ describe("preload 远端事件代次隔离", () => {
 });
 
 describe("目录操作的执行环境边界", () => {
-	it("routes a package update only to the captured remote and retains its structured failure", async () => {
+	it("keeps inventory project identity scoped to its owner without a session", async () => {
+		const result = await getExecutionApi(remote).getPackageInventory({
+			projectPath: environmentEntityKey(remote, "/same/project"),
+		});
+		expect(fixture.remote.getPackageInventory).toHaveBeenCalledExactlyOnceWith({
+			projectPath: "/same/project",
+		});
+		expect(result.project?.path).toBe(environmentEntityKey(remote, "/same/project"));
+		expect(fixture.local.getPackageInventory).not.toHaveBeenCalled();
+	});
+	it("rejects package writes carrying a project owned by another environment", async () => {
+		await expect(
+			getExecutionApi(remote).removePackage({
+				source: "npm:demo",
+				scope: "project",
+				projectPath: environmentEntityKey(
+					{ kind: "ssh", connectionId: "other", environmentId: "other-data" },
+					"/same/project",
+				),
+			}),
+		).rejects.toThrow();
+		expect(fixture.remote.removePackage).not.toHaveBeenCalled();
+		expect(fixture.local.removePackage).not.toHaveBeenCalled();
+	});
+	it("reads builtin capabilities only from the bound remote without a session", async () => {
+		expect(await getExecutionApi(remote).getBuiltinCapabilities({})).toEqual([
+			{ id: "codemode", name: "codemode", description: "Code execution", available: true },
+		]);
+		expect(fixture.remote.getBuiltinCapabilities).toHaveBeenCalledExactlyOnceWith({});
+		expect(fixture.local.getBuiltinCapabilities).not.toHaveBeenCalled();
+	});
+	it("routes a package update to the captured remote project without a session and retains its failure", async () => {
 		const result = await getExecutionApi(remote).updatePackage({
 			source: "npm:demo",
 			scope: "project",
 			targetVersion: "2.0.0",
-			sessionId: environmentEntityKey(remote, "same-id"),
+			projectPath: environmentEntityKey(remote, "/same/project"),
 		});
 		expect(fixture.remote.updatePackage).toHaveBeenCalledExactlyOnceWith({
 			source: "npm:demo",
 			scope: "project",
 			targetVersion: "2.0.0",
-			sessionId: "same-id",
+			projectPath: "/same/project",
 		});
 		expect(fixture.local.updatePackage).not.toHaveBeenCalled();
 		expect(result).toEqual({ status: "failed", stage: "context", error: "original context unavailable" });

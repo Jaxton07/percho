@@ -2,6 +2,7 @@ import type { EnvironmentHandlers } from "@percho/shared";
 import { checkoutBranch, getGitBranch, listGitBranches } from "./git";
 import { resolveExistingPath } from "./path-target";
 import type { PiBackend } from "./pi-backend";
+import { builtinCapabilities } from "./project/builtin-extensions";
 import { validateProjectDirectory } from "./project/directory";
 
 /** Explicit implementations share the existing IPC method identities; there is no backend reflection. */
@@ -125,11 +126,12 @@ export function createExecutionHandlers(
 		setChannelWatchEnabled: ({ enabled }) => backend.setChannelWatchEnabled(enabled),
 		respondTrust: ({ requestId, answer }) => backend.respondTrust(requestId, answer),
 		searchCatalog: ({ query, type, page }) => backend.packages.searchPackages(query, type, page),
+		getBuiltinCapabilities: () => builtinCapabilities(),
 		installPackage: ({ name }) => backend.packages.installPackage(name),
-		removePackage: ({ source, scope, sessionId }) => backend.removePackage(source, scope, sessionId),
-		updatePackage: ({ source, scope, targetVersion, sessionId }) =>
-			backend.updatePackage(source, scope, targetVersion, sessionId),
-		listConfiguredPackages: ({ sessionId }) => backend.listConfiguredPackages(sessionId),
+		removePackage: ({ source, scope, projectPath }) => backend.removePackage(source, scope, projectPath),
+		updatePackage: ({ source, scope, targetVersion, projectPath }) =>
+			backend.updatePackage(source, scope, targetVersion, projectPath),
+		getPackageInventory: ({ projectPath }) => backend.getPackageInventory(projectPath),
 		checkPackageUpdates: ({ names }) => backend.packages.checkPackageUpdates(names),
 		respondExtensionDialog: ({ requestId, answer }) => backend.respondExtensionDialog(requestId, answer),
 		getGitBranch: ({ cwd }) => getGitBranch(cwd),

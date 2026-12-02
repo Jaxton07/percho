@@ -44,6 +44,33 @@ export interface ConfiguredPackageInfo {
 	installedVersion?: string;
 }
 
+export interface InstalledPackageInfo extends ConfiguredPackageInfo {
+	id: string;
+	name: string;
+	description: string;
+	types: CatalogPackageType[];
+	kind: "package" | "local";
+	installedPath?: string;
+	status: "installed" | "missing" | "unreadable" | "conflict";
+	error?: string;
+	declarations: string[];
+	projectOverrides?: string[];
+}
+
+export interface PackageInventory {
+	packages: InstalledPackageInfo[];
+	userError?: string;
+	project?: { path: string; error?: string };
+}
+
+export interface BuiltinCapabilityInfo {
+	id: string;
+	name: string;
+	description: string;
+	available: boolean;
+	reason?: string;
+}
+
 /** 同一安装源可以同时存在于用户与项目范围。 */
 export function configuredPackageKey(pkg: { source: string; scope: string }): string {
 	return `${pkg.scope}:${pkg.source}`;

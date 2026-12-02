@@ -4,7 +4,6 @@ import { DefaultPackageManager, getAgentDir, SettingsManager } from "@earendil-w
 import type {
 	CatalogPackageType,
 	CatalogSearchResult,
-	ConfiguredPackageInfo,
 	PackageUpdateInfo,
 	PackageUpdateResult,
 } from "@percho/shared";
@@ -16,7 +15,9 @@ import {
 	updatableNpmPackageName,
 } from "@percho/shared";
 import { createLogger } from "../log";
+import { builtinCapabilities } from "../project/builtin-extensions";
 import { fetchPackageCatalog } from "./catalog";
+import { readPackageInventory } from "./inventory";
 
 const log = createLogger("backend");
 
@@ -30,7 +31,7 @@ export { NPM_NOT_FOUND_SENTINEL };
 export interface PackageContext {
 	cwd: string;
 	projectTrusted: boolean;
-	validate?: () => void;
+	validate?: () => void | Promise<void>;
 }
 
 /** 判断错误是否为 spawn npm ENOENT（GUI 启动 PATH 不含 npm 安装目录时的典型报错，issue #18） */
@@ -69,7 +70,7 @@ export class PackageAdmin {
 		},
 	) {}
 
-	/** 每次读取新的设置快照；项目上下文由已登记会话提供，不从启动目录猜测。 */
+	/** 每次读取新的设置快照；项目上下文显式传入，不从启动目录猜测。 */
 	private createPackageManager(context?: PackageContext) {
 		const cwd = context?.cwd ?? this.deps.defaultCwd ?? process.cwd();
 		const settingsManager = SettingsManager.create(cwd, getAgentDir(), {
@@ -81,9 +82,9 @@ export class PackageAdmin {
 			cwd,
 			agentDir: getAgentDir(),
 			settingsManager,
-			// 已注册的内置扩展名（1.0.4）：包解析时能把 `+builtin:tool-search` 这类条目认成已知内置；
-			// 未知的 builtin:<name>（如未接的 llama.cpp）只降级为 info 说明，不阻塞（见 getLoadedResources）
-			builtinExtensions: ["codemode", "tool-search", "mcp"],
+			builtinExtensions: builtinCapabilities()
+				.filter((item) => item.available)
+				.map((item) => item.id),
 		});
 		return { packageManager, settingsManager };
 	}
@@ -91,12 +92,13 @@ export class PackageAdmin {
 	/** 读快照、执行、落盘和重载属于同一个写操作；失败不阻塞后续操作。 */
 	private mutate(
 		context: PackageContext | undefined,
-		action: (manager: DefaultPackageManager) => Promise<void>,
+		action: (manager: DefaultPackageManager, settings: SettingsManager) => Promise<void>,
 	) {
 		const work = this.mutationQueue.then(async () => {
 			try {
+				await context?.validate?.();
 				const { packageManager, settingsManager } = this.createPackageManager(context);
-				await action(packageManager);
+				await action(packageManager, settingsManager);
 				await settingsManager.flush();
 				const [failure] = settingsManager.drainErrors();
 				if (failure) throw failure.error;
@@ -118,19 +120,12 @@ export class PackageAdmin {
 		return fetchPackageCatalog({ query, type: type || undefined, page });
 	}
 
-	/** 列出 settings.json 已配置的包（「已安装」态匹配用） */
-	async listConfiguredPackages(context?: PackageContext): Promise<ConfiguredPackageInfo[]> {
-		return Promise.all(
-			this.createPackageManager(context)
-				.packageManager.listConfiguredPackages()
-				.map(async (p) => ({
-					source: p.source,
-					scope: p.scope,
-					installedVersion: npmSourceToPackageName(p.source)
-						? await this.readInstalledVersion(p.installedPath)
-						: undefined,
-				})),
-		);
+	async getPackageInventory(context?: PackageContext) {
+		if (context && !context.projectTrusted) {
+			const inventory = await readPackageInventory();
+			return { ...inventory, project: { path: context.cwd, error: "Project is not trusted" } };
+		}
+		return readPackageInventory(context?.cwd);
 	}
 
 	/** 安装社区包（npm:<name>，用户级）；成功后委托空闲会话重载。 */
@@ -138,18 +133,50 @@ export class PackageAdmin {
 		if (!PACKAGE_NAME_PATTERN.test(name)) {
 			throw new Error(`Invalid package name: ${name}`);
 		}
-		await this.mutate(undefined, (manager) => manager.installAndPersist(`npm:${name}`));
+		await this.mutate(undefined, async (manager) => {
+			const existing = await this.assertUnambiguous(`npm:${name}`, "user");
+			if (existing) throw new Error(`Package already configured: npm:${name}`);
+			await manager.installAndPersist(`npm:${name}`);
+		});
 		log.info("package installed", name);
 	}
 
 	/** 卸载已配置的包（按 source + scope 移除并持久化）；成功后委托空闲会话重载。 */
 	async removePackage(source: string, scope: "user" | "project", context?: PackageContext): Promise<void> {
-		if (scope === "project" && !context) throw new Error("Project package removal requires a session");
-		await this.mutate(scope === "project" ? context : undefined, async (manager) => {
-			const removed = await manager.removeAndPersist(source, {
-				local: scope === "project",
-			});
-			if (!removed) throw new Error(`Package not installed: ${source}`);
+		if (scope === "project" && !context?.projectTrusted)
+			throw new Error("Project package removal requires trust");
+		await this.mutate(scope === "project" ? context : undefined, async (manager, settings) => {
+			await this.assertUnambiguous(source, scope, scope === "project" ? context : undefined, true);
+			await (scope === "project" ? context?.validate?.() : undefined);
+			if (scope === "user") {
+				const removed = await manager.removeAndPersist(source, { local: false });
+				if (!removed) throw new Error(`Package not installed: ${source}`);
+				return;
+			}
+			if (!context) throw new Error("Project package removal requires trust");
+			const original = (settings.getProjectSettings().packages ?? []).filter(
+				(entry) => (typeof entry === "string" ? entry : entry.source) === source,
+			);
+			if (original.length !== 1) throw new Error(`Package declaration changed: ${source}`);
+			await manager.remove(source, { local: true });
+			await context.validate?.();
+			await this.assertUnambiguous(source, scope, context, true);
+			await context.validate?.();
+			const fresh = SettingsManager.create(context.cwd, getAgentDir(), { projectTrusted: true });
+			const [failure] = fresh.drainErrors();
+			if (failure) throw failure.error;
+			const declarations = fresh.getProjectSettings().packages ?? [];
+			const matches = declarations.filter(
+				(entry) => (typeof entry === "string" ? entry : entry.source) === source,
+			);
+			if (matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(original[0]))
+				throw new Error(`Package declaration changed: ${source}`);
+			fresh.setProjectPackages(
+				declarations.filter((entry) => (typeof entry === "string" ? entry : entry.source) !== source),
+			);
+			await fresh.flush();
+			const [writeFailure] = fresh.drainErrors();
+			if (writeFailure) throw writeFailure.error;
 		});
 		log.info("package removed", source, { scope });
 	}
@@ -167,12 +194,13 @@ export class PackageAdmin {
 			try {
 				stage = "context";
 				if (scope === "project" && !context?.projectTrusted)
-					throw new Error("Project package update requires a trusted session");
-				context?.validate?.();
+					throw new Error("Project package update requires trust");
+				await (scope === "project" ? context?.validate?.() : undefined);
 				stage = "before-install";
 				const name = updatableNpmPackageName(source);
 				if (!name || !isExactPackageVersion(targetVersion))
 					throw new Error("Invalid package source or target version");
+				await this.assertUnambiguous(source, scope, scope === "project" ? context : undefined, true);
 				const { packageManager } = this.createPackageManager(scope === "project" ? context : undefined);
 				const entry = packageManager
 					.listConfiguredPackages()
@@ -183,7 +211,7 @@ export class PackageAdmin {
 					throw new Error(`Installed package version unavailable: ${source}`);
 				if (!isNewerVersion(targetVersion, from)) return { status: "skipped", from, to: from };
 				stage = "context";
-				context?.validate?.();
+				await (scope === "project" ? context?.validate?.() : undefined);
 				stage = "install";
 				await packageManager.install(`npm:${name}@${targetVersion}`, { local: scope === "project" });
 				stage = "verify";
@@ -223,6 +251,29 @@ export class PackageAdmin {
 			() => {},
 		);
 		return work;
+	}
+
+	private async assertUnambiguous(
+		source: string,
+		scope: "user" | "project",
+		context?: PackageContext,
+		required = false,
+	) {
+		const inventory = await this.getPackageInventory(context);
+		if (inventory.userError) throw new Error(inventory.userError);
+		if (scope === "project" && inventory.project?.error) throw new Error(inventory.project.error);
+		const name = npmSourceToPackageName(source);
+		const entry = inventory.packages.find(
+			(item) =>
+				item.scope === scope &&
+				item.kind === "package" &&
+				(item.declarations.includes(source) || (name && npmSourceToPackageName(item.source) === name)),
+		);
+		if (entry?.status === "conflict" || (entry?.declarations.length ?? 0) > 1)
+			throw new Error(`Ambiguous package declarations: ${source}`);
+		if (required && !entry?.declarations.includes(source))
+			throw new Error(`Package not configured: ${source}`);
+		return entry;
 	}
 
 	/** 复用 SDK 的路径解析，覆盖项目安装和旧全局安装目录。 */
