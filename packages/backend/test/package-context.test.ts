@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -33,6 +33,79 @@ async function installFixture(base: string, version: string) {
 	await writeFile(join(path, "package.json"), JSON.stringify({ name: "demo", version }));
 	await writeFile(join(base, "settings.json"), JSON.stringify({ packages: ["npm:demo"] }));
 }
+
+it("returns a structured failure through the execution handler for a missing project session", async () => {
+	backend = new PiBackend({ defaultCwd: root });
+	const result = await createExecutionHandlers(backend).updatePackage({
+		source: "npm:demo",
+		scope: "project",
+		targetVersion: "2.0.0",
+	});
+	expect(result).toMatchObject({ status: "failed", stage: "context" });
+});
+
+it.each(["user", "project"] as const)(
+	"rejects a replaced session while a %s update waits in the package queue",
+	async (scope) => {
+		await installFixture(agent, "1.0.0");
+		const { handlers, entries, backend: instance } = await setupSessions();
+		let release!: () => void;
+		let started!: () => void;
+		const waiting = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const entered = new Promise<void>((resolve) => {
+			started = resolve;
+		});
+		const { DefaultPackageManager } = await import("@earendil-works/pi-coding-agent");
+		const install = vi.spyOn(DefaultPackageManager.prototype, "install").mockImplementation(async () => {
+			started();
+			await waiting;
+		});
+		const first = instance.packages.installPackage("blocker");
+		await entered;
+		const pending = handlers.updatePackage({
+			source: "npm:demo",
+			scope,
+			targetVersion: "3.0.0",
+			sessionId: "a",
+		});
+		const original = entries.get("a");
+		if (!original) throw new Error("Missing fixture session");
+		entries.set("a", { ...original });
+		release();
+		await first;
+		expect(await pending).toMatchObject({ status: "failed", stage: "context" });
+		expect(install).toHaveBeenCalledTimes(1);
+	},
+);
+
+it("updates the user installation from an untrusted project session without touching that project", async () => {
+	await installFixture(agent, "1.0.0");
+	const { handlers } = await setupSessions();
+	const { DefaultPackageManager } = await import("@earendil-works/pi-coding-agent");
+	const install = vi.spyOn(DefaultPackageManager.prototype, "install").mockImplementation(async () => {
+		await writeFile(
+			join(agent, "npm/node_modules/demo/package.json"),
+			JSON.stringify({ name: "demo", version: "2.0.0" }),
+		);
+	});
+	expect(
+		await handlers.updatePackage({
+			source: "npm:demo",
+			scope: "user",
+			targetVersion: "2.0.0",
+			sessionId: "denied",
+		}),
+	).toMatchObject({ status: "updated", from: "1.0.0", to: "2.0.0" });
+	expect(install).toHaveBeenCalledWith("npm:demo@2.0.0", { local: false });
+	expect(
+		JSON.parse(await readFile(join(root, "denied/.pi/npm/node_modules/demo/package.json"), "utf8")).version,
+	).toBe("9.0.0");
+	expect(await handlers.listConfiguredPackages({ sessionId: "denied" })).toEqual([
+		{ source: "npm:demo", scope: "user", installedVersion: "2.0.0" },
+	]);
+});
 
 it("uses fresh SDK settings after external install and removal without restarting", async () => {
 	const admin = new PackageAdmin({ reloadIdleSessions: async () => {} });

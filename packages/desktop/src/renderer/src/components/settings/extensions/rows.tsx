@@ -5,10 +5,17 @@ import {
 	isSubagentToolName,
 	NPM_NOT_FOUND_SENTINEL,
 	npmSourceToPackageName,
+	updatableNpmPackageName,
 } from "@percho/shared";
 import { useRef, useState } from "react";
 import { useT } from "../../../i18n";
+import {
+	isPackageUpdatePending,
+	packageProjectContext,
+	packageUpdateKey,
+} from "../../../lib/package-updates";
 import { useCatalogStore } from "../../../stores/catalog";
+import { useSessionsStore } from "../../../stores/sessions";
 import { CheckIcon, TrashIcon } from "../../icons";
 import { Button } from "../../ui/Button";
 import { Tooltip } from "../../ui/Tooltip";
@@ -24,11 +31,22 @@ export function formatDownloads(n: number): string {
 export const npmSourceToName = npmSourceToPackageName;
 
 /** 卸载按钮：点击进入确认态（红字，再点执行）；鼠标移出或 3s 后自动恢复 */
-function UninstallButton({ source, scope }: { source: string; scope: "user" | "project" }) {
+function UninstallButton({
+	source,
+	scope,
+	sessionId,
+}: {
+	source: string;
+	scope: "user" | "project";
+	sessionId: string | null;
+}) {
 	const t = useT();
 	const [confirming, setConfirming] = useState(false);
 	const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const removing = useCatalogStore((s) => s.removingSources[source] === true);
+	const projectContext = useSessionsStore((s) => packageProjectContext(sessionId, s.sessions));
+	const key = packageUpdateKey({ source, scope }, projectContext);
+	const removing = useCatalogStore((s) => s.removingSources[key] === true);
+	const pending = useCatalogStore((s) => isPackageUpdatePending(s.packageUpdateStates[key]));
 	const removeConfiguredPackage = useCatalogStore((s) => s.removeConfiguredPackage);
 
 	const enterConfirm = () => {
@@ -42,7 +60,7 @@ function UninstallButton({ source, scope }: { source: string; scope: "user" | "p
 			<button
 				type="button"
 				className="rounded-lg px-2 py-1 text-ui-12 font-medium text-red-500 transition-colors hover:text-red-600 disabled:opacity-40"
-				disabled={removing}
+				disabled={removing || pending}
 				onClick={() => void removeConfiguredPackage(source, scope)}
 				onMouseLeave={() => setConfirming(false)}
 			>
@@ -62,6 +80,7 @@ function UninstallButton({ source, scope }: { source: string; scope: "user" | "p
 			<button
 				type="button"
 				className="rounded-lg px-1.5 py-1 text-ink-faint transition-colors hover:bg-hover hover:text-red-500"
+				disabled={removing || pending}
 				onClick={enterConfirm}
 				aria-label={t("settings.extensions.uninstall")}
 			>
@@ -99,12 +118,28 @@ export function ExtensionRow({
 	extension,
 	configured,
 	latestVersion,
+	sessionId,
 }: {
 	extension: LoadedExtension;
 	configured: ConfiguredPackageInfo | null;
 	latestVersion?: string;
+	sessionId: string | null;
 }) {
 	const t = useT();
+	const projectContext = useSessionsStore((s) => packageProjectContext(sessionId, s.sessions));
+	const key = configured ? packageUpdateKey(configured, projectContext) : "";
+	const updateState = useCatalogStore((s) => s.packageUpdateStates[key]);
+	const removing = useCatalogStore((s) => s.removingSources[key] === true);
+	const updateConfiguredPackage = useCatalogStore((s) => s.updateConfiguredPackage);
+	const updatingBatch = useCatalogStore((s) => s.updatingBatch);
+	const newer = !!(
+		latestVersion &&
+		configured?.installedVersion &&
+		isNewerVersion(latestVersion, configured.installedVersion)
+	);
+	const eligible = !!(newer && configured && updatableNpmPackageName(configured.source));
+	const pending = isPackageUpdatePending(updateState);
+	const result = updateState?.status === "finished" ? updateState.result : null;
 	return (
 		<li className="py-2.5">
 			<div className="flex items-center gap-2">
@@ -120,16 +155,28 @@ export function ExtensionRow({
 					</span>
 				)}
 				<ScopeBadge scope={extension.scope} />
-				{latestVersion &&
-					configured?.installedVersion &&
-					isNewerVersion(latestVersion, configured.installedVersion) && (
-						<Tooltip label={t("settings.extensions.updateHint")}>
-							<span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-ui-10 font-medium text-accent">
-								{t("settings.extensions.updateAvailable", { version: latestVersion })}
-							</span>
-						</Tooltip>
-					)}
-				{configured && <UninstallButton source={configured.source} scope={configured.scope} />}
+				{newer && (
+					<Tooltip
+						label={t(eligible ? "settings.extensions.updateHint" : "settings.extensions.updateUnavailable")}
+					>
+						<span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-ui-10 font-medium text-accent">
+							{t("settings.extensions.updateAvailable", { version: latestVersion })}
+						</span>
+					</Tooltip>
+				)}
+				{eligible && configured && latestVersion && (
+					<button
+						type="button"
+						className="rounded-lg px-2 py-1 text-ui-12 font-medium text-ink-faint hover:bg-hover disabled:opacity-40"
+						disabled={pending || removing || updatingBatch}
+						onClick={() => void updateConfiguredPackage(configured.source, configured.scope, latestVersion)}
+					>
+						{t(pending ? "settings.extensions.updating" : "settings.extensions.update")}
+					</button>
+				)}
+				{configured && (
+					<UninstallButton source={configured.source} scope={configured.scope} sessionId={sessionId} />
+				)}
 			</div>
 			<div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
 				{configured?.installedVersion && (
@@ -148,6 +195,49 @@ export function ExtensionRow({
 					<Stat label={t("settings.extensions.shortcuts", { count: extension.shortcutsCount })} />
 				)}
 			</div>
+			{updateState?.status === "waiting" && (
+				<p className="mt-1 text-ui-11 text-ink-faint">{t("settings.extensions.updateWaiting")}</p>
+			)}
+			{updateState?.status === "updating" && (
+				<p className="mt-1 text-ui-11 text-ink-faint">{t("settings.extensions.updating")}</p>
+			)}
+			{updateState?.status === "unknown" && (
+				<p className="mt-1 text-ui-11 text-ink-dim">
+					{t("settings.extensions.updateUnknown", { message: updateState.error })}
+				</p>
+			)}
+			{updateState?.status === "not-run" && (
+				<p className="mt-1 text-ui-11 text-ink-faint">
+					{t(
+						updateState.reason === "interrupted"
+							? "settings.extensions.updateNotRunInterrupted"
+							: "settings.extensions.updateNotRunFailed",
+					)}
+				</p>
+			)}
+			{result && (
+				<div className="mt-1 text-ui-11 text-ink-dim">
+					<p>
+						{result.status === "failed"
+							? result.error.includes(NPM_NOT_FOUND_SENTINEL)
+								? t("settings.extensions.npmNotFound")
+								: result.error
+							: result.status === "updated"
+								? t("settings.extensions.updatedTo", { version: result.to })
+								: t(
+										result.status === "skipped"
+											? "settings.extensions.updateSkipped"
+											: "settings.extensions.updateUnchanged",
+									)}
+					</p>
+					{result.status !== "failed" && !!result.reload?.busy && (
+						<p>{t("settings.extensions.updateReloadBusy", { count: result.reload.busy })}</p>
+					)}
+					{result.status !== "failed" && !!result.reload?.failed && (
+						<p>{t("settings.extensions.updateReloadFailed", { count: result.reload.failed })}</p>
+					)}
+				</div>
+			)}
 			<p className="mt-1 truncate font-mono text-ui-10 text-ink-faint">{extension.path}</p>
 		</li>
 	);
@@ -174,6 +264,7 @@ export function CatalogRow({
 	configured: { source: string; scope: "user" | "project" } | null;
 }) {
 	const t = useT();
+	const sessionId = useCatalogStore((s) => s.configuredSessionId);
 	const installing = useCatalogStore((s) => s.installingNames[pkg.name] === true);
 	const installError = useCatalogStore((s) => s.installErrors[pkg.name]);
 	const installCatalogPackage = useCatalogStore((s) => s.installCatalogPackage);
@@ -224,7 +315,7 @@ export function CatalogRow({
 							<CheckIcon size={11} />
 							{t("settings.extensions.installed")}
 						</span>
-						<UninstallButton source={configured.source} scope={configured.scope} />
+						<UninstallButton source={configured.source} scope={configured.scope} sessionId={sessionId} />
 					</div>
 				) : (
 					<div className="flex flex-col items-end gap-1">

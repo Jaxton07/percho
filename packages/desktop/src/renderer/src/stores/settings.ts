@@ -82,7 +82,7 @@ interface SettingsStore {
 	setCategory: (category: SettingsCategory) => void;
 	refresh: () => Promise<void>;
 	loadPermissionGate: () => Promise<void>;
-	refreshAfterMutation: (domain: "provider" | "packages") => Promise<void>;
+	refreshAfterMutation: (domain: "provider" | "packages", sessionId?: string | null) => Promise<void>;
 	/** 从 pi.dev 联网拉取最新模型目录（绕过新鲜度窗口；成功后同步模型选择器数据） */
 	refreshProvidersFromNetwork: () => Promise<void>;
 	saveKey: (providerId: string, key: string) => Promise<void>;
@@ -330,8 +330,9 @@ function createSettingsStore(environment: EnvironmentRef) {
 		};
 
 		/** 已加载资源（skills/extensions）：顺序上排在目录之后（沿用改造前后顺序），失败走 toast —— 既不污染目录 error 仲裁，也不静默 */
-		const loadLoadedResources = async (): Promise<void> => {
+		const loadLoadedResources = async (expectedSessionId?: string | null): Promise<void> => {
 			const activeSessionId = useSessionsStore.getState().activeSessionId;
+			if (expectedSessionId !== undefined && expectedSessionId !== activeSessionId) return;
 			if (
 				!activeSessionId ||
 				!sameEnvironment(environmentEntityRef(activeSessionId).environment, environment)
@@ -486,9 +487,9 @@ function createSettingsStore(environment: EnvironmentRef) {
 				if (get().open) loadPanel(category);
 			},
 			loadPermissionGate,
-			refreshAfterMutation: async (domain) => {
+			refreshAfterMutation: async (domain, sessionId) => {
 				await loadModelsData("mutation");
-				if (domain === "packages") await loadLoadedResources();
+				if (domain === "packages") await loadLoadedResources(sessionId);
 				await useSessionsStore.getState().loadModels(environment);
 			},
 

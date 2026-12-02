@@ -46,6 +46,13 @@ const fixture = vi.hoisted(() => {
 				deleted: ["same-id"],
 				failed: [{ sessionId: "other", error: "literal error" }],
 			})),
+			updatePackage: vi.fn(
+				async (): Promise<import("@percho/shared").PackageUpdateResult> => ({
+					status: "failed",
+					stage: "context",
+					error: "original context unavailable",
+				}),
+			),
 			getDailyDir: vi.fn(async (): Promise<string | null> => "/same/daily"),
 			verifySessionCatalog: vi.fn(
 				async ({ references }: { references: { sessionId?: string; sessionFile?: string }[] }) =>
@@ -583,6 +590,22 @@ describe("preload 远端事件代次隔离", () => {
 });
 
 describe("目录操作的执行环境边界", () => {
+	it("routes a package update only to the captured remote and retains its structured failure", async () => {
+		const result = await getExecutionApi(remote).updatePackage({
+			source: "npm:demo",
+			scope: "project",
+			targetVersion: "2.0.0",
+			sessionId: environmentEntityKey(remote, "same-id"),
+		});
+		expect(fixture.remote.updatePackage).toHaveBeenCalledExactlyOnceWith({
+			source: "npm:demo",
+			scope: "project",
+			targetVersion: "2.0.0",
+			sessionId: "same-id",
+		});
+		expect(fixture.local.updatePackage).not.toHaveBeenCalled();
+		expect(result).toEqual({ status: "failed", stage: "context", error: "original context unavailable" });
+	});
 	it("只转换明确的会话和目录身份，保留预览 token 与错误文本", async () => {
 		const api = getExecutionApi(remote);
 		const sessionId = environmentEntityKey(remote, "same-id");

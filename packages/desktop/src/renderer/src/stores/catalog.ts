@@ -1,14 +1,31 @@
-import type { CatalogPackage, CatalogPackageType, ConfiguredPackageInfo } from "@percho/shared";
+import type {
+	CatalogPackage,
+	CatalogPackageType,
+	ConfiguredPackageInfo,
+	PackageUpdateResult,
+} from "@percho/shared";
 import {
 	type EnvironmentRef,
 	environmentKey,
 	environmentRef,
+	isExactPackageVersion,
+	isNewerVersion,
 	LOCAL_ENVIRONMENT,
 	npmSourceToPackageName,
 } from "@percho/shared";
 import { create, useStore } from "zustand";
 import { getExecutionApi } from "../environment-api";
 import { useEnvironment } from "../environment-context";
+import { getEnvironments } from "../environment-registry";
+import {
+	isPackageUpdatePending,
+	type PackageUpdateState,
+	type PackageUpdateTarget,
+	packageProjectContext,
+	packageUpdateKey,
+} from "../lib/package-updates";
+import { useRemoteConnectionStore } from "./remote-connection";
+import { useSessionsStore } from "./sessions";
 import { getSettingsStore } from "./settings";
 
 interface CatalogStore {
@@ -29,9 +46,12 @@ interface CatalogStore {
 	installingNames: Record<string, true>;
 	/** 按包名的安装错误 */
 	installErrors: Record<string, string>;
-	/** 卸载中的 source 集合 */
+	/** 按安装范围和原项目上下文保存的更新状态。 */
+	packageUpdateStates: Record<string, PackageUpdateState>;
+	updatingBatch: boolean;
+	/** 按安装范围和原项目上下文记录卸载。 */
 	removingSources: Record<string, true>;
-	/** 按 source 的卸载错误 */
+	/** 与卸载目标同键的错误。 */
 	removeErrors: Record<string, string>;
 	/** settings.json 已配置的包（null = 未加载；「已安装」态匹配/卸载用） */
 	configuredPackages: ConfiguredPackageInfo[] | null;
@@ -50,6 +70,12 @@ interface CatalogStore {
 	installCatalogPackage: (name: string) => Promise<void>;
 	/** 卸载已配置的包，成功后刷新已配置列表与已加载资源 */
 	removeConfiguredPackage: (source: string, scope: "user" | "project") => Promise<void>;
+	updateConfiguredPackage: (
+		source: string,
+		scope: "user" | "project",
+		targetVersion: string,
+	) => Promise<void>;
+	updatePackages: (targets: PackageUpdateTarget[]) => Promise<void>;
 	refreshConfiguredPackages: (sessionId?: string | null) => Promise<void>;
 }
 
@@ -62,6 +88,102 @@ function createCatalogStore(environment: EnvironmentRef) {
 		const scheduleCatalogSearch = () => {
 			clearTimeout(catalogDebounceTimer);
 			catalogDebounceTimer = setTimeout(() => void get().searchCatalog(false), 300);
+		};
+
+		const captureUpdateContext = () => {
+			const sessionId = get().configuredSessionId;
+			const remote = getEnvironments().find((entry) => environmentKey(entry) === environmentKey(environment));
+			const original = useRemoteConnectionStore.getState().status;
+			return {
+				sessionId,
+				projectContext: packageProjectContext(sessionId, useSessionsStore.getState().sessions),
+				isConnected: () => {
+					if (environment.kind === "local") return true;
+					const current = useRemoteConnectionStore.getState().status;
+					return (
+						!!remote &&
+						getEnvironments().includes(remote) &&
+						original.state === "connected" &&
+						current.state === "connected" &&
+						!!current.environment &&
+						environmentKey(current.environment) === environmentKey(environment) &&
+						current.generation === original.generation &&
+						current.instanceId === original.instanceId &&
+						current.epoch === original.epoch
+					);
+				},
+			};
+		};
+
+		const performUpdate = async (
+			target: PackageUpdateTarget,
+			context: ReturnType<typeof captureUpdateContext>,
+			previousState?: PackageUpdateState,
+		): Promise<PackageUpdateResult | undefined> => {
+			const { sessionId, projectContext, isConnected } = context;
+			const key = packageUpdateKey(target, projectContext);
+			const previous = previousState ?? get().packageUpdateStates[key];
+			set((state) => ({
+				packageUpdateStates: { ...state.packageUpdateStates, [key]: { status: "updating" } },
+			}));
+			try {
+				const api = getExecutionApi(environment);
+				let reconciled: PackageUpdateResult | undefined;
+				if (environment.kind === "ssh" && previous?.status === "unknown") {
+					if (!isConnected())
+						throw new Error("Reconnect to the original environment and check the previous operation.");
+					const unresolved = useRemoteConnectionStore
+						.getState()
+						.status.operations?.some(
+							(operation) =>
+								environmentKey(operation.environment) === environmentKey(environment) &&
+								!["succeeded", "failed", "rejected"].includes(operation.receipt?.state ?? ""),
+						);
+					if (unresolved) {
+						set((state) => ({ packageUpdateStates: { ...state.packageUpdateStates, [key]: previous } }));
+						useRemoteConnectionStore.getState().setOpen(true, environment);
+						return undefined;
+					}
+					const installed = await api.listConfiguredPackages({ sessionId: sessionId ?? undefined });
+					const actual = installed.find(
+						(pkg) => pkg.source === target.source && pkg.scope === target.scope,
+					)?.installedVersion;
+					if (!isConnected() || !actual || !isExactPackageVersion(actual))
+						throw new Error("The actual installation could not be confirmed before retrying.");
+					if (!isNewerVersion(target.targetVersion, actual))
+						reconciled = { status: "skipped", from: actual, to: actual };
+				}
+				const result: PackageUpdateResult =
+					reconciled ??
+					(isConnected()
+						? await api.updatePackage({ ...target, ...(sessionId ? { sessionId } : {}) })
+						: { status: "failed", stage: "context", error: "The original SSH connection is unavailable." });
+				set((state) => ({
+					packageUpdateStates: { ...state.packageUpdateStates, [key]: { status: "finished", result } },
+				}));
+				return result;
+			} catch (error) {
+				set((state) => ({
+					packageUpdateStates: {
+						...state.packageUpdateStates,
+						[key]: { status: "unknown", error: error instanceof Error ? error.message : String(error) },
+					},
+				}));
+				return undefined;
+			}
+		};
+		const refreshUpdatedPackages = async (
+			context: ReturnType<typeof captureUpdateContext>,
+			includesUser: boolean,
+		): Promise<void> => {
+			const { projectContext, isConnected } = context;
+			const sessionId = get().configuredSessionId;
+			const displayedProject = packageProjectContext(sessionId, useSessionsStore.getState().sessions);
+			// Shared user installations also affect the newly displayed project; project-only results do not.
+			if (!isConnected() || (!includesUser && displayedProject !== projectContext)) return;
+			await get().refreshConfiguredPackages(sessionId);
+			if (isConnected() && get().configuredSessionId === sessionId)
+				await getSettingsStore(environment).getState().refreshAfterMutation("packages", sessionId);
 		};
 
 		return {
@@ -82,6 +204,8 @@ function createCatalogStore(environment: EnvironmentRef) {
 			configuredPackages: null,
 			configuredSessionId: null,
 			packageUpdates: {},
+			packageUpdateStates: {},
+			updatingBatch: false,
 
 			setExtensionsTab: (extensionsTab) => set({ extensionsTab }),
 
@@ -174,10 +298,13 @@ function createCatalogStore(environment: EnvironmentRef) {
 
 			removeConfiguredPackage: async (source, scope) => {
 				const sessionId = get().configuredSessionId;
+				const projectContext = packageProjectContext(sessionId, useSessionsStore.getState().sessions);
+				const key = packageUpdateKey({ source, scope }, projectContext);
+				if (isPackageUpdatePending(get().packageUpdateStates[key]) || get().removingSources[key]) return;
 				set((state) => {
 					const removeErrors = { ...state.removeErrors };
-					delete removeErrors[source];
-					return { removingSources: { ...state.removingSources, [source]: true }, removeErrors };
+					delete removeErrors[key];
+					return { removingSources: { ...state.removingSources, [key]: true }, removeErrors };
 				});
 				try {
 					await getExecutionApi(environment).removePackage({
@@ -193,17 +320,97 @@ function createCatalogStore(environment: EnvironmentRef) {
 					set((state) => ({
 						removeErrors: {
 							...state.removeErrors,
-							[source]: error instanceof Error ? error.message : String(error),
+							[key]: error instanceof Error ? error.message : String(error),
 						},
 					}));
 				} finally {
 					set((state) => {
 						const removingSources = { ...state.removingSources };
-						delete removingSources[source];
+						delete removingSources[key];
 						return { removingSources };
 					});
 				}
 			},
+			updateConfiguredPackage: async (source, scope, targetVersion) => {
+				const context = captureUpdateContext();
+				const key = packageUpdateKey({ source, scope }, context.projectContext);
+				if (
+					get().updatingBatch ||
+					isPackageUpdatePending(get().packageUpdateStates[key]) ||
+					get().removingSources[key]
+				)
+					return;
+				const result = await performUpdate({ source, scope, targetVersion }, context);
+				if (result?.status !== "failed" || result.stage !== "context")
+					await refreshUpdatedPackages(context, scope === "user");
+			},
+			updatePackages: async (targets) => {
+				if (get().updatingBatch) return;
+				const context = captureUpdateContext();
+				const { projectContext, isConnected } = context;
+				const previousStates = get().packageUpdateStates;
+				const snapshot = [
+					...new Map(
+						targets.map((target) => [packageUpdateKey(target, projectContext), { ...target }]),
+					).values(),
+				].filter((target) => {
+					const key = packageUpdateKey(target, projectContext);
+					return !isPackageUpdatePending(get().packageUpdateStates[key]) && !get().removingSources[key];
+				});
+				if (!snapshot.length) return;
+				set((state) => ({
+					updatingBatch: true,
+					packageUpdateStates: {
+						...state.packageUpdateStates,
+						...Object.fromEntries(
+							snapshot.map((target) => [
+								packageUpdateKey(target, projectContext),
+								{ status: "waiting" as const },
+							]),
+						),
+					},
+				}));
+				let stopped: "interrupted" | "failed" | undefined;
+				let invalidContext = false;
+				try {
+					for (const target of snapshot) {
+						if (!isConnected()) stopped = "interrupted";
+						if (stopped) {
+							const reason = stopped;
+							const key = packageUpdateKey(target, projectContext);
+							const previous = previousStates[key];
+							set((state) => ({
+								packageUpdateStates: {
+									...state.packageUpdateStates,
+									// An unsubmitted retry must not erase the unresolved original write.
+									[key]: previous?.status === "unknown" ? previous : { status: "not-run", reason },
+								},
+							}));
+							continue;
+						}
+						const result = await performUpdate(
+							target,
+							context,
+							previousStates[packageUpdateKey(target, projectContext)],
+						);
+						invalidContext = result?.status === "failed" && result.stage === "context";
+						if (!result) stopped = "interrupted";
+						else if (
+							result.status === "unchanged" ||
+							(result.status === "failed" && result.stage !== "before-install")
+						)
+							stopped = "failed";
+					}
+					if (!invalidContext)
+						await refreshUpdatedPackages(
+							context,
+							snapshot.some((target) => target.scope === "user"),
+						);
+				} finally {
+					set({ updatingBatch: false });
+				}
+			},
+
 			checkUpdates: async () => {
 				const names = [
 					...new Set(

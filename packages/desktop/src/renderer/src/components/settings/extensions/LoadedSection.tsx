@@ -1,13 +1,27 @@
-import { type ConfiguredPackageInfo, configuredPackageKey, npmSourceToPackageName } from "@percho/shared";
+import {
+	type ConfiguredPackageInfo,
+	configuredPackageKey,
+	isNewerVersion,
+	npmSourceToPackageName,
+	updatableNpmPackageName,
+} from "@percho/shared";
 import { useMemo } from "react";
 import { useT } from "../../../i18n";
+import {
+	isPackageUpdatePending,
+	type PackageUpdateTarget,
+	packageProjectContext,
+	packageUpdateKey,
+} from "../../../lib/package-updates";
 import { useCatalogStore } from "../../../stores/catalog";
+import { useSessionsStore } from "../../../stores/sessions";
 import { useSettingsStore } from "../../../stores/settings";
 import { ExtensionRow } from "./rows";
 
 /** 已加载：当前项目（活跃会话）加载的扩展及其注册的工具/命令 */
 export function LoadedSection({ sessionId = null }: { sessionId?: string | null }) {
 	const t = useT();
+	const projectContext = useSessionsStore((s) => packageProjectContext(sessionId, s.sessions));
 	const extensions = useSettingsStore((s) => s.extensions);
 	const diagnostics = useSettingsStore((s) => s.extensionErrors);
 	// 1.0.4：诊断分两档 —— info（不阻塞的说明，如未接的官方内置扩展）走灰字，error 才走红块
@@ -17,6 +31,10 @@ export function LoadedSection({ sessionId = null }: { sessionId?: string | null 
 		s.configuredSessionId === sessionId ? s.configuredPackages : null,
 	);
 	const packageUpdates = useCatalogStore((s) => s.packageUpdates);
+	const packageUpdateStates = useCatalogStore((s) => s.packageUpdateStates);
+	const removingSources = useCatalogStore((s) => s.removingSources);
+	const updatingBatch = useCatalogStore((s) => s.updatingBatch);
+	const updatePackages = useCatalogStore((s) => s.updatePackages);
 
 	// 已加载扩展的 source 命中已配置包 → 可卸载（source 为 npm:/git: 等安装源时）
 	const configuredBySource = useMemo(() => {
@@ -27,6 +45,25 @@ export function LoadedSection({ sessionId = null }: { sessionId?: string | null 
 		return map;
 	}, [configuredPackages]);
 
+	const targets = new Map<string, PackageUpdateTarget>();
+	for (const extension of extensions ?? []) {
+		const configured = configuredBySource.get(configuredPackageKey(extension));
+		if (!configured?.installedVersion) continue;
+		const name = updatableNpmPackageName(configured.source);
+		const latest = name ? packageUpdates[name]?.latest : undefined;
+		if (latest && isNewerVersion(latest, configured.installedVersion)) {
+			targets.set(packageUpdateKey(configured, projectContext), {
+				source: configured.source,
+				scope: configured.scope,
+				targetVersion: latest,
+			});
+		}
+	}
+	const availableTargets = [...targets.entries()].filter(
+		([key]) => !isPackageUpdatePending(packageUpdateStates[key]) && !removingSources[key],
+	);
+	const displayCount = updatingBatch ? targets.size : availableTargets.length;
+
 	if (extensions === null) {
 		return (
 			<p className="py-8 text-center text-ui-13 text-ink-faint">{t("settings.extensions.emptyNoSession")}</p>
@@ -34,6 +71,17 @@ export function LoadedSection({ sessionId = null }: { sessionId?: string | null 
 	}
 	return (
 		<div>
+			<p className="mb-2 text-ui-11 text-ink-faint">{t("settings.extensions.updateRisk")}</p>
+			{displayCount > 0 && (
+				<button
+					type="button"
+					className="rounded-lg px-2 py-1 text-ui-12 font-medium text-ink-faint hover:bg-hover disabled:opacity-40"
+					disabled={updatingBatch}
+					onClick={() => void updatePackages(availableTargets.map(([, target]) => target))}
+				>
+					{t("settings.extensions.updateList", { count: displayCount })}
+				</button>
+			)}
 			{extensions.length === 0 && diagnostics.length === 0 ? (
 				<p className="py-8 text-center text-ui-13 text-ink-faint">{t("settings.extensions.empty")}</p>
 			) : (
@@ -42,6 +90,7 @@ export function LoadedSection({ sessionId = null }: { sessionId?: string | null 
 						<ExtensionRow
 							key={extension.path}
 							extension={extension}
+							sessionId={sessionId}
 							configured={configuredBySource.get(configuredPackageKey(extension)) ?? null}
 							latestVersion={packageUpdates[npmSourceToPackageName(extension.source) ?? ""]?.latest}
 						/>

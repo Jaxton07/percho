@@ -53,6 +53,9 @@ const sessionsState = vi.hoisted(() => ({
 	setModelDiagnostic: vi.fn(),
 }));
 vi.mock("./sessions", () => ({ useSessionsStore: { getState: () => sessionsState } }));
+vi.mock("./remote-connection", () => ({
+	useRemoteConnectionStore: { getState: () => ({ status: { state: "disconnected" } }) },
+}));
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;

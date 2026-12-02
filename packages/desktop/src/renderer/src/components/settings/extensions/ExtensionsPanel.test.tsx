@@ -29,8 +29,14 @@ vi.mock("../../../stores/settings", () => ({
 	getSettingsStore: () => ({ getState: () => ({ refreshAfterMutation: vi.fn() }) }),
 }));
 vi.mock("../../../stores/sessions", () => ({
-	useSessionsStore: (select: (s: { activeSessionId: string }) => unknown) =>
-		select({ activeSessionId: fixture.activeSessionId }),
+	useSessionsStore: Object.assign(
+		(select: (s: { activeSessionId: string; sessions: [] }) => unknown) =>
+			select({ activeSessionId: fixture.activeSessionId, sessions: [] }),
+		{ getState: () => ({ sessions: [] }) },
+	),
+}));
+vi.mock("../../../stores/remote-connection", () => ({
+	useRemoteConnectionStore: { getState: () => ({ status: { state: "disconnected" } }) },
 }));
 vi.mock("../../../i18n", () => ({
 	useT: () => (key: string, args?: { version?: string }) => `${key} ${args?.version ?? ""}`,

@@ -3418,6 +3418,34 @@ export class PiBackend {
 		return this.packages.removePackage(source, scope, context);
 	}
 
+	updatePackage(source: string, scope: "user" | "project", targetVersion: string, sessionId?: string) {
+		if (scope === "user" && !sessionId) return this.packages.updatePackage(source, scope, targetVersion);
+		try {
+			if (!sessionId) throw new Error("Project package update requires a session");
+			const entry = this.requireSession(sessionId);
+			const validate = () => {
+				if (
+					this.requireSession(sessionId) !== entry ||
+					(scope === "project" && (entry.readOnly || !entry.session.settingsManager.isProjectTrusted()))
+				) {
+					throw new Error("Package session is no longer valid or trusted for this scope");
+				}
+			};
+			validate();
+			return this.packages.updatePackage(source, scope, targetVersion, {
+				cwd: entry.cwd,
+				projectTrusted: scope === "project",
+				validate,
+			});
+		} catch (err) {
+			return Promise.resolve({
+				status: "failed" as const,
+				stage: "context" as const,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
+	}
+
 	/** 读取会话已加载的资源（skills/扩展；设置页展示用） */
 	async getLoadedResources(sessionId: string): Promise<LoadedResources> {
 		const entry = this.requireSession(sessionId);
