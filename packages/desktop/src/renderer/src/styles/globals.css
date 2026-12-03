@@ -60,6 +60,15 @@
 	--color-ink-working: #a1a1aa;
 	--color-on-ink: #ffffff;
 	--color-accent: #7c3aed;
+	/* 会话头像项目色：目录名 hash 到 1–8（浅色 600 档；深色见 [data-theme="dark"]） */
+	--project-tone-1: #7c3aed;
+	--project-tone-2: #0284c7;
+	--project-tone-3: #db2777;
+	--project-tone-4: #ea580c;
+	--project-tone-5: #059669;
+	--project-tone-6: #0d9488;
+	--project-tone-7: #4f46e5;
+	--project-tone-8: #b45309;
 	--color-on-accent: #ffffff;
 	--color-skill-reference-bg: #e7f1ff;
 	--color-skill-reference-ink: #176ac4;
@@ -126,6 +135,15 @@
 	--color-ink-working: #9a9aa3;
 	--color-on-ink: #17171a;
 	--color-accent: #8b5cf6;
+	/* 项目色深色档（400 档）：同一档位在深色画布上可读 */
+	--project-tone-1: #a78bfa;
+	--project-tone-2: #38bdf8;
+	--project-tone-3: #f472b6;
+	--project-tone-4: #fb923c;
+	--project-tone-5: #34d399;
+	--project-tone-6: #2dd4bf;
+	--project-tone-7: #818cf8;
+	--project-tone-8: #fbbf24;
 	--color-on-accent: #ffffff;
 	--color-skill-reference-bg: #193653;
 	--color-skill-reference-ink: #8bc4ff;

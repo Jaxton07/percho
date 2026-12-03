@@ -2,7 +2,7 @@ import type { SessionMeta } from "@percho/shared";
 import { ThinkingOrb } from "thinking-orbs";
 import { isDailyCwd } from "../../lib/daily";
 import { CoffeeIcon, SubagentIcon } from "../icons";
-import { type SessionStatus, sessionAvatarClass, sessionLetter } from "./session-status";
+import { type SessionStatus, sessionAvatarTone, sessionLetter } from "./session-status";
 
 /**
  * 会话头像（顶栏胶囊 / 左侧轨道 / 悬浮会话列表三处共用一份渲染）：
@@ -28,7 +28,7 @@ export function SessionAvatar({
 	dotRing?: "ring-canvas" | "ring-surface";
 }) {
 	const daily = isDailyCwd(session.cwd);
-	const box = size === 18 ? "h-[18px] w-[18px] rounded-[5px] text-ui-105" : "h-4 w-4 rounded text-ui-10";
+	const box = size === 18 ? "h-[18px]" : "h-4";
 	// 工作中：粒子替代字母（不显示项目字形/底色，状态本身占据整个头像槽）
 	if (!session.readOnly && status === "working") {
 		return (
@@ -37,12 +37,12 @@ export function SessionAvatar({
 			</span>
 		);
 	}
+	// 无框字母：只留字形与颜色，方块底色不再承载状态
+	const tone = sessionAvatarTone(session, status, isActive);
 	return (
 		<span
-			className={`relative flex shrink-0 items-center justify-center font-semibold ${box} ${sessionAvatarClass(
-				status,
-				{ isActive, daily, readOnly: session.readOnly },
-			)}`}
+			className={`relative flex shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${box} ${tone.className}`}
+			style={tone.style}
 		>
 			{session.readOnly ? (
 				<SubagentIcon size={11} />

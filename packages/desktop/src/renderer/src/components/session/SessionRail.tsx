@@ -11,9 +11,10 @@ import { resolveWorkspaceSessions, useSessionWorkspaceStore } from "../../stores
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { CloseIcon, CoffeeIcon, PinIcon } from "../icons";
+import { CloseIcon, CoffeeIcon, PinIcon, SubagentIcon } from "../icons";
 import {
 	type SessionStatus,
+	sessionAvatarTone,
 	sessionLetter,
 	sessionProjectDir,
 	sessionTitle,
@@ -165,6 +166,7 @@ function RailItem({
 	const dir = sessionProjectDir(session);
 	// 日常空间会话：头像余态换画布底 + 咖啡字形（状态色仍优先，同 TabPill 语义）
 	const daily = isDailyCwd(session.cwd);
+	const tone = sessionAvatarTone(session, status, isActive);
 	const stateClass =
 		distance === 0 ? "is-expanded" : distance === 1 ? "is-near-1" : distance === 2 ? "is-near-2" : "";
 	return (
@@ -205,16 +207,15 @@ function RailItem({
 						</span>
 					)}
 					<span
-						className={`relative flex h-4 w-4 shrink-0 items-center justify-center rounded text-ui-10 font-semibold ${
-							status === "working"
-								? ""
-								: daily && status !== "attention"
-									? "border border-border-strong bg-canvas text-ink"
-									: railAvatarClass(status, isActive)
+						className={`relative flex h-4 shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${
+							status === "working" ? "" : tone.className
 						}`}
+						style={status === "working" ? undefined : tone.style}
 					>
 						{status === "working" && !session.readOnly ? (
 							<ThinkingOrb state="shaping" size={20} style={{ width: 16, height: 16 }} aria-hidden="true" />
+						) : session.readOnly ? (
+							<SubagentIcon size={11} />
 						) : daily ? (
 							<CoffeeIcon size={10} />
 						) : (
@@ -254,10 +255,4 @@ function railLineClass(status: SessionStatus, isActive: boolean): string {
 	if (status === "working") return "w-4 bg-ink rail-working";
 	if (status === "done") return "w-4 bg-green-500";
 	return isActive ? "w-5 bg-ink" : "w-3 bg-ink-faint";
-}
-
-/** 展开态胶囊头像底色：审批琥珀 / 当前更深 / 其余浅灰；工作中不落底色（换成粒子，见 SessionAvatar） */
-function railAvatarClass(status: SessionStatus, isActive: boolean): string {
-	if (status === "attention") return "bg-amber-500 text-on-ink";
-	return isActive ? "bg-ink text-on-ink" : "bg-ink-faint text-on-ink";
 }

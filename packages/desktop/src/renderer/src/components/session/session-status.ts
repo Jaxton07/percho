@@ -40,17 +40,30 @@ export function sessionLetter(session: SessionMeta): string {
 }
 
 /**
- * 会话头像底色（顶栏胶囊 / 悬浮会话列表共用同一套语义，改这里一起变）：
- * 只读子代理 > 审批等待 > 日常空间（白底咖啡，余态） > 当前会话 > 其余。
- * 工作中不在这里：SessionAvatar 直接换成 thinking-orbs 粒子，不落底色。
- * 头像字形不在这里（JSX 在 components/session/SessionAvatar.tsx）。
+ * 项目色档位（1–8）：同一目录名同一色，色值在 globals.css 的 --project-tone-*（深浅各一套）。
+ * 只按末级目录名 hash：同一项目的多个会话/工作区保持同色。
  */
-export function sessionAvatarClass(
+export function projectToneIndex(session: SessionMeta): number {
+	const name = sessionProjectDir(session);
+	if (!name) return 1;
+	let hash = 0;
+	for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+	return (hash % 8) + 1;
+}
+
+/**
+ * 头像文字色（顶栏胶囊 / 左侧轨道共用）：只读子代理 accent > 审批琥珀 > 当前墨色 >
+ * 日常灰 > 其余项目色（非当前略淡）。工作中不在这里：SessionAvatar 直接换成 thinking-orbs 粒子。
+ * 头像字形不在这里（JSX 在 SessionAvatar.tsx / SessionRail.tsx）。
+ */
+export function sessionAvatarTone(
+	session: SessionMeta,
 	status: SessionStatus,
-	{ isActive, daily, readOnly = false }: { isActive: boolean; daily: boolean; readOnly?: boolean },
-): string {
-	if (readOnly) return "bg-accent text-on-accent";
-	if (status === "attention") return "bg-amber-500 text-on-ink";
-	if (daily) return "border border-border-strong bg-canvas text-ink";
-	return isActive ? "bg-ink text-on-ink" : "bg-ink-faint text-on-ink";
+	isActive: boolean,
+): { className: string; style?: { color: string } } {
+	if (session.readOnly) return { className: "text-accent" };
+	if (status === "attention") return { className: "text-amber-500" };
+	if (isActive) return { className: "text-ink" };
+	if (isDailyCwd(session.cwd)) return { className: "text-ink-dim" };
+	return { className: "opacity-80", style: { color: `var(--project-tone-${projectToneIndex(session)})` } };
 }
