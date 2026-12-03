@@ -238,7 +238,7 @@ export interface PiBackendOptions {
 	validateWorkspace?: boolean;
 	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
 	disabledDailyAgentDir?: string;
-	/** 每会话工具白名单；缺省用 pi 默认（read/bash/edit/write） */
+	/** SDK 工具选择；缺省继承配置，普通名称为允许清单，纯 +name/-name 在默认集合上增删。 */
 	tools?: string[];
 	/** 额外自定义工具 */
 	customTools?: ToolDefinition[];
@@ -2199,8 +2199,7 @@ export class PiBackend {
 				return createAgentSession({
 					sessionManager,
 					modelRuntime: runtime,
-					// 与 create 对称应用工具白名单（F1 修复；SDK 仅在初始激活工具集层面消费，
-					// 会话文件不持久化工具开关，重开无状态冲突）
+					// 与 create 使用相同工具选择；SDK 恢复历史工具声明后仍会叠加 +name/-name。
 					tools: this.options.tools,
 					settingsManager,
 					resourceLoader,
