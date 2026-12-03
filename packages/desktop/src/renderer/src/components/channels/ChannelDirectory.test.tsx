@@ -76,7 +76,7 @@ it("hides the raw error until requested and retries its original group", async (
 	if (!indicator) throw new Error("Missing status indicator");
 	await act(() => indicator.click());
 	const retry = [...document.querySelectorAll("button")].find((element) =>
-		/重试|Retry/i.test(element.textContent ?? ""),
+		/重新加载|Reload/i.test(element.textContent ?? ""),
 	);
 	if (!retry) throw new Error("Missing retry button");
 	await act(() => retry.click());

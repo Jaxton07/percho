@@ -43,17 +43,37 @@ it("shows only the icon until activated and exposes diagnostics on demand", asyn
 	assert.ok(dialog);
 	expect(dialog.textContent).toContain("Impact");
 	expect(dialog.textContent).toContain("Retry");
-	const details = dialog.querySelector<HTMLDetailsElement>("details");
-	assert.ok(details);
-	expect(details.open).toBe(false);
-	expect(details.querySelector("pre")?.textContent).toBe("Raw diagnostic error");
-	const summary = details.querySelector("summary");
-	assert.ok(summary);
-	await act(() => summary.click());
-	expect(details.open).toBe(true);
+	const diagnostic = dialog.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+	assert.ok(diagnostic);
+	expect(dialog.querySelector("pre")).toBeNull();
+	await act(() => diagnostic.click());
+	expect(diagnostic.getAttribute("aria-expanded")).toBe("true");
+	expect(dialog.querySelector("pre")?.textContent).toBe("Raw diagnostic error");
 	const action = [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Retry");
 	assert.ok(action);
 	await act(() => action.click());
+	expect(onClick).toHaveBeenCalledOnce();
+});
+
+it("pairs the trailing diagnostic arrow and reload in one row", async () => {
+	await act(() => root.render(<SidebarStatusIndicator {...props} />));
+	const trigger = host.querySelector<HTMLButtonElement>("[data-sidebar-status]");
+	assert.ok(trigger);
+	await act(() => trigger.click());
+	const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+	assert.ok(dialog);
+	const diagnostic = dialog.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+	assert.ok(diagnostic);
+	expect(diagnostic.textContent).toBe("sidebarFeedback.technicalDetails");
+	expect(diagnostic.lastElementChild?.tagName.toLowerCase()).toBe("svg");
+	const reload = [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Retry");
+	assert.ok(reload);
+	expect(reload.parentElement).toBe(diagnostic.parentElement);
+	expect(document.querySelector("pre")).toBeNull();
+	await act(() => diagnostic.click());
+	expect(diagnostic.getAttribute("aria-expanded")).toBe("true");
+	expect(dialog.querySelector("pre")?.textContent).toBe("Raw diagnostic error");
+	await act(() => reload.click());
 	expect(onClick).toHaveBeenCalledOnce();
 });
 

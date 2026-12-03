@@ -164,7 +164,7 @@ it("keeps a cached empty search visible after disconnecting", async () => {
 	);
 	expectOnlyOffline();
 	await openStatus();
-	expect(dialogButton("remote.ux.details")).toBeDefined();
+	expect(dialogButton("remote.ux.details")).toBeUndefined();
 });
 
 it("offline initially does not query or show partial, retry or loading", async () => {
@@ -173,7 +173,7 @@ it("offline initially does not query or show partial, retry or loading", async (
 	expectOnlyOffline();
 });
 
-it("retains cached rows and cursor, disables more and opens the connection panel without connecting", async () => {
+it("retains cached rows and cursor, disables more and has no offline settings action", async () => {
 	await cache("cached", "next", true);
 	await render();
 	expectOnlyOffline();
@@ -185,11 +185,9 @@ it("retains cached rows and cursor, disables more and opens the connection panel
 	).toBe("next");
 	expect(container.querySelector<HTMLButtonElement>("[data-sidebar-show-more]")?.disabled).toBe(true);
 	await openStatus();
-	const connect = dialogButton("remote.ux.details");
-	expect(connect).toBeDefined();
-	await act(() => connect?.click());
-	expect(useRemoteConnectionStore.getState().open).toBe(true);
-	expect(useRemoteConnectionStore.getState().targetEnvironment).toEqual(environment);
+	expect(dialogButton("remote.ux.details")).toBeUndefined();
+	expect(useRemoteConnectionStore.getState().open).toBe(false);
+	expect(useRemoteConnectionStore.getState().targetEnvironment).toBeNull();
 	expect(api.remoteConnect).not.toHaveBeenCalled();
 	expect(api.querySessionCatalog).not.toHaveBeenCalled();
 });

@@ -81,7 +81,6 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 				? "loading"
 				: null;
 	const feedbackTitle = feedback ? t(`sidebarFeedback.${feedback}Title`) : "";
-	const setRemoteOpen = useRemoteConnectionStore((state) => state.setOpen);
 	useEffect(
 		() =>
 			onAvailability(
@@ -119,15 +118,13 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 						description={t(`sidebarFeedback.${feedback}Description`)}
 						details={group?.error}
 						action={
-							offline && environment.kind === "ssh"
-								? { label: t("remote.ux.details"), onClick: () => setRemoteOpen(true, environment) }
-								: group?.error && group
-									? {
-											label: t("remote.ux.retry"),
-											onClick: () => retry(group),
-											disabled: group.retrying || group.loading,
-										}
-									: undefined
+							!offline && group?.error
+								? {
+										label: t("sidebarFeedback.retry"),
+										onClick: () => retry(group),
+										disabled: group.retrying || group.loading,
+									}
+								: undefined
 						}
 						active={sidebarMode === "channels" && !collapsed && !connectionPanelOpen}
 					/>

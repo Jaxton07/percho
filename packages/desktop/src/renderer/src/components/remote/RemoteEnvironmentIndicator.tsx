@@ -10,7 +10,7 @@ import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
 import { Tooltip } from "../ui/Tooltip";
 import { RemoteCloudIcon, type RemoteCloudState } from "./RemoteCloudIcon";
 
-/** 远端归属不会随断线消失；只有侧栏传入目录状态时才提供点击恢复入口。 */
+/** 远端归属不会随断线消失；侧栏仅在非正常状态提供目录详情，不跳转设置。 */
 export function RemoteEnvironmentIndicator({
 	environment,
 	directory,
@@ -68,12 +68,7 @@ export function RemoteEnvironmentIndicator({
 	]
 		.filter(Boolean)
 		.join("\n");
-	let action: { label: string; onClick: () => void; disabled?: boolean } | undefined = record
-		? {
-				label: t("remote.ux.details"),
-				onClick: () => useRemoteConnectionStore.getState().setOpen(true, environment),
-			}
-		: undefined;
+	let action: { label: string; onClick: () => void; disabled?: boolean } | undefined;
 	if (directory && online) {
 		const issues = (directory.diagnostics?.errors ?? 0) > 0;
 		const unconfirmed = directory.hasSnapshot === false;
@@ -105,7 +100,7 @@ export function RemoteEnvironmentIndicator({
 		.filter(Boolean)
 		.join(" · ");
 	const color = cloud === "error" ? "text-err" : cloud === "stale" ? "text-warn" : "text-ink-faint";
-	if (directory) {
+	if (directory && cloud !== "connected") {
 		return (
 			<span data-remote-indicator className={`inline-flex shrink-0 ${color}`}>
 				<SidebarStatusIndicator
@@ -127,13 +122,13 @@ export function RemoteEnvironmentIndicator({
 				role="img"
 				aria-label={label}
 				data-remote-indicator
-				className={`inline-flex shrink-0 items-center ${color}`}
+				className={`inline-flex shrink-0 items-center ${directory ? "size-6 justify-center" : ""} ${color}`}
 				onMouseEnter={() => setHint(true)}
 				onMouseLeave={() => setHint(false)}
 				onFocus={() => setHint(true)}
 				onBlur={() => setHint(false)}
 			>
-				<RemoteCloudIcon state={cloud} size={13} />
+				<RemoteCloudIcon state={cloud} size={directory ? 16 : 13} />
 			</span>
 		</Tooltip>
 	);

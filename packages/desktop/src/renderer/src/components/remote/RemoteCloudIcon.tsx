@@ -36,6 +36,7 @@ export function RemoteCloudIcon({
 				transform="translate(-1.1 -.8) scale(.025)"
 				fill="currentColor"
 				stroke="none"
+				className="group-hover/status:stroke-current group-hover/status:[stroke-width:14] group-focus-visible/status:stroke-current group-focus-visible/status:[stroke-width:14]"
 			/>
 			{state === "loading" && (
 				<circle

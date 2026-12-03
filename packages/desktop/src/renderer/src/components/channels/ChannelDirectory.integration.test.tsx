@@ -119,9 +119,14 @@ async function openStatus() {
 	if (!indicator) throw new Error("Missing status indicator");
 	if (indicator.getAttribute("aria-expanded") !== "true") await act(() => indicator.click());
 }
+async function showDiagnostic() {
+	const toggle = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-expanded]');
+	if (!toggle) throw new Error("Missing diagnostic toggle");
+	if (toggle.getAttribute("aria-expanded") !== "true") await act(() => toggle.click());
+}
 function retryButton() {
 	const retry = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) =>
-		item.textContent?.includes("重试"),
+		item.textContent?.includes("重新加载"),
 	);
 	if (!retry) throw new Error("Missing retry");
 	return retry;
@@ -134,15 +139,15 @@ it("shows a failure instead of a false empty result when no directory is cached"
 	expect(document.body.textContent).not.toContain("private diagnostic");
 	expect(host.querySelector('button[aria-label^="本机 · "]')).not.toBeNull();
 	await openStatus();
-	const details = document.querySelector<HTMLDetailsElement>('[role="dialog"] details');
-	expect(details?.open).toBe(false);
-	await act(() => details?.querySelector("summary")?.click());
-	expect(details?.open).toBe(true);
-	expect(details?.textContent).toContain("private diagnostic");
+	expect(document.querySelector('[role="dialog"] pre')).toBeNull();
+	await showDiagnostic();
+	expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain("private diagnostic");
 	await act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 	await openStatus();
-	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("private diagnostic");
+	expect(document.querySelector('[role="dialog"] pre')).toBeNull();
+	await showDiagnostic();
+	expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain("private diagnostic");
 });
 
 it("does not let a late directory success hide a newer config failure", async () => {
@@ -163,6 +168,7 @@ it("does not let a late directory success hide a newer config failure", async ()
 	if (!listener) throw new Error("Missing listener");
 	await act(async () => listener({ kind: "availability", databaseId: null }));
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("配置读取失败");
 	await act(async () => resolveOld({ databaseId: "database", channels: [] }));
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("配置读取失败");
@@ -183,6 +189,7 @@ it("retains trusted channels if the first refresh after reopening fails", async 
 	await act(() => useUiPreferencesStore.setState({ sidebarCollapsed: true }));
 	await act(async () => useUiPreferencesStore.setState({ sidebarCollapsed: false }));
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("恢复刷新失败");
 	expect(host.textContent).toContain("可信旧频道");
 	const retry = retryButton();
@@ -197,9 +204,11 @@ it("preserves config failure across a status switch and allows recovery", async 
 		.mockResolvedValue({ enabled: true });
 	await mount();
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("配置读取失败");
 	await select("筛选频道", "已归档");
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("配置读取失败");
 	const retry = retryButton();
 	await act(async () => retry.click());
@@ -218,6 +227,7 @@ it("allows retry after repeated synchronous subscription failures", async () => 
 		.mockReturnValue(() => {});
 	await mount();
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("订阅首次失败");
 	let retry = retryButton();
 	await act(async () => retry?.click());
@@ -296,6 +306,7 @@ it("keeps a failed directory visible when a structural event starts another quer
 	if (!listener) throw new Error("Missing listener");
 	await act(async () => listener({ kind: "messages", databaseId: "database" }));
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("目录失败");
 	await act(async () => listener({ kind: "directory", databaseId: "database" }));
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("目录失败");
@@ -323,6 +334,7 @@ it("shows config failure and, after retry, the disabled feature rather than an e
 		.mockResolvedValue({ enabled: false });
 	await mount();
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("配置失败");
 	expect(host.textContent).not.toContain("暂无活跃频道");
 	const retry = retryButton();
@@ -478,6 +490,7 @@ it("retains trusted channels during refresh failure and recovers on retry", asyn
 	await act(async () => rejectRefresh(new Error("刷新失败")));
 	expect(host.textContent).toContain("可信频道");
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("刷新失败");
 	const retry = retryButton();
 	await act(async () => retry.click());
@@ -589,6 +602,7 @@ it("keeps a directory failure visible until the retried directory query complete
 		.mockReturnValueOnce(pendingPage);
 	await mount();
 	await openStatus();
+	await showDiagnostic();
 	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("directory failed");
 	const retry = retryButton();
 	await act(async () => retry.click());
@@ -643,18 +657,43 @@ it("retains an offline selection and does not rebind it when connection records 
 	expect(host.textContent).toContain("本机频道");
 });
 
-it("opens the offline selected server without connecting a different environment", async () => {
+it("offers no offline settings or retry action and allows explicit retry after reconnecting", async () => {
 	await mount();
 	await select("频道环境", "我的服务器");
+	fixture.remote.getChannelDirectory.mockRejectedValueOnce(new Error("离线前诊断"));
+	const listener = fixture.remote.onChannelDataChanged.mock.calls[0]?.[0];
+	if (!listener) throw new Error("Missing listener");
+	await act(async () => listener({ kind: "messages", databaseId: "database" }));
 	await act(() => useRemoteConnectionStore.setState({ status: { revision: 2, state: "disconnected" } }));
 	const setOpen = vi.spyOn(useRemoteConnectionStore.getState(), "setOpen");
+	const reads = fixture.remote.getChannelDirectory.mock.calls.length;
+	const configs = fixture.remote.getChannelWatchConfig.mock.calls.length;
 	await openStatus();
-	const action = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) =>
-		item.textContent?.includes("连接详情"),
+	await showDiagnostic();
+	expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain("离线前诊断");
+	expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("连接详情");
+	expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("重新加载");
+	expect(setOpen).not.toHaveBeenCalled();
+	expect(fixture.remote.getChannelDirectory).toHaveBeenCalledTimes(reads);
+	expect(fixture.remote.getChannelWatchConfig).toHaveBeenCalledTimes(configs);
+	fixture.remote.getChannelDirectory.mockRejectedValueOnce(new Error("重连读取失败"));
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				revision: 3,
+				state: "connected",
+				epoch: "epoch",
+				generation: 2,
+				instanceId: "instance",
+				environment: remote,
+			},
+		}),
 	);
-	if (!action) throw new Error("Missing connection details action");
-	await act(() => action.click());
-	expect(setOpen).toHaveBeenCalledWith(true, remote);
+	await openStatus();
+	await act(async () => retryButton().click());
+	expect(host.textContent).toContain("服务器活跃频道");
+	expect(fixture.remote.getChannelDirectory).toHaveBeenCalledTimes(reads + 2);
+	expect(setOpen).not.toHaveBeenCalled();
 	setOpen.mockRestore();
 });
 

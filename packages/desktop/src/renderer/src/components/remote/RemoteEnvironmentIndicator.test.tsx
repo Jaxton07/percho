@@ -71,24 +71,49 @@ it("keeps a stale directory in the cloud, with diagnostics and retry only on dem
 	const dialog = document.querySelector('[role="dialog"]');
 	expect(dialog?.textContent).toContain("sidebarFeedback.staleDescription");
 	expect(dialog?.textContent).toContain("dev-server");
-	expect(dialog?.querySelector("details")?.open).toBe(false);
+	const diagnostic = dialog?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+	expect(diagnostic).not.toBeNull();
+	expect(dialog?.querySelector("pre")).toBeNull();
+	await click(diagnostic ?? null);
 	expect(dialog?.querySelector("pre")?.textContent).toBe("EIO: original diagnostic");
-	await click(dialog?.querySelector<HTMLButtonElement>("button:not([aria-label])") ?? null);
+	const retryButton = [...(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+		(element) => element.textContent === "sidebarFeedback.retry",
+	);
+	await click(retryButton ?? null);
 	expect(retry).toHaveBeenCalledTimes(1);
 	expect(cloud()).toBe("stale");
 	await render(directory());
 	expect(cloud()).toBe("connected");
 });
 
-it("opens the original remote connection details without connecting or changing projects", async () => {
+it("shows a passive connected cloud with a hover summary", async () => {
+	await render();
+	expect(cloud()).toBe("connected");
+	expect(button()).toBeNull();
+	const indicator = host.querySelector<HTMLElement>("[data-remote-indicator]");
+	expect(indicator?.className).toContain("size-6");
+	expect(indicator?.querySelector("svg")?.getAttribute("width")).toBe("16");
+	expect(indicator?.getAttribute("aria-label")).toContain("dev-server");
+	await act(() => indicator?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+	expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("dev-server");
+	await click(indicator);
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("keeps a 13px passive cloud without directory status", async () => {
+	await act(() => root.render(<RemoteEnvironmentIndicator environment={remote} />));
+	expect(button()).toBeNull();
+	expect(host.querySelector("[data-remote-indicator] svg")?.getAttribute("width")).toBe("13");
+});
+
+it("shows offline details without a settings action", async () => {
 	await act(() => useRemoteConnectionStore.setState({ status: { state: "disconnected", revision: 2 } }));
 	await render();
 	expect(cloud()).toBe("offline");
 	await click(button());
-	await click(document.querySelector<HTMLButtonElement>('[role="dialog"] button:not([aria-label])'));
-	expect(useRemoteConnectionStore.getState().open).toBe(true);
-	expect(useRemoteConnectionStore.getState().targetEnvironment).toEqual(remote);
-	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("remote.ux.details");
+	expect(useRemoteConnectionStore.getState().open).toBe(false);
+	expect(useRemoteConnectionStore.getState().targetEnvironment).toBeNull();
 	expect(retry).not.toHaveBeenCalled();
 });
 
@@ -180,8 +205,12 @@ it("retains the previous directory diagnostic while the connection is offline", 
 	await render(directory({ error: "previous directory EACCES", hasContent: true, hasSnapshot: true }));
 	expect(cloud()).toBe("offline");
 	await click(button());
-	expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain("previous directory EACCES");
-	expect(document.querySelector('[role="dialog"] details')?.hasAttribute("open")).toBe(false);
+	const dialog = document.querySelector('[role="dialog"]');
+	const diagnostic = dialog?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+	expect(diagnostic).not.toBeNull();
+	expect(dialog?.querySelector("pre")).toBeNull();
+	await click(diagnostic ?? null);
+	expect(dialog?.querySelector("pre")?.textContent).toContain("previous directory EACCES");
 });
 
 it("does not turn an environment scan copied onto a partial page into project activity", async () => {

@@ -1,7 +1,8 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
-import { CloseIcon } from "../icons";
+import { ChevronRightIcon } from "../icons";
+import { CloseButton } from "../ui/CloseButton";
 import { anchorOfElement, placeMenu } from "../ui/place-menu";
 import { Tooltip } from "../ui/Tooltip";
 
@@ -31,6 +32,8 @@ export function SidebarStatusIndicator({
 	const panel = useRef<HTMLDivElement>(null);
 	const [open, setOpen] = useState(false);
 	const [hint, setHint] = useState(false);
+	const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
+	const diagnosticsId = useId();
 	const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
 	const visible = active && open;
 
@@ -112,13 +115,14 @@ export function SidebarStatusIndicator({
 					aria-label={label}
 					aria-haspopup="dialog"
 					aria-expanded={visible}
-					className={`flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-faint transition-[background-color,transform] duration-150 hover:bg-ink/10 hover:text-ink-2 focus-visible:bg-ink/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint active:scale-95 active:bg-ink/15 aria-expanded:bg-ink/10 motion-reduce:transition-none motion-reduce:active:scale-100 ${className ?? ""}`}
+					className={`group/status flex size-6 shrink-0 cursor-pointer items-center justify-center text-ink-faint hover:text-ink focus-visible:outline-2 focus-visible:outline-ink-faint hover:[&_svg]:text-ink hover:[&_svg]:stroke-2 focus-visible:[&_svg]:text-ink focus-visible:[&_svg]:stroke-2 ${className ?? ""}`}
 					onMouseEnter={() => setHint(true)}
 					onMouseLeave={() => setHint(false)}
 					onFocus={() => setHint(true)}
 					onBlur={() => setHint(false)}
 					onClick={() => {
 						setHint(false);
+						setDiagnosticsExpanded(false);
 						setPosition(null);
 						if (active) setOpen(!open);
 					}}
@@ -140,45 +144,58 @@ export function SidebarStatusIndicator({
 							visibility: position ? "visible" : "hidden",
 						}}
 					>
-						<div className="flex items-start justify-between gap-2">
+						<div className="flex items-center justify-between gap-2">
 							<p className="text-ui-13 font-medium text-ink-2">{title}</p>
 							<Tooltip label={t("sidebarFeedback.close")} align="end">
-								<button
-									type="button"
-									aria-label={t("sidebarFeedback.close")}
-									className="rounded-md px-1 text-ink-faint hover:bg-hover hover:text-ink"
+								<CloseButton
+									label={t("sidebarFeedback.close")}
 									onClick={() => {
 										setOpen(false);
 										setPosition(null);
 										trigger.current?.focus({ preventScroll: true });
 										setHint(false);
 									}}
-								>
-									<CloseIcon size={12} />
-								</button>
+								/>
 							</Tooltip>
 						</div>
 						{context && <p className="mt-1 text-ui-11 text-ink-faint">{context}</p>}
 						{description && <p className="mt-1 text-ui-12 text-ink-dim">{description}</p>}
-						{details && (
-							<details className="mt-2 text-ui-11 text-ink-faint" onToggle={updatePosition}>
-								<summary className="cursor-pointer hover:text-ink-2">
-									{t("sidebarFeedback.technicalDetails")}
-								</summary>
-								<pre className="mt-1 select-text whitespace-pre-wrap break-words font-mono text-ui-115 text-ink-dim">
-									{details}
-								</pre>
-							</details>
+						{(details || action) && (
+							<div className="mt-2 flex items-center justify-between gap-2">
+								{details && (
+									<button
+										type="button"
+										aria-expanded={diagnosticsExpanded}
+										aria-controls={diagnosticsId}
+										onClick={() => setDiagnosticsExpanded(!diagnosticsExpanded)}
+										className="inline-flex cursor-pointer items-center gap-1 py-1 text-ui-11 text-ink-faint hover:text-ink"
+									>
+										{t("sidebarFeedback.technicalDetails")}
+										<ChevronRightIcon
+											size={12}
+											className={`shrink-0 transition-transform duration-150 motion-reduce:transition-none ${diagnosticsExpanded ? "rotate-90" : ""}`}
+										/>
+									</button>
+								)}
+								{action && (
+									<button
+										type="button"
+										disabled={action.disabled}
+										onClick={action.onClick}
+										className="ml-auto cursor-pointer rounded-md px-1 py-1 text-ui-12 font-medium text-ink-2 hover:text-ink disabled:opacity-50"
+									>
+										{action.label}
+									</button>
+								)}
+							</div>
 						)}
-						{action && (
-							<button
-								type="button"
-								disabled={action.disabled}
-								onClick={action.onClick}
-								className="mt-2 rounded-md px-2 py-1 text-ui-12 font-medium text-ink-2 hover:bg-hover disabled:opacity-50"
+						{details && diagnosticsExpanded && (
+							<pre
+								id={diagnosticsId}
+								className="mt-1 select-text whitespace-pre-wrap break-words font-mono text-ui-115 text-ink-dim"
 							>
-								{action.label}
-							</button>
+								{details}
+							</pre>
 						)}
 					</div>,
 					document.body,

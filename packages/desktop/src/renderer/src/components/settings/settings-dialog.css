@@ -49,11 +49,6 @@
 	gap: 12px;
 }
 
-.settings-dialog-close {
-	width: 32px;
-	height: 32px;
-}
-
 @media (max-width: 900px), (max-height: 700px) {
 	.settings-dialog {
 		width: min(1120px, calc(100vw - 32px));
