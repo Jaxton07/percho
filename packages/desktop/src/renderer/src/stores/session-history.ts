@@ -91,11 +91,8 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 			historyOpenEpoch(sessionId) !== opening ||
 			!work.isOpen() ||
 			!isCurrentSessionBaseline(sessionId, token)
-		) {
-			// A newer baseline owns recovery now; never restart this obsolete work over it.
-			if (pending.get(sessionId) === work) pending.delete(sessionId);
+		)
 			return;
-		}
 		if (installSessionBaseline(sessionId, token, baseline, () => work.land(baseline)))
 			finishSessionHistory(sessionId, baseline.hydrationToken);
 	} catch (error) {
@@ -109,5 +106,13 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 		console.warn("会话历史补拉失败，等待下次重试", error);
 	} finally {
 		if (inFlight.get(sessionId) === work.generation) inFlight.delete(sessionId);
+		// 过期读取无论成功或失败，都不能保留重试资格抢占较新的基线。
+		if (
+			pending.get(sessionId) === work &&
+			(historyOpenEpoch(sessionId) !== opening ||
+				!work.isOpen() ||
+				!isCurrentSessionBaseline(sessionId, token))
+		)
+			pending.delete(sessionId);
 	}
 }

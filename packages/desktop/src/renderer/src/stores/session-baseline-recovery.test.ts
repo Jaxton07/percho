@@ -21,7 +21,7 @@ const desktop = vi.hoisted(() => ({ saveUiState: vi.fn(), forEnvironment: vi.fn(
 vi.mock("../api", () => ({ getPi: () => desktop }));
 
 import { acceptSessionEvent } from "./session-event-boundary";
-import { clearSessionHistory, isHistoryReady } from "./session-history";
+import { clearSessionHistory, isHistoryReady, retrySessionHistory } from "./session-history";
 import { loadOlderHistory } from "./session-history-paging";
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { reloadSessionHistory, useSessionsStore } from "./sessions";
@@ -384,7 +384,7 @@ describe("基线实例与并发边界", () => {
 		]);
 	});
 
-	it("旧补拉先返回时不能重新发起读取抢占较新的远端装载", async () => {
+	it.each(["成功", "失败"])("旧补拉先%s时失去重试资格，不能抢占较新的远端装载", async (completion) => {
 		const environment = { kind: "ssh" as const, connectionId: "recovery", environmentId: "remote" };
 		const id = environmentEntityKey(environment, meta.sessionId);
 		const remoteMeta = {
@@ -404,8 +404,11 @@ describe("基线实例与并发边界", () => {
 			.mockResolvedValue(baseline("不应重启的旧补拉"));
 		const reloading = reloadSessionHistory(id);
 		useSessionsStore.getState().switchSession(id);
-		old.resolve(baseline("过期的补拉"));
+		if (completion === "成功") old.resolve(baseline("过期的补拉"));
+		else old.reject(new Error("obsolete retry failed"));
 		await reloading;
+		// agent_settled 和本机切换都可触发这个现有重试入口。
+		await retrySessionHistory(id);
 		fresh.resolve(baseline("较新的远端装载", "fullAccess"));
 		await acknowledged.promise;
 
