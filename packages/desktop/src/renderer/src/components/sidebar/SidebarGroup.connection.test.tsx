@@ -9,9 +9,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SidebarGroup as Group } from "../../lib/sidebar-groups";
+import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
+import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SidebarGroup } from "./SidebarGroup";
 import type { SidebarBatching } from "./useSidebarBatching";
 
@@ -19,7 +21,6 @@ const api = vi.hoisted(() => ({ querySessionCatalog: vi.fn(), remoteConnect: vi.
 vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
 vi.mock("../../api", () => ({ getPi: () => api }));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
-vi.mock("./ProjectRow", () => ({ ProjectRow: () => null }));
 vi.mock("./SessionMenu", () => ({ useSessionMenu: () => ({ open: vi.fn(), element: null }) }));
 
 const environment = { kind: "ssh", connectionId: "host", environmentId: "one" } as const;
@@ -89,11 +90,21 @@ async function cache(name: string, nextCursor?: string, error = false) {
 	}
 	api.querySessionCatalog.mockClear();
 }
-function button(label: string) {
-	return [...container.querySelectorAll("button")].find((el) => el.textContent?.includes(label));
+function dialogButton(label: string) {
+	return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((el) =>
+		el.textContent?.includes(label),
+	);
+}
+async function openStatus() {
+	const trigger = container.querySelector<HTMLButtonElement>("[data-sidebar-status]");
+	expect(trigger).not.toBeNull();
+	await act(() => trigger?.click());
 }
 function expectOnlyOffline() {
-	expect(container.textContent).toContain("sidebar.catalogOffline");
+	expect(container.querySelector("[data-remote-cloud-state]")?.getAttribute("data-remote-cloud-state")).toBe(
+		"offline",
+	);
+	expect(container.textContent).not.toContain("sidebar.catalogOffline");
 	expect(container.textContent).not.toContain("sidebar.catalogPartial");
 	expect(container.textContent).not.toContain("sidebar.catalogRetry");
 	expect(container.textContent).not.toContain("sidebar.catalogLoading");
@@ -105,7 +116,25 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	useSessionCatalogStore.getState().clear();
 	useSessionsStore.setState({ sessions: [] });
-	useRemoteConnectionStore.setState({ open: false });
+	useChannelNavigation.setState({ sidebarMode: "sessions" });
+	useUiPreferencesStore.setState({ sidebarCollapsed: false });
+	useRemoteConnectionStore.setState({
+		open: false,
+		targetEnvironment: null,
+		catalog: {
+			epoch: "test",
+			revision: 1,
+			lastSuccessfulConnectionId: "host",
+			records: [
+				{
+					connectionId: "host",
+					revision: 1,
+					alias: "test-host",
+					binding: { environmentId: "one", uid: 1, canonicalAgentDir: "/agent" },
+				},
+			],
+		},
+	});
 	status("disconnected");
 	container = document.createElement("div");
 	document.body.append(container);
@@ -134,7 +163,8 @@ it("keeps a cached empty search visible after disconnecting", async () => {
 		),
 	);
 	expectOnlyOffline();
-	expect(button("sidebar.catalogConnect")).toBeDefined();
+	await openStatus();
+	expect(dialogButton("remote.ux.details")).toBeDefined();
 });
 
 it("offline initially does not query or show partial, retry or loading", async () => {
@@ -154,7 +184,8 @@ it("retains cached rows and cursor, disables more and opens the connection panel
 		]?.nextCursor,
 	).toBe("next");
 	expect(container.querySelector<HTMLButtonElement>("[data-sidebar-show-more]")?.disabled).toBe(true);
-	const connect = button("sidebar.catalogConnect");
+	await openStatus();
+	const connect = dialogButton("remote.ux.details");
 	expect(connect).toBeDefined();
 	await act(() => connect?.click());
 	expect(useRemoteConnectionStore.getState().open).toBe(true);
@@ -208,9 +239,39 @@ it("treats a connection to a different environment as offline", async () => {
 it("shows only retry for an online error, not partial", async () => {
 	await cache("cached", undefined, true);
 	status("connected");
+	api.querySessionCatalog.mockRejectedValueOnce(new Error("offline"));
 	await render();
-	expect(container.textContent).toContain("sidebar.catalogRetry");
+	expect(container.querySelector("[data-remote-cloud-state]")?.getAttribute("data-remote-cloud-state")).toBe(
+		"stale",
+	);
+	expect(container.textContent).not.toContain("sidebar.catalogRetry");
 	expect(container.textContent).not.toContain("sidebar.catalogPartial");
 	expect(container.textContent).not.toContain("sidebar.catalogOffline");
 	expect(container.textContent).not.toContain("sidebar.catalogLoading");
+	await openStatus();
+	const retry = dialogButton("sidebarFeedback.retry");
+	expect(retry).toBeDefined();
+	api.querySessionCatalog.mockResolvedValueOnce({ ...result("recovered"), complete: true });
+	await act(async () => retry?.click());
+	expect(container.textContent).toContain("recovered");
+});
+
+it("can explicitly read an unconfirmed collapsed project without expanding or connecting", async () => {
+	status("connected");
+	await render(false);
+	expect(api.querySessionCatalog).not.toHaveBeenCalled();
+	await openStatus();
+	expect(api.querySessionCatalog).not.toHaveBeenCalled();
+	const retry = dialogButton("sidebarFeedback.retry");
+	expect(retry).toBeDefined();
+	expect(retry?.disabled).toBe(false);
+	api.querySessionCatalog.mockResolvedValueOnce({ ...result("confirmed"), complete: true });
+	await act(async () => retry?.click());
+	expect(api.querySessionCatalog).toHaveBeenCalledTimes(1);
+	expect(api.remoteConnect).not.toHaveBeenCalled();
+	expect(container.querySelector("[data-remote-cloud-state]")?.getAttribute("data-remote-cloud-state")).toBe(
+		"connected",
+	);
+	expect(container.querySelector("[data-sidebar-group-content]")?.getAttribute("aria-hidden")).toBe("true");
+	expect(batching.toggleGroup).not.toHaveBeenCalled();
 });

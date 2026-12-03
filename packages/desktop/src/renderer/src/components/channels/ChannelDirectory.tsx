@@ -2,10 +2,13 @@ import { type EnvironmentRef, environmentKey, LOCAL_ENVIRONMENT, sameEnvironment
 import { useEffect, useState } from "react";
 import { useT } from "../../i18n";
 import { environmentLabel } from "../../lib/environment-label";
+import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { ChevronRightIcon } from "../icons";
+import { ChevronRightIcon, InfoIcon, WarningIcon } from "../icons";
+import { RemoteCloudIcon } from "../remote/RemoteCloudIcon";
+import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
 import { SelectionMenu } from "../ui/SelectionMenu";
 import { Tooltip } from "../ui/Tooltip";
 import { ChannelBell } from "./ChannelBell";
@@ -29,6 +32,7 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 	const [environment, setEnvironment] = useState<EnvironmentRef>(LOCAL_ENVIRONMENT);
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const status = useRemoteConnectionStore((state) => state.status);
+	const connectionPanelOpen = useRemoteConnectionStore((state) => state.open);
 	const label = (ref: EnvironmentRef) =>
 		environmentLabel(ref, records, t("channels.local"), t("remote.unavailableEnvironment"));
 	const online = (ref: EnvironmentRef) =>
@@ -63,6 +67,21 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 	const setSidebarMode = useChannelNavigation((s) => s.setSidebarMode);
 	const [filter, setFilter] = useState<DirectoryFilter>("active");
 	const { groups, more, retry } = useChannelDirectory(filter, environment);
+	const group = groups.find((item) => sameEnvironment(item.environment, environment));
+	const offline = !available || !online(environment);
+	const cached = !!group?.entries.length;
+	const delayedProgress = useDelayedCatalogActivity(group?.loadingStartedAt);
+	const feedback = offline
+		? "offline"
+		: group?.error
+			? cached
+				? "stale"
+				: "readFailed"
+			: group && (group.loading || group.retrying) && cached && delayedProgress
+				? "loading"
+				: null;
+	const feedbackTitle = feedback ? t(`sidebarFeedback.${feedback}Title`) : "";
+	const setRemoteOpen = useRemoteConnectionStore((state) => state.setOpen);
 	useEffect(
 		() =>
 			onAvailability(
@@ -82,6 +101,37 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 			</button>
 			<div className="flex min-w-0 items-center gap-1 px-2 py-3">
 				<span className="shrink-0 text-ui-13 font-medium text-ink-2">{t("channels.title")}</span>
+				{feedback && (
+					<SidebarStatusIndicator
+						icon={
+							environment.kind === "ssh" ? (
+								<RemoteCloudIcon state={feedback === "readFailed" ? "error" : feedback} />
+							) : feedback === "loading" ? (
+								<InfoIcon className="text-ink-faint" />
+							) : (
+								<WarningIcon className={feedback === "stale" ? "text-warn" : "text-err"} />
+							)
+						}
+						key={`${environmentKey(environment)}:${filter}`}
+						label={`${label(environment)} · ${feedbackTitle}`}
+						title={feedbackTitle}
+						context={label(environment)}
+						description={t(`sidebarFeedback.${feedback}Description`)}
+						details={group?.error}
+						action={
+							offline && environment.kind === "ssh"
+								? { label: t("remote.ux.details"), onClick: () => setRemoteOpen(true, environment) }
+								: group?.error && group
+									? {
+											label: t("remote.ux.retry"),
+											onClick: () => retry(group),
+											disabled: group.retrying || group.loading,
+										}
+									: undefined
+						}
+						active={sidebarMode === "channels" && !collapsed && !connectionPanelOpen}
+					/>
+				)}
 				<div className="flex min-w-0 flex-1 items-center justify-end gap-0.5">
 					<Tooltip
 						open={!environmentAnchor && hintKey === "environment"}
@@ -158,7 +208,7 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 				</div>
 			</div>
 			<div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-				{(!available || !online(environment)) && (
+				{offline && !cached && (
 					<p className="px-2 text-ui-12 text-ink-faint">
 						{available
 							? `${label(environment)}: ${t("channels.offline")}`
@@ -170,33 +220,20 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 					!groups.some((group) => sameEnvironment(group.environment, environment)) && (
 						<p className="px-2 text-ui-12 text-ink-faint">{t("channels.loadingDirectory")}</p>
 					)}
-				{available &&
-					online(environment) &&
+				{(cached || (available && online(environment))) &&
 					groups
 						.filter((group) => sameEnvironment(group.environment, environment))
 						.map((group) => (
 							<section key={environmentKey(group.environment)} className="mb-3">
-								{((group.loading && group.loaded) || (group.retrying && !group.loading)) && (
-									<p className="px-2 text-ui-12 text-ink-faint">{t("channels.refreshingDirectory")}</p>
+								{group.error && !group.entries.length && (
+									<p className="px-2 text-ui-12 text-ink-faint">{t("sidebarFeedback.readFailedTitle")}</p>
 								)}
-								{group.error && (
-									<div className="px-2 text-ui-12 text-ink-faint">
-										{label(group.environment)} · {t("channels.error")}: {group.error}{" "}
-										{!group.offline && (
-											<button
-												type="button"
-												disabled={group.retrying || group.loading}
-												className="rounded hover:bg-hover disabled:opacity-50"
-												onClick={() => retry(group)}
-											>
-												{t("remote.ux.retry")}
-											</button>
-										)}
-									</div>
-								)}
-								{!group.error && (!group.configured || (group.enabled && !group.loaded)) && (
-									<p className="px-2 text-ui-12 text-ink-faint">{t("channels.loadingDirectory")}</p>
-								)}
+								{!offline &&
+									!cached &&
+									!group.error &&
+									(!group.configured || (group.enabled && !group.loaded)) && (
+										<p className="px-2 text-ui-12 text-ink-faint">{t("channels.loadingDirectory")}</p>
+									)}
 								{group.configured && !group.enabled && !group.error && (
 									<p className="px-2 text-ui-12 text-ink-faint">{t("channels.disabled")}</p>
 								)}

@@ -39,13 +39,6 @@ vi.mock("../channels/ChannelDirectory", () => ({
 vi.mock("./SidebarFooter", () => ({ SidebarFooter: () => null }));
 vi.mock("./SidebarResizeHandle", () => ({ SidebarResizeHandle: () => null }));
 vi.mock("./AddProjectDialog", () => ({ AddProjectDialog: () => null }));
-vi.mock("./ProjectRow", () => ({
-	ProjectRow: ({ label, onToggle }: { label: string; onToggle: () => void }) => (
-		<button type="button" onClick={onToggle}>
-			{label}
-		</button>
-	),
-}));
 vi.mock("./SessionMenu", () => ({ useSessionMenu: () => ({ open: vi.fn(), element: null }) }));
 
 const cwd = "/project";
@@ -515,7 +508,7 @@ it("处理中超过两秒才提示，收起即隐藏，再次展开不重置活�
 	expect(host.textContent).toContain("sidebar.noSessions");
 });
 
-it("多个展开项目的异常各自归属，远端断开后仅显示离线且收起立即隐藏", async () => {
+it("多个项目状态各自归属，远端离线收进云且收起项目后仍保留", async () => {
 	const remote = { kind: "ssh", connectionId: "host", environmentId: "remote" } as const;
 	const remoteCwd = environmentEntityKey(remote, "/remote");
 	unregisterRemote = registerEnvironment(remote);
@@ -544,11 +537,13 @@ it("多个展开项目的异常各自归属，远端断开后仅显示离线且�
 		root.render(<Sidebar />);
 	});
 	expect(host.textContent?.match(/sidebar.catalogIssues/g)).toHaveLength(1);
-	expect(host.textContent?.match(/sidebar.catalogOffline/g)).toHaveLength(1);
+	expect(host.textContent).not.toContain("sidebar.catalogOffline");
+	expect(host.querySelectorAll('[data-remote-cloud-state="offline"]')).toHaveLength(1);
 	expect(host.textContent?.match(/sidebar.catalogPartial/g)).toHaveLength(1);
 	expect(api.querySessionCatalog.mock.calls.every(([input]) => input.query.cwd !== remoteCwd)).toBe(true);
 	await render(false);
 	expect(host.textContent).not.toMatch(/sidebar.catalog(Issues|Offline|Updating|Loading|Retry|Partial)/);
+	expect(host.querySelectorAll('[data-remote-cloud-state="offline"]')).toHaveLength(1);
 });
 
 it("重试绑定当前项目并真实请求重扫，成功后不保留一次性参数", async () => {

@@ -6,6 +6,7 @@ import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator
 import { ContextMenu } from "../ui/ContextMenu";
 import type { MenuAnchor } from "../ui/place-menu";
 import { projectMenuItems } from "./ProjectMenu";
+import type { SidebarSessionPaging } from "./SidebarSessionList";
 
 /**
  * 分组行（日常 / 每个项目共用）。
@@ -25,6 +26,7 @@ export function ProjectRow({
 	label,
 	cwd,
 	environment,
+	directoryStatus,
 	kind,
 	expanded,
 	pinned = false,
@@ -36,6 +38,7 @@ export function ProjectRow({
 	label: string;
 	cwd?: string;
 	environment?: EnvironmentRef;
+	directoryStatus?: SidebarSessionPaging;
 	kind: "daily" | "project";
 	expanded: boolean;
 	pinned?: boolean;
@@ -60,13 +63,14 @@ export function ProjectRow({
 		) : (
 			<FolderIcon size={16} />
 		);
+	const remote = environment?.kind === "ssh";
 	return (
-		<div className="group/row relative">
+		<div className="group/row relative flex items-center rounded-[7px] hover:bg-hover">
 			<button
 				type="button"
 				aria-expanded={expanded}
 				title={label}
-				className={`flex h-[34px] w-full items-center gap-2 rounded-[7px] px-1.5 pr-12 text-ui-14 text-ink-2 group-hover/row:bg-hover group-hover/row:text-ink ${
+				className={`flex h-[34px] items-center gap-2 rounded-[7px] px-1.5 text-ui-14 text-ink-2 group-hover/row:bg-hover group-hover/row:text-ink ${remote ? "min-w-0 flex-1 pr-1" : "w-full pr-12"} ${
 					expanded ? "text-ink" : ""
 				}`}
 				onClick={onToggle}
@@ -75,13 +79,21 @@ export function ProjectRow({
 					{icon}
 				</span>
 				<span className="min-w-0 flex-1 truncate text-left font-medium">{label}</span>
-				{environment && <RemoteEnvironmentIndicator environment={environment} />}
 				{pinned && (
 					<span className="grid h-4 w-4 shrink-0 place-items-center text-ink-faint" aria-hidden="true">
 						<PinIcon size={12} />
 					</span>
 				)}
 			</button>
+			{remote && (
+				<span className="mr-12 inline-flex shrink-0">
+					<RemoteEnvironmentIndicator
+						environment={environment}
+						directory={directoryStatus}
+						projectLabel={label}
+					/>
+				</span>
+			)}
 			<div className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
 				{togglePin && (
 					<button

@@ -17,6 +17,7 @@ export type DirectoryGroup = {
 	configured?: boolean;
 	retrying?: boolean;
 	loading?: boolean;
+	loadingStartedAt?: number;
 	error?: string;
 	entries: ChannelDirectoryEntry[];
 	cursor?: string;
@@ -52,6 +53,12 @@ export function useChannelDirectory(filter: DirectoryFilter, selectedEnvironment
 			setGroups((previous) => {
 				const old = previous.find((item) => environmentKey(item.environment) === key);
 				const next = { environment, enabled: false, entries: [], ...old, ...patch };
+				const busy = next.loading || next.retrying;
+				next.loadingStartedAt = busy
+					? old?.filter === next.filter && (old?.loading || old?.retrying)
+						? old.loadingStartedAt
+						: Date.now()
+					: undefined;
 				if (preserveEntries && old && old.filter === patch.filter && !patch.entries?.length)
 					next.entries = old.entries;
 				return [...previous.filter((item) => environmentKey(item.environment) !== key), next].sort((a, b) =>

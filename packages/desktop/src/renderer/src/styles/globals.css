@@ -31,6 +31,7 @@
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
 	--color-ok: var(--color-ok);
+	--color-remote-loading: var(--color-remote-loading);
 	--color-switch-off: var(--color-switch-off);
 	/* 阴影 token（shadow-soft/shadow-pop/shadow-dialog 工具类）：浅色深色系投影，深色白色发光 */
 	--shadow-soft: var(--shadow-soft);
@@ -73,6 +74,7 @@
 	--color-info: #a1a1aa;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
+	--color-remote-loading: #708ca5;
 	/* 子代理头像随主题反转；身份差异只体现在眼睛动画，不再使用彩色。 */
 	--color-subagent-avatar: #18181b;
 	--color-subagent-eyes: #ffffff;
@@ -139,6 +141,7 @@
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
 	--color-ok: #34d399;
+	--color-remote-loading: #9abbd2;
 	--color-subagent-avatar: #ffffff;
 	--color-subagent-eyes: #18181b;
 	--color-subagent-ok: #30d158;

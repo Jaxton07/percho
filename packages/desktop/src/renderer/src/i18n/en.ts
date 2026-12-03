@@ -10,6 +10,30 @@ export const en: Messages = {
 		saveError: "Unable to save navigation. Please retry.",
 		retry: "Retry",
 	},
+	sidebarFeedback: {
+		connectedDescription: "This remote environment is connected. Directory reads are confirmed separately.",
+		unconfirmedTitle: "Directory unconfirmed",
+		unconfirmedDescription:
+			"The remote is connected, but this project's directory is not yet confirmed. Reload to check; a connection alone does not mean the directory is up to date.",
+		loadingTitle: "Loading directory",
+		loadingDescription:
+			"Reading the latest directory while keeping existing content. Recovery is not yet confirmed.",
+		offlineTitle: "Remote disconnected",
+		offlineDescription:
+			"This environment's directory cannot update. Local projects are unaffected; reconnecting does not resend operations.",
+		readFailedTitle: "Unable to read",
+		readFailedDescription:
+			"This directory could not be read. Existing content is retained; you can reload it.",
+		staleTitle: "List not updated",
+		staleDescription:
+			"Previous results are still shown and may be out of date. Reload to confirm the latest content.",
+		partialTitle: "Directory may be incomplete",
+		partialDescription: "Some directory results are unconfirmed. Reload or inspect diagnostics for details.",
+		details: "View status and recovery actions",
+		close: "Close status details",
+		technicalDetails: "Technical diagnostics",
+		retry: "Reload",
+	},
 	channels: {
 		you: "You",
 		project: "Project",

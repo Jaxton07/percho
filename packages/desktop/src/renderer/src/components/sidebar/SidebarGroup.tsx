@@ -15,7 +15,7 @@ import {
 import { useSessionsStore } from "../../stores/sessions";
 import { ProjectRow } from "./ProjectRow";
 import { useSessionMenu } from "./SessionMenu";
-import { SidebarSessionList } from "./SidebarSessionList";
+import { SidebarSessionList, type SidebarSessionPaging } from "./SidebarSessionList";
 import type { SidebarBatching } from "./useSidebarBatching";
 
 /**
@@ -148,12 +148,36 @@ export function SidebarGroup({
 		activateNewSessionDraftForCwd(group.cwd);
 		requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(COMPOSER_FOCUS_EVENT)));
 	};
+	const directoryPaging: SidebarSessionPaging | undefined = paging
+		? {
+				offline: !online,
+				onConnect: () => useRemoteConnectionStore.getState().setOpen(true, environment),
+				loading: online && (environment.kind === "ssh" ? !!page?.loading : !page || page.loading),
+				loadingStartedAt: page?.loadingStartedAt,
+				scan: page?.scan === undefined && environment.kind === "local" ? catalog.projects?.scan : page?.scan,
+				diagnostics: page?.diagnostics,
+				error: page?.error,
+				hasContent: pagedSessions.length > 0,
+				hasSnapshot: !!page?.revision,
+				partial: !!page && !page.complete,
+				onRetry: () =>
+					void useSessionCatalogStore
+						.getState()
+						.loadPage(
+							environment,
+							{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
+							false,
+							true,
+						),
+			}
+		: undefined;
 	return (
 		<div data-sidebar-group-key={group.key}>
 			<ProjectRow
 				label={group.label ?? t("sidebar.daily")}
 				cwd={group.cwd}
 				environment={environment}
+				directoryStatus={environment.kind === "ssh" ? directoryPaging : undefined}
 				kind={group.kind}
 				expanded={expanded}
 				pinned={pinned}
@@ -186,29 +210,8 @@ export function SidebarGroup({
 							if (paging && page?.nextCursor)
 								void useSessionCatalogStore.getState().loadPage(environment, query, true);
 						}}
-						paging={
-							paging
-								? {
-										offline: !online,
-										onConnect: () => useRemoteConnectionStore.getState().setOpen(true, environment),
-										loading: online && (!page || page.loading),
-										loadingStartedAt: page?.loadingStartedAt,
-										scan: page?.scan === undefined ? catalog.projects?.scan : page.scan,
-										diagnostics: page?.diagnostics,
-										error: page?.error,
-										partial: !!page && !page.complete,
-										onRetry: () =>
-											void useSessionCatalogStore
-												.getState()
-												.loadPage(
-													environment,
-													{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
-													false,
-													true,
-												),
-									}
-								: undefined
-						}
+						paging={directoryPaging}
+						hideStatus={environment.kind === "ssh"}
 						onSelect={(session) => void openSession(session)}
 						onContextMenu={(session, anchor) => sessionMenu.open(session, anchor)}
 					/>
