@@ -327,7 +327,9 @@ function SettingsDialogBody({
 					</nav>
 					<div
 						ref={contentRef}
-						className="settings-dialog-content edge-fade min-w-0 flex-1 overflow-auto"
+						className={`settings-dialog-content min-w-0 flex-1 ${
+							category === "extensions" ? "settings-dialog-content-extensions" : "edge-fade overflow-auto"
+						}`}
 						style={{ "--edge-fade-size": "20px" } as CSSProperties}
 					>
 						<div

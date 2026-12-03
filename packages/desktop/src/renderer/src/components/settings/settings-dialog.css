@@ -17,6 +17,12 @@
 	padding: 53px 48px 48px;
 }
 
+.settings-dialog-content-extensions {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
 .settings-dialog-form {
 	max-width: 640px;
 	margin-inline: auto;
@@ -24,6 +30,14 @@
 
 .settings-dialog-panel {
 	margin-top: 30px;
+}
+
+.settings-dialog-content-extensions > div,
+.settings-dialog-content-extensions .settings-dialog-panel {
+	display: flex;
+	min-height: 0;
+	flex: 1;
+	flex-direction: column;
 }
 
 .settings-dialog-toolbar {

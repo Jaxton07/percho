@@ -106,6 +106,25 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+function combobox(label: string) {
+	const trigger = host.querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${label}"]`);
+	if (!trigger) throw new Error(`Missing selector: ${label}`);
+	return trigger;
+}
+
+async function choose(label: string, optionLabel: string) {
+	const trigger = combobox(label);
+	await act(() => trigger.click());
+	const menu = document.body.querySelector('[role="listbox"]');
+	if (!menu) throw new Error(`Missing menu: ${label}`);
+	const option = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((item) =>
+		item.textContent?.includes(optionLabel),
+	);
+	if (!option) throw new Error(`Missing option: ${optionLabel}`);
+	await act(async () => option.click());
+	expect(trigger.textContent).toContain(optionLabel);
+}
+
 it("localizes known resource types in cards and details while preserving unknown types", async () => {
 	getCatalogStore().setState({
 		extensionsTab: "browse",
@@ -191,8 +210,9 @@ it("opens the management details directly when the community package has one ins
 	});
 	await act(async () => root.render(<ExtensionsPanel />));
 	const manage = [...host.querySelectorAll("button")].find(
-		(x) => x.textContent === "settings.extensions.card.manage",
+		(x) => x.textContent === "settings.extensions.installed",
 	);
+	expect(manage).toBeDefined();
 	await act(() => manage?.click());
 	const dialog = document.body.querySelector('[role="dialog"]');
 	expect(dialog?.textContent).toContain("npm:demo");
@@ -227,8 +247,9 @@ it("asks which scope to manage for a community package installed twice", async (
 		}),
 	);
 	const manage = [...host.querySelectorAll("button")].find(
-		(x) => x.textContent === "settings.extensions.card.manage",
+		(x) => x.textContent === "settings.extensions.installed",
 	);
+	expect(manage).toBeDefined();
 	await act(() => manage?.click());
 	let dialog = document.body.querySelector('[role="dialog"]');
 	expect(dialog?.textContent).toContain("settings.extensions.scopeUser");
@@ -256,6 +277,33 @@ it("asks which scope to manage for a community package installed twice", async (
 	});
 });
 
+it("opens the status filter menu and restores focus after Escape", async () => {
+	await act(async () => root.render(<ExtensionsPanel />));
+	const trigger = host.querySelector<HTMLButtonElement>(
+		'[role="combobox"][aria-label="settings.extensions.card.filter"]',
+	);
+	expect(trigger).not.toBeNull();
+	await act(() => trigger?.click());
+	const menu = document.body.querySelector<HTMLElement>('[role="listbox"]');
+	expect(menu).not.toBeNull();
+	const option = [...(menu?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
+		(item) => item.textContent === "settings.extensions.card.attention",
+	);
+	expect(option).toBeDefined();
+	await act(() => option?.click());
+	expect(trigger?.textContent).toContain("settings.extensions.card.attention");
+	await act(() => trigger?.click());
+	const reopened = document.body.querySelector<HTMLElement>('[role="listbox"]');
+	expect(reopened?.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe(
+		"settings.extensions.card.attention",
+	);
+	await act(() =>
+		document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+	);
+	expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+	expect(document.activeElement).toBe(trigger);
+});
+
 it("shows a matching session's loaded extension and source-specific load error", async () => {
 	api.getPackageInventory.mockResolvedValueOnce({
 		packages: [
@@ -279,15 +327,7 @@ it("shows a matching session's loaded extension and source-specific load error",
 		sessions: [{ sessionId: "s1", cwd: "/project", active: true } as never],
 	});
 	await act(async () => root.render(<ExtensionsPanel />));
-	const filter = host.querySelector<HTMLSelectElement>(
-		'select[aria-label="settings.extensions.card.filter"]',
-	);
-	await act(() => {
-		if (filter) {
-			filter.value = "attention";
-			filter.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
+	await choose("settings.extensions.card.filter", "settings.extensions.card.attention");
 	expect(host.textContent).toContain("settings.extensions.card.loadError");
 	expect(host.textContent).toContain("demo");
 	await act(() => [...host.querySelectorAll("button")].find((x) => x.textContent?.includes("demo"))?.click());
@@ -545,19 +585,13 @@ it("requests project trust only after an explicit selection and refreshes after 
 	);
 	await act(async () => root.render(<ExtensionsPanel />));
 	expect(api.ensureProjectTrust).not.toHaveBeenCalled();
-	const select = host.querySelector<HTMLSelectElement>(
-		'select[aria-label="settings.extensions.card.project"]',
-	);
-	await act(async () => {
-		if (select) {
-			select.value = "/trusted";
-			select.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
+	await choose("settings.extensions.card.project", "/trusted");
 	expect(api.ensureProjectTrust).toHaveBeenCalledWith({ cwd: "/trusted" });
 	const reads = api.getPackageInventory.mock.calls.length;
 	await act(async () => approve(true));
 	expect(api.getPackageInventory.mock.calls.length).toBeGreaterThan(reads);
+	await choose("settings.extensions.card.project", "/trusted");
+	expect(api.ensureProjectTrust).toHaveBeenCalledTimes(1);
 });
 
 it("keeps user inventory and the project error after trust is refused, and allows an explicit trust check", async () => {
@@ -581,15 +615,7 @@ it("keeps user inventory and the project error after trust is refused, and allow
 	});
 	try {
 		await act(async () => root.render(<ExtensionsPanel />));
-		const select = host.querySelector<HTMLSelectElement>(
-			'select[aria-label="settings.extensions.card.project"]',
-		);
-		await act(async () => {
-			if (select) {
-				select.value = "/denied";
-				select.dispatchEvent(new Event("change", { bubbles: true }));
-			}
-		});
+		await choose("settings.extensions.card.project", "/denied");
 		expect(host.textContent).toContain("demo");
 		expect(host.textContent).toContain("project denied");
 		const check = [...host.querySelectorAll("button")].find(
@@ -597,7 +623,7 @@ it("keeps user inventory and the project error after trust is refused, and allow
 		);
 		await act(async () => check?.click());
 		expect(api.ensureProjectTrust).toHaveBeenCalledTimes(2);
-		expect(select?.value).toBe("/denied");
+		expect(combobox("settings.extensions.card.project").textContent).toContain("/denied");
 	} finally {
 		api.getPackageInventory.mockReset();
 		api.getPackageInventory.mockResolvedValue({
@@ -631,39 +657,29 @@ it("ignores an approval that arrives after choosing a different project", async 
 		)
 		.mockResolvedValueOnce(false);
 	await act(async () => root.render(<ExtensionsPanel />));
-	const select = host.querySelector<HTMLSelectElement>(
-		'select[aria-label="settings.extensions.card.project"]',
-	);
-	await act(async () => {
-		if (select) {
-			select.value = "/a";
-			select.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
-	await act(async () => {
-		if (select) {
-			select.value = "/b";
-			select.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
+	await choose("settings.extensions.card.project", "/a");
+	await choose("settings.extensions.card.project", "/b");
 	const reads = api.getPackageInventory.mock.calls.length;
 	await act(async () => approve(true));
-	expect(select?.value).toBe("/b");
+	expect(combobox("settings.extensions.card.project").textContent).toContain("/b");
 	expect(api.getPackageInventory.mock.calls.length).toBe(reads);
 });
 
 it("hides removed projects from the selector while retaining the selected context", async () => {
-	useProjectsStore.setState({ addedProjects: ["/hidden", "/visible"] });
-	useProjectVisibilityStore.setState({ hiddenProjects: ["/hidden"] });
+	useProjectsStore.setState({ addedProjects: ["/hidden", "/visible", "/removed"] });
+	useProjectVisibilityStore.setState({ hiddenProjects: ["/removed"] });
 	await act(async () => root.render(<ExtensionsPanel />));
-	const select = host.querySelector<HTMLSelectElement>(
-		'select[aria-label="settings.extensions.card.project"]',
-	);
-	if (!select) throw new Error("Missing project selector");
-	expect([...select.options].some((x) => x.value === "/hidden")).toBe(false);
-	expect([...select.options].some((x) => x.value === "/visible")).toBe(true);
-	await act(() => getCatalogStore().setState({ selectedProjectPath: "/hidden" }));
-	expect(select?.value).toBe("/hidden");
+	await act(() => combobox("settings.extensions.card.project").click());
+	expect(document.body.querySelector('[role="listbox"]')?.textContent).not.toContain("/removed");
+	await act(() => combobox("settings.extensions.card.project").click());
+	await choose("settings.extensions.card.project", "/hidden");
+	await act(() => useProjectVisibilityStore.setState({ hiddenProjects: ["/hidden", "/removed"] }));
+	const trigger = combobox("settings.extensions.card.project");
+	expect(trigger.textContent).toContain("/hidden");
+	await act(() => trigger.click());
+	const menu = document.body.querySelector('[role="listbox"]');
+	expect(menu?.textContent).toContain("/visible");
+	expect(menu?.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain("/hidden");
 });
 
 it("shows project resource overrides on the reused user installation", async () => {
@@ -748,7 +764,7 @@ it("localizes a connection failure instead of exposing a renderer error code", a
 	expect(host.querySelector('[role="alert"]')?.textContent).not.toContain("PERCHO_PACKAGE_CONNECTION");
 });
 
-it("shows installed inventory without a session and opens a dismissible detail drawer", async () => {
+it("shows installed inventory without a session and opens a dismissible detail dialog", async () => {
 	await act(async () => root.render(<ExtensionsPanel />));
 	expect(host.textContent).toContain("demo");
 	expect(host.textContent).toContain("1.0.0");
@@ -761,7 +777,7 @@ it("shows installed inventory without a session and opens a dismissible detail d
 	expect(document.activeElement).toBe(card);
 });
 
-it("traps focus in the drawer and closes it when the project changes", async () => {
+it("traps focus in the detail dialog and closes it when the project changes", async () => {
 	await act(async () => root.render(<ExtensionsPanel />));
 	const card = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("demo"));
 	await act(() => card?.click());
@@ -984,13 +1000,7 @@ it("updates only eligible installations in the filtered list at the displayed ve
 			packageUpdates: { demo: { latest: "3.0.0", checkedAt: Date.now() } },
 		}),
 	);
-	const scope = host.querySelector<HTMLSelectElement>('select[aria-label="settings.extensions.card.scope"]');
-	await act(() => {
-		if (scope) {
-			scope.value = "user";
-			scope.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
+	await choose("settings.extensions.card.scope", "settings.extensions.scopeUser");
 	const batch = [...host.querySelectorAll("button")].find((x) =>
 		x.textContent?.includes("settings.extensions.updateList"),
 	);
@@ -1089,15 +1099,7 @@ it("refreshes the same session's runtime diagnostics after a package update", as
 	expect(dialog?.textContent).toContain("new_tool");
 	expect(dialog?.textContent).not.toContain("broken entry");
 	await act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-	const filter = host.querySelector<HTMLSelectElement>(
-		'select[aria-label="settings.extensions.card.filter"]',
-	);
-	await act(() => {
-		if (filter) {
-			filter.value = "attention";
-			filter.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
+	await choose("settings.extensions.card.filter", "settings.extensions.card.attention");
 	expect(host.querySelectorAll("li")).toHaveLength(0);
 });
 
@@ -1107,15 +1109,7 @@ it("keeps completed update-filter results visible without resubmitting an unload
 	const user = store.getState().inventory?.packages[0];
 	if (!user) throw new Error("Missing fixture");
 	await act(() => store.setState({ packageUpdates: { demo: { latest: "3.0.0", checkedAt: Date.now() } } }));
-	const filter = host.querySelector<HTMLSelectElement>(
-		'select[aria-label="settings.extensions.card.filter"]',
-	);
-	await act(() => {
-		if (filter) {
-			filter.value = "updates";
-			filter.dispatchEvent(new Event("change", { bubbles: true }));
-		}
-	});
+	await choose("settings.extensions.card.filter", "settings.extensions.card.updates");
 	api.updatePackage.mockResolvedValueOnce({ status: "updated", from: "1.0.0", to: "3.0.0" });
 	api.getPackageInventory.mockResolvedValueOnce({ packages: [{ ...user, installedVersion: "3.0.0" }] });
 	const batch = [...host.querySelectorAll("button")].find((x) =>

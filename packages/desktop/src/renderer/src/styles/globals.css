@@ -25,6 +25,8 @@
 	--color-on-accent: var(--color-on-accent);
 	--color-update: var(--color-update);
 	--color-on-update: var(--color-on-update);
+	--color-package-update: var(--color-package-update);
+	--color-on-package-update: var(--color-on-package-update);
 	--color-err: var(--color-err);
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
@@ -63,6 +65,8 @@
 	/* 「重启」胶囊：很浅的蓝底 + 比背景深一档的中蓝字 */
 	--color-update: #e0f2fe;
 	--color-on-update: #0284c7;
+	--color-package-update: #007aff;
+	--color-on-package-update: #ffffff;
 	/* 报错 severity token：仅供 graphics（glyph/图标）着色用（error-system spec：只限一枚 glyph）+ 文案色 */
 	--color-err: #d6352c;
 	--color-warn: #c2740a;
@@ -130,6 +134,7 @@
 	--color-rule: #34343c;
 	--color-update: #0c4a6e;
 	--color-on-update: #7dd3fc;
+	--color-package-update: #0a84ff;
 	--color-err: #f87171;
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
