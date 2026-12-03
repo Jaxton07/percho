@@ -112,7 +112,7 @@ export function SidebarStatusIndicator({
 					aria-label={label}
 					aria-haspopup="dialog"
 					aria-expanded={visible}
-					className={`flex size-6 shrink-0 items-center justify-center rounded-md text-ink-faint hover:bg-hover hover:text-ink-2 ${className ?? ""}`}
+					className={`flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-faint transition-[background-color,transform] duration-150 hover:bg-ink/10 hover:text-ink-2 focus-visible:bg-ink/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint active:scale-95 active:bg-ink/15 aria-expanded:bg-ink/10 motion-reduce:transition-none motion-reduce:active:scale-100 ${className ?? ""}`}
 					onMouseEnter={() => setHint(true)}
 					onMouseLeave={() => setHint(false)}
 					onFocus={() => setHint(true)}
