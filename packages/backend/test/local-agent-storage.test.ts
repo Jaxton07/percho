@@ -358,7 +358,8 @@ describe("copy, publish, retry", () => {
 		await seed();
 		const r = await initializeLocalStorage(await inspectLocalStorage(selection), "empty");
 		expect(r.kind).toBe("empty");
-		expect(await readdir(selection.target)).toEqual([LOCAL_STORAGE_RECORD]);
+		expect(await readdir(selection.target)).toEqual([LOCAL_STORAGE_RECORD, "sessions"]);
+		expect(await readdir(join(selection.target, "sessions"))).toEqual([]);
 		expect((await inspectLocalStorage(selection)).state).toBe("ready");
 	});
 	it("rejects replacing the source root with identical contents after confirmation", async () => {

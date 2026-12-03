@@ -39,6 +39,9 @@ export function usePagedSidebar(input: {
 	const connectedEnvironment = useRemoteConnectionStore((s) =>
 		s.status.state === "connected" && s.status.environment ? environmentKey(s.status.environment) : undefined,
 	);
+	const connectionGeneration = useRemoteConnectionStore((s) =>
+		JSON.stringify([s.status.epoch, s.status.generation, s.status.instanceId]),
+	);
 	const watchedEnvironments = useMemo(
 		() =>
 			environments.filter(
@@ -82,6 +85,7 @@ export function usePagedSidebar(input: {
 			pending.current.delete(id);
 	}
 	const [verified, setVerified] = useState<SessionMeta[]>([]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new connection generation invalidates pending snapshots
 	useEffect(() => {
 		const unwatch = watchedEnvironments.map((environment) =>
 			useSessionCatalogStore.getState().watch(environment),
@@ -89,7 +93,7 @@ export function usePagedSidebar(input: {
 		return () => {
 			for (const off of unwatch) off();
 		};
-	}, [watchedEnvironments]);
+	}, [watchedEnvironments, connectionGeneration]);
 	useEffect(() => {
 		let active = true;
 		setVerified([]);

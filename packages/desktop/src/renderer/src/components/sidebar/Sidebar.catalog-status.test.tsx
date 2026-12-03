@@ -192,6 +192,223 @@ it("本机已有项目时仍展示没有项目的远端首次发现失败入口"
 	expect(host.textContent).not.toContain("sidebar.catalogLocalProjectsRetry");
 });
 
+it("远端发现诊断显示匹配别名和真实原因", async () => {
+	const remote = { kind: "ssh", connectionId: "host", environmentId: "remote" } as const;
+	unregisterRemote = registerEnvironment(remote);
+	useRemoteConnectionStore.setState({
+		status: { revision: 1, state: "connected", environment: remote },
+		catalog: {
+			epoch: "test",
+			revision: 1,
+			lastSuccessfulConnectionId: null,
+			records: [
+				{
+					connectionId: "host",
+					alias: "server alias",
+					revision: 1,
+					binding: { environmentId: "remote", uid: 1, canonicalAgentDir: "/agent" },
+				},
+			],
+		},
+	});
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "local",
+		complete: true,
+		errors: 0,
+	});
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "remote",
+		complete: false,
+		errors: 1,
+		diagnostics: { errors: 1, reasons: { discovery: 1 } },
+	});
+	await render(false);
+	expect(host.textContent).toContain("server alias");
+	const details = [...host.querySelectorAll("button")].find(
+		(button) => button.textContent === "sidebar.catalogDetails",
+	);
+	expect(details).toBeDefined();
+	await act(() => details?.click());
+	expect(document.body.textContent).toContain("sidebar.catalogReasonDiscovery");
+});
+
+it("刷新诊断失败保留可信项目并提供环境级恢复", async () => {
+	useProjectsStore.setState({ addedProjects: [] });
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [{ cwd, sessionCount: 1, archivedCount: 0, lastActive: 1 }],
+		revision: "good",
+		complete: true,
+		errors: 0,
+		scan: null,
+	});
+	await render(true);
+	expect([...host.querySelectorAll("button")].some((button) => button.textContent === "project")).toBe(true);
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "bad",
+		complete: false,
+		errors: 1,
+		scan: null,
+		diagnostics: { errors: 1, reasons: { discovery: 1 } },
+		environmentDiagnostics: { errors: 1, reasons: { discovery: 1 } },
+	});
+	await act(async () => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+	expect([...host.querySelectorAll("button")].some((button) => button.textContent === "project")).toBe(true);
+	expect(host.textContent).toContain("sidebar.catalogLocalProjectsRetry");
+});
+
+it("已归属单个项目的诊断不额外显示为环境发现故障", async () => {
+	api.querySessionProjects.mockResolvedValue({
+		projects: [{ cwd, sessionCount: 1, lastActive: 1 }],
+		revision: "issues",
+		complete: false,
+		errors: 1,
+		diagnostics: { errors: 1, reasons: { unreadable: 1 } },
+		environmentDiagnostics: { errors: 0, reasons: {} },
+	});
+	await render(true);
+	expect(host.textContent).toContain("sidebar.catalogIssues");
+	expect(host.textContent).not.toContain("sidebar.catalogLocalProjectsRetry");
+	await render(false);
+	expect(host.textContent).not.toContain("sidebar.catalogLocalProjectsRetry");
+});
+
+it.each([
+	{ complete: false, scanning: false },
+	{ complete: true, scanning: false },
+	{ complete: false, scanning: true },
+])("新环境故障优先于旧项目诊断（完整=$complete，扫描中=$scanning）", async ({ complete, scanning }) => {
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [{ cwd, sessionCount: 1, archivedCount: 0, lastActive: 1 }],
+		revision: "old",
+		complete: false,
+		errors: 1,
+		scan: null,
+		diagnostics: { errors: 1, reasons: { unreadable: 1 } },
+		environmentDiagnostics: { errors: 0, reasons: {} },
+	});
+	await render(false);
+	expect(host.textContent).not.toContain("sidebar.catalogLocalProjectsRetry");
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [{ cwd, sessionCount: 1, archivedCount: 0, lastActive: 1 }],
+		revision: "new",
+		complete,
+		errors: 2,
+		scan: scanning ? { id: "retry", startedAt: Date.now() } : null,
+		diagnostics: { errors: 2, reasons: { unreadable: 1, discovery: 1 } },
+		environmentDiagnostics: { errors: 1, reasons: { discovery: 1 } },
+	});
+	await act(async () => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+	expect(host.textContent).toContain(
+		scanning ? "sidebar.catalogProjectsRetrying" : "sidebar.catalogLocalProjectsRetry",
+	);
+	const details = [...host.querySelectorAll("button")].find(
+		(button) => button.textContent === "sidebar.catalogDetails",
+	);
+	await act(() => details?.click());
+	expect(document.body.textContent).toContain("sidebar.catalogReasonDiscovery");
+	expect(document.body.textContent).not.toContain("sidebar.catalogReasonUnreadable");
+});
+
+it("扫描进行中尚无新故障时保留旧环境错误", async () => {
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [{ cwd, sessionCount: 1, archivedCount: 0, lastActive: 1 }],
+		revision: "old",
+		complete: false,
+		errors: 1,
+		scan: null,
+		diagnostics: { errors: 1, reasons: { discovery: 1 } },
+		environmentDiagnostics: { errors: 1, reasons: { discovery: 1 } },
+	});
+	await render(false);
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "new",
+		complete: false,
+		errors: 0,
+		scan: { id: "retry", startedAt: Date.now() },
+		diagnostics: { errors: 0, reasons: {} },
+		environmentDiagnostics: { errors: 0, reasons: {} },
+	});
+	await act(async () => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+	expect(host.textContent).toContain("sidebar.catalogProjectsRetrying");
+	const details = [...host.querySelectorAll("button")].find(
+		(button) => button.textContent === "sidebar.catalogDetails",
+	);
+	await act(() => details?.click());
+	expect(document.body.textContent).toContain("sidebar.catalogReasonDiscovery");
+});
+
+it("扫描仍有异常时保留旧项目并展示新发现的项目", async () => {
+	useProjectsStore.setState({ addedProjects: [] });
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [{ cwd, sessionCount: 1, lastActive: 1 }],
+		revision: "old",
+		complete: true,
+		errors: 0,
+	});
+	await render(false);
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [{ cwd: "/new-project", sessionCount: 1, lastActive: 2 }],
+		revision: "new",
+		complete: false,
+		errors: 1,
+		diagnostics: { errors: 1, reasons: { discovery: 1 } },
+	});
+	await act(async () => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+	const labels = [...host.querySelectorAll("button")].map((button) => button.textContent);
+	expect(labels).toContain("project");
+	expect(labels).toContain("new-project");
+});
+
+it("远端断线重连后迟到的旧目录不能覆盖新结果", async () => {
+	const remote = { kind: "ssh", connectionId: "host", environmentId: "remote" } as const;
+	unregisterRemote = registerEnvironment(remote);
+	useRemoteConnectionStore.setState({
+		status: { revision: 1, generation: 1, state: "connected", environment: remote },
+	});
+	let finish!: (value: unknown) => void;
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "local",
+		complete: true,
+		errors: 0,
+	});
+	api.querySessionProjects.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await render(false);
+	await act(async () => {
+		useRemoteConnectionStore.setState({
+			status: { revision: 2, generation: 2, state: "disconnected", environment: remote },
+		});
+	});
+	api.querySessionProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "new",
+		complete: true,
+		errors: 0,
+	});
+	await act(async () => {
+		useRemoteConnectionStore.setState({
+			status: { revision: 3, generation: 3, state: "connected", environment: remote },
+		});
+	});
+	await act(async () =>
+		finish({
+			projects: [{ cwd: "/ghost", sessionCount: 1, lastActive: 1 }],
+			revision: "old",
+			complete: true,
+			errors: 0,
+		}),
+	);
+	expect([...host.querySelectorAll("button")].some((button) => button.textContent === "ghost")).toBe(false);
+});
+
 it("目录以扫描诊断返回首次发现故障时仍提供真实重新扫描的入口", async () => {
 	useProjectsStore.setState({ addedProjects: [] });
 	api.querySessionProjects.mockResolvedValue({
@@ -249,6 +466,7 @@ it("收起的项目不显示目录状态，侧栏底部也不泄漏全局整理�
 	expect(host.textContent).not.toContain("sidebar.catalogPartial");
 	expect(host.textContent).not.toContain("sidebar.catalogRetry");
 	expect(api.querySessionCatalog).not.toHaveBeenCalled();
+	// 旧服务未区分归属时，有项目就不把故障复制为环境级错误。
 	expect(host.textContent).not.toContain("sidebar.catalogLocalProjectsRetry");
 });
 

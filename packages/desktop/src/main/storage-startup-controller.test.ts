@@ -233,7 +233,7 @@ it("retains a failed copy and releases its lock before returning to start fresh"
 	controller.act("empty");
 	await waitFor(() => ready);
 	expect(await readdir(retained as string)).toContain("history");
-	expect(await readdir(selection.target)).toEqual([".percho-local-storage.json"]);
+	expect((await readdir(selection.target)).sort()).toEqual([".percho-local-storage.json", "sessions"]);
 });
 
 it.each(["source", "other-reserved-root"])(
@@ -413,7 +413,7 @@ it("waits for a delayed aborted scan and never lets its result replace the new c
 		expect(run.changes).not.toContain("review");
 		run.controller.act("empty");
 		await waitFor(() => run.ready === 1);
-		expect(await readdir(run.selection.target)).toEqual([".percho-local-storage.json"]);
+		expect((await readdir(run.selection.target)).sort()).toEqual([".percho-local-storage.json", "sessions"]);
 	} finally {
 		release();
 		spy.mockRestore();

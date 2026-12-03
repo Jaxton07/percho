@@ -48,6 +48,8 @@ export interface SessionCatalogProjects {
 	errors: number;
 	scan?: SessionCatalogScan | null;
 	diagnostics?: SessionCatalogDiagnostics;
+	/** Issues with no trustworthy project identity. */
+	environmentDiagnostics?: SessionCatalogDiagnostics;
 }
 
 export interface SessionCatalogReference {

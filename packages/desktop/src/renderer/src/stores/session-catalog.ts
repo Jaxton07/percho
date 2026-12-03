@@ -153,7 +153,8 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 			try {
 				const api = getExecutionApi(environment);
 				if (!projectsApi(api)) throw new Error("Execution environment does not support querySessionProjects");
-				if (refresh && get().byEnvironment[key]?.projects?.scan !== undefined && pageApi(api)) {
+				const previous = get().byEnvironment[key]?.projects;
+				if (refresh && (!previous || previous.scan !== undefined) && pageApi(api)) {
 					await api.querySessionCatalog({ query: { limit: 1, refresh: true } });
 					if (requests.get(tokenKey) !== token) return;
 				}
@@ -162,12 +163,37 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				if (requests.get(tokenKey) === token)
 					update(key, (state) => ({
 						...state,
-						projects:
-							(observationsByEnvironment.get(key)?.sequence ?? 0) !== observations
-								? { ...projects, scan: observationsByEnvironment.get(key)?.scan }
-								: projects,
+						projects: {
+							...projects,
+							...(state.projects &&
+							(!projects.complete || (projects.diagnostics?.errors ?? projects.errors) > 0 || !!projects.scan)
+								? {
+										projects: [
+											...state.projects.projects.filter(
+												(old) => !projects.projects.some((item) => item.cwd === old.cwd),
+											),
+											...projects.projects,
+										],
+									}
+								: {}),
+							...(projects.scan &&
+							projects.errors === 0 &&
+							(projects.diagnostics?.errors ?? 0) === 0 &&
+							(projects.environmentDiagnostics?.errors ?? 0) === 0 &&
+							state.projects &&
+							(state.projects.diagnostics?.errors ?? state.projects.errors) > 0
+								? {
+										errors: state.projects.errors,
+										diagnostics: state.projects.diagnostics,
+										environmentDiagnostics: state.projects.environmentDiagnostics,
+									}
+								: {}),
+							...((observationsByEnvironment.get(key)?.sequence ?? 0) !== observations
+								? { scan: observationsByEnvironment.get(key)?.scan }
+								: {}),
+						},
 						loading: false,
-						error: undefined,
+						error: !projects.complete || projects.scan ? state.error : undefined,
 					}));
 			} catch (error) {
 				if (requests.get(tokenKey) === token)
@@ -346,7 +372,9 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 								? {
 										...state.projects,
 										scan,
-										...(change.diagnostics ? { diagnostics: change.diagnostics } : {}),
+										...(change.diagnostics && change.diagnostics.errors > 0
+											? { diagnostics: change.diagnostics }
+											: {}),
 									}
 								: undefined,
 							pages: Object.fromEntries(

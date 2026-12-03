@@ -4,7 +4,10 @@ import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import { JsonStore } from "../src/json-store";
 import { PiBackend } from "../src/pi-backend";
+import { runtimePaths } from "../src/runtime/paths";
 import { SessionCatalog } from "../src/session/catalog";
+import { initializeLocalStorage, inspectLocalStorage } from "../src/storage/local-storage";
+import { selectLocalStorage, validateStorageSelection } from "../src/storage/path-policy";
 
 const base = resolve("../../.local/tmp/session-archive-catalog/integration");
 const cleanups: Array<() => Promise<void>> = [];
@@ -28,6 +31,175 @@ async function fixture() {
 	cleanups.push(() => backend.dispose());
 	return { backend, cwd, root, agentDir: join(root, "agent") };
 }
+it("reports a first environment without session storage as a complete empty project list", async () => {
+	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "first-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	try {
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		const result = await backend.querySessionProjects();
+		expect(result.projects).toEqual([]);
+		expect(result.errors).toBe(0);
+		expect(result.complete).toBe(true);
+		expect(result.scan).toBeNull();
+	} finally {
+		await backend.dispose();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it("discovers an explicitly initialized empty desktop environment", async () => {
+	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "desktop-"));
+	const selection = await validateStorageSelection(selectLocalStorage(root, true, {}));
+	await initializeLocalStorage(await inspectLocalStorage(selection), "empty");
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = selection.target;
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	try {
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		expect(await backend.querySessionProjects()).toMatchObject({ projects: [], errors: 0, complete: true });
+	} finally {
+		await backend.dispose();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it("discovers a newly initialized remote runtime after its identity is saved", async () => {
+	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	await mkdir(base, { recursive: true });
+	const root = join(base, "r");
+	await rm(root, { recursive: true, force: true });
+	const paths = await runtimePaths(root);
+	await writeFile(join(paths.agent, "environment.json"), JSON.stringify({ environmentId: "test" }));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = paths.agent;
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	try {
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		expect(await backend.querySessionProjects()).toMatchObject({ projects: [], errors: 0, complete: true });
+	} finally {
+		await backend.dispose();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it("discovers later saved history and preserves its summary when storage disappears across restart", async () => {
+	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "history-"));
+	const agent = join(root, "agent");
+	const cwd = join(root, "project");
+	await mkdir(cwd);
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agent;
+	let backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	try {
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		expect(await backend.querySessionProjects()).toMatchObject({ projects: [], complete: true });
+		const manager = SessionManager.create(cwd);
+		manager.appendMessage({ role: "user", content: "History", timestamp: Date.now() });
+		await backend.getSessionCatalog().refresh();
+		expect((await backend.querySessionProjects()).projects.map((project) => project.cwd)).toEqual([cwd]);
+		await rm(join(agent, "sessions"), { recursive: true });
+		await backend.getSessionCatalog().refresh();
+		const failed = await backend.querySessionProjects();
+		expect(failed.projects.map((project) => project.cwd)).toEqual([cwd]);
+		expect(failed).toMatchObject({ errors: 1, complete: false });
+		await backend.dispose();
+		backend = new PiBackend({ projectTrust: false, permissionGates: false });
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		const restarted = await backend.querySessionProjects();
+		expect(restarted.projects.map((project) => project.cwd)).toEqual([cwd]);
+		expect(restarted).toMatchObject({ errors: 1, complete: false });
+		await backend.dispose();
+		await rm(join(agent, "session-catalog.sqlite"));
+		backend = new PiBackend({ projectTrust: false, permissionGates: false });
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		expect(await backend.querySessionProjects()).toMatchObject({ errors: 1, complete: false });
+		await expect(readFile(join(agent, "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+	} finally {
+		await backend.dispose();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it("does not initialize missing sessions in an existing environment with uncertain history", async () => {
+	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "existing-"));
+	const agent = join(root, "agent");
+	await mkdir(agent);
+	await writeFile(join(agent, "environment.json"), JSON.stringify({ environmentId: "existing" }));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agent;
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	try {
+		await backend.querySessionProjects();
+		await backend.getSessionCatalog().refresh();
+		expect(await backend.querySessionProjects()).toMatchObject({ errors: 1, complete: false });
+		await expect(readFile(join(agent, "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
+	} finally {
+		await backend.dispose();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it("公开项目查询区分无法归属和已归属项目的扫描错误", async () => {
+	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	await mkdir(base, { recursive: true });
+	const root = await mkdtemp(join(base, "diagnostics-"));
+	const agentDir = join(root, "agent");
+	const cwd = join(root, "project");
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	cleanups.push(async () => {
+		await backend.dispose();
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	});
+	const dir = join(agentDir, "sessions", "fixture");
+	await mkdir(dir, { recursive: true });
+	const file = join(dir, "bad.jsonl");
+	await writeFile(file, "broken");
+	await backend.querySessionProjects();
+	await backend.getSessionCatalog().refresh();
+	const unknown = await backend.querySessionProjects();
+	expect(unknown.environmentDiagnostics?.errors).toBe(1);
+	expect(unknown.environmentDiagnostics?.revision).toBe(unknown.diagnostics?.revision);
+	await writeFile(
+		file,
+		`${JSON.stringify({ type: "session", id: "bad", cwd, timestamp: "2024-01-01T00:00:00Z" })}\n${JSON.stringify({ type: "session_info", name: 42 })}`,
+	);
+	await backend.getSessionCatalog().refresh();
+	const scoped = await backend.querySessionProjects();
+	expect(scoped.diagnostics?.errors).toBe(1);
+	expect(scoped.environmentDiagnostics?.errors).toBe(0);
+	expect((await backend.querySessionCatalog({ cwd })).diagnostics?.errors).toBe(1);
+});
+
 it("renames a real unpersisted SDK session through the backend without creating history", async () => {
 	const { backend, cwd } = await fixture();
 	const meta = await backend.createSession({ cwd });

@@ -1,7 +1,9 @@
-import { environmentKey } from "@percho/shared";
+import { type EnvironmentRef, environmentKey, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { useT } from "../../i18n";
+import { environmentLabel } from "../../lib/environment-label";
 import { useChannelNavigation } from "../../stores/channel-navigation";
+import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ChevronRightIcon } from "../icons";
 import { SelectionMenu } from "../ui/SelectionMenu";
@@ -23,21 +25,51 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 	const openChannel = useChannelNavigation((s) => s.openChannel);
 	const selected = useChannelNavigation((s) => (s.content === "channel" ? s.target : null));
 	const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null);
+	const [environmentAnchor, setEnvironmentAnchor] = useState<HTMLElement | null>(null);
+	const [environment, setEnvironment] = useState<EnvironmentRef>(LOCAL_ENVIRONMENT);
+	const records = useRemoteConnectionStore((state) => state.catalog.records);
+	const status = useRemoteConnectionStore((state) => state.status);
+	const label = (ref: EnvironmentRef) =>
+		environmentLabel(ref, records, t("channels.local"), t("remote.unavailableEnvironment"));
+	const online = (ref: EnvironmentRef) =>
+		ref.kind === "local" ||
+		(status.state === "connected" && !!status.environment && sameEnvironment(ref, status.environment));
+	const environments: EnvironmentRef[] = [
+		LOCAL_ENVIRONMENT,
+		...records.flatMap((record): EnvironmentRef[] =>
+			record.binding
+				? [{ kind: "ssh", connectionId: record.connectionId, environmentId: record.binding.environmentId }]
+				: [],
+		),
+	];
+	const available = environments.some((ref) => sameEnvironment(ref, environment));
+	if (!available) environments.push(environment);
 	const [hintKey, setHintKey] = useState<string | null>(null);
 	const sidebarMode = useChannelNavigation((s) => s.sidebarMode);
 	const collapsed = useUiPreferencesStore((s) => s.sidebarCollapsed);
 	useEffect(() => {
-		if (sidebarMode !== "channels" || collapsed) {
+		const close = () => {
 			setFilterAnchor(null);
+			setEnvironmentAnchor(null);
 			setHintKey(null);
-		}
+		};
+		if (sidebarMode !== "channels" || collapsed) close();
+		const visibility = () => {
+			if (document.hidden) close();
+		};
+		document.addEventListener("visibilitychange", visibility);
+		return () => document.removeEventListener("visibilitychange", visibility);
 	}, [sidebarMode, collapsed]);
 	const setSidebarMode = useChannelNavigation((s) => s.setSidebarMode);
 	const [filter, setFilter] = useState<DirectoryFilter>("active");
-	const { groups, more, retry } = useChannelDirectory(filter);
+	const { groups, more, retry } = useChannelDirectory(filter, environment);
 	useEffect(
-		() => onAvailability(groups.some((group) => !group.offline && (group.enabled || !!group.error))),
-		[groups, onAvailability],
+		() =>
+			onAvailability(
+				records.some((record) => !!record.binding) ||
+					groups.some((group) => !group.offline && (group.enabled || !!group.error)),
+			),
+		[groups, records, onAvailability],
 	);
 	return (
 		<div className="flex min-h-0 flex-1 flex-col px-2.5 pt-2.5">
@@ -48,132 +80,220 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 			>
 				← {t("channels.back")}
 			</button>
-			<div className="flex items-center justify-between px-2 py-3">
-				<span className="text-ui-13 font-medium text-ink-2">{t("channels.title")}</span>
-				<button
-					type="button"
-					aria-label={t("channels.filter")}
-					aria-haspopup="listbox"
-					aria-expanded={!!filterAnchor}
-					className="flex items-center gap-1 rounded-md px-2 py-1 text-ui-12 text-ink-2 hover:bg-hover"
-					onClick={(event) => setFilterAnchor(filterAnchor ? null : event.currentTarget)}
-				>
-					{t(`channels.${filter}`)}
-					<ChevronRightIcon size={12} className="shrink-0" />
-				</button>
-				{filterAnchor && (
-					<SelectionMenu
-						anchor={filterAnchor}
-						label={t("channels.filter")}
-						options={(["active", "archived", "all"] as const).map((value) => ({
-							value,
-							label: t(`channels.${value}`),
-						}))}
-						value={filter}
-						onSelect={(value) => setFilter(value as DirectoryFilter)}
-						onClose={() => setFilterAnchor(null)}
-					/>
-				)}
+			<div className="flex min-w-0 items-center gap-1 px-2 py-3">
+				<span className="shrink-0 text-ui-13 font-medium text-ink-2">{t("channels.title")}</span>
+				<div className="flex min-w-0 flex-1 items-center justify-end gap-0.5">
+					<Tooltip
+						open={!environmentAnchor && hintKey === "environment"}
+						label={label(environment)}
+						align="end"
+						className="min-w-0"
+					>
+						<button
+							type="button"
+							aria-label={t("channels.environment")}
+							aria-haspopup="listbox"
+							aria-expanded={!!environmentAnchor}
+							className="flex min-w-0 items-center gap-1 rounded-full px-2.5 py-1 text-ui-12 text-ink-2 hover:bg-hover"
+							onMouseEnter={() => setHintKey("environment")}
+							onMouseLeave={() => setHintKey(null)}
+							onFocus={() => setHintKey("environment")}
+							onBlur={() => setHintKey(null)}
+							onClick={(event) => {
+								setEnvironmentAnchor(environmentAnchor ? null : event.currentTarget);
+								setFilterAnchor(null);
+								setHintKey(null);
+							}}
+						>
+							<span className="truncate">{label(environment)}</span>
+							<ChevronRightIcon size={12} className="shrink-0" />
+						</button>
+					</Tooltip>
+					{environmentAnchor && (
+						<SelectionMenu
+							anchor={environmentAnchor}
+							label={t("channels.environment")}
+							options={environments.map((ref) => ({
+								value: environmentKey(ref),
+								label: label(ref),
+								description: online(ref) ? undefined : t("remote.disconnected"),
+							}))}
+							value={environmentKey(environment)}
+							onSelect={(value) => {
+								const next = environments.find((ref) => environmentKey(ref) === value);
+								if (next) setEnvironment(next);
+								setHintKey(null);
+							}}
+							onClose={() => setEnvironmentAnchor(null)}
+						/>
+					)}
+					<button
+						type="button"
+						aria-label={t("channels.filter")}
+						aria-haspopup="listbox"
+						aria-expanded={!!filterAnchor}
+						className="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-ui-12 text-ink-2 hover:bg-hover"
+						onClick={(event) => {
+							setFilterAnchor(filterAnchor ? null : event.currentTarget);
+							setEnvironmentAnchor(null);
+							setHintKey(null);
+						}}
+					>
+						{t(`channels.${filter}`)}
+						<ChevronRightIcon size={12} className="shrink-0" />
+					</button>
+					{filterAnchor && (
+						<SelectionMenu
+							anchor={filterAnchor}
+							label={t("channels.filter")}
+							options={(["active", "archived", "all"] as const).map((value) => ({
+								value,
+								label: t(`channels.${value}`),
+							}))}
+							value={filter}
+							onSelect={(value) => setFilter(value as DirectoryFilter)}
+							onClose={() => setFilterAnchor(null)}
+						/>
+					)}
+				</div>
 			</div>
 			<div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-				{groups.map((group) => (
-					<section key={environmentKey(group.environment)} className="mb-3">
-						<div className="px-2 py-1 text-ui-11 text-ink-faint">
-							{group.environment.kind === "local" ? t("channels.local") : environmentKey(group.environment)}
-						</div>
-						{group.error && (
-							<div className="px-2 text-ui-12 text-ink-faint">
-								{t("channels.error")}: {group.error}{" "}
-								{!group.offline && (
-									<button type="button" className="rounded hover:bg-hover" onClick={() => retry(group)}>
-										{t("remote.ux.retry")}
-									</button>
+				{(!available || !online(environment)) && (
+					<p className="px-2 text-ui-12 text-ink-faint">
+						{available
+							? `${label(environment)}: ${t("channels.offline")}`
+							: t("remote.unavailableEnvironment")}
+					</p>
+				)}
+				{available &&
+					online(environment) &&
+					!groups.some((group) => sameEnvironment(group.environment, environment)) && (
+						<p className="px-2 text-ui-12 text-ink-faint">{t("channels.loadingDirectory")}</p>
+					)}
+				{available &&
+					online(environment) &&
+					groups
+						.filter((group) => sameEnvironment(group.environment, environment))
+						.map((group) => (
+							<section key={environmentKey(group.environment)} className="mb-3">
+								{((group.loading && group.loaded) || (group.retrying && !group.loading)) && (
+									<p className="px-2 text-ui-12 text-ink-faint">{t("channels.refreshingDirectory")}</p>
 								)}
-							</div>
-						)}
-						{!group.enabled && !group.error && (
-							<p className="px-2 text-ui-12 text-ink-faint">{t("channels.disabled")}</p>
-						)}
-						{group.enabled &&
-							!group.offline &&
-							group.loaded &&
-							!group.error &&
-							group.entries.length === 0 && (
-								<p className="px-2 text-ui-12 text-ink-faint">{t("channels.empty")}</p>
-							)}
-						{group.entries.map((entry) => {
-							const active =
-								selected &&
-								environmentKey(selected.environment) === environmentKey(group.environment) &&
-								selected.databaseId === entry.databaseId &&
-								selected.projectRoot === entry.projectRoot &&
-								selected.topic === entry.topic;
-							const project =
-								entry.projectRoot
-									.replace(/[\\/]+$/, "")
-									.split(/[\\/]/)
-									.pop() || entry.projectRoot;
-							const key = JSON.stringify([
-								environmentKey(group.environment),
-								entry.databaseId,
-								entry.projectRoot,
-								entry.topic,
-							]);
-							return (
-								<Tooltip
-									key={key}
-									open={hintKey === key}
-									label={`#${entry.topic} · ${entry.projectRoot} · ${environmentKey(group.environment)}${entry.lastMessageAt ? `\n${new Date(entry.lastMessageAt).toLocaleString()}` : ""}`}
-									align="start"
-									multiline
-									className="w-full min-w-0"
-								>
+								{group.error && (
+									<div className="px-2 text-ui-12 text-ink-faint">
+										{label(group.environment)} · {t("channels.error")}: {group.error}{" "}
+										{!group.offline && (
+											<button
+												type="button"
+												disabled={group.retrying || group.loading}
+												className="rounded hover:bg-hover disabled:opacity-50"
+												onClick={() => retry(group)}
+											>
+												{t("remote.ux.retry")}
+											</button>
+										)}
+									</div>
+								)}
+								{!group.error && (!group.configured || (group.enabled && !group.loaded)) && (
+									<p className="px-2 text-ui-12 text-ink-faint">{t("channels.loadingDirectory")}</p>
+								)}
+								{group.configured && !group.enabled && !group.error && (
+									<p className="px-2 text-ui-12 text-ink-faint">{t("channels.disabled")}</p>
+								)}
+								{group.enabled &&
+									!group.offline &&
+									group.loaded &&
+									!group.error &&
+									!group.loading &&
+									group.entries.length === 0 && (
+										<p className="px-2 text-ui-12 text-ink-faint">
+											{t(
+												filter === "active"
+													? "channels.emptyActive"
+													: filter === "archived"
+														? "channels.emptyArchived"
+														: "channels.emptyAll",
+											)}
+										</p>
+									)}
+								{group.entries.map((entry) => {
+									const active =
+										selected &&
+										environmentKey(selected.environment) === environmentKey(group.environment) &&
+										selected.databaseId === entry.databaseId &&
+										selected.projectRoot === entry.projectRoot &&
+										selected.topic === entry.topic;
+									const project =
+										entry.projectRoot
+											.replace(/[\\/]+$/, "")
+											.split(/[\\/]/)
+											.pop() || entry.projectRoot;
+									const key = JSON.stringify([
+										environmentKey(group.environment),
+										entry.databaseId,
+										entry.projectRoot,
+										entry.topic,
+									]);
+									return (
+										<Tooltip
+											key={key}
+											open={hintKey === key}
+											label={`#${entry.topic} · ${entry.projectRoot} · ${label(group.environment)}${entry.lastMessageAt ? `\n${new Date(entry.lastMessageAt).toLocaleString()}` : ""}`}
+											align="start"
+											multiline
+											className="w-full min-w-0"
+										>
+											<button
+												type="button"
+												aria-current={active ? "true" : undefined}
+												onMouseEnter={() => setHintKey(key)}
+												onMouseLeave={() => setHintKey(null)}
+												onFocus={() => setHintKey(key)}
+												onBlur={() => setHintKey(null)}
+												className={`w-full rounded-lg px-2 py-2 text-left hover:bg-hover ${active ? "bg-hover" : ""}`}
+												onClick={() =>
+													openChannel({
+														environment: group.environment,
+														databaseId: entry.databaseId,
+														projectRoot: entry.projectRoot,
+														topic: entry.topic,
+													})
+												}
+											>
+												<div className="flex items-center gap-2 text-ui-13 text-ink-2">
+													<ChannelBell />
+													<span className="min-w-0 flex-1 truncate">{entry.topic}</span>
+													{entry.lastMessageAt && (
+														<time
+															dateTime={entry.lastMessageAt}
+															className="shrink-0 text-ui-11 text-ink-faint"
+														>
+															<span aria-hidden="true">{activityTime(entry.lastMessageAt)}</span>
+															<span className="sr-only">
+																{new Date(entry.lastMessageAt).toLocaleString()}
+															</span>
+														</time>
+													)}
+												</div>
+												<div className="truncate pl-6 text-ui-11 text-ink-faint">
+													{t("channels.project")} · {project} ·{" "}
+													{t("channels.subscribers", { count: entry.subscriberCount })}
+												</div>
+											</button>
+										</Tooltip>
+									);
+								})}
+								{group.cursor && !group.offline && group.enabled && (
 									<button
 										type="button"
-										aria-current={active ? "true" : undefined}
-										onMouseEnter={() => setHintKey(key)}
-										onMouseLeave={() => setHintKey(null)}
-										onFocus={() => setHintKey(key)}
-										onBlur={() => setHintKey(null)}
-										className={`w-full rounded-lg px-2 py-2 text-left hover:bg-hover ${active ? "bg-hover" : ""}`}
-										onClick={() =>
-											openChannel({
-												environment: group.environment,
-												databaseId: entry.databaseId,
-												projectRoot: entry.projectRoot,
-												topic: entry.topic,
-											})
-										}
+										className="px-2 text-ui-12 text-ink-faint"
+										onClick={() => void more(group)}
 									>
-										<div className="flex items-center gap-2 text-ui-13 text-ink-2">
-											<ChannelBell />
-											<span className="min-w-0 flex-1 truncate">{entry.topic}</span>
-											{entry.lastMessageAt && (
-												<time dateTime={entry.lastMessageAt} className="shrink-0 text-ui-11 text-ink-faint">
-													<span aria-hidden="true">{activityTime(entry.lastMessageAt)}</span>
-													<span className="sr-only">{new Date(entry.lastMessageAt).toLocaleString()}</span>
-												</time>
-											)}
-										</div>
-										<div className="truncate pl-6 text-ui-11 text-ink-faint">
-											{t("channels.project")} · {project} ·{" "}
-											{t("channels.subscribers", { count: entry.subscriberCount })}
-										</div>
+										{t("channels.more")}
 									</button>
-								</Tooltip>
-							);
-						})}
-						{group.cursor && !group.offline && group.enabled && (
-							<button
-								type="button"
-								className="px-2 text-ui-12 text-ink-faint"
-								onClick={() => void more(group)}
-							>
-								{t("channels.more")}
-							</button>
-						)}
-					</section>
-				))}
+								)}
+							</section>
+						))}
 			</div>
 		</div>
 	);
