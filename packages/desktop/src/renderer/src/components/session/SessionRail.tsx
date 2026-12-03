@@ -1,5 +1,6 @@
 import type { SessionMeta } from "@percho/shared";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { ThinkingOrb } from "thinking-orbs";
 import { useT } from "../../i18n";
 import { getDailyDirectoriesRevision, isDailyCwd, onDailyDirectoriesChanged } from "../../lib/daily";
 import { SESSION_RAIL_AVAILABLE } from "../../lib/session-rail-availability";
@@ -205,12 +206,20 @@ function RailItem({
 					)}
 					<span
 						className={`relative flex h-4 w-4 shrink-0 items-center justify-center rounded text-ui-10 font-semibold ${
-							daily && status !== "attention" && status !== "working"
-								? "border border-border-strong bg-canvas text-ink"
-								: railAvatarClass(status, isActive)
+							status === "working"
+								? ""
+								: daily && status !== "attention"
+									? "border border-border-strong bg-canvas text-ink"
+									: railAvatarClass(status, isActive)
 						}`}
 					>
-						{daily ? <CoffeeIcon size={10} /> : sessionLetter(session).toUpperCase()}
+						{status === "working" && !session.readOnly ? (
+							<ThinkingOrb state="shaping" size={20} style={{ width: 16, height: 16 }} aria-hidden="true" />
+						) : daily ? (
+							<CoffeeIcon size={10} />
+						) : (
+							sessionLetter(session).toUpperCase()
+						)}
 						{status === "done" && (
 							<span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-green-500 ring-1 ring-surface" />
 						)}
@@ -247,9 +256,8 @@ function railLineClass(status: SessionStatus, isActive: boolean): string {
 	return isActive ? "w-5 bg-ink" : "w-3 bg-ink-faint";
 }
 
-/** 展开态胶囊头像（与 TabPill 完全同语义）：审批琥珀 / 工作中墨色呼吸 / 完成未读绿点角标 / 当前更深 */
+/** 展开态胶囊头像底色：审批琥珀 / 当前更深 / 其余浅灰；工作中不落底色（换成粒子，见 SessionAvatar） */
 function railAvatarClass(status: SessionStatus, isActive: boolean): string {
 	if (status === "attention") return "bg-amber-500 text-on-ink";
-	if (status === "working") return "bg-ink text-on-ink tab-avatar-working";
 	return isActive ? "bg-ink text-on-ink" : "bg-ink-faint text-on-ink";
 }

@@ -40,8 +40,9 @@ export function sessionLetter(session: SessionMeta): string {
 }
 
 /**
- * 会话头像底色（顶栏胶囊 / 左侧轨道 / 悬浮会话列表三处共用同一套语义，改这里三处一起变）：
- * 只读子代理 > 审批等待 > 工作中 > 日常空间（白底咖啡，余态） > 当前会话 > 其余。
+ * 会话头像底色（顶栏胶囊 / 悬浮会话列表共用同一套语义，改这里一起变）：
+ * 只读子代理 > 审批等待 > 日常空间（白底咖啡，余态） > 当前会话 > 其余。
+ * 工作中不在这里：SessionAvatar 直接换成 thinking-orbs 粒子，不落底色。
  * 头像字形不在这里（JSX 在 components/session/SessionAvatar.tsx）。
  */
 export function sessionAvatarClass(
@@ -50,7 +51,6 @@ export function sessionAvatarClass(
 ): string {
 	if (readOnly) return "bg-accent text-on-accent";
 	if (status === "attention") return "bg-amber-500 text-on-ink";
-	if (status === "working") return "bg-ink text-on-ink tab-avatar-working";
 	if (daily) return "border border-border-strong bg-canvas text-ink";
 	return isActive ? "bg-ink text-on-ink" : "bg-ink-faint text-on-ink";
 }

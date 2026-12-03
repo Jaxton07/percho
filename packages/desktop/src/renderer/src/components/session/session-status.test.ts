@@ -54,11 +54,9 @@ describe("sessionAvatarClass", () => {
 		);
 	});
 
-	it("状态色（审批 / 工作中）优先于日常与当前会话", () => {
+	it("状态色（审批）优先于日常与当前会话；工作中不落底色（头像换成粒子，见 SessionAvatar）", () => {
 		expect(sessionAvatarClass("attention", { isActive: true, daily: true })).toBe("bg-amber-500 text-on-ink");
-		expect(sessionAvatarClass("working", { isActive: true, daily: true })).toBe(
-			"bg-ink text-on-ink tab-avatar-working",
-		);
+		expect(sessionAvatarClass("working", { isActive: true, daily: false })).toBe("bg-ink text-on-ink");
 	});
 
 	it("日常空间余态 = 画布底 + 细边框（白底黑字，与项目条目的黑底白字反相）", () => {

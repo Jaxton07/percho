@@ -1,12 +1,15 @@
 import type { SessionMeta } from "@percho/shared";
+import { ThinkingOrb } from "thinking-orbs";
 import { isDailyCwd } from "../../lib/daily";
 import { CoffeeIcon, SubagentIcon } from "../icons";
 import { type SessionStatus, sessionAvatarClass, sessionLetter } from "./session-status";
 
 /**
  * 会话头像（顶栏胶囊 / 左侧轨道 / 悬浮会话列表三处共用一份渲染）：
- * 状态语义全收进这 16/18px 方块——字形 = 空间归属（只读子代理图标 / 日常咖啡 / 项目目录首字母），
- * 底色 = 运行状态（审批琥珀 / 工作中墨色呼吸 / 完成未读绿点 / 当前会话墨色），色板在 session-status.ts。
+ * 字形 = 空间归属（只读子代理图标 / 日常咖啡 / 项目目录首字母），
+ * 底色 = 运行状态（审批琥珀 / 完成未读绿点 / 当前会话墨色），色板在 session-status.ts。
+ * 工作中不再用墨色方块：直接换成 thinking-orbs 的 shaping 粒子（与聊天区状态行同一套几何），
+ * 16/18px 槽按 20px 预设绘制后缩放；作业详见 .local/design/ux/session-pill-avatar。
  * 只订阅调用方已算好的 status，本组件不自己订状态（顶栏 ghost 与轨道展开胶囊都要复用）。
  */
 export function SessionAvatar({
@@ -26,6 +29,14 @@ export function SessionAvatar({
 }) {
 	const daily = isDailyCwd(session.cwd);
 	const box = size === 18 ? "h-[18px] w-[18px] rounded-[5px] text-ui-105" : "h-4 w-4 rounded text-ui-10";
+	// 工作中：粒子替代字母（不显示项目字形/底色，状态本身占据整个头像槽）
+	if (!session.readOnly && status === "working") {
+		return (
+			<span className={`relative flex shrink-0 items-center justify-center ${box}`}>
+				<ThinkingOrb state="shaping" size={20} style={{ width: size, height: size }} aria-hidden="true" />
+			</span>
+		);
+	}
 	return (
 		<span
 			className={`relative flex shrink-0 items-center justify-center font-semibold ${box} ${sessionAvatarClass(
