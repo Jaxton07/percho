@@ -21,13 +21,13 @@ import { useT } from "../../i18n";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { Slot } from "../../plugins/Slot";
 import { UI_SLOTS } from "../../plugins/slots";
-import { historyOpenEpoch, reloadSessionHistory } from "../../stores/session-history";
+import { historyOpenEpoch } from "../../stores/session-history";
 import {
 	loadHistoryThrough,
 	loadOlderHistory,
 	loadSessionNavigation,
 } from "../../stores/session-history-paging";
-import { useSessionsStore } from "../../stores/sessions";
+import { reloadSessionHistory, useSessionsStore } from "../../stores/sessions";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionViewContext } from "../ui/DeferredDetails";
@@ -381,11 +381,7 @@ export function MessageList() {
 	const reloadHistory = (full = false) => {
 		if (!activeSessionId) return;
 		const sessionId = activeSessionId;
-		void reloadSessionHistory(
-			sessionId,
-			() => useSessionsStore.getState().sessions.some((session) => session.sessionId === sessionId),
-			full,
-		);
+		void reloadSessionHistory(sessionId, full);
 	};
 	// 前插的行在视口上方：浏览器原生锚定补偿；scrollTop===0 时 Chromium 不调整，这里按首个可见行补差
 	const captureAnchor = () => {

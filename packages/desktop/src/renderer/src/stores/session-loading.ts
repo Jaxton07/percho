@@ -1,4 +1,4 @@
-import type { PermissionMode, SessionMeta } from "@percho/shared";
+import type { PermissionMode, SessionBaseline, SessionMeta } from "@percho/shared";
 import { environmentEntityKey, environmentEntityRef, REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
 import { isRetiredRemoteDailyCwd } from "../lib/daily";
@@ -16,6 +16,7 @@ import {
 	finishSessionHistory,
 	historyOpenEpoch,
 	isHistoryReady,
+	reloadSessionHistory,
 } from "./session-history";
 import { pushToast } from "./toasts";
 import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
@@ -33,9 +34,13 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	/** 同会话在途的 bundle 装载（key = sessionId） */
 	const bundleInFlight = new Map<string, Promise<void>>();
 
+	function landBaseline(baseline: SessionBaseline): void {
+		ports.landMeta(baseline.meta);
+		ports.writePermissionMode(baseline.meta.sessionId, baseline.permissionMode);
+	}
+
 	/**
-	 * 打开会话时同步四件套：消息历史（可选跳过 live 态）、排队队列、todo 面板、权限模式。
-	 * 取数并行（各写 store 不同字段，无交叉读），应用顺序保持 history → queue → todos。
+	 * 打开会话时从同一基线恢复历史、活动态、元数据和权限，再接续缓冲事件。
 	 * 权限模式以后端基线为准，不从界面偏好恢复。
 	 *
 	 * 同会话同时在途时复用同一个 Promise（spec D3，见 `ensureOpenSession`）：open 完成时 meta 会先落进
@@ -47,23 +52,9 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	): Promise<void> {
 		const existing = bundleInFlight.get(sessionId);
 		if (existing) return existing;
-		const openingEpoch = historyOpenEpoch(sessionId);
-		const promise = loadSessionBundleInner(sessionId, opts)
-			.catch((error: unknown) => {
-				// 历史 IPC 失败也不能把「有一条实时消息」当作历史完成。保留可重试状态。
-				if (
-					historyOpenEpoch(sessionId) === openingEpoch &&
-					!isHistoryReady(sessionId) &&
-					environmentEntityRef(sessionId).environment.kind === "local" &&
-					ports.isOpen(sessionId)
-				) {
-					deferSessionHistory(sessionId, () => ports.isOpen(sessionId));
-				}
-				throw error;
-			})
-			.finally(() => {
-				if (bundleInFlight.get(sessionId) === promise) bundleInFlight.delete(sessionId);
-			});
+		const promise = loadSessionBundleInner(sessionId, opts).finally(() => {
+			if (bundleInFlight.get(sessionId) === promise) bundleInFlight.delete(sessionId);
+		});
 		bundleInFlight.set(sessionId, promise);
 		return promise;
 	}
@@ -97,10 +88,7 @@ export function createSessionLoader(ports: SessionDataPorts) {
 				!isCurrentSessionBaseline(sessionId, token)
 			)
 				return;
-			const installed = installSessionBaseline(sessionId, token, baseline, () => {
-				ports.landMeta(baseline.meta);
-				ports.writePermissionMode(sessionId, baseline.permissionMode);
-			});
+			const installed = installSessionBaseline(sessionId, token, baseline, () => landBaseline(baseline));
 			if (!installed) return;
 			finishSessionHistory(sessionId, baseline.hydrationToken);
 		} catch (error) {
@@ -109,8 +97,12 @@ export function createSessionLoader(ports: SessionDataPorts) {
 				isCurrentSessionBaseline(sessionId, token) &&
 				historyOpenEpoch(sessionId) === openingEpoch &&
 				ports.isOpen(sessionId)
-			)
+			) {
 				setSessionHistoryLoadError(sessionId, error);
+				// 只有当前读取失败才能发起补拉；旧失败不能抢占较新的基线。
+				if (!isHistoryReady(sessionId) && environmentEntityRef(sessionId).environment.kind === "local")
+					deferSessionHistory(sessionId, () => ports.isOpen(sessionId), landBaseline);
+			}
 			throw error;
 		}
 	}
@@ -196,6 +188,10 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		return isCurrent() ? meta : null;
 	}
 
+	function reloadHistory(sessionId: string, full = false): Promise<void> {
+		return reloadSessionHistory(sessionId, () => ports.isOpen(sessionId), landBaseline, full);
+	}
+
 	function forget(sessionId: string, file?: string, options: { preserveHistoryAck?: boolean } = {}): void {
 		clearSessionHistory(sessionId, options);
 		if (file) openInFlight.delete(file.trim());
@@ -205,5 +201,5 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		clearSessionHistory(sessionId, { preserveHistoryAck: true });
 		bundleInFlight.delete(sessionId);
 	}
-	return { ensureOpenSession, loadSessionBundle, forget, invalidateBundle };
+	return { ensureOpenSession, loadSessionBundle, reloadHistory, forget, invalidateBundle };
 }
