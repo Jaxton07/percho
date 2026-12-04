@@ -28,7 +28,8 @@ export function SessionAvatar({
 	dotRing?: "ring-canvas" | "ring-surface";
 }) {
 	const daily = isDailyCwd(session.cwd);
-	const box = size === 18 ? "h-[18px]" : "h-4";
+	// 固定槽：字母与工作中的粒子都占同样宽，标题起点不随状态跳动
+	const box = size === 18 ? "h-[18px] w-[18px]" : "h-4 w-4";
 	// 工作中：粒子替代字母（不显示项目字形/底色，状态本身占据整个头像槽）
 	if (status === "working") {
 		return (
@@ -43,12 +44,14 @@ export function SessionAvatar({
 		<span
 			className={`relative flex shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${box} ${tone}`}
 		>
-			{daily ? <CoffeeIcon size={10} /> : sessionLetter(session).toUpperCase()}
-			{status === "done" && (
-				<span
-					className={`absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-green-500 ring-1 ${dotRing}`}
-				/>
-			)}
+			<span className="relative flex items-center justify-center">
+				{daily ? <CoffeeIcon size={10} /> : sessionLetter(session).toUpperCase()}
+				{status === "done" && (
+					<span
+						className={`absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-green-500 ring-1 ${dotRing}`}
+					/>
+				)}
+			</span>
 		</span>
 	);
 }

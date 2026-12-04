@@ -200,27 +200,29 @@ function RailItem({
 			aria-pressed={isActive}
 		>
 			<span className={`rail-capsule h-[2px] ${railLineClass(status, isActive)}`} aria-hidden="true">
-				<span className="flex min-w-0 flex-1 items-center gap-2 px-2.5">
+				<span className="flex min-w-0 flex-1 items-center gap-[5px] pl-[5px] pr-2.5">
 					{pinned && (
 						<span className="flex shrink-0 text-ink-faint" aria-hidden="true">
 							<PinIcon size={11} />
 						</span>
 					)}
 					<span
-						className={`relative flex h-4 shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${
+						className={`relative flex h-4 w-4 shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${
 							status === "working" ? "" : tone
 						}`}
 					>
-						{status === "working" ? (
-							<ThinkingOrb state="shaping" size={20} style={{ width: 16, height: 16 }} aria-hidden="true" />
-						) : daily ? (
-							<CoffeeIcon size={10} />
-						) : (
-							sessionLetter(session).toUpperCase()
-						)}
-						{status === "done" && (
-							<span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-green-500 ring-1 ring-surface" />
-						)}
+						<span className="relative flex items-center justify-center">
+							{status === "working" ? (
+								<ThinkingOrb state="shaping" size={20} style={{ width: 16, height: 16 }} aria-hidden="true" />
+							) : daily ? (
+								<CoffeeIcon size={10} />
+							) : (
+								sessionLetter(session).toUpperCase()
+							)}
+							{status === "done" && (
+								<span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-green-500 ring-1 ring-surface" />
+							)}
+						</span>
 					</span>
 					<span className="min-w-0 flex-1 truncate text-left text-ui-14 leading-[calc(1.25_/_0.875)] text-ink">
 						{title}
