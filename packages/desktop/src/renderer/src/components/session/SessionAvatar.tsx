@@ -41,8 +41,7 @@ export function SessionAvatar({
 	const tone = sessionAvatarTone(session, status, isActive);
 	return (
 		<span
-			className={`relative flex shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${box} ${tone.className}`}
-			style={tone.style}
+			className={`relative flex shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${box} ${tone}`}
 		>
 			{session.readOnly ? (
 				<SubagentIcon size={11} />

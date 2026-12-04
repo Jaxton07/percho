@@ -1,12 +1,6 @@
 import type { SessionMeta } from "@percho/shared";
 import { beforeAll, describe, expect, it } from "vitest";
-import {
-	projectToneIndex,
-	sessionAvatarTone,
-	sessionLetter,
-	sessionProjectDir,
-	sessionTitle,
-} from "./session-status";
+import { sessionAvatarTone, sessionLetter, sessionProjectDir, sessionTitle } from "./session-status";
 
 function meta(overrides: Partial<SessionMeta>): SessionMeta {
 	return { sessionId: "s1", cwd: "/proj/demo", active: true, messageCount: 0, createdAt: 1, ...overrides };
@@ -55,37 +49,26 @@ describe("sessionLetter", () => {
 	});
 });
 
-// 顶栏胶囊 / 左侧轨道共用这一份色板：优先级写错就是两处视觉不一致
-describe("projectToneIndex", () => {
-	it("同一目录名无论放在哪都是同一档", () => {
-		expect(projectToneIndex(meta({ cwd: "/a/percho" }))).toBe(projectToneIndex(meta({ cwd: "/b/c/percho" })));
-	});
-
-	it("无目录名固定第一档", () => {
-		expect(projectToneIndex(meta({ cwd: "/" }))).toBe(1);
-	});
-});
-
+// 顶栏胶囊 / 左侧轨道共用这一份文字色：沿用原底色语义，只是搬到字母上
 describe("sessionAvatarTone", () => {
 	it("只读子代理 accent 优先于一切状态", () => {
-		expect(sessionAvatarTone(meta({ readOnly: true }), "working", true).className).toBe("text-accent");
+		expect(sessionAvatarTone(meta({ readOnly: true }), "working", true)).toBe("text-accent");
 	});
 
 	it("审批琥珀优先于当前与日常", () => {
-		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "attention", true).className).toBe("text-amber-500");
+		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "attention", true)).toBe("text-amber-500");
 	});
 
 	it("当前会话墨色", () => {
-		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "idle", true).className).toBe("text-ink");
+		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "idle", true)).toBe("text-ink");
 	});
 
-	it("日常空间非当前 = 灰", () => {
-		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "idle", false).className).toBe("text-ink-dim");
+	it("日常空间非当前也是墨色（原白底黑字）", () => {
+		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "idle", false)).toBe("text-ink");
 	});
 
-	it("其余项目用项目色并略淡", () => {
-		const tone = sessionAvatarTone(meta({ cwd: "/work/percho" }), "idle", false);
-		expect(tone.className).toBe("opacity-80");
-		expect(tone.style?.color).toBe(`var(--project-tone-${projectToneIndex(meta({ cwd: "/work/percho" }))})`);
+	it("其余状态浅灰（与原浅灰底一致）", () => {
+		expect(sessionAvatarTone(meta({ cwd: "/work/percho" }), "idle", false)).toBe("text-ink-faint");
+		expect(sessionAvatarTone(meta({ cwd: "/work/percho" }), "done", false)).toBe("text-ink-faint");
 	});
 });

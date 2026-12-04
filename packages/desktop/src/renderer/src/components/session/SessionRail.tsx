@@ -208,9 +208,8 @@ function RailItem({
 					)}
 					<span
 						className={`relative flex h-4 shrink-0 items-center justify-center font-semibold text-ui-11 leading-none ${
-							status === "working" ? "" : tone.className
+							status === "working" ? "" : tone
 						}`}
-						style={status === "working" ? undefined : tone.style}
 					>
 						{status === "working" && !session.readOnly ? (
 							<ThinkingOrb state="shaping" size={20} style={{ width: 16, height: 16 }} aria-hidden="true" />
