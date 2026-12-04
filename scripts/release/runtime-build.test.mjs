@@ -12,6 +12,8 @@ const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"))
 const sharedRequire = createRequire(join(root, "packages/shared/package.json"));
 const semverPath = sharedRequire.resolve("semver/package.json");
 const semver = JSON.parse(await readFile(semverPath, "utf8"));
+const backendRequire = createRequire(join(root, "packages/backend/package.json"));
+const jsoncPath = dirname(backendRequire.resolve("jsonc-parser/package.json"));
 
 test("runtime build lock retains production MCP and channel locks with build-only shared semver", () => {
 	const selected = runtimeBuildLock(lock, "0.0.0-test");
@@ -19,6 +21,9 @@ test("runtime build lock retains production MCP and channel locks with build-onl
 	assert.equal(selected.lock.packages["node_modules/percho-semver-build"].version, semver.version);
 	assert.equal(selected.lock.packages["node_modules/percho-semver-build"].dev, true);
 	assert.equal(selected.manifest.dependencies["percho-semver-build"], undefined);
+	assert.equal(selected.lock.packages["node_modules/percho-jsonc-parser-build"].name, "jsonc-parser");
+	assert.equal(selected.lock.packages["node_modules/percho-jsonc-parser-build"].dev, true);
+	assert.equal(selected.manifest.dependencies["percho-jsonc-parser-build"], undefined);
 	assert.equal(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].version, "1.7.0");
 	assert.notEqual(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].dev, true);
 	assert.equal(selected.manifest.dependencies["proper-lockfile"], "4.1.2");
@@ -54,7 +59,9 @@ test("runtime install uses the official tarball source without changing versions
 					source.packages["node_modules/typebox"])
 				: path === "node_modules/percho-semver-build"
 					? source.packages[relative(root, dirname(semverPath)).replaceAll("\\", "/")]
-					: source.packages[path];
+					: path === "node_modules/percho-jsonc-parser-build"
+						? source.packages[relative(root, jsoncPath).replaceAll("\\", "/")]
+						: source.packages[path];
 		assert.equal(entry.version, originalEntry.version);
 		assert.equal(entry.integrity, originalEntry.integrity);
 	}
@@ -97,6 +104,7 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 			await cp(join(root, key), join(stage, key), { recursive: true });
 	}
 	await cp(dirname(semverPath), aliases.semver, { recursive: true });
+	await cp(jsoncPath, join(stage, "node_modules/percho-jsonc-parser-build"), { recursive: true });
 	const typeboxKey = lock.packages["packages/backend/node_modules/typebox"]
 		? "packages/backend/node_modules/typebox"
 		: "node_modules/typebox";
@@ -111,6 +119,7 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 		`
 		import { isNewerVersion } from "./packages/shared/src/packages";
 		import { Type } from "typebox";
+		import { parse as parseJsonc } from "jsonc-parser";
 		import lockfile from "proper-lockfile";
 		export const canLock = typeof lockfile.lock === "function";
 		export const acquire = lockfile.lock;
@@ -119,6 +128,7 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 		export const override = isMcpServerOverride({ enabled: false });
 		export const newer = isNewerVersion("1.2.0", "1.2.0-beta.1");
 		export const schema = Type.Object({ version: Type.String() });
+		export const jsonc = parseJsonc('{ "accept": "*/*", /* comment */ }', [], { allowTrailingComma: true });
 	`,
 	);
 	const outfile = join(stage, "check.mjs");
@@ -138,7 +148,7 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 				setup(builder) {
 					// CI masks checkout node_modules. Do not let local ancestor installs hide a missing alias.
 					builder.onResolve(
-						{ filter: /^(semver|typebox|proper-lockfile|@earendil-works\/pi-mcp)(\/|$)/ },
+						{ filter: /^(semver|typebox|jsonc-parser|proper-lockfile|@earendil-works\/pi-mcp)(\/|$)/ },
 						async (args) => {
 							if (args.pluginData?.checked) return;
 							const resolved = await builder.resolve(args.path, {
@@ -166,6 +176,12 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 		build({ ...options, alias: withoutSemver }),
 		/Could not resolve|Outside isolated install/,
 	);
+	const withoutJsonc = { ...aliases };
+	delete withoutJsonc["jsonc-parser"];
+	await assert.rejects(
+		build({ ...options, alias: withoutJsonc }),
+		/Could not resolve|Outside isolated install/,
+	);
 	await assert.rejects(
 		build({
 			...options,
@@ -176,7 +192,12 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 	);
 	await build({ ...options, alias: aliases });
 	// CommonJS lockfile stays a runtime dependency; build-only aliases must still be removable.
-	for (const name of ["@earendil-works/pi-mcp", "percho-semver-build", "percho-typebox-build"])
+	for (const name of [
+		"@earendil-works/pi-mcp",
+		"percho-semver-build",
+		"percho-typebox-build",
+		"percho-jsonc-parser-build",
+	])
 		await rm(join(stage, "node_modules", name), { recursive: true, force: true });
 	const runtimeRequire = createRequire(outfile);
 	assert.equal(relative(stage, runtimeRequire.resolve("proper-lockfile")).startsWith(".."), false);
@@ -188,4 +209,5 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 	assert.equal(result.schema.type, "object");
 	assert.equal(result.namespace, "mcp__my_server");
 	assert.equal(result.override, true);
+	assert.deepEqual(result.jsonc, { accept: "*/*" });
 });

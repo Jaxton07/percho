@@ -2,23 +2,25 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const files = new Map<string, string>();
+// 断言用 POSIX 键；Windows 下 join() 产生反斜杠，内存文件系统统一归一。
+const norm = (path: string) => path.replaceAll("\\", "/");
 
 vi.mock("node:fs/promises", () => ({
 	readFile: vi.fn(async (path: string) => {
-		const value = files.get(path);
+		const value = files.get(norm(path));
 		if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
 		return value;
 	}),
 	writeFile: vi.fn(async (path: string, data: string) => {
-		files.set(path, data);
+		files.set(norm(path), data);
 	}),
 	// JsonStore 同目录 tmp+rename 原子写所需的配套原语（内存 Map 模拟）
 	mkdir: vi.fn(async () => {}),
 	rename: vi.fn(async (from: string, to: string) => {
-		const value = files.get(from);
+		const value = files.get(norm(from));
 		if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-		files.set(to, value);
-		files.delete(from);
+		files.set(norm(to), value);
+		files.delete(norm(from));
 	}),
 	rm: vi.fn(async () => {}),
 }));
@@ -190,6 +192,83 @@ describe("SettingsService provider mutations", () => {
 				models: [{ id: "m", contextWindow: 0 }],
 			}),
 		).rejects.toThrow("contextWindow");
+	});
+
+	it("keeps comment markers inside JSONC strings when saving another provider", async () => {
+		files.set(
+			"/agent/models.json",
+			`{
+	// a "quoted" line comment
+	"providers": {
+		"first": { "baseUrl": "https://first.example/v1", "headers": { "Accept": "*/*" }, "models": [{ "id": "m" }] },
+		/* block comment */
+		"second": { "baseUrl": "https://second.example/v1", "headers": { "Accept": "*/*" }, "models": [{ "id": "m" }], },
+	},
+} // trailing comment`,
+		);
+		const { settings } = makeSettings();
+
+		await settings.updateCustomProvider({
+			id: "first",
+			name: "First",
+			baseUrl: "https://first.example/v1",
+			api: "openai-completions",
+			models: [{ id: "m" }],
+		});
+
+		const providers = JSON.parse(files.get("/agent/models.json") ?? "{}").providers;
+		expect(Object.keys(providers)).toEqual(["first", "second"]);
+		expect(providers.first.headers).toEqual({ Accept: "*/*" });
+		expect(providers.second.headers).toEqual({ Accept: "*/*" });
+	});
+
+	it("refuses to save over malformed JSONC instead of writing a recovered subset", async () => {
+		const raw = `{ "providers": { "first": { "baseUrl": "https://first.example/v1" } } /* unterminated`;
+		files.set("/agent/models.json", raw);
+		const { settings } = makeSettings();
+
+		await expect(
+			settings.addCustomProvider({
+				id: "second",
+				baseUrl: "https://second.example/v1",
+				api: "openai-completions",
+				models: [{ id: "m" }],
+			}),
+		).rejects.toThrow("配置文件损坏");
+		expect(files.get("/agent/models.json")).toBe(raw);
+	});
+
+	it.each(["null", "[]", "123"])("refuses to save over a non-object top level (%s)", async (raw) => {
+		files.set("/agent/models.json", raw);
+		const { settings } = makeSettings();
+
+		await expect(
+			settings.addCustomProvider({
+				id: "second",
+				baseUrl: "https://second.example/v1",
+				api: "openai-completions",
+				models: [{ id: "m" }],
+			}),
+		).rejects.toThrow("配置文件损坏");
+		expect(files.get("/agent/models.json")).toBe(raw);
+	});
+
+	it("reads and updates models.json that starts with a UTF-8 BOM", async () => {
+		files.set(
+			"/agent/models.json",
+			`\uFEFF${JSON.stringify({ providers: { first: { baseUrl: "https://first.example/v1", models: [{ id: "m" }] } } })}`,
+		);
+		const { settings } = makeSettings();
+
+		await settings.updateCustomProvider({
+			id: "first",
+			name: "First",
+			baseUrl: "https://first.example/v1",
+			api: "openai-completions",
+			models: [{ id: "m" }],
+		});
+
+		expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.first.name).toBe("First");
 	});
 
 	it("rejects update for unknown or invalid input", async () => {
