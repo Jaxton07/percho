@@ -132,7 +132,8 @@ it("discovers later saved history and preserves its summary when storage disappe
 		backend = new PiBackend({ projectTrust: false, permissionGates: false });
 		await backend.querySessionProjects();
 		await backend.getSessionCatalog().refresh();
-		expect(await backend.querySessionProjects()).toMatchObject({ errors: 1, complete: false });
+		// 索引也丢失后已无任何可证明的历史，按从未使用过处理；仍然不能创建会话目录。
+		expect(await backend.querySessionProjects()).toMatchObject({ projects: [], errors: 0, complete: true });
 		await expect(readFile(join(agent, "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
 	} finally {
 		await backend.dispose();
@@ -142,7 +143,7 @@ it("discovers later saved history and preserves its summary when storage disappe
 	}
 });
 
-it("does not initialize missing sessions in an existing environment with uncertain history", async () => {
+it("reports an existing but never-used environment as empty without initializing its storage", async () => {
 	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
 	await mkdir(base, { recursive: true });
 	const root = await mkdtemp(join(base, "existing-"));
@@ -155,7 +156,7 @@ it("does not initialize missing sessions in an existing environment with uncerta
 	try {
 		await backend.querySessionProjects();
 		await backend.getSessionCatalog().refresh();
-		expect(await backend.querySessionProjects()).toMatchObject({ errors: 1, complete: false });
+		expect(await backend.querySessionProjects()).toMatchObject({ projects: [], errors: 0, complete: true });
 		await expect(readFile(join(agent, "sessions"))).rejects.toMatchObject({ code: "ENOENT" });
 	} finally {
 		await backend.dispose();
