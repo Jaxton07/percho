@@ -471,7 +471,7 @@ export function SubagentIcon({ size = 12, className }: IconProps) {
 	);
 }
 
-/** 项目总览（顶栏切换项目管理页）：田字格（右上格为斜置方块）；设计稿 .local/design/icons/menu.svg */
+/** 项目总览（顶栏切换项目管理页）：田字格（右上格为斜置方块）。 */
 export function ProjectsIcon({ size = 15, className }: IconProps) {
 	return (
 		<svg
@@ -985,7 +985,7 @@ export function DownloadIcon({ size = 14, className }: IconProps) {
 	);
 }
 
-/** 分叉（assistant 消息操作行，外部下载 fork.svg，1024 实心填充；path 与 .local/design/icons/fork.svg 原件逐字符一致，strokeWidth 20 为加粗调整） */
+/** 分叉（assistant 消息操作行，外部下载 fork.svg，1024 实心填充；path 与设计原件逐字符一致，strokeWidth 20 为加粗调整） */
 export function ForkIcon({ size = 16, className }: IconProps) {
 	return (
 		<svg

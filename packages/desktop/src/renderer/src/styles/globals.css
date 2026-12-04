@@ -100,7 +100,7 @@
 	--shadow-dialog: 0 12px 40px rgba(0, 0, 0, 0.18);
 	--scrollbar-thumb: #d4d4d4;
 	--scrollbar-thumb-hover: #bfbfbf;
-	/* 思考深度横条（设计稿 .local/design/ux/model-thinking-picker）：蓝紫渐变 + 白滑块 + 白刻度，
+	/* 思考深度横条：蓝紫渐变 + 白滑块 + 白刻度，
 	   深浅各一份。填充铺满整条轨道、靠 clip-path 裁出宽度（见 .think-fill）：
 	   直接改 width 会把 linear-gradient 一起拉伸，同一档位在不同档位下颜色会变。 */
 	--bar-grad: linear-gradient(96deg, #4c6ef5 0%, #7c3aed 52%, #a855f7 100%);
@@ -479,7 +479,7 @@ html[data-session-slide] {
 	--scrollbar-thumb-hover: transparent;
 }
 /* 频道订阅胶囊（spec D2）：宽度 0 ↔ 实测自然宽度，右缘固定、左端伸展；退场同曲线收起 + 淡出。
-   时长/缓动是设计基准（.local/design/ux/channel-subscription-pill/index.html），组件里同步一份常量
+   时长/缓动以此为准，组件里同步一份常量
    （CHANNEL_PILL_DURATION_MS）用于「退场结束」的兜底计时；两边改要一起改。 */
 .channel-pill {
 	width: 0;
@@ -1315,7 +1315,6 @@ code {
 
 /* ============================================================
    turn-diff：轮末文件变更 chip + 右侧 diff 栏
-   设计稿：.local/design/ux/turn_diff/index.html（动画/配色以此为准）
    ============================================================ */
 :root {
 	--diff-add: #16a34a;
@@ -1997,7 +1996,6 @@ code {
 
 /* ============================================================
    error-system：统一报错（会话内错误条 / Composer 内联条 / 重试瞬态）
-   设计稿：.local/design/ux/error-system/index.html（v2 定稿）
    —— 无边框悬浮卡片（rounded-xl + bg-surface + shadow-soft，QueueBar/TodoPanel 同款）；
    severity 只由一枚 14px 着色 glyph 表达；操作是幽灵文字按钮
    ============================================================ */
