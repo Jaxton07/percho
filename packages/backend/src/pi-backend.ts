@@ -3406,7 +3406,13 @@ export class PiBackend {
 			this.assertRunning();
 			const current = await validateProjectDirectory(projectPath);
 			const info = await stat(current);
-			if (current !== cwd || info.dev !== identity.dev || info.ino !== identity.ino)
+			// Linux 上删掉再建目录常复用同一个 inode，birthtime 才能区分「同一目录」与「同路径的新目录」。
+			if (
+				current !== cwd ||
+				info.dev !== identity.dev ||
+				info.ino !== identity.ino ||
+				info.birthtimeMs !== identity.birthtimeMs
+			)
 				throw new Error("Project directory changed");
 			const trusted = await resolveProjectTrust({
 				cwd,

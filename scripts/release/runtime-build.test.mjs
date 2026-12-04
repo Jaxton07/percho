@@ -24,6 +24,9 @@ test("runtime build lock retains production MCP and channel locks with build-onl
 	assert.equal(selected.manifest.dependencies["proper-lockfile"], "4.1.2");
 	assert.equal(selected.lock.packages["node_modules/proper-lockfile"].version, "4.1.2");
 	assert.notEqual(selected.lock.packages["node_modules/proper-lockfile"].dev, true);
+	assert.equal(selected.manifest.dependencies.ignore, "7.0.8");
+	assert.equal(selected.lock.packages["node_modules/ignore"].version, "7.0.8");
+	assert.notEqual(selected.lock.packages["node_modules/ignore"].dev, true);
 });
 
 test("runtime install uses the official tarball source without changing versions, integrity or the checkout lock", () => {
@@ -75,6 +78,10 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 	await mkdir(shared, { recursive: true });
 	await cp(join(root, "packages/shared/src/packages.ts"), join(shared, "packages.ts"));
 	const aliases = runtimeBuildAliases(source, stage);
+	assert.equal(
+		relative(stage, aliases["hosted-git-info"]),
+		"node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info",
+	);
 	const selected = runtimeBuildLock(lock, "0.0.0-test");
 	for (const key of Object.keys(selected.lock.packages)) {
 		if (/^node_modules\/(proper-lockfile|graceful-fs|retry|signal-exit)(\/|$)/.test(key))

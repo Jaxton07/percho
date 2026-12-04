@@ -8,6 +8,7 @@ export function runtimeBuildLock(lock, version) {
 	const dependencies = {
 		"@earendil-works/pi-coding-agent": "1.7.0",
 		"@earendil-works/pi-ai": "1.7.0",
+		ignore: "7.0.8",
 		"proper-lockfile": "4.1.2",
 	};
 	const devDependencies = { esbuild: "0.25.12", "patch-package": "8.0.1" };
@@ -62,6 +63,12 @@ export function runtimeBuildLock(lock, version) {
 		throw new Error("Shared semver build dependency changed; update the explicit runtime build alias");
 	devDependencies["percho-semver-build"] = `npm:semver@${semver.version}`;
 	packages["node_modules/percho-semver-build"] = { ...semver, name: "semver", dev: true };
+	// backend 直接依赖 hosted-git-info@9.0.3；运行时用 pi-coding-agent 自带的同版本副本打包，
+	// 避免为一个纯 JS 解析库再拉一条独立安装链。副本版本变化时要求同步 runtimeBuildAliases。
+	const hostedGitInfo =
+		lock.packages["node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info"];
+	if (hostedGitInfo?.version !== "9.0.3")
+		throw new Error("Runtime hosted-git-info copy changed; update the explicit runtime build alias");
 	// The isolated build has no warm checkout cache. Avoid a regional mirror/CDN dependency,
 	// while preserving the committed versions and integrity checks (and never mutating that lock).
 	const mirror = "https://registry.npmmirror.com/";
@@ -96,6 +103,10 @@ export function runtimeBuildAliases(repo, stage) {
 	return {
 		"@percho/shared": join(repo, "packages/shared/src/index.ts"),
 		"@earendil-works/pi-mcp": join(stage, "node_modules/@earendil-works/pi-mcp"),
+		"hosted-git-info": join(
+			stage,
+			"node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info",
+		),
 		typebox: join(stage, "node_modules/percho-typebox-build"),
 		semver: join(stage, "node_modules/percho-semver-build"),
 	};
