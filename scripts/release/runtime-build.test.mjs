@@ -42,8 +42,14 @@ test("runtime install uses the official tarball source without changing versions
 	for (const [path, entry] of Object.entries(selected.lock.packages)) {
 		if (!path) continue;
 		assert.equal(entry.resolved?.startsWith("https://registry.npmmirror.com/"), false);
-		const originalEntry =
-			path === "node_modules/percho-typebox-build"
+		const promotedOrigin = {
+			"node_modules/hosted-git-info":
+				"node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info",
+			"node_modules/lru-cache": "node_modules/@earendil-works/pi-coding-agent/node_modules/lru-cache",
+		}[path];
+		const originalEntry = promotedOrigin
+			? source.packages[promotedOrigin]
+			: path === "node_modules/percho-typebox-build"
 				? (source.packages["packages/backend/node_modules/typebox"] ??
 					source.packages["node_modules/typebox"])
 				: path === "node_modules/percho-semver-build"
@@ -78,11 +84,14 @@ test("runtime bundle resolves isolated helpers and loads channel locks without c
 	await mkdir(shared, { recursive: true });
 	await cp(join(root, "packages/shared/src/packages.ts"), join(shared, "packages.ts"));
 	const aliases = runtimeBuildAliases(source, stage);
-	assert.equal(
-		relative(stage, aliases["hosted-git-info"]),
-		"node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info",
-	);
 	const selected = runtimeBuildLock(lock, "0.0.0-test");
+	assert.equal(selected.manifest.dependencies["hosted-git-info"], "9.0.3");
+	assert.equal(selected.lock.packages["node_modules/hosted-git-info"].version, "9.0.3");
+	assert.equal(selected.lock.packages["node_modules/lru-cache"].version, "11.4.0");
+	assert.equal(
+		selected.lock.packages["node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info"],
+		undefined,
+	);
 	for (const key of Object.keys(selected.lock.packages)) {
 		if (/^node_modules\/(proper-lockfile|graceful-fs|retry|signal-exit)(\/|$)/.test(key))
 			await cp(join(root, key), join(stage, key), { recursive: true });

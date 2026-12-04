@@ -11,6 +11,9 @@ export function runtimeBuildLock(lock, version) {
 		ignore: "7.0.8",
 		"proper-lockfile": "4.1.2",
 	};
+	// pi-coding-agent 自带的 CJS 依赖提升到顶层：backend 直接 import hosted-git-info，而 esbuild 无法把
+	// CJS 的 require("node:…") 内联进 ESM 输出（会变成不可执行的动态 require），所以必须作为运行时依赖。
+	const promoted = { "hosted-git-info": "9.0.3", "lru-cache": "11.4.0" };
 	const devDependencies = { esbuild: "0.25.12", "patch-package": "8.0.1" };
 	const packages = {};
 	const production = new Set();
@@ -48,6 +51,13 @@ export function runtimeBuildLock(lock, version) {
 	};
 	for (const name of Object.keys(dependencies)) visit(locate("", name), true);
 	for (const name of Object.keys(devDependencies)) visit(locate("", name), false);
+	for (const [name, expected] of Object.entries(promoted)) {
+		const nested = `node_modules/@earendil-works/pi-coding-agent/node_modules/${name}`;
+		if (packages[nested]?.version !== expected)
+			throw new Error(`Runtime ${name} copy changed; update the explicit runtime promotion`);
+		packages[`node_modules/${name}`] = packages[nested];
+		delete packages[nested];
+	}
 	for (const [name, expected] of Object.entries({ ...dependencies, ...devDependencies })) {
 		if (packages[`node_modules/${name}`]?.version !== expected)
 			throw new Error(`Runtime lock mismatch for ${name}`);
@@ -63,12 +73,6 @@ export function runtimeBuildLock(lock, version) {
 		throw new Error("Shared semver build dependency changed; update the explicit runtime build alias");
 	devDependencies["percho-semver-build"] = `npm:semver@${semver.version}`;
 	packages["node_modules/percho-semver-build"] = { ...semver, name: "semver", dev: true };
-	// backend 直接依赖 hosted-git-info@9.0.3；运行时用 pi-coding-agent 自带的同版本副本打包，
-	// 避免为一个纯 JS 解析库再拉一条独立安装链。副本版本变化时要求同步 runtimeBuildAliases。
-	const hostedGitInfo =
-		lock.packages["node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info"];
-	if (hostedGitInfo?.version !== "9.0.3")
-		throw new Error("Runtime hosted-git-info copy changed; update the explicit runtime build alias");
 	// The isolated build has no warm checkout cache. Avoid a regional mirror/CDN dependency,
 	// while preserving the committed versions and integrity checks (and never mutating that lock).
 	const mirror = "https://registry.npmmirror.com/";
@@ -83,7 +87,7 @@ export function runtimeBuildLock(lock, version) {
 		type: "module",
 		license: "MIT",
 		engines: { node: nodePolicy.node },
-		dependencies,
+		dependencies: { ...dependencies, ...promoted },
 		devDependencies,
 	};
 	return {
@@ -103,10 +107,6 @@ export function runtimeBuildAliases(repo, stage) {
 	return {
 		"@percho/shared": join(repo, "packages/shared/src/index.ts"),
 		"@earendil-works/pi-mcp": join(stage, "node_modules/@earendil-works/pi-mcp"),
-		"hosted-git-info": join(
-			stage,
-			"node_modules/@earendil-works/pi-coding-agent/node_modules/hosted-git-info",
-		),
 		typebox: join(stage, "node_modules/percho-typebox-build"),
 		semver: join(stage, "node_modules/percho-semver-build"),
 	};
