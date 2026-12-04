@@ -192,6 +192,50 @@ describe("SettingsService provider mutations", () => {
 		).rejects.toThrow("contextWindow");
 	});
 
+	it("keeps comment markers inside JSONC strings when saving another provider", async () => {
+		files.set(
+			"/agent/models.json",
+			`{
+	// a "quoted" line comment
+	"providers": {
+		"first": { "baseUrl": "https://first.example/v1", "headers": { "Accept": "*/*" }, "models": [{ "id": "m" }] },
+		/* block comment */
+		"second": { "baseUrl": "https://second.example/v1", "headers": { "Accept": "*/*" }, "models": [{ "id": "m" }], },
+	},
+} // trailing comment`,
+		);
+		const { settings } = makeSettings();
+
+		await settings.updateCustomProvider({
+			id: "first",
+			name: "First",
+			baseUrl: "https://first.example/v1",
+			api: "openai-completions",
+			models: [{ id: "m" }],
+		});
+
+		const providers = JSON.parse(files.get("/agent/models.json") ?? "{}").providers;
+		expect(Object.keys(providers)).toEqual(["first", "second"]);
+		expect(providers.first.headers).toEqual({ Accept: "*/*" });
+		expect(providers.second.headers).toEqual({ Accept: "*/*" });
+	});
+
+	it("refuses to save over malformed JSONC instead of writing a recovered subset", async () => {
+		const raw = `{ "providers": { "first": { "baseUrl": "https://first.example/v1" } } /* unterminated`;
+		files.set("/agent/models.json", raw);
+		const { settings } = makeSettings();
+
+		await expect(
+			settings.addCustomProvider({
+				id: "second",
+				baseUrl: "https://second.example/v1",
+				api: "openai-completions",
+				models: [{ id: "m" }],
+			}),
+		).rejects.toThrow("配置文件损坏");
+		expect(files.get("/agent/models.json")).toBe(raw);
+	});
+
 	it("rejects update for unknown or invalid input", async () => {
 		const { settings } = await seedProxy();
 		await expect(
