@@ -36,6 +36,10 @@ describe("channel wake note", () => {
 				? "因频道 work, team 新消息自动继续"
 				: "Automatically continued due to new messages in channel work, team",
 		);
+		expect(html).toMatch(/^<div class="[^"]*text-left[^"]*">[^<]+<\/div>$/);
+		expect(html).toContain("font-mono text-ui-13 font-semibold");
+		expect(html).toContain("text-ink-dim");
+		expect(html).not.toContain("bg-border");
 		expect(html).not.toContain("button");
 	});
 });

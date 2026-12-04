@@ -63,8 +63,12 @@ function scanSnapshot() {
 		? { ...scanActivity, elapsedMs: Math.max(0, Date.now() - scanActivity.startedAt) }
 		: null;
 }
-function diagnostics(cwd?: string) {
-	const selected = cwd ? issues.filter((issue) => issue.cwd === cwd) : issues;
+function diagnostics(cwd?: string, environmentOnly = false) {
+	const selected = environmentOnly
+		? issues.filter((issue) => issue.cwd === undefined)
+		: cwd
+			? issues.filter((issue) => issue.cwd === cwd)
+			: issues;
 	const reasons: Record<string, number> = {};
 	for (const issue of selected) reasons[issue.reason] = (reasons[issue.reason] ?? 0) + 1;
 	return { revision: diagnosticsRevision, errors: selected.length, reasons };
@@ -408,6 +412,7 @@ function projects() {
 		errors,
 		scan: scanSnapshot(),
 		diagnostics: diagnostics(),
+		environmentDiagnostics: diagnostics(undefined, true),
 	};
 }
 const countIdentityBytes = identityReadCounter

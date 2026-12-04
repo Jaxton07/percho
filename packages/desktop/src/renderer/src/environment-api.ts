@@ -176,6 +176,20 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 				})),
 			};
 		}
+		case "getPackageInventory": {
+			const inventory = value as import("@percho/shared").PackageInventory;
+			return {
+				...inventory,
+				...(inventory.project
+					? {
+							project: {
+								...inventory.project,
+								path: environmentEntityKey(environment, inventory.project.path),
+							},
+						}
+					: {}),
+			};
+		}
 		case "getDailyDir":
 			return environmentEntityKey(environment, value as string);
 		case "getChannelSubscriptionSessionIds":
@@ -301,6 +315,7 @@ function argumentsFor(method: string, value: unknown, environment: EnvironmentRe
 			};
 		});
 	if (typeof next.cwd === "string") next.cwd = directory(next.cwd);
+	if (typeof next.projectPath === "string") next.projectPath = directory(next.projectPath);
 	if (record(next.options) && typeof next.options.cwd === "string")
 		next.options = { ...next.options, cwd: directory(next.options.cwd) };
 	return next;

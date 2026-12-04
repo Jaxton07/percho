@@ -12,15 +12,6 @@ const api = vi.hoisted(() => ({
 	prompt: vi.fn(),
 }));
 vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
-vi.mock("../../stores/sessions", () => ({
-	useSessionsStore: Object.assign(
-		(select: any) => select({ activeSessionId: "history", sessions: [{ sessionId: "history" }] }),
-		{ getState: () => ({ activeSessionId: "history", sessions: [{ sessionId: "history" }] }) },
-	),
-}));
-vi.mock("../../stores/ui-preferences", () => ({
-	useUiPreferencesStore: (select: any) => select({ codeFontSize: 14, uiFontSize: 14 }),
-}));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../lib/use-edge-fade", () => ({ useEdgeFade: () => {} }));
 vi.mock("./use-shown-working", () => ({ useShownWorking: () => false }));
@@ -43,6 +34,7 @@ vi.mock("./TurnDiffChip", () => ({ TurnDiffChip: () => null }));
 vi.mock("../../plugins/Slot", () => ({ Slot: () => null }));
 
 import { clearSessionHistory } from "../../stores/session-history";
+import { useSessionsStore } from "../../stores/sessions";
 import { setSessionHistoryLoadError, useTranscriptStore } from "../../stores/transcript";
 import { MessageList } from "./MessageList";
 
@@ -77,6 +69,10 @@ beforeEach(async () => {
 	api.getSessionBaseline.mockReset();
 	api.prompt.mockReset();
 	api.getSessionNavigation.mockResolvedValue(null);
+	useSessionsStore.setState({
+		activeSessionId: "history",
+		sessions: [{ sessionId: "history", cwd: "/project", active: true, messageCount: 0, createdAt: 1 }],
+	});
 	useTranscriptStore.setState({
 		bySession: { history: { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [], history } },
 	});

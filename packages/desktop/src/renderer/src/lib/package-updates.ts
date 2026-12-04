@@ -1,32 +1,27 @@
-import { type ConfiguredPackageInfo, configuredPackageKey, type PackageUpdateResult } from "@percho/shared";
+import type { InstalledPackageInfo, PackageUpdateResult } from "@percho/shared";
+
+export const PACKAGE_CONNECTION_UNAVAILABLE = "PERCHO_PACKAGE_CONNECTION_UNAVAILABLE";
 
 export interface PackageUpdateTarget {
-	source: string;
-	scope: ConfiguredPackageInfo["scope"];
+	package: InstalledPackageInfo;
 	targetVersion: string;
 }
 
 export type PackageUpdateState =
 	| { status: "waiting" | "updating" }
 	| { status: "finished"; result: PackageUpdateResult }
-	| { status: "unknown"; error: string }
+	| {
+			status: "unknown";
+			error: string;
+			operationId?: string;
+			operation?: "update" | "remove";
+			targetVersion?: string;
+	  }
 	| { status: "not-run"; reason: "interrupted" | "failed" };
 
-/** Sessions in the same project share the same installed files. */
-export function packageProjectContext(
-	sessionId: string | null,
-	sessions: readonly { sessionId: string; cwd: string }[],
-): string | null {
-	return sessions.find((session) => session.sessionId === sessionId)?.cwd ?? sessionId;
-}
-
-/** User installations are shared across projects; project results retain their installation context. */
-export function packageUpdateKey(
-	pkg: Pick<ConfiguredPackageInfo, "source" | "scope">,
-	projectContext: string | null,
-): string {
-	const key = configuredPackageKey(pkg);
-	return pkg.scope === "user" ? key : JSON.stringify([projectContext, key]);
+/** Inventory IDs already include the canonical installation and its scope and project. */
+export function packageUpdateKey(pkg: Pick<InstalledPackageInfo, "id" | "scope">): string {
+	return JSON.stringify([pkg.scope, pkg.id]);
 }
 
 export function isPackageUpdatePending(state: PackageUpdateState | undefined): boolean {

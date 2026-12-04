@@ -19,6 +19,7 @@ import {
 import { useUiPluginsStore } from "../../stores/ui-plugins";
 import { ChevronDownIcon, PuzzleIcon } from "../icons";
 import { SettingsIcon } from "../icons/SettingsIcon";
+import { CloseButton } from "../ui/CloseButton";
 import "./settings-dialog.css";
 import { RemoteConnectionPanel } from "../remote/RemoteConnectionDialog";
 import { SelectionMenu } from "../ui/SelectionMenu";
@@ -257,14 +258,7 @@ function SettingsDialogBody({
 							</>
 						)}
 					</div>
-					<button
-						type="button"
-						className="settings-dialog-close flex items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-hover hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-ink-faint"
-						onClick={() => setOpen(false)}
-						aria-label={t("common.close")}
-					>
-						<SettingsIcon name="close" />
-					</button>
+					<CloseButton className="settings-dialog-close" onClick={() => setOpen(false)} />
 				</div>
 				<div className="flex min-h-0 flex-1">
 					{/* 与内容的分界：中段实、两头淡出的发丝线（`.fade-rule-v`，同左栏） */}
@@ -327,7 +321,9 @@ function SettingsDialogBody({
 					</nav>
 					<div
 						ref={contentRef}
-						className="settings-dialog-content edge-fade min-w-0 flex-1 overflow-auto"
+						className={`settings-dialog-content min-w-0 flex-1 ${
+							category === "extensions" ? "settings-dialog-content-extensions" : "edge-fade overflow-auto"
+						}`}
 						style={{ "--edge-fade-size": "20px" } as CSSProperties}
 					>
 						<div

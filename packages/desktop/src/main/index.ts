@@ -101,8 +101,8 @@ app.whenReady().then(async () => {
 
 		backend = new PiBackend({
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
-			// Windows 默认用 PowerShell 替换 Bash；修饰符保留其他默认工具与扩展工具。
-			tools: process.platform === "win32" ? ["-bash", "+powershell"] : undefined,
+			// Windows 同时启用 Bash 与 PowerShell；只做增量选择，保留其他默认工具与扩展工具。
+			tools: process.platform === "win32" ? ["+bash", "+powershell"] : undefined,
 			// 桌面端集成：UI 插件技能目录和系统提示词段落
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),

@@ -1,5 +1,5 @@
 import { type ChannelDirectoryEntry, type EnvironmentRef, environmentKey } from "@percho/shared";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
@@ -14,6 +14,10 @@ export type DirectoryGroup = {
 	/** Which filter actually produced the cached entries, independent of the current control value. */
 	filter?: DirectoryFilter;
 	enabled: boolean;
+	configured?: boolean;
+	retrying?: boolean;
+	loading?: boolean;
+	loadingStartedAt?: number;
 	error?: string;
 	entries: ChannelDirectoryEntry[];
 	cursor?: string;
@@ -29,10 +33,12 @@ type Source = {
 	identity: string;
 };
 
-export function useChannelDirectory(filter: DirectoryFilter) {
+export function useChannelDirectory(filter: DirectoryFilter, selectedEnvironment?: EnvironmentRef) {
 	const [groups, setGroups] = useState<DirectoryGroup[]>([]);
 	const sources = useRef(new Map<string, Source>());
 	const filterRef = useRef(filter);
+	const selectedKey = selectedEnvironment ? environmentKey(selectedEnvironment) : undefined;
+	const previousSelectedKey = useRef(selectedKey);
 	filterRef.current = filter;
 	useEffect(() => {
 		let alive = true;
@@ -41,12 +47,20 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 			useChannelNavigation.getState().sidebarMode === "channels" &&
 			!useUiPreferencesStore.getState().sidebarCollapsed &&
 			!document.hidden;
-		const update = (environment: EnvironmentRef, patch: Partial<DirectoryGroup>) => {
+		const update = (environment: EnvironmentRef, patch: Partial<DirectoryGroup>, preserveEntries = false) => {
 			if (!alive) return;
 			const key = environmentKey(environment);
 			setGroups((previous) => {
 				const old = previous.find((item) => environmentKey(item.environment) === key);
 				const next = { environment, enabled: false, entries: [], ...old, ...patch };
+				const busy = next.loading || next.retrying;
+				next.loadingStartedAt = busy
+					? old?.filter === next.filter && (old?.loading || old?.retrying)
+						? old.loadingStartedAt
+						: Date.now()
+					: undefined;
+				if (preserveEntries && old && old.filter === patch.filter && !patch.entries?.length)
+					next.entries = old.entries;
 				return [...previous.filter((item) => environmentKey(item.environment) !== key), next].sort((a, b) =>
 					environmentKey(a.environment).localeCompare(environmentKey(b.environment)),
 				);
@@ -58,6 +72,8 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 			let active = true;
 			let enabled = false;
 			let configSeq = 0;
+			let directoryError = false;
+			let retrying = false;
 			let observing = false;
 			let controller: ReturnType<typeof createDirectoryController> | undefined;
 			let offEvent: (() => void) | undefined;
@@ -76,7 +92,12 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 				);
 			};
 			const stopObservation = () => {
-				// Availability is also needed while hidden; visibility must not cancel that read.
+				// Availability is also needed while hidden; only cancel reads started while observing.
+				if (observing) {
+					configSeq++;
+					retrying = false;
+					update(environment, { loaded: false, retrying: false, loading: false });
+				}
 				observing = false;
 				offEvent?.();
 				offEvent = undefined;
@@ -101,7 +122,8 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 					});
 				} catch (error) {
 					observing = false;
-					update(environment, { error: String(error) });
+					retrying = false;
+					update(environment, { error: String(error), retrying: false });
 					return;
 				}
 				void config();
@@ -112,8 +134,22 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 					const result = await api.getChannelWatchConfig();
 					if (!current() || seq !== configSeq) return;
 					enabled = result.enabled;
-					update(environment, { enabled, error: undefined, offline: false });
+					update(environment, {
+						enabled,
+						configured: true,
+						...(directoryError && enabled ? {} : { error: undefined }),
+						offline: false,
+					});
 					if (!enabled) {
+						retrying = false;
+						directoryError = false;
+						update(environment, {
+							retrying: false,
+							loading: false,
+							loaded: false,
+							entries: [],
+							cursor: undefined,
+						});
 						controller?.dispose();
 						controller = undefined;
 						return;
@@ -121,10 +157,16 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 					if (visible() && observing) {
 						if (!controller) {
 							const selectedFilter = filterRef.current;
-							controller = createDirectoryController({
+							const selectedController = createDirectoryController({
 								query: (cursor) => {
 									const request = pending.then(() => {
-										if (!current() || !visible() || !enabled || filterRef.current !== selectedFilter)
+										if (
+											controller !== selectedController ||
+											!current() ||
+											!visible() ||
+											!enabled ||
+											filterRef.current !== selectedFilter
+										)
 											throw new Error("Directory request cancelled");
 										return api.getChannelDirectory({ filter: selectedFilter, cursor });
 									});
@@ -132,19 +174,55 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 									return request;
 								},
 								current: () => current() && visible() && enabled && filterRef.current === selectedFilter,
-								publish: (value) => update(environment, { ...value, filter: selectedFilter, loaded: true }),
+								loading: (loading) => update(environment, { loading }),
+								publish: (value) => {
+									if ("error" in value) {
+										directoryError = !!value.error;
+										retrying = false;
+									}
+									update(
+										environment,
+										{ ...value, retrying, filter: selectedFilter, loaded: true },
+										!!value.error,
+									);
+								},
 							});
+							controller = selectedController;
 						}
 						controller.refresh();
 					}
 				} catch (error) {
-					if (current() && seq === configSeq) update(environment, { error: String(error), offline: false });
+					if (current() && seq === configSeq) {
+						retrying = false;
+						enabled = false;
+						controller?.dispose();
+						controller = undefined;
+						update(environment, {
+							error: String(error),
+							retrying: false,
+							loading: false,
+							loaded: false,
+							cursor: undefined,
+							offline: false,
+						});
+					}
 				}
 			};
 			const offSettings = getSettingsStore(environment).subscribe((state, previous) => {
 				if (state.channelWatchEnabled !== previous.channelWatchEnabled && current()) void config();
 			});
-			update(environment, { offline: false, loaded: false });
+			update(environment, {
+				offline: false,
+				configured: false,
+				enabled: false,
+				loaded: false,
+				loading: false,
+				retrying: false,
+				error: undefined,
+				entries: [],
+				cursor: undefined,
+				filter: filterRef.current,
+			});
 			if (visible()) observe();
 			else void config();
 			return {
@@ -156,12 +234,25 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 				},
 				more: () => controller?.more(),
 				retry: () => {
-					if (visible()) {
+					if (current() && visible() && !retrying) {
+						retrying = true;
+						update(environment, { retrying: true });
 						if (observing) void config();
 						else observe();
 					}
 				},
 				filter: () => {
+					retrying = false;
+					directoryError = false;
+					update(environment, {
+						retrying: false,
+						loading: false,
+						...(enabled && observing ? { error: undefined } : {}),
+						filter: filterRef.current,
+						loaded: false,
+						entries: [],
+						cursor: undefined,
+					});
 					controller?.dispose();
 					controller = undefined;
 					if (visible() && observing && enabled) void config();
@@ -229,6 +320,14 @@ export function useChannelDirectory(filter: DirectoryFilter) {
 		filterRef.current = filter;
 		for (const source of sources.current.values()) source.filter();
 	}, [filter]);
+	useLayoutEffect(() => {
+		const previous = previousSelectedKey.current;
+		previousSelectedKey.current = selectedKey;
+		if (previous !== selectedKey) {
+			if (previous) sources.current.get(previous)?.filter();
+			if (selectedKey) sources.current.get(selectedKey)?.filter();
+		}
+	}, [selectedKey]);
 	return {
 		groups: groups.map((group) =>
 			group.filter === filter ? group : { ...group, entries: [], cursor: undefined, loaded: false },

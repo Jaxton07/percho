@@ -177,6 +177,7 @@ import { ChannelBackendHost } from "./tools/channels/backend-host";
 import { type ChannelsExtensionOptions, makeChannelsExtension } from "./tools/channels/extension";
 import { ChannelPostRejectedError } from "./tools/channels/post-rejected";
 import { resolveChannelProject } from "./tools/channels/project";
+import { CHANNEL_POST_RULES } from "./tools/channels/prompt";
 import { ChannelDatabaseService, ChannelService } from "./tools/channels/service";
 import type { ChannelNotificationSnapshotEntry } from "./tools/channels/types";
 import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
@@ -238,7 +239,7 @@ export interface PiBackendOptions {
 	validateWorkspace?: boolean;
 	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
 	disabledDailyAgentDir?: string;
-	/** 每会话工具白名单；缺省用 pi 默认（read/bash/edit/write） */
+	/** SDK 工具选择；缺省继承配置，普通名称为允许清单，纯 +name/-name 在默认集合上增删。 */
 	tools?: string[];
 	/** 额外自定义工具 */
 	customTools?: ToolDefinition[];
@@ -768,7 +769,7 @@ export class PiBackend {
 							customType: "channel-wakeup",
 							display: true,
 							details: { topics, wakeId },
-							content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理；无需行动时直接结束，不要发送无意义确认或客套。`,
+							content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理。${CHANNEL_POST_RULES}`,
 						},
 						{ triggerTurn: true, deliverAs: "followUp" },
 					);
@@ -2199,8 +2200,7 @@ export class PiBackend {
 				return createAgentSession({
 					sessionManager,
 					modelRuntime: runtime,
-					// 与 create 对称应用工具白名单（F1 修复；SDK 仅在初始激活工具集层面消费，
-					// 会话文件不持久化工具开关，重开无状态冲突）
+					// 与 create 使用相同工具选择；SDK 恢复历史工具声明后仍会叠加 +name/-name。
 					tools: this.options.tools,
 					settingsManager,
 					resourceLoader,
@@ -3399,50 +3399,71 @@ export class PiBackend {
 		return base ?? path;
 	}
 
-	private packageContext(sessionId?: string) {
-		if (!sessionId) return undefined;
-		const entry = this.requireSession(sessionId);
-		// 只读检视不持有项目设置/信任上下文，不能为扩展操作创建第二套运行实例。
-		return {
-			cwd: entry.cwd,
-			projectTrusted: !entry.readOnly && entry.session.settingsManager.isProjectTrusted(),
-		};
-	}
-
-	listConfiguredPackages(sessionId?: string) {
-		return this.packages.listConfiguredPackages(this.packageContext(sessionId));
-	}
-
-	removePackage(source: string, scope: "user" | "project", sessionId?: string) {
-		const context = scope === "project" ? this.packageContext(sessionId) : undefined;
-		return this.packages.removePackage(source, scope, context);
-	}
-
-	updatePackage(source: string, scope: "user" | "project", targetVersion: string, sessionId?: string) {
-		if (scope === "user" && !sessionId) return this.packages.updatePackage(source, scope, targetVersion);
-		try {
-			if (!sessionId) throw new Error("Project package update requires a session");
-			const entry = this.requireSession(sessionId);
-			const validate = () => {
-				if (
-					this.requireSession(sessionId) !== entry ||
-					(scope === "project" && (entry.readOnly || !entry.session.settingsManager.isProjectTrusted()))
-				) {
-					throw new Error("Package session is no longer valid or trusted for this scope");
-				}
-			};
-			validate();
-			return this.packages.updatePackage(source, scope, targetVersion, {
-				cwd: entry.cwd,
-				projectTrusted: scope === "project",
-				validate,
+	private async explicitPackageContext(projectPath: string) {
+		const cwd = await validateProjectDirectory(projectPath);
+		const identity = await stat(cwd);
+		const validate = async () => {
+			this.assertRunning();
+			const current = await validateProjectDirectory(projectPath);
+			const info = await stat(current);
+			// Linux 上删掉再建目录常复用同一个 inode，birthtime 才能区分「同一目录」与「同路径的新目录」。
+			if (
+				current !== cwd ||
+				info.dev !== identity.dev ||
+				info.ino !== identity.ino ||
+				info.birthtimeMs !== identity.birthtimeMs
+			)
+				throw new Error("Project directory changed");
+			const trusted = await resolveProjectTrust({
+				cwd,
+				trustStore: this.trustStore,
+				defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+					projectTrusted: false,
+				}).getDefaultProjectTrust(),
 			});
+			if (!trusted) throw new Error("Project trust required");
+		};
+		await validate();
+		return { cwd, projectTrusted: true, validate };
+	}
+
+	async getPackageInventory(projectPath?: string) {
+		if (!projectPath) return this.packages.getPackageInventory();
+		try {
+			const context = await this.explicitPackageContext(projectPath);
+			return await this.packages.getPackageInventory(context);
 		} catch (err) {
-			return Promise.resolve({
+			const inventory = await this.packages.getPackageInventory();
+			return {
+				...inventory,
+				project: { path: projectPath, error: err instanceof Error ? err.message : String(err) },
+			};
+		}
+	}
+
+	async removePackage(source: string, scope: "user" | "project", projectPath?: string) {
+		if (scope === "user") return this.packages.removePackage(source, scope);
+		if (!projectPath) throw new Error("Project package removal requires a project path");
+		return this.packages.removePackage(source, scope, await this.explicitPackageContext(projectPath));
+	}
+
+	async updatePackage(
+		source: string,
+		scope: "user" | "project",
+		targetVersion: string,
+		projectPath?: string,
+	) {
+		if (scope === "user") return this.packages.updatePackage(source, scope, targetVersion);
+		try {
+			if (!projectPath) throw new Error("Project package update requires a project path");
+			const context = await this.explicitPackageContext(projectPath);
+			return await this.packages.updatePackage(source, scope, targetVersion, context);
+		} catch (err) {
+			return {
 				status: "failed" as const,
 				stage: "context" as const,
 				error: err instanceof Error ? err.message : String(err),
-			});
+			};
 		}
 	}
 

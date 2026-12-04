@@ -30,7 +30,8 @@ const api = vi.hoisted(() => ({
 	setProviderBaseUrl: vi.fn(),
 	installPackage: vi.fn(),
 	removePackage: vi.fn(),
-	listConfiguredPackages: vi.fn(),
+	getPackageInventory: vi.fn(),
+	checkPackageUpdates: vi.fn(),
 	startProviderLogin: vi.fn(),
 	onProviderLoginEvent: vi.fn(),
 }));
@@ -306,14 +307,27 @@ describe("D10 consumer and mutation responsibilities", () => {
 	});
 	it("actual package install/remove and login success delegate the domain mutation entry, without broad refresh", async () => {
 		api.listProviders.mockResolvedValue([]);
-		api.listConfiguredPackages.mockResolvedValue([]);
+		const pkg = {
+			id: "user:fixture",
+			name: "fixture",
+			source: "npm:fixture",
+			scope: "user" as const,
+			description: "",
+			types: [],
+			kind: "package" as const,
+			status: "installed" as const,
+			declarations: ["npm:fixture"],
+		};
+		api.getPackageInventory.mockResolvedValue({ packages: [pkg] });
+		api.checkPackageUpdates.mockResolvedValue([]);
 		api.installPackage.mockResolvedValue(undefined);
 		api.removePackage.mockResolvedValue(undefined);
 		sessionsState.activeSessionId = "packages";
 		const catalog = (await import("./catalog")).useCatalogStore;
+		catalog.setState({ inventory: { packages: [] }, inventoryLoading: false, inventoryError: null });
 		await catalog.getState().installCatalogPackage("fixture");
 		await vi.waitFor(() => expect(api.loadModels).toHaveBeenCalledTimes(1));
-		await catalog.getState().removeConfiguredPackage("fixture", "user");
+		await catalog.getState().removeConfiguredPackage(pkg);
 		await vi.waitFor(() => expect(api.loadModels).toHaveBeenCalledTimes(2));
 		expect(api.getLoadedResources).toHaveBeenCalledTimes(2);
 		const off = vi.fn();

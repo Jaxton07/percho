@@ -25,10 +25,13 @@
 	--color-on-accent: var(--color-on-accent);
 	--color-update: var(--color-update);
 	--color-on-update: var(--color-on-update);
+	--color-package-update: var(--color-package-update);
+	--color-on-package-update: var(--color-on-package-update);
 	--color-err: var(--color-err);
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
 	--color-ok: var(--color-ok);
+	--color-remote-loading: var(--color-remote-loading);
 	--color-switch-off: var(--color-switch-off);
 	/* 阴影 token（shadow-soft/shadow-pop/shadow-dialog 工具类）：浅色深色系投影，深色白色发光 */
 	--shadow-soft: var(--shadow-soft);
@@ -63,12 +66,15 @@
 	/* 「重启」胶囊：很浅的蓝底 + 比背景深一档的中蓝字 */
 	--color-update: #e0f2fe;
 	--color-on-update: #0284c7;
+	--color-package-update: #007aff;
+	--color-on-package-update: #ffffff;
 	/* 报错 severity token：仅供 graphics（glyph/图标）着色用（error-system spec：只限一枚 glyph）+ 文案色 */
 	--color-err: #d6352c;
 	--color-warn: #c2740a;
 	--color-info: #a1a1aa;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
+	--color-remote-loading: #708ca5;
 	/* 子代理头像随主题反转；身份差异只体现在眼睛动画，不再使用彩色。 */
 	--color-subagent-avatar: #18181b;
 	--color-subagent-eyes: #ffffff;
@@ -130,10 +136,12 @@
 	--color-rule: #34343c;
 	--color-update: #0c4a6e;
 	--color-on-update: #7dd3fc;
+	--color-package-update: #0a84ff;
 	--color-err: #f87171;
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
 	--color-ok: #34d399;
+	--color-remote-loading: #9abbd2;
 	--color-subagent-avatar: #ffffff;
 	--color-subagent-eyes: #18181b;
 	--color-subagent-ok: #30d158;
@@ -519,11 +527,9 @@ html[data-session-slide] {
 }
 
 /* 会话 tab 状态：全部收拢到头像图标（颜色即语义），胶囊本体不动。
-   工作中 = 蓝底头像 MacBook 睡眠灯式慢呼吸（仅透明度起伏）；等待审批 = 静态琥珀；
-   完成未读 = 图标右上角 iOS 式绿点角标（静态，查看即消） */
-.tab-avatar-working {
-	animation: avatar-breathe 3.2s ease-in-out infinite;
-}
+   工作中 = thinking-orbs shaping 粒子（SessionAvatar 里画，不用 CSS 呼吸）；等待审批 = 静态琥珀；
+   完成未读 = 图标右上角 iOS 式绿点角标（静态，查看即消）。
+   avatar-breathe 仍用于左侧轨道收起态的细线（见 .rail-working） */
 @keyframes avatar-breathe {
 	0%,
 	100% {
@@ -531,11 +537,6 @@ html[data-session-slide] {
 	}
 	50% {
 		opacity: 1;
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.tab-avatar-working {
-		animation: none;
 	}
 }
 
@@ -723,7 +724,7 @@ html[data-session-slide] {
 		margin-left 340ms cubic-bezier(0.34, 1.25, 0.64, 1),
 		opacity 180ms ease 110ms;
 }
-/* 呼吸只作用于收起态的细线；展开/跟涨成白胶囊后由内部头像的 tab-avatar-working 承担（整个白胶囊闪透明度会像故障） */
+/* 呼吸只作用于收起态的细线；展开后头像换成 thinking-orbs 粒子，不再用 CSS 呼吸（整个白胶囊闪透明度会像故障） */
 .session-rail-item:not(.is-expanded):not(.is-near-1):not(.is-near-2) .rail-working {
 	animation: avatar-breathe 3.2s ease-in-out infinite;
 }

@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import type { ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { readChannelWatchEnabled } from "../channel-watch/config";
 import { resolveChannelProject } from "./project";
+import { CHANNEL_POST_RULES } from "./prompt";
 import { ChannelService } from "./service";
 import { makeChannelTools } from "./tools";
 import type { ChannelNotificationSnapshotEntry, ChannelSnapshotEntry } from "./types";
@@ -153,7 +154,7 @@ export function makeChannelsExtension(options: ChannelsExtensionOptions): Inline
 							role: "custom" as const,
 							customType: "channels-unread",
 							details: { snapshotId },
-							content: `未读频道消息：${JSON.stringify(unread)}。可自行决定是否读取（channel_read）；无需行动时直接结束，不要发送无意义确认或客套。`,
+							content: `未读频道消息：${JSON.stringify(unread)}。可自行决定是否读取（channel_read）。${CHANNEL_POST_RULES}`,
 							display: false,
 							timestamp: Date.now(),
 						});

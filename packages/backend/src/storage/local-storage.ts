@@ -470,6 +470,7 @@ export async function initializeLocalStorage(
 		staging = join(dirname(target), `.${choice === "copy" ? "agent-import" : "agent-empty"}-${record.id}`);
 		await mkdir(staging, { mode: 0o700 });
 		await privateDirectory(staging, true);
+		if (choice === "empty") await mkdir(join(staging, "sessions"), { mode: 0o700 });
 		if (choice === "copy" && selection.source) {
 			const before = await fullSnapshot(selection, work),
 				source = before.rootIdentity.root;

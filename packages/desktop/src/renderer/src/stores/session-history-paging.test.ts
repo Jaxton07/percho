@@ -101,7 +101,11 @@ describe("历史代隔离", () => {
 			permissionMode: "default",
 			transcript: { ...emptyTranscript(), messages: [message("new-tail")], history: window("two") },
 		});
-		await reloadSessionHistory("session", () => true);
+		await reloadSessionHistory(
+			"session",
+			() => true,
+			() => {},
+		);
 		api.getSessionHistoryPage.mockResolvedValueOnce(page("two"));
 		await loadOlderHistory("session");
 		expect(useTranscriptStore.getState().bySession.session?.messages.map((item) => item.id)).toEqual([

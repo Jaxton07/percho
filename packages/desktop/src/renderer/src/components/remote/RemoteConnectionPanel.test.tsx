@@ -71,6 +71,36 @@ function button(text: string) {
 	return [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text) ?? null;
 }
 
+it("preserves the requested environment when StrictMode mounts the real panel", async () => {
+	const { root, connect } = await mount();
+	await act(async () => root.render(null));
+	const environment = { kind: "ssh" as const, connectionId: "b", environmentId: "env-b" };
+	await act(async () => {
+		const catalog = useRemoteConnectionStore.getState().catalog;
+		useRemoteConnectionStore.setState({
+			catalog: {
+				...catalog,
+				records: catalog.records.map((record) =>
+					record.connectionId === "b"
+						? { ...record, binding: { environmentId: "env-b", uid: 1, canonicalAgentDir: "/b" } }
+						: record,
+				),
+			},
+		});
+		useRemoteConnectionStore.getState().setOpen(true, environment);
+		root.render(
+			<React.StrictMode>
+				<RemoteConnectionPanel />
+			</React.StrictMode>,
+		);
+	});
+	expect(useRemoteConnectionStore.getState().open).toBe(true);
+	expect(useRemoteConnectionStore.getState().targetEnvironment).toEqual(environment);
+	expect(document.querySelector('[data-connection-id="b"]')?.getAttribute("aria-current")).toBe("location");
+	expect(document.querySelector('[data-connection-id="a"]')?.hasAttribute("aria-current")).toBe(false);
+	expect(connect).not.toHaveBeenCalled();
+});
+
 it("shows actual update progress and retained failures without installation confirmation", async () => {
 	await mount();
 	await act(async () =>

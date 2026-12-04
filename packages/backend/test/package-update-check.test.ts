@@ -2,19 +2,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const sdk = vi.hoisted(() => ({
-	packages: [] as { source: string; scope: "user" | "project"; installedPath?: string }[],
-}));
-vi.mock("@earendil-works/pi-coding-agent", () => ({
-	getAgentDir: () => "unused-agent-dir",
-	SettingsManager: { create: () => ({ drainErrors: () => [] }) },
-	DefaultPackageManager: class {
-		listConfiguredPackages() {
-			return sdk.packages;
-		}
-	},
-}));
-
 import { PackageAdmin } from "../src/packages/admin";
 
 function deferred<T>() {
@@ -32,13 +19,15 @@ beforeEach(async () => {
 	const root = resolve(".local/tmp/package-update-tests");
 	await mkdir(root, { recursive: true });
 	dir = await mkdtemp(join(root, "run-"));
-	sdk.packages = [];
+	vi.stubEnv("PI_CODING_AGENT_DIR", join(dir, "agent"));
+	vi.stubEnv("npm_config_prefix", join(dir, "legacy"));
 	admin = new PackageAdmin({ reloadIdleSessions: vi.fn() });
 	vi.stubGlobal("fetch", fetchMock);
 	fetchMock.mockReset().mockImplementation(async () => Response.json({ version: "3.0.0" }));
 });
 afterEach(async () => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	await rm(dir, { recursive: true, force: true });
 });
@@ -56,14 +45,21 @@ describe("PackageAdmin version reads and checks", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 	it("uses SDK paths for user, project and legacy installs; deduplicates only registry requests", async () => {
-		sdk.packages = [
-			{ source: "npm:demo", scope: "user", installedPath: await installed("user", "1.0.0") },
-			{ source: "npm:demo", scope: "project", installedPath: await installed("project", "2.0.0") },
-			{ source: "npm:demo@2.1.0", scope: "project", installedPath: await installed("pinned", "2.1.0") },
-			{ source: "npm:@scope/demo", scope: "user", installedPath: await installed("legacy", "3.0.0") },
-		];
-		const configured = await admin.listConfiguredPackages();
-		expect(configured.map((p) => p.installedVersion)).toEqual(["1.0.0", "2.0.0", "2.1.0", "3.0.0"]);
+		await installed("agent/npm/node_modules/demo", "1.0.0");
+		await installed("project/.pi/npm/node_modules/demo", "2.0.0");
+		await installed("legacy/lib/node_modules/@scope/demo", "3.0.0");
+		await writeFile(
+			join(dir, "agent/settings.json"),
+			JSON.stringify({ packages: ["npm:demo", "npm:@scope/demo"] }),
+		);
+		await writeFile(join(dir, "project/.pi/settings.json"), JSON.stringify({ packages: ["npm:demo"] }));
+		const configured = (await admin.getPackageInventory({ cwd: join(dir, "project"), projectTrusted: true }))
+			.packages;
+		expect(configured.map((p) => [p.scope, p.source, p.installedVersion])).toEqual([
+			["user", "npm:demo", "1.0.0"],
+			["user", "npm:@scope/demo", "3.0.0"],
+			["project", "npm:demo", "2.0.0"],
+		]);
 		expect(fetchMock).not.toHaveBeenCalled();
 		const updates = await admin.checkPackageUpdates(["demo", "demo", "@scope/demo"]);
 		expect(updates).toEqual([
@@ -77,27 +73,26 @@ describe("PackageAdmin version reads and checks", () => {
 	});
 
 	it("skips non-npm sources and tolerates missing or malformed local metadata", async () => {
-		const malformed = await installed("malformed", "1.0.0");
+		const malformed = await installed("agent/npm/node_modules/malformed", "1.0.0");
 		await writeFile(join(malformed, "package.json"), "{");
-		sdk.packages = [
-			{ source: "npm:missing", scope: "project" },
-			{ source: "npm:malformed", scope: "user", installedPath: malformed },
-			{ source: "npm:invalid", scope: "user", installedPath: await installed("invalid", 42) },
-			{ source: "git:example/demo", scope: "user" },
-		];
-		expect((await admin.listConfiguredPackages()).map((p) => p.installedVersion)).toEqual(
-			Array(4).fill(undefined),
+		await installed("agent/npm/node_modules/invalid", 42);
+		await writeFile(
+			join(dir, "agent/settings.json"),
+			JSON.stringify({ packages: ["npm:missing", "npm:malformed", "npm:invalid", "git:example/demo"] }),
 		);
+		const packages = (await admin.getPackageInventory()).packages;
+		expect(packages.map((p) => p.installedVersion)).toEqual(Array(4).fill(undefined));
+		expect(packages.map((p) => p.status)).toEqual(["missing", "unreadable", "unreadable", "missing"]);
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it("network failures preserve installed versions and do not hide successful checks", async () => {
-		const path = await installed("demo", "1.0.0");
-		sdk.packages = ["good", "offline", "missing", "bad-json"].map((name) => ({
-			source: `npm:${name}`,
-			scope: "user",
-			installedPath: path,
-		}));
+		const names = ["good", "offline", "missing", "bad-json"];
+		for (const name of names) await installed(`agent/npm/node_modules/${name}`, "1.0.0");
+		await writeFile(
+			join(dir, "agent/settings.json"),
+			JSON.stringify({ packages: names.map((name) => `npm:${name}`) }),
+		);
 		fetchMock.mockImplementation(async (url) => {
 			if (String(url).includes("offline")) throw new Error("offline");
 			if (String(url).includes("missing")) return new Response(null, { status: 404 });
@@ -105,14 +100,14 @@ describe("PackageAdmin version reads and checks", () => {
 			return Response.json({ version: "2.0.0" });
 		});
 		const updates = await admin.checkPackageUpdates(["good", "offline", "missing", "bad-json"]);
-		expect((await admin.listConfiguredPackages()).map((p) => p.installedVersion)).toEqual(
+		expect((await admin.getPackageInventory()).packages.map((p) => p.installedVersion)).toEqual(
 			Array(4).fill("1.0.0"),
 		);
 		expect(updates.map((p) => p.latest)).toEqual(["2.0.0", "", "", ""]);
 	});
 
 	it("limits concurrent requests while checking every unique package", async () => {
-		sdk.packages = Array.from({ length: 9 }, (_, i) => ({ source: `npm:demo-${i}`, scope: "user" }));
+		const names = Array.from({ length: 9 }, (_, i) => `demo-${i}`);
 		const started = deferred<void>();
 		const release = deferred<void>();
 		let active = 0;
@@ -125,7 +120,7 @@ describe("PackageAdmin version reads and checks", () => {
 			active--;
 			return Response.json({ version: "2.0.0" });
 		});
-		const pending = admin.checkPackageUpdates(sdk.packages.map((p) => p.source.slice(4)));
+		const pending = admin.checkPackageUpdates(names);
 		await started.promise;
 		expect(fetchMock).toHaveBeenCalledTimes(4);
 		release.resolve();
@@ -135,7 +130,7 @@ describe("PackageAdmin version reads and checks", () => {
 	});
 
 	it("shares one timeout budget and stops starting requests after it expires", async () => {
-		sdk.packages = Array.from({ length: 9 }, (_, i) => ({ source: `npm:demo-${i}`, scope: "user" }));
+		const names = Array.from({ length: 9 }, (_, i) => `demo-${i}`);
 		const controller = new AbortController();
 		vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
 		const started = deferred<void>();
@@ -146,7 +141,7 @@ describe("PackageAdmin version reads and checks", () => {
 					if (fetchMock.mock.calls.length === 4) started.resolve();
 				}),
 		);
-		const pending = admin.checkPackageUpdates(sdk.packages.map((p) => p.source.slice(4)));
+		const pending = admin.checkPackageUpdates(names);
 		await started.promise;
 		controller.abort();
 		const updates = await pending;

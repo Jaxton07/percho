@@ -1126,6 +1126,7 @@ const sessionLoader = createSessionLoader({
 });
 // Bind the coordinator methods directly; no private forwarding facade.
 const { loadSessionBundle, ensureOpenSession } = sessionLoader;
+export const { reloadHistory: reloadSessionHistory } = sessionLoader;
 
 const remoteRecovery = new Map<string, number>();
 export function invalidateEnvironmentSessions(environment: EnvironmentRef): number {

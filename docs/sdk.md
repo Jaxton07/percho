@@ -6,6 +6,7 @@
 
 - `pi-backend.ts` 是门面，`project/builtin-extensions.ts` 负责官方内置扩展接入；`Model` / `ThinkingLevel` 类型从 `@earendil-works/pi-ai` 导入。
 - 扩展 UI 用 `session.bindExtensions` 注入，目前主会话绑定 `mode:"rpc"`，不依赖权限门开关。实际可用能力见 [扩展 UI](extension-ui.md)，不能宣称完整 TUI 兼容。
+- `DefaultPackageManager.resolve()` 默认会补装缺失来源，且按项目优先去重，不是管理页的只读安装清单。管理读取使用公开配置枚举与静态文件，不初始化扩展。SDK 1.7.0 没有公开 Git 来源身份解析和本地扩展发现函数；静态读取沿同版本的 `hosted-git-info`、`ignore` 规则适配，升级时必须重核来源写法、项目资源覆写、忽略规则及真实 SDK 安装路径的对照夹具，不能改成私有路径导入或假设相近写法必然同源。
 - **`AgentSession.dispose()` 不发送 `session_shutdown`**。官方 MCP 扩展依赖该事件关连接，单独 dispose 会遗留 stdio 子进程。复用 `session/shutdown.ts` 的公开 API 桥接，先 shutdown 再 dispose。
 - 远端明确停服务先设置不可逆停止标记，取消构造中与已注册会话的等待交互、停止频道服务、清空队列并 abort；等待在途构造/请求和公开 `session_shutdown` 完成后再 dispose。清理失败或超时不宣称停止，专用服务的所有者文件描述符一直保留到进程真正退出，避免旧定时器在锁释放后运行。本机退出保留同步兜底。
 - 自动内存卸载在整个异步关闭期间持有 SDK 空闲租约，不主动取消未完成的预热或其他受理责任；普通用户关闭保留原有取消/清理语义，不让缓存配置绑架显式关闭。重载的宿主预检仍保留，SDK 也会在 shutdown 前拒绝忙碌 reload；所有未成功的重载都进入报告，不仅是预检跳过。
@@ -48,7 +49,7 @@
 - `getAvailable()` 受凭证影响，可能是空数组，不能当完整模型目录；具体查询与目录刷新复用现有 runtime/settings 入口。
 - `runtime.refresh()` 默认可能联网，本地读取应显式 `allowNetwork:false`；联网刷新由宿主选择时机并约束等待，不因普通列表读取隐式触网。
 - Google Vertex 不接受 API key，使用 ADC/服务账号；OAuth/登录桥接复用 `settings/login.ts`，不要向用户提供已知必败路径。
-- `createAgentSession({tools:[...]})` 的数组是允许清单，可能把扩展工具过滤掉；不要把“只想补几个内置工具”误写成不完整清单。
+- `createAgentSession({tools:[...]})` 中普通名称组成允许清单，会过滤未匹配的普通扩展与宿主工具；只想补充内置工具时用纯 `+name` / `-name` 数组，在已解析的默认集合上增删，不建立允许清单。SDK `tools` 不能混用普通名称与修饰项，`excludeTools` 仍优先排除；MCP 是否直接声明或仅经 Code Mode / 工具搜索可调用，继续由其暴露配置与 SDK 规则决定。恢复旧会话还会重放历史工具声明，再叠加修饰项，验证不能只覆盖新建和重载。
 - 同名工具有不同优先层：`replaceable` 表示让位，双方非 replaceable 时同组先注册者胜，`customTools` 又可覆盖扩展工具。不要只调整 inline 扩展注册顺序来实现“内置优先”；复用 `tools/subagent/mutex.ts` 的既有方案。
 - `getAllTools()` 属于工厂闭包的 `ExtensionAPI`，不在 handler 的 `ctx` 上；权限声明读取不要猜工具来源或默认信任 MCP。
 - MCP 面板只使用官方扩展工厂的可选 `onStatus` 完整快照（SDK 补丁），不解析工具名或通知文本猜测身份/连接。工具名的规范化、双下划线和长名称哈希不可逆；零工具也能连接。资源加载时为每次工厂调用领取观察代次，`session_start` 领取新实例身份，关闭立即撤销，旧回调不得复活状态。查询和事件共用宿主 epoch/revision，配置按有效来源及覆盖关系关联；无观察源为未知，不把其他会话的同名连接合入。配置校验复用补丁公开的官方校验器，SDK 升级需同时核验观察接口、校验器根导出、真实 SDK 与后端运行态测试。

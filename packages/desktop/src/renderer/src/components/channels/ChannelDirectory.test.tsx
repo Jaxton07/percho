@@ -68,17 +68,20 @@ it("exposes a readable last activity time alongside the channel name", async () 
 	expect(time?.textContent?.trim()).not.toBe("");
 	expect(host.textContent).toContain("updates");
 });
-it("offers a local retry when initial configuration fails", async () => {
+it("hides the raw error until requested and retries its original group", async () => {
 	fixture.error = "config failed";
 	const host = await mount();
-	const button = [...host.querySelectorAll("button")].find((element) =>
-		[...(element.parentElement?.childNodes ?? [])].some(
-			(node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes("config failed"),
-		),
+	expect(document.body.textContent).not.toContain("config failed");
+	const indicator = host.querySelector<HTMLButtonElement>('button[aria-label*=" · "]');
+	if (!indicator) throw new Error("Missing status indicator");
+	await act(() => indicator.click());
+	const retry = [...document.querySelectorAll("button")].find((element) =>
+		/重新加载|Reload/i.test(element.textContent ?? ""),
 	);
-	if (!button) throw new Error("Missing retry button");
-	await act(() => button.click());
+	if (!retry) throw new Error("Missing retry button");
+	await act(() => retry.click());
 	expect(fixture.retry).toHaveBeenCalledOnce();
+	expect(fixture.retry.mock.calls[0]?.[0].environment).toEqual(LOCAL_ENVIRONMENT);
 });
 it("uses the shared right-facing chevron for the filter", async () => {
 	const host = await mount();

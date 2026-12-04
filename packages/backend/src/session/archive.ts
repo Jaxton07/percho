@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { type AgentSession, type SessionIdleLease, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionArchiveInput, SessionArchiveResult } from "@percho/shared";
@@ -386,6 +386,14 @@ export class SessionArchiveService {
 			if (!marker && data) throw new Error("Archive marker missing");
 			if (marker && !data) throw new Error("Archive authority missing");
 			if (!marker && !data) {
+				let entries: string[];
+				try {
+					entries = await readdir(this.options.agentDir);
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+					entries = [];
+				}
+				if (entries.length === 0) await mkdir(join(this.options.agentDir, "sessions"), { recursive: true });
 				await this.marker.write({ version: 1 });
 				await this.store.write({ version: 1, records: [] });
 			}

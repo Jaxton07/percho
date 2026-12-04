@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { expect, test, vi } from "vitest";
 import { makeChannelsExtension } from "../src/tools/channels/extension";
 import { resolveChannelProject } from "../src/tools/channels/project";
+import { CHANNEL_POST_RULES } from "../src/tools/channels/prompt";
 import type { ChannelService } from "../src/tools/channels/service";
 
 test("unread projection is ephemeral, fails softly and never wakes sessions", async () => {
@@ -45,6 +46,8 @@ test("unread projection is ephemeral, fails softly and never wakes sessions", as
 	expect(result.messages[1]).toMatchObject({ role: "custom", display: false, customType: "channels-unread" });
 	expect(event.messages).toHaveLength(1);
 	expect(result.messages[1].content).toContain("可自行决定是否读取");
+	expect(result.messages[1].content).toContain(CHANNEL_POST_RULES);
+	expect(registered.find((tool) => tool.name === "channel_post").description).toContain(CHANNEL_POST_RULES);
 	unread = 0;
 	expect(await handlers.get("context_with_system")!(event, ctx)).toBeUndefined();
 	expect(modes).toEqual([true, true, true]);

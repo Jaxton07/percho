@@ -1,10 +1,24 @@
 import type { SessionCatalogPage, SessionMeta } from "@percho/shared";
-import { useEffect, useState } from "react";
 import { useT } from "../../i18n";
 import type { SidebarSession } from "../../lib/sidebar-groups";
+import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
 import { useListShift } from "../../lib/use-list-shift";
 import type { MenuAnchor } from "../ui/place-menu";
 import { SessionRow } from "./SessionRow";
+
+export interface SidebarSessionPaging {
+	loading: boolean;
+	loadingStartedAt?: number;
+	scan?: SessionCatalogPage["scan"];
+	diagnostics?: SessionCatalogPage["diagnostics"];
+	error?: string;
+	hasContent?: boolean;
+	hasSnapshot?: boolean;
+	partial: boolean;
+	offline?: boolean;
+	onConnect?: () => void;
+	onRetry: () => void;
+}
 
 /**
  * 分组的会话列表（日常与每个项目共用）：**只画调用方裁好的那一段**（`sessions` 已经是前 N 条）。
@@ -27,6 +41,7 @@ export function SidebarSessionList({
 	onContextMenu,
 	paging,
 	expanded = true,
+	hideStatus = false,
 }: {
 	expanded?: boolean;
 	/** 当前应显示的会话（已由调用方按 `6 + 16 × 点击数` 裁剪，顺序不变） */
@@ -39,17 +54,9 @@ export function SidebarSessionList({
 	onShowMore: () => void;
 	onSelect: (session: SessionMeta) => void;
 	onContextMenu: (session: SessionMeta, anchor: MenuAnchor) => void;
-	paging?: {
-		loading: boolean;
-		loadingStartedAt?: number;
-		scan?: SessionCatalogPage["scan"];
-		diagnostics?: SessionCatalogPage["diagnostics"];
-		error?: string;
-		partial: boolean;
-		offline?: boolean;
-		onConnect?: () => void;
-		onRetry: () => void;
-	};
+	paging?: SidebarSessionPaging;
+	/** 远端项目由项目行末尾的云承载状态，列表不再重复一行文字。 */
+	hideStatus?: boolean;
 }) {
 	const t = useT();
 	const listRef = useListShift({ collapse: true });
@@ -68,22 +75,14 @@ export function SidebarSessionList({
 							: paging?.partial
 								? "partial"
 								: undefined;
-	const progressStart =
-		status === "updating"
+	const progressStart = hideStatus
+		? undefined
+		: status === "updating"
 			? paging?.scan?.startedAt
 			: status === "loading"
 				? paging?.loadingStartedAt
 				: undefined;
-	const [, tick] = useState(0);
-	// 首屏请求尚未启动时也不抢先展示加载提示；起点由请求或扫描提供。
-	const showProgress = progressStart !== undefined && Date.now() - progressStart >= 2000;
-	useEffect(() => {
-		if (progressStart === undefined) return;
-		const remaining = 2000 - (Date.now() - progressStart);
-		if (remaining <= 0) return;
-		const timer = setTimeout(() => tick((value) => value + 1), remaining);
-		return () => clearTimeout(timer);
-	}, [progressStart]);
+	const showProgress = useDelayedCatalogActivity(progressStart);
 	if (expanded && sessions.length === 0 && !status && !paging?.partial) {
 		return <p className="py-1 pl-[30px] text-ui-12 text-ink-faint">{emptyLabel}</p>;
 	}
@@ -103,7 +102,7 @@ export function SidebarSessionList({
 				))}
 			</div>
 			{/* 状态互斥，放在已有会话之后，连接/刷新状态变化不挤动缓存行。 */}
-			{status === "offline" && (
+			{!hideStatus && status === "offline" && (
 				<div role="status" className="flex items-center gap-2 py-1 pl-[30px] text-ui-12 text-ink-faint">
 					<span>{t("sidebar.catalogOffline")}</span>
 					{paging?.onConnect && (
@@ -113,7 +112,7 @@ export function SidebarSessionList({
 					)}
 				</div>
 			)}
-			{status === "error" && (
+			{!hideStatus && status === "error" && (
 				<button
 					type="button"
 					disabled={paging?.loading}
@@ -123,12 +122,12 @@ export function SidebarSessionList({
 					{t("sidebar.catalogRetry")}
 				</button>
 			)}
-			{(status === "loading" || status === "updating") && showProgress && (
+			{!hideStatus && (status === "loading" || status === "updating") && showProgress && (
 				<p role="status" className="py-1 pl-[30px] text-ui-12 text-ink-faint">
 					{status === "updating" ? t("sidebar.catalogUpdating") : t("sidebar.catalogLoading")}
 				</p>
 			)}
-			{(status === "partial" || status === "issues") && (
+			{!hideStatus && (status === "partial" || status === "issues") && (
 				<button
 					type="button"
 					disabled={paging?.loading}

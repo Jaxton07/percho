@@ -1,3 +1,4 @@
+import type { SessionBaseline } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
 import { installSessionBaseline } from "./session-baseline-install";
 import {
@@ -11,7 +12,15 @@ import { setSessionHistoryLoadError } from "./transcript";
 /** 权威首屏（完整模式为全历史）就绪与实时事件已到达是两种状态。 */
 const ready = new Set<string>();
 const acknowledged = new Map<string, string>();
-const pending = new Map<string, { generation: number; isOpen: () => boolean; full?: boolean }>();
+const pending = new Map<
+	string,
+	{
+		generation: number;
+		isOpen: () => boolean;
+		land: (baseline: SessionBaseline) => void;
+		full?: boolean;
+	}
+>();
 const inFlight = new Map<string, number>();
 const openEpoch = new Map<string, number>();
 let generation = 0;
@@ -43,17 +52,26 @@ export function finishSessionHistory(sessionId: string, hydrationToken?: string)
 			console.warn("会话历史就绪回执失败", error);
 		});
 }
-export function deferSessionHistory(sessionId: string, isOpen: () => boolean): void {
+export function deferSessionHistory(
+	sessionId: string,
+	isOpen: () => boolean,
+	land: (baseline: SessionBaseline) => void,
+): void {
 	if (ready.has(sessionId)) return;
-	pending.set(sessionId, { generation: ++generation, isOpen });
+	pending.set(sessionId, { generation: ++generation, isOpen, land });
 	void retrySessionHistory(sessionId);
 }
-export function reloadSessionHistory(sessionId: string, isOpen: () => boolean, full = false): Promise<void> {
+export function reloadSessionHistory(
+	sessionId: string,
+	isOpen: () => boolean,
+	land: (baseline: SessionBaseline) => void,
+	full = false,
+): Promise<void> {
 	const current = pending.get(sessionId);
 	if (current && Boolean(current.full) === full && inFlight.get(sessionId) === current.generation)
 		return retrySessionHistory(sessionId);
 	ready.delete(sessionId);
-	pending.set(sessionId, { generation: ++generation, isOpen, full });
+	pending.set(sessionId, { generation: ++generation, isOpen, land, full });
 	return retrySessionHistory(sessionId);
 }
 export async function retrySessionHistory(sessionId: string): Promise<void> {
@@ -62,7 +80,6 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 	inFlight.set(sessionId, work.generation);
 	const opening = historyOpenEpoch(sessionId);
 	const token = beginSessionBaseline(sessionId);
-	let stale = false;
 	try {
 		const baseline = await getExecutionApi(sessionId).getSessionBaseline({
 			sessionId,
@@ -74,11 +91,9 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 			historyOpenEpoch(sessionId) !== opening ||
 			!work.isOpen() ||
 			!isCurrentSessionBaseline(sessionId, token)
-		) {
-			stale = true;
+		)
 			return;
-		}
-		if (installSessionBaseline(sessionId, token, baseline))
+		if (installSessionBaseline(sessionId, token, baseline, () => work.land(baseline)))
 			finishSessionHistory(sessionId, baseline.hydrationToken);
 	} catch (error) {
 		failSessionBaseline(sessionId, token);
@@ -91,6 +106,13 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 		console.warn("会话历史补拉失败，等待下次重试", error);
 	} finally {
 		if (inFlight.get(sessionId) === work.generation) inFlight.delete(sessionId);
-		if (stale && pending.has(sessionId)) void retrySessionHistory(sessionId);
+		// 过期读取无论成功或失败，都不能保留重试资格抢占较新的基线。
+		if (
+			pending.get(sessionId) === work &&
+			(historyOpenEpoch(sessionId) !== opening ||
+				!work.isOpen() ||
+				!isCurrentSessionBaseline(sessionId, token))
+		)
+			pending.delete(sessionId);
 	}
 }

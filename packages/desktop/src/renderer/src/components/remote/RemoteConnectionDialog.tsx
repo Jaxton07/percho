@@ -94,6 +94,7 @@ export function RemoteConnectionPanel() {
 	const dialogRef = useRef(dialog);
 	dialogRef.current = dialog;
 	const initialToken = useRef(status.targetConfirmation?.token);
+	const initialTarget = useRef(store.targetEnvironment);
 	const listRef = useRef<HTMLUListElement>(null);
 	const target = store.targetEnvironment;
 	const busy = isRemoteConnectionBusy(status);
@@ -120,7 +121,7 @@ export function RemoteConnectionPanel() {
 		),
 	];
 	useEffect(() => {
-		useRemoteConnectionStore.getState().setOpen(true);
+		useRemoteConnectionStore.getState().setOpen(true, initialTarget.current ?? undefined);
 		return () => {
 			useRemoteConnectionStore.getState().setOpen(false);
 		};

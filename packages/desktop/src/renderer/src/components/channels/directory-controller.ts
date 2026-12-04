@@ -4,6 +4,7 @@ export function createDirectoryController(options: {
 	query: (cursor?: string) => Promise<ChannelDirectoryPage>;
 	publish: (value: { entries: ChannelDirectoryEntry[]; cursor?: string; error?: string }) => void;
 	current: () => boolean;
+	loading?: (value: boolean) => void;
 }) {
 	let entries: ChannelDirectoryEntry[] = [];
 	let cursor: string | undefined;
@@ -21,6 +22,7 @@ export function createDirectoryController(options: {
 	const run = async (more = false) => {
 		if (!valid() || busy || (more && !cursor)) return;
 		busy = true;
+		if (!more) options.loading?.(true);
 		const seq = dirty;
 		const version = generation;
 		const replace = structural;
@@ -61,6 +63,7 @@ export function createDirectoryController(options: {
 			if (valid() && version === generation) options.publish({ entries, cursor, error: String(error) });
 		} finally {
 			busy = false;
+			if (!more && valid()) options.loading?.(false);
 			if (dirty !== seq || version !== generation) pendingRefresh = true;
 			if (valid() && pendingMore && cursor && !structural) {
 				pendingMore = false;

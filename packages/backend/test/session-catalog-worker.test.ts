@@ -13,7 +13,10 @@ it("validates refresh as an optional IPC boolean", () => {
 });
 
 it("reports scoped diagnostics and scan lifecycle, and coalesces real retries", async () => {
-	const root = resolve(import.meta.dirname, "../../../.local/tmp/sidebar-catalog-status/worker");
+	const root = resolve(
+		import.meta.dirname,
+		"../../../.local/tmp/ssh-sidebar-implementation/worker-diagnostics",
+	);
 	await rm(root, { recursive: true, force: true });
 	const dir = join(root, "sessions", "folder");
 	await mkdir(dir, { recursive: true });
@@ -41,7 +44,10 @@ it("reports scoped diagnostics and scan lifecycle, and coalesces real retries", 
 		expect(page.complete).toBe(false);
 		expect(page.diagnostics?.errors).toBe(2);
 		expect((await catalog.query({ cwd: "/b" })).diagnostics?.errors).toBe(0);
-		expect((await catalog.projects()).diagnostics?.errors).toBe(3);
+		const summary = await catalog.projects();
+		expect(summary.diagnostics?.errors).toBe(3);
+		expect(summary.environmentDiagnostics?.errors).toBe(1);
+		expect(summary.environmentDiagnostics?.revision).toBe(summary.diagnostics?.revision);
 		expect((await catalog.query({})).diagnostics?.errors).toBe(3);
 		await writeFile(file("a"), valid("a", "/a"));
 		await rm(file("unknown"));
@@ -70,7 +76,10 @@ it("reports scoped diagnostics and scan lifecycle, and coalesces real retries", 
 });
 
 it("keeps cursors across diagnostic-only changes and versions the whole projection", async () => {
-	const root = resolve(import.meta.dirname, "../../../.local/tmp/catalog-diagnostics-regression");
+	const root = resolve(
+		import.meta.dirname,
+		"../../../.local/tmp/ssh-sidebar-implementation/diagnostics-regression",
+	);
 	await rm(root, { recursive: true, force: true });
 	const dir = join(root, "sessions");
 	await mkdir(dir, { recursive: true });
@@ -107,6 +116,7 @@ it("keeps cursors across diagnostic-only changes and versions the whole projecti
 		await catalog.refresh();
 		const scoped = await catalog.query({ cwd: "/project" });
 		expect(scoped.diagnostics?.errors).toBe(1);
+		expect((await catalog.projects()).environmentDiagnostics?.errors).toBe(0);
 		expect(scoped.diagnostics?.revision).not.toBe(diag.revision);
 		await rm(join(dir, "bad.jsonl"));
 		const restored = await catalog.query({ limit: 1, cursor: first.nextCursor, refresh: true });

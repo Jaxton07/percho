@@ -8,8 +8,12 @@ export function runtimeBuildLock(lock, version) {
 	const dependencies = {
 		"@earendil-works/pi-coding-agent": "1.7.0",
 		"@earendil-works/pi-ai": "1.7.0",
+		ignore: "7.0.8",
 		"proper-lockfile": "4.1.2",
 	};
+	// pi-coding-agent 自带的 CJS 依赖提升到顶层：backend 直接 import hosted-git-info，而 esbuild 无法把
+	// CJS 的 require("node:…") 内联进 ESM 输出（会变成不可执行的动态 require），所以必须作为运行时依赖。
+	const promoted = { "hosted-git-info": "9.0.3", "lru-cache": "11.4.0" };
 	const devDependencies = { esbuild: "0.25.12", "patch-package": "8.0.1" };
 	const packages = {};
 	const production = new Set();
@@ -47,6 +51,13 @@ export function runtimeBuildLock(lock, version) {
 	};
 	for (const name of Object.keys(dependencies)) visit(locate("", name), true);
 	for (const name of Object.keys(devDependencies)) visit(locate("", name), false);
+	for (const [name, expected] of Object.entries(promoted)) {
+		const nested = `node_modules/@earendil-works/pi-coding-agent/node_modules/${name}`;
+		if (packages[nested]?.version !== expected)
+			throw new Error(`Runtime ${name} copy changed; update the explicit runtime promotion`);
+		packages[`node_modules/${name}`] = packages[nested];
+		delete packages[nested];
+	}
 	for (const [name, expected] of Object.entries({ ...dependencies, ...devDependencies })) {
 		if (packages[`node_modules/${name}`]?.version !== expected)
 			throw new Error(`Runtime lock mismatch for ${name}`);
@@ -76,7 +87,7 @@ export function runtimeBuildLock(lock, version) {
 		type: "module",
 		license: "MIT",
 		engines: { node: nodePolicy.node },
-		dependencies,
+		dependencies: { ...dependencies, ...promoted },
 		devDependencies,
 	};
 	return {

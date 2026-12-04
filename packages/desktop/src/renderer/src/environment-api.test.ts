@@ -46,6 +46,16 @@ const fixture = vi.hoisted(() => {
 				deleted: ["same-id"],
 				failed: [{ sessionId: "other", error: "literal error" }],
 			})),
+			getPackageInventory: vi.fn(
+				async (): Promise<import("@percho/shared").PackageInventory> => ({
+					packages: [],
+					project: { path: "/same/project" },
+				}),
+			),
+			getBuiltinCapabilities: vi.fn(async () => [
+				{ id: "codemode", name: "codemode", description: "Code execution", available: true },
+			]),
+			removePackage: vi.fn(async () => {}),
 			updatePackage: vi.fn(
 				async (): Promise<import("@percho/shared").PackageUpdateResult> => ({
 					status: "failed",
@@ -63,7 +73,7 @@ const fixture = vi.hoisted(() => {
 					})),
 			),
 			createSession: vi.fn(async () => meta),
-			openSession: vi.fn(async () => meta),
+			openSession: vi.fn(async (): Promise<import("@percho/shared").SessionMeta> => meta),
 			getSessionMessages: vi.fn(async (): Promise<unknown[]> => []),
 			getSessionHistoryPage: vi.fn(async (): Promise<unknown> => ({ messages: [], history: {} })),
 			getSessionNavigation: vi.fn(async (): Promise<unknown> => ({ generation: "generation", entries: [] })),
@@ -134,23 +144,25 @@ const fixture = vi.hoisted(() => {
 		};
 	};
 	const remote = makeApi(),
+		remoteB = makeApi(),
 		local = makeApi();
 	return {
 		remote,
+		remoteB,
 		local: {
 			...local,
-			forEnvironment: vi.fn((environment: { kind: string }) =>
-				environment.kind === "local" ? local : remote,
+			forEnvironment: vi.fn((environment: { kind: string; connectionId?: string }) =>
+				environment.kind === "local" ? local : environment.connectionId === "other" ? remoteB : remote,
 			),
 		},
 	};
 });
 vi.mock("./api", () => ({ getPi: () => fixture.local }));
 
+import type { PackageInventory, ReferenceImage, SessionMeta } from "@percho/shared";
 import { CHANNEL_TABLE, SUBSCRIPTION_TABLE } from "@percho/shared";
 import { createEnvironmentApi } from "../../preload/environment-api";
 import { getExecutionApi, subscribeExecutionEnvironments } from "./environment-api";
-
 import { registerEnvironment } from "./environment-registry";
 import { NEW_SESSION_DRAFT_KEY, newSessionDraftKey, useDraftStore } from "./stores/drafts";
 import { acceptSessionEvent } from "./stores/session-event-boundary";
@@ -163,6 +175,49 @@ import {
 	useSessionsStore,
 } from "./stores/sessions";
 import { useTranscriptStore } from "./stores/transcript";
+
+// Required mapped keys include optional fields; excess-property checks reject stale names.
+type Classification<T> = { [K in keyof T]-?: "identity" | "literal" };
+const sessionFields = {
+	modelDiagnostic: "literal",
+	modelFallbackMessage: "literal",
+	sessionId: "identity",
+	sessionFile: "identity",
+	cwd: "identity",
+	name: "literal",
+	modelLabel: "literal",
+	model: "literal",
+	thinkingLevel: "literal",
+	active: "literal",
+	readOnly: "literal",
+	messageCount: "literal",
+	createdAt: "literal",
+	modifiedAt: "literal",
+	archivedAt: "literal",
+	archiveRevision: "literal",
+	archiveCleanupPending: "literal",
+} satisfies Classification<SessionMeta>;
+const imageFields = {
+	kind: "literal",
+	ownerSessionId: "identity",
+	id: "literal",
+	revision: "literal",
+	mimeType: "literal",
+	byteLength: "literal",
+} satisfies Classification<ReferenceImage>;
+const projectFields = { path: "identity", error: "literal" } satisfies Classification<
+	NonNullable<PackageInventory["project"]>
+>;
+
+// Independent hypothetical evolution: the omission must itself be a type error.
+// @ts-expect-error futureOwner is not classified
+const missingFutureField: Classification<{ id: string; futureOwner?: string }> = { id: "identity" };
+// @ts-expect-error deleted fields cannot remain in the classification
+const deletedField = { id: "identity", oldOwner: "identity" } satisfies Classification<{ id: string }>;
+const oldClassification = { id: "identity", oldOwner: "identity" } as const;
+// @ts-expect-error the renamed newOwner is missing, even if the old name remains
+const renamedField: Classification<{ id: string; newOwner?: string }> = oldClassification;
+void [sessionFields, imageFields, projectFields, missingFutureField, deletedField, renamedField];
 
 it("shares one event bridge per environment and releases it with the last subscriber", () => {
 	const api = getExecutionApi(LOCAL_ENVIRONMENT);
@@ -590,18 +645,79 @@ describe("preload 远端事件代次隔离", () => {
 });
 
 describe("目录操作的执行环境边界", () => {
-	it("routes a package update only to the captured remote and retains its structured failure", async () => {
+	it("保留清单的字面字段及用户级缺省，且不修改原对象", async () => {
+		const inventory = {
+			packages: [
+				{
+					id: "/same",
+					name: "/same",
+					description: "/same",
+					types: [],
+					kind: "local" as const,
+					source: "/same",
+					scope: "project" as const,
+					installedPath: "/same",
+					status: "installed" as const,
+					declarations: ["/same"],
+				},
+			],
+			userError: "/same",
+			project: { path: "/same", error: "/same" },
+		};
+		const original = structuredClone(inventory);
+		fixture.remote.getPackageInventory.mockResolvedValueOnce(inventory);
+		const api = getExecutionApi(remote);
+		expect(await api.getPackageInventory({ projectPath: environmentEntityKey(remote, "/same") })).toEqual({
+			...original,
+			project: { path: environmentEntityKey(remote, "/same"), error: "/same" },
+		});
+		expect(inventory).toEqual(original);
+		fixture.remote.getPackageInventory.mockResolvedValueOnce({ packages: [] });
+		expect(await api.getPackageInventory({})).toEqual({ packages: [] });
+	});
+	it("keeps inventory project identity scoped to its owner without a session", async () => {
+		const result = await getExecutionApi(remote).getPackageInventory({
+			projectPath: environmentEntityKey(remote, "/same/project"),
+		});
+		expect(fixture.remote.getPackageInventory).toHaveBeenCalledExactlyOnceWith({
+			projectPath: "/same/project",
+		});
+		expect(result.project?.path).toBe(environmentEntityKey(remote, "/same/project"));
+		expect(fixture.local.getPackageInventory).not.toHaveBeenCalled();
+	});
+	it("rejects package writes carrying a project owned by another environment", async () => {
+		await expect(
+			getExecutionApi(remote).removePackage({
+				source: "npm:demo",
+				scope: "project",
+				projectPath: environmentEntityKey(
+					{ kind: "ssh", connectionId: "other", environmentId: "other-data" },
+					"/same/project",
+				),
+			}),
+		).rejects.toThrow();
+		expect(fixture.remote.removePackage).not.toHaveBeenCalled();
+		expect(fixture.local.removePackage).not.toHaveBeenCalled();
+	});
+	it("reads builtin capabilities only from the bound remote without a session", async () => {
+		expect(await getExecutionApi(remote).getBuiltinCapabilities({})).toEqual([
+			{ id: "codemode", name: "codemode", description: "Code execution", available: true },
+		]);
+		expect(fixture.remote.getBuiltinCapabilities).toHaveBeenCalledExactlyOnceWith({});
+		expect(fixture.local.getBuiltinCapabilities).not.toHaveBeenCalled();
+	});
+	it("routes a package update to the captured remote project without a session and retains its failure", async () => {
 		const result = await getExecutionApi(remote).updatePackage({
 			source: "npm:demo",
 			scope: "project",
 			targetVersion: "2.0.0",
-			sessionId: environmentEntityKey(remote, "same-id"),
+			projectPath: environmentEntityKey(remote, "/same/project"),
 		});
 		expect(fixture.remote.updatePackage).toHaveBeenCalledExactlyOnceWith({
 			source: "npm:demo",
 			scope: "project",
 			targetVersion: "2.0.0",
-			sessionId: "same-id",
+			projectPath: "/same/project",
 		});
 		expect(fixture.local.updatePackage).not.toHaveBeenCalled();
 		expect(result).toEqual({ status: "failed", stage: "context", error: "original context unavailable" });
@@ -677,6 +793,112 @@ describe("媒体维护的执行环境边界", () => {
 });
 
 describe("图片引用的执行环境边界", () => {
+	it("基线活动态、历史与实时结果保留同一子代理和图片来源", async () => {
+		const image = {
+			kind: "reference" as const,
+			ownerSessionId: "same-id",
+			id: "/same",
+			revision: "/same",
+			mimeType: "image/png",
+			byteLength: 42,
+		};
+		const run = {
+			key: "/same",
+			agent: "scout",
+			status: "done" as const,
+			sessionFile: "/same/child.jsonl",
+			task: "/same",
+		};
+		const rawBaseline = await fixture.remote.getSessionBaseline();
+		const baseline = {
+			...rawBaseline,
+			transcript: {
+				...rawBaseline.transcript,
+				messages: [
+					{ kind: "subagent" as const, id: "/same", runs: [run], timestamp: 1 },
+					{
+						kind: "image" as const,
+						id: "/same",
+						entryId: "/same",
+						ownerSessionId: "same-id",
+						images: [image],
+						paths: ["/same"],
+						timestamp: 1,
+					},
+				],
+				streaming: {
+					id: "/same",
+					text: "/same",
+					thinking: "",
+					tools: [],
+					pendingImages: [{ images: [image], paths: ["/same"], toolCallId: "/same" }],
+					subagentRuns: [run],
+					subagentByToolCallId: {},
+					activeToolIndex: -1,
+					toolByContentIndex: {},
+					activity: [],
+					textBlockIndex: null,
+				},
+			},
+		};
+		const original = structuredClone(baseline);
+		fixture.remote.getSessionBaseline.mockResolvedValueOnce(baseline);
+		const api = getExecutionApi(remote);
+		const result = await api.getSessionBaseline({ sessionId: environmentEntityKey(remote, "same-id") });
+		const scopedRun = { ...run, sessionFile: environmentEntityKey(remote, "/same/child.jsonl") };
+		const scopedImage = { ...image, ownerSessionId: environmentEntityKey(remote, "same-id") };
+		expect(result.transcript.messages).toEqual([
+			{ ...baseline.transcript.messages[0], runs: [scopedRun] },
+			{
+				...baseline.transcript.messages[1],
+				ownerSessionId: scopedImage.ownerSessionId,
+				images: [scopedImage],
+			},
+		]);
+		expect(result.transcript.streaming).toEqual({
+			...baseline.transcript.streaming,
+			subagentRuns: [scopedRun],
+			pendingImages: [{ images: [scopedImage], paths: ["/same"], toolCallId: "/same" }],
+		});
+		expect(baseline).toEqual(original);
+		const received = vi.fn();
+		const off = api.onEvent(received);
+		const details = {
+			results: [{ agent: "scout", sessionFile: "/same/child.jsonl", task: "/same" }],
+			images: [image],
+		};
+		for (const type of ["tool_execution_update", "tool_execution_end"] as const) {
+			const field = type === "tool_execution_update" ? "partialResult" : "result";
+			const payload = {
+				sessionId: "same-id",
+				event: {
+					type,
+					toolCallId: "/same",
+					[field]: { content: [{ type: "text", text: "/same" }], details },
+				},
+			};
+			const copy = structuredClone(payload);
+			for (const cb of fixture.remote.events) cb(payload);
+			expect(received).toHaveBeenLastCalledWith({
+				sessionId: scopedImage.ownerSessionId,
+				event: {
+					type,
+					toolCallId: "/same",
+					[field]: {
+						content: [{ type: "text", text: "/same" }],
+						details: {
+							results: [{ agent: "scout", sessionFile: scopedRun.sessionFile, task: "/same" }],
+							images: [scopedImage],
+						},
+					},
+				},
+			});
+			expect(payload).toEqual(copy);
+		}
+		off();
+		for (const cb of fixture.remote.events) cb({ sessionId: "same-id", event: { type: "agent_end" } });
+		expect(received).toHaveBeenCalledTimes(2);
+	});
 	it("历史引用绑定返回它的环境，混合内联内容不被改造成定位符", async () => {
 		const reference = {
 			kind: "reference",
@@ -844,6 +1066,69 @@ afterEach(() => {
 });
 
 describe("session ownership through the actual renderer execution boundary", () => {
+	it("三个环境的同名会话与目录独立，所有元数据字面字段不变", async () => {
+		const other: EnvironmentRef = { kind: "ssh", connectionId: "other", environmentId: "other-data" };
+		const meta: SessionMeta = {
+			sessionId: "same-id",
+			sessionFile: "/same/history.jsonl",
+			cwd: "/same",
+			name: "/same",
+			modelLabel: "/same",
+			model: { provider: "/same", modelId: "/same" },
+			thinkingLevel: "/same",
+			modelDiagnostic: "/same",
+			modelFallbackMessage: "/same",
+			active: true,
+			readOnly: true,
+			messageCount: 2,
+			createdAt: 1,
+			modifiedAt: 3,
+			archivedAt: 4,
+			archiveRevision: 5,
+			archiveCleanupPending: true,
+		};
+		const original = structuredClone(meta);
+		fixture.local.openSession.mockResolvedValueOnce(meta);
+		fixture.remote.openSession.mockResolvedValueOnce(meta);
+		fixture.remoteB.openSession.mockResolvedValueOnce(meta);
+		const environments = [LOCAL_ENVIRONMENT, remote, other];
+		const results = await Promise.all(
+			environments.map((environment) =>
+				getExecutionApi(environment).openSession({
+					filePath: environmentEntityKey(environment, "/same/history.jsonl"),
+				}),
+			),
+		);
+		for (const [i, environment] of environments.entries()) {
+			expect(results[i]).toEqual({
+				...original,
+				sessionId: environmentEntityKey(environment, "same-id"),
+				cwd: environmentEntityKey(environment, "/same"),
+				sessionFile: environmentEntityKey(environment, "/same/history.jsonl"),
+			});
+		}
+		expect(new Set(results.map((result) => result.sessionId)).size).toBe(3);
+		for (const api of [fixture.local, fixture.remote, fixture.remoteB])
+			expect(api.openSession).toHaveBeenCalledWith({ filePath: "/same/history.jsonl" });
+		expect(meta).toEqual(original);
+		const minimal: SessionMeta = {
+			sessionId: "same-id",
+			cwd: "/same",
+			active: false,
+			messageCount: 0,
+			createdAt: 1,
+		};
+		fixture.remote.openSession.mockResolvedValueOnce(minimal);
+		expect(
+			await getExecutionApi(remote).openSession({
+				filePath: environmentEntityKey(remote, "/same/history.jsonl"),
+			}),
+		).toEqual({
+			...minimal,
+			sessionId: environmentEntityKey(remote, "same-id"),
+			cwd: environmentEntityKey(remote, "/same"),
+		});
+	});
 	it("preserves a missing remote daily space instead of manufacturing a directory identity", async () => {
 		fixture.remote.getDailyDir.mockResolvedValueOnce(null);
 		expect(await getExecutionApi(remote).getDailyDir()).toBeNull();

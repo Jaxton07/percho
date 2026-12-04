@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -71,9 +72,17 @@ it.each([undefined, ["read", "tool_search"], ["+grep", "-write"]])(
 	},
 );
 
-it("PowerShell 替换 Bash，创建与重载均保留扩展与宿主自定义工具", async () => {
+it.each([
+	{ name: "新建", reopen: false, defaultTools: undefined },
+	{ name: "重开此前只有 PowerShell 的会话", reopen: true, defaultTools: undefined },
+	{
+		name: "继承未启用 Shell 的自定义默认工具",
+		reopen: false,
+		defaultTools: ["read", "edit", "write", "grep", "find", "ls"],
+	},
+])("双 Shell 并存且保留其他工具：$name", async ({ reopen, defaultTools }) => {
 	const dir = isolatedDir();
-	const settings = SettingsManager.inMemory();
+	const settings = SettingsManager.inMemory({ defaultTools });
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: dir,
 		agentDir: dir,
@@ -85,23 +94,75 @@ it("PowerShell 替换 Bash，创建与重载均保留扩展与宿主自定义工
 			{ name: "codemode", builtin: true, factory: createCodemodeExtension() },
 			{
 				name: "probe",
-				factory: (pi) =>
+				factory: (pi) => {
 					pi.registerTool({
 						name: "ext_probe",
 						label: "Extension probe",
 						description: "Regression-test extension tool",
 						parameters: Type.Object({}),
 						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: undefined }),
-					}),
+					});
+					pi.on("session_start", () => {
+						pi.registerTool({
+							name: "late_probe",
+							label: "Late probe",
+							description: "Deferred tool registered after the session starts",
+							exposure: "deferred",
+							parameters: Type.Object({}),
+							execute: async () => ({ content: [{ type: "text", text: "ok" }], details: undefined }),
+						});
+					});
+				},
 			},
 		],
 	});
 	await resourceLoader.reload();
 	const options = codemodeSessionOptions(settings, dir);
+	let sessionManager = SessionManager.inMemory(dir);
+	if (reopen) {
+		const saved = SessionManager.create(dir, join(dir, "sessions"));
+		saved.appendMessage({
+			role: "system",
+			content: "Previously declared tools, before Bash was restored",
+			toolsAdded: [
+				"read",
+				"edit",
+				"write",
+				"grep",
+				"find",
+				"ls",
+				"codemode",
+				"powershell",
+				"ext_probe",
+				"host_probe",
+			].map((name) => ({ name, description: "Previously available tool", parameters: Type.Object({}) })),
+			timestamp: Date.now(),
+		});
+		saved.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "Previous reply" }],
+			api: "openai-completions",
+			provider: "fixture",
+			model: "fixture",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: Date.now(),
+		});
+		const savedPath = saved.getSessionFile();
+		assert(savedPath);
+		sessionManager = SessionManager.open(savedPath);
+	}
 	const { session } = await createAgentSession({
 		cwd: dir,
 		agentDir: dir,
-		tools: ["-bash", "+powershell"],
+		tools: ["+bash", "+powershell"],
 		customTools: [
 			{
 				name: "host_probe",
@@ -113,7 +174,7 @@ it("PowerShell 替换 Bash，创建与重载均保留扩展与宿主自定义工
 		],
 		settingsManager: settings,
 		resourceLoader,
-		sessionManager: SessionManager.inMemory(dir),
+		sessionManager,
 		...options,
 	});
 	const expectedTools = [
@@ -124,22 +185,25 @@ it("PowerShell 替换 Bash，创建与重载均保留扩展与宿主自定义工
 		"find",
 		"ls",
 		"codemode",
+		"bash",
 		"powershell",
 		"ext_probe",
 		"host_probe",
 	];
 	try {
 		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedTools));
-		expect(session.getActiveToolNames()).not.toContain("bash");
+		expect(session.getCallableToolNames()).not.toContain("late_probe");
+		await session.bindExtensions({});
+		expect(session.getCallableToolNames()).toContain("late_probe");
 		await session.reload();
 		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedTools));
-		expect(session.getActiveToolNames()).not.toContain("bash");
+		expect(session.getCallableToolNames()).toContain("late_probe");
 	} finally {
 		session.dispose();
 	}
 });
 
-it.each([true, false])("真实 SDK 的激活与排除行为：enabled=%s", async (enabled) => {
+it.each([true, false])("双 Shell 选择保留 Code Mode 的激活与排除行为：enabled=%s", async (enabled) => {
 	const dir = isolatedDir();
 	await writeCodemodeEnabled(dir, enabled);
 	const settings = SettingsManager.inMemory();
@@ -157,6 +221,7 @@ it.each([true, false])("真实 SDK 的激活与排除行为：enabled=%s", async
 	const { session } = await createAgentSession({
 		cwd: dir,
 		agentDir: dir,
+		tools: ["+bash", "+powershell"],
 		settingsManager: settings,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(dir),
@@ -164,7 +229,9 @@ it.each([true, false])("真实 SDK 的激活与排除行为：enabled=%s", async
 	});
 	try {
 		expect(session.getActiveToolNames().includes("codemode")).toBe(enabled);
-		expect(session.getActiveToolNames()).toEqual(expect.arrayContaining(["grep", "find", "ls"]));
+		expect(session.getActiveToolNames()).toEqual(
+			expect.arrayContaining(["bash", "powershell", "grep", "find", "ls"]),
+		);
 		if (!enabled) {
 			// MCP 的自动激活也经这个公开入口，关闭后不能重新加入。
 			session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);

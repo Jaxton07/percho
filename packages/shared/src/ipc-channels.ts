@@ -29,9 +29,10 @@ import {
 	type McpUpsertInput,
 } from "./mcp";
 import type {
+	BuiltinCapabilityInfo,
 	CatalogPackageType,
 	CatalogSearchResult,
-	ConfiguredPackageInfo,
+	PackageInventory,
 	PackageUpdateInfo,
 	PackageUpdateResult,
 } from "./packages";
@@ -573,30 +574,34 @@ export const PACKAGES_CHANNELS = {
 		"packages:remove",
 		"environment",
 		"mutation",
-	)<{ source: string; scope: "user" | "project"; sessionId?: string }, void>({
+	)<{ source: string; scope: "user" | "project"; projectPath?: string }, void>({
 		source: input.text,
 		scope: input.oneOf("user", "project"),
-		sessionId: input.optional(input.id),
+		projectPath: input.optional(input.text),
 	}),
 	updatePackage: ch(
 		"packages:update",
 		"environment",
 		"mutation",
 	)<
-		{ source: string; scope: "user" | "project"; targetVersion: string; sessionId?: string },
+		{ source: string; scope: "user" | "project"; targetVersion: string; projectPath?: string },
 		PackageUpdateResult
 	>({
 		source: input.text,
 		scope: input.oneOf("user", "project"),
 		targetVersion: input.text,
-		sessionId: input.optional(input.id),
+		projectPath: input.optional(input.text),
 	}),
-	/** 列出 settings.json 已配置的包（「已安装」态匹配用） */
-	listConfiguredPackages: ch(
-		"packages:listConfigured",
+	getPackageInventory: ch(
+		"packages:getInventory",
 		"environment",
 		"read",
-	)<{ sessionId?: string }, ConfiguredPackageInfo[]>({ sessionId: input.optional(input.id) }),
+	)<{ projectPath?: string }, PackageInventory>({ projectPath: input.optional(input.text) }),
+	getBuiltinCapabilities: ch(
+		"packages:getBuiltinCapabilities",
+		"environment",
+		"read",
+	)<Record<string, never>, BuiltinCapabilityInfo[]>({}),
 	/** 只查 npm 最新版本，不重复读取本地安装清单。 */
 	checkPackageUpdates: ch(
 		"packages:checkUpdates",
