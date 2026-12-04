@@ -245,7 +245,14 @@ async function reconcile() {
 		let entries: import("node:fs").Dirent[];
 		try {
 			entries = await readdir(dir, { withFileTypes: true });
-		} catch {
+		} catch (error) {
+			// 从未使用过的环境还没有会话目录；没有索引行和归档记录就没有需要报告的已知历史。
+			const untouched =
+				!nested &&
+				(error as NodeJS.ErrnoException).code === "ENOENT" &&
+				rows().length === 0 &&
+				overlay.size === 0;
+			if (untouched) return;
 			nextIssues.push({ reason: "discovery" });
 			discoveryFailed = true;
 			return;
