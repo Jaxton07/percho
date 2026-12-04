@@ -5,6 +5,7 @@ import { type AssistantMessage, createAssistantMessageEventStream, type Model } 
 import { ProjectTrustStore, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { SessionControlStore } from "../src/session/control-store";
+import { CHANNEL_POST_RULES } from "../src/tools/channels/prompt";
 import type { ChannelService } from "../src/tools/channels/service";
 
 const fixture = vi.hoisted(() => ({ agent: "", root: "", inject: (_session: unknown) => {} }));
@@ -181,7 +182,7 @@ async function withFixture(
 }
 
 test("human post wakes idle subscriber and SDK reads its full author and body", async () => {
-	await withFixture(async ({ backend, receiver, requests, readNext }) => {
+	await withFixture(async ({ backend, receiver, requests, readNext, sessions }) => {
 		const databaseId = (await backend.getChannelDirectory()).databaseId;
 		if (!databaseId) throw new Error("missing channel database");
 		const request = {
@@ -195,6 +196,13 @@ test("human post wakes idle subscriber and SDK reads its full author and body", 
 		await backend.postChannelMessage(request);
 		await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(2));
 		const context = JSON.stringify(requests.filter((r) => r.id === receiver)[1].context);
+		expect(context).toContain(CHANNEL_POST_RULES);
+		expect(sessions.get(receiver)?.messages).toContainEqual(
+			expect.objectContaining({
+				customType: "channel-wakeup",
+				content: expect.stringContaining(CHANNEL_POST_RULES),
+			}),
+		);
 		expect(context).toMatch(/authorKind\\*":\\*"human/);
 		expect(context).toMatch(/name\\*":\\*"用户/);
 		expect(context).toContain(request.body);

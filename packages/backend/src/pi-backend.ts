@@ -177,6 +177,7 @@ import { ChannelBackendHost } from "./tools/channels/backend-host";
 import { type ChannelsExtensionOptions, makeChannelsExtension } from "./tools/channels/extension";
 import { ChannelPostRejectedError } from "./tools/channels/post-rejected";
 import { resolveChannelProject } from "./tools/channels/project";
+import { CHANNEL_POST_RULES } from "./tools/channels/prompt";
 import { ChannelDatabaseService, ChannelService } from "./tools/channels/service";
 import type { ChannelNotificationSnapshotEntry } from "./tools/channels/types";
 import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
@@ -768,7 +769,7 @@ export class PiBackend {
 							customType: "channel-wakeup",
 							display: true,
 							details: { topics, wakeId },
-							content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理；无需行动时直接结束，不要发送无意义确认或客套。`,
+							content: `频道 ${topics.join(", ")} 有新消息。按需使用 channel_read 读取并处理。${CHANNEL_POST_RULES}`,
 						},
 						{ triggerTurn: true, deliverAs: "followUp" },
 					);

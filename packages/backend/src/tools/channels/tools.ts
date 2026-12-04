@@ -1,5 +1,6 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { CHANNEL_POST_RULES } from "./prompt";
 import type { ChannelService } from "./service";
 import type { ChannelActor } from "./types";
 
@@ -97,8 +98,7 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 			annotations: { readOnlyHint: false, destructiveHint: false },
 			promptSnippet: "channel_post({topic, message}) — post a channel message",
 			label: "Post channel message",
-			description:
-				"Post useful new collaboration information to a subscribed channel. The successful result confirms the committed message id, handle and time; do not resend because an unread placeholder omits its body. The author and handle come from the current session, not a role or caller-supplied author; new messages can automatically run subscribers with their existing permissions and incur model costs. Do not send acknowledgements, pleasantries, or repetitive replies; if no action is needed, end without posting.",
+			description: `Post to a subscribed channel. The successful result confirms the committed message id, handle and time; do not resend because an unread placeholder omits its body. The author and handle come from the current session, not a role or caller-supplied author; new messages can automatically run subscribers with their existing permissions and incur model costs. ${CHANNEL_POST_RULES}`,
 			parameters: Type.Object({ topic: Type.String(), message: Type.String() }, strict),
 			async execute(id, params) {
 				return run(async () => {

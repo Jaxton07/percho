@@ -4,7 +4,7 @@ import { useT } from "../../i18n";
 import type { UIMessage } from "../../stores/transcript";
 import { ErrorCard } from "./ErrorCard";
 
-/** 上下文压缩分割线：──── 状态文字 ────（codex/opencode 式）；done 态摘要可点击展开 */
+/** 系统提示：频道唤醒用轻量文本行；上下文压缩保留分割线，完成后可展开摘要。 */
 export function SystemMessage({ message }: { message: Extract<UIMessage, { kind: "system" }> }) {
 	const t = useT();
 	const [expanded, setExpanded] = useState(false);
@@ -12,9 +12,9 @@ export function SystemMessage({ message }: { message: Extract<UIMessage, { kind:
 	if (!compact) {
 		if (message.channelWake) {
 			return (
-				<CompactionDivider>
+				<div className="py-0.5 text-left font-mono text-ui-13 font-semibold break-words text-ink-dim">
 					{t("channelWake.continued", { topics: message.channelWake.topics.join(", ") })}
-				</CompactionDivider>
+				</div>
 			);
 		}
 		const mutex = message.mutex;
