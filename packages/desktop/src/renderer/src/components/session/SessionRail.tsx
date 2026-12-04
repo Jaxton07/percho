@@ -200,7 +200,7 @@ function RailItem({
 			aria-pressed={isActive}
 		>
 			<span className={`rail-capsule h-[2px] ${railLineClass(status, isActive)}`} aria-hidden="true">
-				<span className="flex min-w-0 flex-1 items-center gap-2 pl-2 pr-2.5">
+				<span className="flex min-w-0 flex-1 items-center gap-1.5 pl-2 pr-2.5">
 					{pinned && (
 						<span className="flex shrink-0 text-ink-faint" aria-hidden="true">
 							<PinIcon size={11} />
