@@ -21,9 +21,18 @@ FILES = (
 ROOT = Path("/srv/percho-downloads")
 
 
+def request_for(url):
+    headers = {"User-Agent": "percho-download-mirror"}
+    # GitHub Actions 的共享出口 IP 会被匿名 API 限流（403 rate limit exceeded），
+    # 有 token 时只发给 GitHub API，避免把凭据带到安装包下载地址。
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {token}"
+    return urllib.request.Request(url, headers=headers)
+
+
 def open_url(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "percho-download-mirror"})
-    return urllib.request.urlopen(request, timeout=120)
+    return urllib.request.urlopen(request_for(url), timeout=120)
 
 
 def download(asset, target):

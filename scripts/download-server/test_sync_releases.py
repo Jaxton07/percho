@@ -2,11 +2,29 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from sync_releases import FILES, sync_release
+from sync_releases import FILES, request_for, sync_release
+
+
+class RequestTests(unittest.TestCase):
+    def test_github_api_requests_carry_available_token(self):
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "actions-token"}, clear=False):
+            request = request_for("https://api.github.com/repos/Jaxton07/percho/releases?per_page=100")
+        self.assertEqual(request.get_header("Authorization"), "Bearer actions-token")
+
+    def test_installer_downloads_never_receive_the_token(self):
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "actions-token"}, clear=False):
+            request = request_for("https://objects.githubusercontent.com/asset.dmg")
+        self.assertIsNone(request.get_header("Authorization"))
+
+    def test_anonymous_when_no_token_is_available(self):
+        with patch.dict(os.environ, {}, clear=True):
+            request = request_for("https://api.github.com/repos/Jaxton07/percho/releases")
+        self.assertIsNone(request.get_header("Authorization"))
 
 
 class MirrorTests(unittest.TestCase):
