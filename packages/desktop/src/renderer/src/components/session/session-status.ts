@@ -41,12 +41,11 @@ export function sessionLetter(session: SessionMeta): string {
 
 /**
  * 头像文字色（顶栏胶囊 / 左侧轨道共用）：沿用原来的底色语义，只是把颜色从方块搬到字母上。
- * 只读子代理 accent > 审批琥珀 > 当前/日常墨色 > 其余浅灰。
+ * 审批琥珀 > 当前/日常墨色 > 其余浅灰（只读子代理不进导航投影，不参与这里）。
  * 工作中不在这里：SessionAvatar 直接换成 thinking-orbs 粒子。
  * 头像字形不在这里（JSX 在 SessionAvatar.tsx / SessionRail.tsx）。
  */
 export function sessionAvatarTone(session: SessionMeta, status: SessionStatus, isActive: boolean): string {
-	if (session.readOnly) return "text-accent";
 	if (status === "attention") return "text-amber-500";
 	if (isActive) return "text-ink";
 	if (isDailyCwd(session.cwd)) return "text-ink";

@@ -51,10 +51,6 @@ describe("sessionLetter", () => {
 
 // 顶栏胶囊 / 左侧轨道共用这一份文字色：沿用原底色语义，只是搬到字母上
 describe("sessionAvatarTone", () => {
-	it("只读子代理 accent 优先于一切状态", () => {
-		expect(sessionAvatarTone(meta({ readOnly: true }), "working", true)).toBe("text-accent");
-	});
-
 	it("审批琥珀优先于当前与日常", () => {
 		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "attention", true)).toBe("text-amber-500");
 	});

@@ -130,7 +130,7 @@ function TabPill({
 			} ${ghost ? "tab-dragging" : ""}`}
 			onClick={ghost ? undefined : buttonProps?.onClick}
 		>
-			{pinned && !session.readOnly && (
+			{pinned && (
 				<span className="flex shrink-0 text-ink-faint" aria-hidden="true">
 					<PinIcon size={11} />
 				</span>

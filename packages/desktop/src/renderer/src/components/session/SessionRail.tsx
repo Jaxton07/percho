@@ -11,7 +11,7 @@ import { resolveWorkspaceSessions, useSessionWorkspaceStore } from "../../stores
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { CloseIcon, CoffeeIcon, PinIcon, SubagentIcon } from "../icons";
+import { CloseIcon, CoffeeIcon, PinIcon } from "../icons";
 import {
 	type SessionStatus,
 	sessionAvatarTone,
@@ -211,10 +211,8 @@ function RailItem({
 							status === "working" ? "" : tone
 						}`}
 					>
-						{status === "working" && !session.readOnly ? (
+						{status === "working" ? (
 							<ThinkingOrb state="shaping" size={20} style={{ width: 16, height: 16 }} aria-hidden="true" />
-						) : session.readOnly ? (
-							<SubagentIcon size={11} />
 						) : daily ? (
 							<CoffeeIcon size={10} />
 						) : (
