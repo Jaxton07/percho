@@ -31,7 +31,6 @@ import { useTranscriptStore } from "./transcript";
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
-
 const file = "/project/session.jsonl";
 const meta: SessionMeta = {
 	sessionId: "baseline-session",
@@ -145,6 +144,28 @@ describe("基线完整恢复", () => {
 				ready: true,
 			},
 		]);
+	});
+});
+
+describe("引导气泡随基线重建", () => {
+	it("基线里的引导项在安装后还原成“引导中”气泡，不重复也不丢", async () => {
+		useSessionsStore.setState({ sessions: [meta] });
+		const snapshot = baseline("带引导", "default");
+		snapshot.transcript.pendingMessages = [{ id: "s1", kind: "steer", text: "引导中", images: [] }];
+		api.getSessionBaseline.mockResolvedValueOnce(snapshot);
+		await reloadSessionHistory(meta.sessionId);
+		const entry = useTranscriptStore.getState().bySession[meta.sessionId];
+		const steering = entry?.messages.filter((message) => message.kind === "user" && message.steering);
+		expect(steering).toHaveLength(1);
+		expect(steering?.[0]).toMatchObject({ pending: true, steering: { itemId: "s1" }, text: "引导中" });
+		// 再装一次同一份基线不会叠加气泡
+		api.getSessionBaseline.mockResolvedValueOnce(snapshot);
+		await reloadSessionHistory(meta.sessionId);
+		expect(
+			useTranscriptStore
+				.getState()
+				.bySession[meta.sessionId]?.messages.filter((message) => message.kind === "user" && message.steering),
+		).toHaveLength(1);
 	});
 });
 

@@ -1,7 +1,7 @@
 import type { PendingMessage } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
-import { ChevronRightIcon, TrashIcon, UndoIcon } from "../icons";
+import { ArrowUpIcon, ChevronRightIcon, TrashIcon, UndoIcon } from "../icons";
 
 /** 卡高 / 收起时每张错开 / 展开时卡间距 / 收起时逐级内缩（设计稿定的四个数） */
 const CARD_H = 36;
@@ -15,8 +15,11 @@ const MOTION = "duration-300 ease-[cubic-bezier(.22,1.12,.36,1)]";
 interface PendingQueueProps {
 	/** 只含排队项（引导项在对话区做气泡，不在这里） */
 	items: readonly PendingMessage[];
-	onRestore: (item: PendingMessage) => void;
-	onDelete: (item: PendingMessage) => void;
+	/** 执行端不支持逐条操作（旧远端运行时）时不传，整组操作区都不出现 */
+	onRestore?: (item: PendingMessage) => void;
+	onDelete?: (item: PendingMessage) => void;
+	/** 运行中才给「引导」；暂停/停止/压缩中没有可介入的步骤，传 undefined 即留空位 */
+	onSteer?: (item: PendingMessage) => void;
 }
 
 /**
@@ -24,7 +27,7 @@ interface PendingQueueProps {
  * 收起时只显示顶层整张、后面几张露出一条边；顶层行首的箭头在收起 / 展开之间切换。
  * 条数不上文字，靠叠层表达；读屏由箭头名称报出总数。
  */
-export function PendingQueue({ items, onRestore, onDelete }: PendingQueueProps) {
+export function PendingQueue({ items, onRestore, onDelete, onSteer }: PendingQueueProps) {
 	const t = useT();
 	const [expanded, setExpanded] = useState(false);
 	const count = items.length;
@@ -75,23 +78,36 @@ export function PendingQueue({ items, onRestore, onDelete }: PendingQueueProps) 
 							)}
 						</span>
 						<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">{item.text}</span>
-						<div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-0.5 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100">
-							{/* 渐变遮罩压住文字；不用 backdrop-blur（遮罩边缘会露出直角） */}
-							<span
-								aria-hidden="true"
-								className="absolute inset-0 bg-gradient-to-l from-surface via-surface/90 to-transparent [mask-image:linear-gradient(to_left,black_50%,transparent)]"
-							/>
-							<PendingAction
-								label={t("composer.pendingRestore")}
-								onClick={() => onRestore(item)}
-								icon={<UndoIcon size={14} />}
-							/>
-							<PendingAction
-								label={t("composer.pendingDelete")}
-								onClick={() => onDelete(item)}
-								icon={<TrashIcon size={14} />}
-							/>
-						</div>
+						{(onRestore || onDelete || onSteer) && (
+							<div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-0.5 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100">
+								{/* 渐变遮罩压住文字；不用 backdrop-blur（遮罩边缘会露出直角） */}
+								<span
+									aria-hidden="true"
+									className="absolute inset-0 bg-gradient-to-l from-surface via-surface/90 to-transparent [mask-image:linear-gradient(to_left,black_50%,transparent)]"
+								/>
+								{onRestore && (
+									<PendingAction
+										label={t("composer.pendingRestore")}
+										onClick={() => onRestore(item)}
+										icon={<UndoIcon size={14} />}
+									/>
+								)}
+								{onSteer && (
+									<PendingAction
+										label={t("composer.pendingSteer")}
+										onClick={() => onSteer(item)}
+										icon={<ArrowUpIcon size={14} />}
+									/>
+								)}
+								{onDelete && (
+									<PendingAction
+										label={t("composer.pendingDelete")}
+										onClick={() => onDelete(item)}
+										icon={<TrashIcon size={14} />}
+									/>
+								)}
+							</div>
+						)}
 					</li>
 				);
 			})}

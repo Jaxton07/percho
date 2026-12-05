@@ -134,6 +134,19 @@ it("引导把这条挪到前面，撤回后再回到排队", async () => {
 	]);
 });
 
+it("清空队列后广播空列表，界面据此收掉引导气泡", async () => {
+	const { backend, entry, id } = await fixture();
+	seed(entry, "排队一");
+	const events: number[] = [];
+	const off = backend.onEvent((sessionId, event) => {
+		if (sessionId === id && event.type === "pending_messages") events.push(event.pendingMessages.length);
+	});
+	await backend.clearQueue(id);
+	off();
+	expect(events.at(-1)).toBe(0);
+	expect(backend.getSessionBaseline(id).transcript.pendingMessages).toEqual([]);
+});
+
 it("未知身份直接报错，不静默成功", async () => {
 	const { backend, id } = await fixture();
 	await expect(backend.queueAction({ sessionId: id, itemId: "missing", action: "delete" })).rejects.toThrow(

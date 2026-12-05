@@ -11,6 +11,7 @@ import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { isRetiredRemoteDailyCwd } from "../../lib/daily";
+import { steerPendingMessage } from "../../lib/pending-queue";
 import {
 	appendDraftInput,
 	type DraftEntry,
@@ -39,11 +40,7 @@ export const PENDING_LIMIT = 3;
  */
 const LOCAL_SLASH_COMMANDS = new Set(["compact", "name", "export", "settings"]);
 
-function localSlashCommand(input: {
-	content: string;
-	hasDocument: boolean;
-	hasImages: boolean;
-}): boolean {
+function localSlashCommand(input: { content: string; hasDocument: boolean; hasImages: boolean }): boolean {
 	if (input.hasDocument || input.hasImages || !input.content.startsWith("/")) return false;
 	const name = input.content.slice(1).split(/\s+/)[0] ?? "";
 	return LOCAL_SLASH_COMMANDS.has(name);
@@ -274,7 +271,11 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			!localSlashCommand({ content, hasDocument: Boolean(document), hasImages: images.length > 0 }) &&
 			pendingMessages.length >= PENDING_LIMIT
 		) {
-			pushToast("warning", "composer.queueFullTitle", t("composer.queueFullDetail", { count: PENDING_LIMIT }));
+			pushToast(
+				"warning",
+				"composer.queueFullTitle",
+				t("composer.queueFullDetail", { count: PENDING_LIMIT }),
+			);
 			return;
 		}
 		// 同步锁：`sending` 下一帧才生效，挡不住「draft 页要先 await 转正」这个窗口里的第二次触发
@@ -321,10 +322,23 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				action: "restore",
 			});
 			if (result.restored)
-				useDraftStore.getState().updateDraft(sessionId, (d) => appendDraftInput(d, result.restored as QueuedInput));
+				useDraftStore
+					.getState()
+					.updateDraft(sessionId, (d) => appendDraftInput(d, result.restored as QueuedInput));
 			requestAnimationFrame(() => {
 				if (useSessionsStore.getState().activeSessionId === sessionId) focus();
 			});
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error), sessionId);
+		}
+	};
+
+	/** 引导：让这条在当前步骤结束后生效；成功后排到对话区，排队区不再显示它。 */
+	const handleSteerItem = async (item: PendingMessage) => {
+		const sessionId = options.activeSessionId;
+		if (!sessionId) return;
+		try {
+			await steerPendingMessage(sessionId, item);
 		} catch (error) {
 			setError(error instanceof Error ? error.message : String(error), sessionId);
 		}
@@ -360,5 +374,6 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		handleStop,
 		handleRestoreItem,
 		handleDeleteItem,
+		handleSteerItem,
 	};
 }

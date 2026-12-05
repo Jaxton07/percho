@@ -12,6 +12,7 @@ import {
 	type SessionCloseIntent,
 	type SessionMeta,
 	sameEnvironment,
+	syncSteeringUserMessages,
 } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
@@ -1212,7 +1213,7 @@ export async function synchronizeEnvironmentSessions(
 				return {
 					bySession: {
 						...state.bySession,
-						[id]: {
+						[id]: syncSteeringUserMessages({
 							...(previous ?? { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] }),
 							streaming: null,
 							agentActive: summary.streaming,
@@ -1227,7 +1228,7 @@ export async function synchronizeEnvironmentSessions(
 									? "streaming"
 									: "idle",
 							pendingMessages: summary.pendingMessages,
-						},
+						}),
 					},
 				};
 			});

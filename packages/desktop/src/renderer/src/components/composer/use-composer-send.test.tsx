@@ -4,13 +4,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberDailyDirectory } from "../../lib/daily";
+import { withdrawPendingMessage } from "../../lib/pending-queue";
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/drafts";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useComposerSend } from "./use-composer-send";
 
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
-
 
 const { prompt, clearQueue, queueAction, compact, setSessionName, sessions } = vi.hoisted(() => ({
 	prompt: vi.fn(),
@@ -162,7 +162,11 @@ describe("多附件输入不能被历史展示引用替换", () => {
 		});
 		const actions = composer();
 		await actions.handleRestoreItem(pending("queued one"), () => {});
-		expect(queueAction).toHaveBeenCalledWith({ sessionId: "fixture", itemId: "queued one", action: "restore" });
+		expect(queueAction).toHaveBeenCalledWith({
+			sessionId: "fixture",
+			itemId: "queued one",
+			action: "restore",
+		});
 		expect(useDraftStore.getState().bySession.fixture?.images).toEqual(images);
 		await actions.handleSend();
 		expect(prompt.mock.calls[0]?.[0]?.images).toEqual(images);
@@ -235,6 +239,31 @@ describe("三条待发送名额", () => {
 		expect(useDraftStore.getState().bySession.fixture).toBeUndefined();
 	});
 
+	it("引导把这条从排队区移到对话区气泡，撤回后回到排队区", async () => {
+		seed([pending("one"), pending("two")]);
+		queueAction.mockResolvedValueOnce({
+			pendingMessages: [{ ...pending("two"), kind: "steer" }, pending("one")],
+		});
+		await composer().handleSteerItem(pending("two"));
+		expect(queueAction).toHaveBeenCalledWith({ sessionId: "fixture", itemId: "two", action: "steer" });
+		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages.map((item) => item.kind)).toEqual(
+			["steer", "queue"],
+		);
+		const bubble = useTranscriptStore
+			.getState()
+			.bySession.fixture?.messages.find((item) => item.kind === "user");
+		expect(bubble).toMatchObject({ pending: true, steering: { itemId: "two" }, text: "two" });
+		queueAction.mockResolvedValueOnce({ pendingMessages: [pending("one"), pending("two")] });
+		await withdrawPendingMessage("fixture", "two");
+		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages).toEqual([
+			pending("one"),
+			pending("two"),
+		]);
+		expect(
+			useTranscriptStore.getState().bySession.fixture?.messages.some((item) => item.kind === "user"),
+		).toBe(false);
+	});
+
 	it("暂停时不设名额上限，恢复路径不被队列堵死", async () => {
 		seed([pending("one"), pending("two"), pending("three")], false, true);
 		useDraftStore.getState().updateDraft("fixture", () => ({
@@ -259,8 +288,7 @@ describe("运行展示不放宽原发送资格", () => {
 					agentActive: true,
 					phase: "idle",
 					compacting: reason === "compacting",
-					pendingMessages:
-						reason === "full-queue" ? [pending("one"), pending("two"), pending("three")] : [],
+					pendingMessages: reason === "full-queue" ? [pending("one"), pending("two"), pending("three")] : [],
 				},
 			},
 		}));

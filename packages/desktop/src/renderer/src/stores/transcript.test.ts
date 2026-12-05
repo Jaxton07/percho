@@ -6,6 +6,7 @@ import {
 	REDUCED_EVENT_TYPES,
 	reduceEvent,
 	removeOptimisticUserMessage,
+	syncSteeringUserMessages,
 } from "@percho/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useTranscriptStore } from "./transcript";
@@ -907,6 +908,33 @@ describe("transcript reducer", () => {
 		// SDK 自己的 queue_update 不再驱动 UI 状态
 		state = reduceEvent(state, ev("queue_update", { steering: [], followUp: ["旧通道"] }));
 		expect(state.pendingMessages).toEqual([]);
+	});
+
+	it("引导气泡跟着列表走：有这条就补气泡，投递后收掉，message_start 原位转正", () => {
+		const steer = (id: string) => ({ id, kind: "steer" as const, text: id, images: [] });
+		let state = reduceEvent(emptyTranscript(), ev("pending_messages", { pendingMessages: [steer("s1")] }));
+		expect(state.messages).toHaveLength(1);
+		expect(state.messages[0]).toMatchObject({ pending: true, steering: { itemId: "s1" } });
+		// 重复事件不重复插气泡
+		state = syncSteeringUserMessages(state);
+		expect(state.messages).toHaveLength(1);
+		// 列表里没有这条了 = 已投递或被清空
+		state = reduceEvent(state, ev("pending_messages", { pendingMessages: [] }));
+		expect(state.messages).toHaveLength(0);
+
+		// 投递：message_start 认领位置，气泡转成真实用户消息
+		state = reduceEvent(emptyTranscript(), ev("pending_messages", { pendingMessages: [steer("s2")] }));
+		state = reduceEvent(state, {
+			type: "message_start",
+			message: {
+				role: "user",
+				content: [{ type: "text", text: "s2" }],
+				timestamp: 10,
+			},
+		} as never);
+		expect(state.messages).toHaveLength(1);
+		expect(state.messages[0]).toMatchObject({ kind: "user", text: "s2" });
+		expect((state.messages[0] as { pending?: boolean }).pending).toBeUndefined();
 	});
 
 	it("show_image：结束时按原工具位置把图片放在后续正文之前", () => {

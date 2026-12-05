@@ -1,5 +1,5 @@
-import type { PendingMessage } from "@percho/shared";
 import { readFileSync } from "node:fs";
+import type { PendingMessage } from "@percho/shared";
 import {
 	type AgentSessionEvent,
 	emptyTranscript,
@@ -50,7 +50,6 @@ import { useTranscriptStore } from "./transcript";
 
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
-
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -355,6 +354,33 @@ describe("session loader owns flights and data, not navigation", () => {
 		expect(useTranscriptStore.getState().bySession.paused?.pendingMessages).toEqual([]);
 		expect(emptyTranscript().compactionPause).toBeNull();
 	});
+	it("摘要里的引导项在装载后重建气泡（切走再切回、重载同一路径）", async () => {
+		const f = fixture("steer");
+		pi.getLoadedSessions.mockResolvedValue([
+			{
+				meta: meta("steer"),
+				sequence: 1,
+				pendingMessages: [{ id: "s1", kind: "steer", text: "引导中", images: [] }],
+				permissionMode: "default",
+				streaming: true,
+				compacting: false,
+				compactionPause: null,
+			},
+		]);
+		await f.loader.loadSessionBundle("steer");
+		const entry = useTranscriptStore.getState().bySession.steer;
+		const steering = entry?.messages.filter((message) => message.kind === "user" && message.steering);
+		expect(steering).toHaveLength(1);
+		expect(steering?.[0]).toMatchObject({ pending: true, steering: { itemId: "s1" } });
+		// 同一份摘要再装一次不会叠加
+		await f.loader.loadSessionBundle("steer");
+		expect(
+			useTranscriptStore
+				.getState()
+				.bySession.steer?.messages.filter((message) => message.kind === "user" && message.steering),
+		).toHaveLength(1);
+	});
+
 	it("forget invalidates old file landing; old finally cannot remove a new flight", async () => {
 		const f = fixture("file"),
 			old = deferred<SessionMeta>(),

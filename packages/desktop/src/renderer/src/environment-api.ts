@@ -324,6 +324,17 @@ function argumentsFor(method: string, value: unknown, environment: EnvironmentRe
 const cached = new WeakMap<PiApi, Map<string, EnvironmentApi>>();
 
 /** Explicit target/ref only; selection and async completion never redirect this object. */
+/**
+ * 执行环境是否提供某个通道。旧版远端运行时没有新通道：调用会抛「does not support」，
+ * 所以在给按钮之前先问一句，别把会报错的入口摆出来。
+ */
+export function environmentSupports(reference: EnvironmentRef | string, method: EnvironmentMethod): boolean {
+	const environment =
+		typeof reference === "string" ? environmentEntityRef(reference).environment : environmentRef(reference);
+	const raw = getPi().forEnvironment(environment) as Record<string, unknown>;
+	return typeof raw[method] === "function";
+}
+
 export function getExecutionApi(reference: EnvironmentRef | string): EnvironmentApi {
 	const environment =
 		typeof reference === "string" ? environmentEntityRef(reference).environment : environmentRef(reference);

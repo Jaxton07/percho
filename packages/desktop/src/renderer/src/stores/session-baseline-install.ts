@@ -1,4 +1,4 @@
-import type { SessionBaseline } from "@percho/shared";
+import { type SessionBaseline, syncSteeringUserMessages } from "@percho/shared";
 import { measureRendererSwitch } from "../lib/session-switch-probe";
 import { sessionDetailKeys } from "../lib/session-view-keys";
 import { finishSessionBaseline } from "./session-event-boundary";
@@ -20,7 +20,7 @@ export function installSessionBaseline(
 		useTranscriptStore.setState((state) => ({
 			bySession: {
 				...state.bySession,
-				[sessionId]: {
+				[sessionId]: syncSteeringUserMessages({
 					...baseline.transcript,
 					channelWakePause:
 						baseline.channelWakePause !== undefined
@@ -37,7 +37,7 @@ export function installSessionBaseline(
 					phase: previous?.pendingPermissions.length ? "awaiting_permission" : baseline.transcript.phase,
 					pendingPermissions: previous?.pendingPermissions ?? [],
 					pendingDialogs: previous?.pendingDialogs ?? [],
-				},
+				}),
 			},
 		}));
 		land?.();

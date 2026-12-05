@@ -13,7 +13,9 @@ import {
 	emptyTranscript,
 	reduceEvent,
 	removeOptimisticUserMessage,
+	removeSteeringUserMessage,
 	type SessionPhase,
+	syncSteeringUserMessages,
 	type SessionTranscriptState,
 	type StreamingState,
 	type SubagentRunUi,
@@ -73,6 +75,8 @@ interface TranscriptStore {
 	) => string;
 	/** 发送失败撤回乐观气泡（已认领的不动） */
 	removeOptimisticUser: (sessionId: string, id: string) => void;
+	/** 撤回引导：移除对应的“引导中”气泡 */
+	removeSteeringUser: (sessionId: string, itemId: string) => void;
 	/** 清除完成未读标记（切到该会话/回到 chat 视图时调用） */
 	markCompletionSeen: (sessionId: string) => void;
 	addPermission: (sessionId: string, req: PermissionRequest) => void;
@@ -153,6 +157,15 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			const current = state.bySession[sessionId];
 			if (!current) return state;
 			const next = removeOptimisticUserMessage(current, id);
+			if (next === current) return state;
+			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
+		});
+	},
+	removeSteeringUser: (sessionId, itemId) => {
+		set((state) => {
+			const current = state.bySession[sessionId];
+			if (!current) return state;
+			const next = removeSteeringUserMessage(current, itemId);
 			if (next === current) return state;
 			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
 		});
@@ -270,11 +283,16 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 				current?.messages.filter(
 					(message) => message.kind === "system" && !message.compact && !message.channelWake,
 				) ?? [];
+			const rebuilt = syncSteeringUserMessages({
+				...(current ?? emptyTranscript()),
+				messages: [...notices, ...messages],
+				pendingMessages: current?.pendingMessages ?? [],
+			});
 			return {
 				bySession: {
 					...state.bySession,
 					[sessionId]: {
-						messages: [...notices, ...messages],
+						messages: rebuilt.messages,
 						baselineRevision: (current?.baselineRevision ?? 0) + 1,
 						streaming: null,
 						phase: "idle",
@@ -299,16 +317,9 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 	},
 	setPendingMessages: (sessionId, queue) => {
 		set((state) => {
-			const current = state.bySession[sessionId];
-			return {
-				bySession: {
-					...state.bySession,
-					[sessionId]: {
-						...(current ?? { ...EMPTY_ENTRY }),
-						pendingMessages: queue,
-					},
-				},
-			};
+			const current = state.bySession[sessionId] ?? EMPTY_ENTRY;
+			const next = syncSteeringUserMessages({ ...current, pendingMessages: queue });
+			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
 		});
 	},
 	loadTodos: (sessionId, todos) => {

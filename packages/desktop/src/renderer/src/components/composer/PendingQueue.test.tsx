@@ -26,17 +26,27 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-const render = (items: PendingMessage[], handlers: Partial<Parameters<typeof PendingQueue>[0]> = {}) => {
+const render = (
+	items: PendingMessage[],
+	handlers: {
+		onRestore?: (item: PendingMessage) => void;
+		onDelete?: (item: PendingMessage) => void;
+		onSteer?: (item: PendingMessage) => void;
+	} = { onRestore: () => {}, onDelete: () => {} },
+) => {
 	act(() =>
 		root.render(
 			<PendingQueue
 				items={items}
-				onRestore={handlers.onRestore ?? (() => {})}
-				onDelete={handlers.onDelete ?? (() => {})}
+				onRestore={handlers.onRestore}
+				onDelete={handlers.onDelete}
+				onSteer={handlers.onSteer}
 			/>,
 		),
 	);
 };
+
+const actionButtons = (index: number) => [...(cards()[index]?.querySelectorAll("button") ?? [])];
 
 const cards = () => [...host.querySelectorAll("[data-card]")];
 const toggle = () => host.querySelector<HTMLButtonElement>("[data-stack-toggle]");
@@ -76,6 +86,30 @@ it("收起时后面几张不接收指针，展开后恢复", () => {
 	expect(cards()[1]?.className).toContain("pointer-events-none");
 	act(() => toggle()?.click());
 	expect(cards()[1]?.className).not.toContain("pointer-events-none");
+});
+
+it("执行端不支持逐条操作时，一张卡上不出现任何操作按钮（旧远端运行时降级）", () => {
+	render([pending("one"), pending("two")], {});
+	expect(cards()).toHaveLength(2);
+	expect(host.querySelectorAll("button")).toHaveLength(1); // 只剩展开箭头
+	expect(host.querySelector("[aria-label='composer.pendingRestore']")).toBeNull();
+});
+
+it("引导只在传了 onSteer 时出现，撤回后位置由外层重排", () => {
+	render([pending("one")]);
+	expect(actionButtons(0).map((button) => button.getAttribute("aria-label"))).toEqual([
+		"composer.pendingRestore",
+		"composer.pendingDelete",
+	]);
+	const onSteer = vi.fn();
+	render([pending("one")], { onRestore: () => {}, onDelete: () => {}, onSteer });
+	expect(actionButtons(0).map((button) => button.getAttribute("aria-label"))).toEqual([
+		"composer.pendingRestore",
+		"composer.pendingSteer",
+		"composer.pendingDelete",
+	]);
+	act(() => actionButtons(0)[1]?.click());
+	expect(onSteer).toHaveBeenCalledWith(pending("one"));
 });
 
 it("取回与删除各自只动被点的那一条", () => {

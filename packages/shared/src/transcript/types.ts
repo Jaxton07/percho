@@ -75,6 +75,11 @@ export type UIMessage =
 			 * 仅 UI 态——不入历史、不入 trace、不写盘；认出后即清。
 			 */
 			pending?: boolean;
+			/**
+			 * 引导中：这条已交给引导队列、还没进入上下文。带 pending 一起存在，
+			 * 气泡只在待发送列表里还有这条（`itemId`）时成立；投递或清空后由列表事件清掉。
+			 */
+			steering?: { itemId: string };
 	  })
 	| (UIBaseMessage & {
 			kind: "assistant";

@@ -9,6 +9,7 @@ import { extractSubagentRuns, subagentUiStatus } from "../subagent";
 import { sameSubagentData, sameSubagentUi } from "../subagent-equality";
 import { readSubagentInputText } from "../subagent-input";
 import { extractTodos, TODO_TOOL_NAME } from "../todo";
+import { syncSteeringUserMessages } from "./pending-user";
 import {
 	emptyStreaming,
 	extractEditPatch,
@@ -868,9 +869,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			});
 			return final.pendingLlmError ? commitLlmErrorCard(final, final.pendingLlmError) : final;
 		}
-		case "pending_messages":
+		case "pending_messages": {
 			// Percho 投影：投递、清空、逐条操作、跨进程快照都推新数组（SDK queue_update 只留作 SDK 侧事实）
-			return { ...state, pendingMessages: [...event.pendingMessages] };
+			const next = { ...state, pendingMessages: [...event.pendingMessages] };
+			// 引导气泡的存在依据就是这个列表：这条没了（已投递 / 被清空）就收掉，新出现的就补上
+			return syncSteeringUserMessages(next);
+		}
 		case "queue_update":
 			return state;
 		case "channel_wake_pause":

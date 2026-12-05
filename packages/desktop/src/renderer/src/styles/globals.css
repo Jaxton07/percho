@@ -1082,6 +1082,32 @@ code {
 	}
 }
 
+/* 引导中的用户气泡：一道横向高光扫过。白色叠加——浅灰底上用 ink 只会变脏，
+   深色主题把强度压到 14%。只在未进入上下文期间挂在气泡上。 */
+.queue-sweep {
+	background-image: linear-gradient(100deg, transparent 44%, rgb(255 255 255 / 0.8) 50%, transparent 56%);
+	background-size: 220% 100%;
+	background-repeat: no-repeat;
+	animation: queue-sweep 2.6s linear infinite;
+}
+[data-theme="dark"] .queue-sweep {
+	background-image: linear-gradient(100deg, transparent 44%, rgb(255 255 255 / 0.14) 50%, transparent 56%);
+}
+@keyframes queue-sweep {
+	from {
+		background-position: 180% 0;
+	}
+	to {
+		background-position: -80% 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.queue-sweep {
+		animation: none;
+		opacity: 0;
+	}
+}
+
 /* markstream-react 视觉覆写：组件样式均为 :where() 零优先级，此处规则必覆盖；对齐原 react-markdown 设计 */
 .markdown-body {
 	--link-color: var(--color-accent);

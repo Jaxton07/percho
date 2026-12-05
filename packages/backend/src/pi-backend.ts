@@ -3319,10 +3319,10 @@ export class PiBackend {
 
 	/** 队列被逐条操作改动后主动广播：SDK 只在自己的入队/投递路径上发 queue_update。 */
 	private publishQueueUpdate(sessionId: string, entry: RegisteredSession): void {
-		this.publishEvent(
-			sessionId,
-			{ type: "pending_messages", pendingMessages: this.projectPendingMessages(entry) } as SessionEvent,
-		);
+		this.publishEvent(sessionId, {
+			type: "pending_messages",
+			pendingMessages: this.projectPendingMessages(entry),
+		} as SessionEvent);
 	}
 
 	/** 对一条待发送消息做动作：引导 / 撤回 / 取回 / 删除，返回最新列表与被取回的内容。 */
@@ -3402,6 +3402,8 @@ export class PiBackend {
 					};
 				});
 		const cleared = entry.session.clearQueue();
+		// 清空后主动广播：引导气泡与排队区都以这份列表为准（停止走这条路）
+		this.publishPendingMessages(sessionId);
 		return {
 			steering: cleared.steering.map(composerQueueText),
 			followUp: cleared.followUp.map(composerQueueText),
