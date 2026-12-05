@@ -81,6 +81,7 @@ const tools: Record<string, ActivityStatusKind> = {
 	write: "edit",
 	codemode: "command",
 	webfetch: "web",
+	web_search: "web",
 	subagent: "subagent",
 	subagent_send: "subagentSend",
 	subagent_wait: "subagentWait",

@@ -41,3 +41,55 @@ export function removeOptimisticUserMessage(
 	if (index === -1) return state;
 	return { ...state, messages: [...state.messages.slice(0, index), ...state.messages.slice(index + 1)] };
 }
+
+/** 撤回引导或队列被清空时移除对应气泡（只动仍是 pending 的引导气泡）。 */
+export function removeSteeringUserMessage<T extends SessionTranscriptState>(state: T, itemId: string): T {
+	const index = state.messages.findIndex(
+		(message) => message.kind === "user" && message.pending === true && message.steering?.itemId === itemId,
+	);
+	if (index === -1) return state;
+	return { ...state, messages: [...state.messages.slice(0, index), ...state.messages.slice(index + 1)] };
+}
+
+/**
+ * 让“引导中”气泡与待发送列表对齐：
+ * - 列表里有、对话区没有 → 补上来（切回会话 / 重载 / 别的窗口引导时都靠这条重建）
+ * - 列表里没有、对话区还挂着 → 收掉（已投递或被清空）
+ * 同一条消息只呈现一次：气泡与列表项按 `itemId` 一对一。
+ */
+export function syncSteeringUserMessages<T extends SessionTranscriptState>(state: T): T {
+	const steering = state.pendingMessages.filter((item) => item.kind === "steer");
+	const alive = new Set(steering.map((item) => item.id));
+	const present = new Set(
+		state.messages.flatMap((message) =>
+			message.kind === "user" && message.pending === true && message.steering
+				? [message.steering.itemId]
+				: [],
+		),
+	);
+	const kept = state.messages.filter(
+		(message) =>
+			!(
+				message.kind === "user" &&
+				message.pending === true &&
+				message.steering &&
+				!alive.has(message.steering.itemId)
+			),
+	);
+	const added = steering
+		.filter((item) => !present.has(item.id))
+		.map(
+			(item): UIMessage => ({
+				kind: "user",
+				id: `steer:${item.id}`,
+				text: item.text,
+				document: item.document,
+				images: item.images,
+				timestamp: Date.now(),
+				pending: true,
+				steering: { itemId: item.id },
+			}),
+		);
+	if (kept.length === state.messages.length && added.length === 0) return state;
+	return { ...state, messages: [...kept, ...added] };
+}

@@ -1,3 +1,4 @@
+import type { PendingMessage } from "@percho/shared";
 import {
 	buildLlmUiError,
 	emptyTranscript,
@@ -13,6 +14,9 @@ import { rememberDailyDirectory } from "../lib/daily";
 import { canRetryError } from "../lib/error-retry";
 import { retryFailedTurn } from "./session-retry";
 import { useTranscriptStore } from "./transcript";
+
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
 const { retry, prompt, toast, sessions } = vi.hoisted(() => ({
 	retry: vi.fn(),
@@ -190,7 +194,7 @@ describe("failed turn retry", () => {
 		{ agentActive: true },
 		{ phase: "streaming" as const },
 		{ compacting: true },
-		{ followUpQueue: ["queued"] },
+		{ pendingMessages: [pending("queued")] },
 		{ retrying: { attempt: 1, maxAttempts: 2, delayMs: 1 } },
 	])("disables retry while busy: %j", (busy) => {
 		expect(canRetryError({ ...emptyTranscript(), messages: [errorCard()], ...busy }, "failure")).toBe(false);

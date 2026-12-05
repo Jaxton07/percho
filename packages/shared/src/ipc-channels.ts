@@ -61,6 +61,8 @@ import type {
 	LoadedResources,
 	LoadedSessionSummary,
 	PendingInteractions,
+	PendingMessageAction,
+	PendingMessageActionResult,
 	PermissionAnswer,
 	PermissionConfigInfo,
 	PermissionMode,
@@ -447,6 +449,16 @@ export const SESSION_CHANNELS = {
 		"environment",
 		"read",
 	)<{ sessionId: string }, ContextUsageInfo | null>({ sessionId: input.id }),
+	/** 对一条待发送消息做动作：引导 / 撤回 / 取回 / 删除，返回最新列表与被取回的内容 */
+	queueAction: ch(
+		"session:queueAction",
+		"environment",
+		"mutation",
+	)<{ sessionId: string; itemId: string; action: PendingMessageAction }, PendingMessageActionResult>({
+		sessionId: input.id,
+		itemId: input.id,
+		action: input.oneOf("steer", "unsteer", "restore", "delete"),
+	}),
 	/** 清空运行中排队的消息，返回被清内容（还原草稿用） */
 	clearQueue: ch(
 		"session:clearQueue",

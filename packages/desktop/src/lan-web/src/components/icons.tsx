@@ -1,5 +1,4 @@
-/** lan-web 内联 SVG 图标库（UX v2）：path 全部从设计稿 .local/design/ux/lan_observer/index.html
- *  `<symbol>` 块搬运。惯例同桌面端 renderer/src/components/icons/（函数组件 + currentColor），
+/** lan-web 内联 SVG 图标库（UX v2）：path 全部取自设计原稿的 `<symbol>` 块。惯例同桌面端 renderer/src/components/icons/（函数组件 + currentColor），
  *  零依赖（不引图标库）。除 StopIcon 实心填充外均为 1.6–2.4px stroke round。 */
 
 interface IconProps {

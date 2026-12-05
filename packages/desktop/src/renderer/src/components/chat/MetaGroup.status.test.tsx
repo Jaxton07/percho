@@ -64,6 +64,7 @@ it.each([
 	["write", "", "正在编辑相关文件", "Editing relevant files"],
 	["codemode", "", "正在执行命令", "Running a command"],
 	["webfetch", "", "正在联网查询", "Searching online"],
+	["web_search", "", "正在联网查询", "Searching online"],
 	["subagent", "", "正在派发子代理任务", "Dispatching subagent tasks"],
 	["subagent_send", "", "正在向子代理发送消息", "Messaging subagent"],
 	["subagent_wait", "", "正在等待子代理", "Waiting for subagents"],

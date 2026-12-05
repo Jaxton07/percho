@@ -24,6 +24,7 @@ import {
 	updateToolActivity,
 } from "./helpers";
 import { buildRoundErrorCard, isLlmErrorRound } from "./llm-errors";
+import { syncSteeringUserMessages } from "./pending-user";
 import type {
 	CompactionUiState,
 	SessionTranscriptState,
@@ -290,6 +291,7 @@ export const REDUCED_EVENT_TYPES = [
 	"tool_execution_update",
 	"tool_execution_end",
 	"queue_update",
+	"pending_messages",
 	"compaction_start",
 	"compaction_end",
 	"compaction_pause",
@@ -867,9 +869,14 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			});
 			return final.pendingLlmError ? commitLlmErrorCard(final, final.pendingLlmError) : final;
 		}
+		case "pending_messages": {
+			// Percho 投影：投递、清空、逐条操作、跨进程快照都推新数组（SDK queue_update 只留作 SDK 侧事实）
+			const next = { ...state, pendingMessages: [...event.pendingMessages] };
+			// 引导气泡的存在依据就是这个列表：这条没了（已投递 / 被清空）就收掉，新出现的就补上
+			return syncSteeringUserMessages(next);
+		}
 		case "queue_update":
-			// SDK 整组下发（steering 桌面端不用）；投递/清空都由 SDK 侧触发后推新数组
-			return { ...state, followUpQueue: [...event.followUp] };
+			return state;
 		case "channel_wake_pause":
 			return { ...state, channelWakePause: event.pause };
 		case "compaction_pause":

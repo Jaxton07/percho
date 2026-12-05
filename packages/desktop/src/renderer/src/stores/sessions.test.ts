@@ -1,3 +1,4 @@
+import type { PendingMessage } from "@percho/shared";
 import {
 	composerDocumentFromText,
 	emptyTranscript,
@@ -101,6 +102,9 @@ import {
 import { useToastsStore } from "./toasts";
 import { useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
+
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
 describe("退役远程日常入口", () => {
 	const environment = {
@@ -361,7 +365,7 @@ beforeEach(() => {
 				transcript: {
 					...emptyTranscript(),
 					messages: messagesToUIMessages(history),
-					followUpQueue: queue,
+					pendingMessages: queue,
 					todos,
 					compactionPause:
 						loaded?.find((item: { meta: SessionMeta }) => item.meta.sessionId === sessionId)
@@ -669,7 +673,7 @@ describe("switchSession", () => {
 			{
 				meta: { ...meta, sessionId: "paused", cwd: "/fixture" },
 				sequence: 3,
-				followUpQueue: ["pending"],
+				pendingMessages: [pending("pending")],
 				streaming: false,
 				compacting: false,
 				permissionMode: "default",
@@ -679,7 +683,7 @@ describe("switchSession", () => {
 		await synchronizeEnvironmentSessions(environment, invalidateEnvironmentSessions(environment));
 		expect(useTranscriptStore.getState().bySession[id]).toMatchObject({
 			compactionPause: { reason: "still-over-threshold" },
-			followUpQueue: ["pending"],
+			pendingMessages: [pending("pending")],
 			agentActive: false,
 		});
 		piMock.getLoadedSessions.mockResolvedValue([]);
@@ -687,7 +691,7 @@ describe("switchSession", () => {
 		expect(useTranscriptStore.getState().bySession[id]).toMatchObject({
 			compactionPause: null,
 			summarizationRetry: null,
-			followUpQueue: [],
+			pendingMessages: [],
 		});
 	});
 	it("离线或恢复中的远端会话只展示缓存，不请求尚未接续的服务", async () => {
@@ -1046,7 +1050,9 @@ describe("switchSession 懒加载兑底", () => {
 			activeSessionId: "s2",
 		});
 		// 已有 entry、没有打开中的历史装载 → 不因切换擅自重置条目
-		useTranscriptStore.getState().setFollowUpQueue("s2", ["pending"]);
+		useTranscriptStore
+			.getState()
+			.applyEvent("s2", { type: "pending_messages", pendingMessages: [pending("pending")] });
 		useSessionsStore.getState().switchSession("s2");
 		expect(piMock.getSessionMessages).not.toHaveBeenCalled();
 
@@ -1314,7 +1320,7 @@ describe("incident: events after GC close and immediate selection", () => {
 			activeSessionId: "other",
 			cwd: "/fixture",
 		});
-		useTranscriptStore.getState().setFollowUpQueue(id, []);
+		useTranscriptStore.getState().applyEvent(id, { type: "pending_messages", pendingMessages: [] });
 		const oldToken = beginSessionBaseline(id);
 		finishSessionBaseline(id, oldToken, 10000, () => {});
 		finishSessionHistory(id);
@@ -1358,7 +1364,9 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 			cwd: "/p",
 		});
 		// 重开后以新实例基线为准。
-		useTranscriptStore.getState().setFollowUpQueue("b", ["kept"]);
+		useTranscriptStore
+			.getState()
+			.applyEvent("b", { type: "pending_messages", pendingMessages: [pending("kept")] });
 		const closing = deferred<{ closed: boolean }>();
 		piMock.closeSession.mockImplementationOnce(() => closing.promise);
 		piMock.openSession.mockResolvedValueOnce(realMeta("b", "/p"));
@@ -1380,7 +1388,7 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		const state = useSessionsStore.getState();
 		expect(state.activeSessionId).toBe("b");
 		expect(state.sessions.map((s) => s.sessionId)).toEqual(["a", "b"]);
-		expect(useTranscriptStore.getState().bySession.b?.followUpQueue).toEqual([]);
+		expect(useTranscriptStore.getState().bySession.b?.pendingMessages).toEqual([]);
 		// Characteristic: this path reloads backend/meta only, and currently does not repair
 		// a manually inconsistent cwd mirror. Ticket 10 must decide the projection/commit behavior.
 		expect(state.sessions.find((s) => s.sessionId === state.activeSessionId)?.cwd).toBe("/p");
@@ -1417,7 +1425,9 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		piMock.closeSession.mockImplementationOnce(() => closing.promise);
 		piMock.openSession.mockResolvedValueOnce(realMeta("b", "/p"));
 		// b 已有 transcript（真实场景：它是被 GC 判定可卸的已打开会话）→ 切换不触发懒加载
-		useTranscriptStore.getState().setFollowUpQueue("b", ["kept"]);
+		useTranscriptStore
+			.getState()
+			.applyEvent("b", { type: "pending_messages", pendingMessages: [pending("kept")] });
 
 		const unloading = useSessionsStore.getState().unloadSession("b");
 		useSessionsStore.getState().switchSession("b");
@@ -1439,7 +1449,9 @@ describe("GC close 在途的选择竞态（spec D5）", () => {
 		const closing = deferred<{ closed: boolean }>();
 		piMock.closeSession.mockImplementationOnce(() => closing.promise);
 		piMock.openSession.mockResolvedValueOnce(realMeta("b", "/p"));
-		useTranscriptStore.getState().setFollowUpQueue("b", ["kept"]);
+		useTranscriptStore
+			.getState()
+			.applyEvent("b", { type: "pending_messages", pendingMessages: [pending("kept")] });
 
 		const unloading = useSessionsStore.getState().unloadSession("b");
 		useSessionsStore.getState().switchSession("b");

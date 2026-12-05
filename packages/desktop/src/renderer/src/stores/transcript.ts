@@ -2,6 +2,7 @@ import type {
 	ComposerDocument,
 	ExtensionDialogRequest,
 	ImageInput,
+	PendingMessage,
 	SessionEvent,
 	PermissionRequest as SharedPermissionRequest,
 	TodoItem,
@@ -12,10 +13,12 @@ import {
 	emptyTranscript,
 	reduceEvent,
 	removeOptimisticUserMessage,
+	removeSteeringUserMessage,
 	type SessionPhase,
 	type SessionTranscriptState,
 	type StreamingState,
 	type SubagentRunUi,
+	syncSteeringUserMessages,
 	type UIMessage,
 	type UIToolCall,
 } from "@percho/shared";
@@ -72,6 +75,8 @@ interface TranscriptStore {
 	) => string;
 	/** 发送失败撤回乐观气泡（已认领的不动） */
 	removeOptimisticUser: (sessionId: string, id: string) => void;
+	/** 撤回引导：移除对应的“引导中”气泡 */
+	removeSteeringUser: (sessionId: string, itemId: string) => void;
 	/** 清除完成未读标记（切到该会话/回到 chat 视图时调用） */
 	markCompletionSeen: (sessionId: string) => void;
 	addPermission: (sessionId: string, req: PermissionRequest) => void;
@@ -85,8 +90,6 @@ interface TranscriptStore {
 	resetSession: (sessionId: string) => void;
 	/** 打开历史会话时回放已有消息（不触发 reducer 事件流） */
 	loadHistory: (sessionId: string, messages: UIMessage[]) => void;
-	/** 直接设置排队中的 followUp（打开/切换会话时从 backend 拉初始值；运行中由 queue_update 事件驱动） */
-	setFollowUpQueue: (sessionId: string, queue: string[]) => void;
 	/** 打开会话时从 backend 恢复任务列表（compaction 后 UI 面板数据源；仅写 todos，不动消息） */
 	loadTodos: (sessionId: string, todos: TodoItem[]) => void;
 }
@@ -152,6 +155,15 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			const current = state.bySession[sessionId];
 			if (!current) return state;
 			const next = removeOptimisticUserMessage(current, id);
+			if (next === current) return state;
+			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
+		});
+	},
+	removeSteeringUser: (sessionId, itemId) => {
+		set((state) => {
+			const current = state.bySession[sessionId];
+			if (!current) return state;
+			const next = removeSteeringUserMessage(current, itemId);
 			if (next === current) return state;
 			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
 		});
@@ -269,11 +281,16 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 				current?.messages.filter(
 					(message) => message.kind === "system" && !message.compact && !message.channelWake,
 				) ?? [];
+			const rebuilt = syncSteeringUserMessages({
+				...(current ?? emptyTranscript()),
+				messages: [...notices, ...messages],
+				pendingMessages: current?.pendingMessages ?? [],
+			});
 			return {
 				bySession: {
 					...state.bySession,
 					[sessionId]: {
-						messages: [...notices, ...messages],
+						messages: rebuilt.messages,
 						baselineRevision: (current?.baselineRevision ?? 0) + 1,
 						streaming: null,
 						phase: "idle",
@@ -282,7 +299,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						compacting: false,
 						compactionPause: current?.compactionPause ?? null,
 						summarizationRetry: null,
-						followUpQueue: current?.followUpQueue ?? [],
+						pendingMessages: current?.pendingMessages ?? [],
 						// loadHistory 只换消息流（backend 回放会话树完整分支），todo 列表保留
 						todos: current?.todos ?? [],
 						// 错误卡派生自消息流本身，pending 状态不穿越回放
@@ -291,20 +308,6 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						pendingPermissions: current?.pendingPermissions ?? [],
 						pendingDialogs: current?.pendingDialogs ?? [],
 						extensionPrefillSource: current?.extensionPrefillSource,
-					},
-				},
-			};
-		});
-	},
-	setFollowUpQueue: (sessionId, queue) => {
-		set((state) => {
-			const current = state.bySession[sessionId];
-			return {
-				bySession: {
-					...state.bySession,
-					[sessionId]: {
-						...(current ?? { ...EMPTY_ENTRY }),
-						followUpQueue: queue,
 					},
 				},
 			};

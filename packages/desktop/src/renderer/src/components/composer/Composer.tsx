@@ -9,6 +9,7 @@ import {
 } from "@percho/shared";
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
+import { environmentSupports } from "../../environment-api";
 import { EnvironmentContext } from "../../environment-context";
 import { useActiveModelInfo, useSessionReadOnly } from "../../hooks/use-session-state";
 import { useT } from "../../i18n";
@@ -38,9 +39,9 @@ import { ContextRing } from "./ContextRing";
 import "./composer-editor.css";
 import { ImageTray } from "./ImageTray";
 import { ModelPicker } from "./ModelPicker";
+import { PendingQueue } from "./PendingQueue";
 import { PermissionPicker } from "./PermissionPicker";
 import { commitFilePaste, fileReferenceParts, planFilePaste } from "./paste-files";
-import { QueueBar } from "./QueueBar";
 import { QuoteChip } from "./QuoteChip";
 import { SendErrorBar } from "./SendErrorBar";
 import { SlashMenu } from "./SlashMenu";
@@ -153,9 +154,22 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const boxRef = useRef<HTMLDivElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 
-	const followUpQueue = useTranscriptStore((s) => selectTranscript(s, activeSessionId).followUpQueue);
+	const pendingMessages = useTranscriptStore((s) => selectTranscript(s, activeSessionId).pendingMessages);
+	/** 逐条操作依赖执行端的新通道；旧远端运行时没有它，就别把会报错的按钮摆出来 */
+	const queueActionsSupported = environmentSupports(environment, "queueAction");
+	/** 排队区只放排队项；引导项在对话区做气泡（同一份列表，两种呈现） */
+	const queuedMessages = pendingMessages.filter((message) => message.kind === "queue");
 	/** 压缩进行中：禁发（SDK 拒绝压缩中的 prompt；提前拦截保住草稿，warn 提示代替报错丢文本） */
 	const compacting = useTranscriptStore((s) => selectTranscript(s, activeSessionId).compacting);
+	/** 旧远端运行时没有逐条操作：有排队内容时只提示一次，不重复打扰 */
+	const queueUpgradeNotified = useRef<string | null>(null);
+	useEffect(() => {
+		if (queueActionsSupported || queuedMessages.length === 0) return;
+		const key = activeSessionId ?? draftKey;
+		if (queueUpgradeNotified.current === key) return;
+		queueUpgradeNotified.current = key;
+		pushToast("warning", "toast.queueActionsUnsupported");
+	}, [queueActionsSupported, queuedMessages.length, activeSessionId, draftKey]);
 	/** 输入框有内容：streaming 中按钮从停止切回发送（入队后文本清空自动切回停止） */
 	const hasContent = Boolean(text.trim()) || images.length > 0 || Boolean(slashCommand) || quotes.length > 0;
 
@@ -443,9 +457,19 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						onPick={at.handleAtPick}
 					/>
 				)}
-				{followUpQueue.length > 0 && (
-					<QueueBar texts={followUpQueue} onRestore={() => void send.handleRestoreQueue(focusEditor)} />
-				)}
+				<PendingQueue
+					items={queuedMessages}
+					onRestore={
+						queueActionsSupported ? (item) => void send.handleRestoreItem(item, focusEditor) : undefined
+					}
+					onDelete={queueActionsSupported ? (item) => void send.handleDeleteItem(item) : undefined}
+					// 暂停/停止/压缩中没有可介入的一步：不给「引导」，但保留它的位置
+					onSteer={
+						queueActionsSupported && agentActive && !compacting
+							? (item) => void send.handleSteerItem(item)
+							: undefined
+					}
+				/>
 				{/* 扩展 setEditorText 预填提示（画板⑩）：一次性来源标注，首次键入即清除 */}
 				{extensionPrefillSource && (
 					<div className="flex items-center gap-1.5 px-1 text-ui-11 text-ink-faint">

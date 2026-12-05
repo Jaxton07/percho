@@ -1,3 +1,4 @@
+import type { PendingMessage } from "@percho/shared";
 import {
 	emptyTranscript,
 	environmentEntityKey,
@@ -17,6 +18,9 @@ import {
 	loadSessionNavigation,
 } from "./session-history-paging";
 import { useTranscriptStore } from "./transcript";
+
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
 const api = vi.hoisted(() => ({
 	getSessionBaseline: vi.fn(),
@@ -54,7 +58,7 @@ function seed(generation = "one") {
 				history: window(generation),
 				messages: [message("tail")],
 				agentActive: true,
-				followUpQueue: ["queued"],
+				pendingMessages: [pending("queued")],
 				pendingPermissions: [],
 				pendingDialogs: [],
 			},
@@ -299,7 +303,9 @@ describe("旧页前插与活动态隔离", () => {
 		expect(first).toBe(second);
 		await Promise.resolve();
 		expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
-		useTranscriptStore.getState().setFollowUpQueue("session", ["new queued"]);
+		useTranscriptStore
+			.getState()
+			.applyEvent("session", { type: "pending_messages", pendingMessages: [pending("new queued")] });
 		const streaming = reduceEvent(emptyTranscript(), { type: "turn_start" }).streaming;
 		if (!streaming) throw new Error("No active streaming state");
 		useTranscriptStore.setState((state) => {
@@ -333,7 +339,7 @@ describe("旧页前插与活动态隔离", () => {
 		await first;
 		const result = useTranscriptStore.getState().bySession.session;
 		expect(result?.messages.map((message) => message.id)).toEqual(["older:one", "tail"]);
-		expect(result?.followUpQueue).toEqual(["new queued"]);
+		expect(result?.pendingMessages).toEqual([pending("new queued")]);
 		expect(result?.agentActive).toBe(true);
 		expect(result?.streaming).toBe(current?.streaming);
 		expect(result?.streaming?.text).toBe("Arrived while the old page was loading");

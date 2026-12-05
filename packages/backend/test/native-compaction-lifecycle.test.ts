@@ -127,7 +127,7 @@ test("a failed threshold summary reports the failure without freezing the accept
 		await app.run(parent.sessionId, "ARM_NEXT_REQUEST");
 		const baseline = await app.run(parent.sessionId, "ACCEPTED_INPUT_AFTER_SUMMARY_FAILURE");
 		expect(baseline.transcript.compactionPause).toBeNull();
-		expect(baseline.transcript.followUpQueue).toEqual([]);
+		expect(baseline.transcript.pendingMessages).toEqual([]);
 		expect(
 			app.requests.filter(
 				(context) =>

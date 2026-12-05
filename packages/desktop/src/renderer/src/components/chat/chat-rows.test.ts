@@ -541,3 +541,28 @@ describe("turnDiff chip 行（桌面路径）", () => {
 		expect(rows.some((r) => r.kind === "turnDiff")).toBe(false);
 	});
 });
+
+describe("引导中气泡的位置", () => {
+	it("排在流式正文之后，且不算一条新的用户轮（不摘掉上一轮的末段操作行）", () => {
+		const steering: UIMessage = {
+			kind: "user",
+			id: "steer:s1",
+			text: "引导一句",
+			images: [],
+			timestamp: 3,
+			pending: true,
+			steering: { itemId: "s1" },
+		};
+		const transcript = {
+			...emptyTranscript(),
+			agentActive: true,
+			phase: "streaming" as const,
+			messages: [{ kind: "user" as const, id: "u1", text: "第一句", images: [], timestamp: 1 }, steering],
+			streaming: streaming({ text: "正在输出", textBlockIndex: 0 }),
+		};
+		const rows = buildChatRows(transcript, "s1");
+		const ids = rows.flatMap((row) => (row.kind === "message" ? [row.message.id] : []));
+		expect(ids.at(-1)).toBe("steer:s1");
+		expect(ids.indexOf("steer:s1")).toBeGreaterThan(ids.indexOf("stream-1"));
+	});
+});

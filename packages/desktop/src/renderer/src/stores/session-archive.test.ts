@@ -107,7 +107,7 @@ describe("archive session", () => {
 		expect(m.forget).toHaveBeenLastCalledWith("a", false);
 	});
 	it("rejects busy and unsaved sessions and exposes the subscription warning", async () => {
-		m.entry = { phase: "streaming", followUpQueue: [], pendingPermissions: [], pendingDialogs: [] };
+		m.entry = { phase: "streaming", pendingMessages: [], pendingPermissions: [], pendingDialogs: [] };
 		expect(archiveDisabledReason(meta)).toBe("busy");
 		await archiveSession(meta);
 		expect(m.archive).not.toHaveBeenCalled();

@@ -38,7 +38,7 @@ export const MessageItem = memo(function MessageItem({
 	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
 	if (message.kind === "user") {
-		return <UserMessage message={message} />;
+		return <UserMessage message={message} sessionId={sessionId} />;
 	}
 
 	if (message.kind === "image") {

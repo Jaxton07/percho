@@ -342,7 +342,28 @@ export interface QuotaInfo {
 	error?: string;
 }
 
-/** 运行中排队的消息（clearQueue 返回结构；桌面端只用 followUp，steering 恒为空） */
+/**
+ * 待发送列表里的一项（排队 / 引导）。身份只在当前进程内有效，不入盘、不跨重启。
+ * 快照与 `queue_update` 事件用同一份身份，渲染端据此做逐条操作与气泡认领。
+ */
+export interface PendingMessage {
+	id: string;
+	kind: "queue" | "steer";
+	text: string;
+	document?: ComposerDocument;
+	images: ImageInput[];
+}
+
+/** 待发送列表的逐条动作。steer/unsteer = 引导与撤回；restore/delete = 取回与删除。 */
+export type PendingMessageAction = "steer" | "unsteer" | "restore" | "delete";
+
+/** 队列动作结果：最新列表 + 需要回填输入框的内容（仅 restore 有） */
+export interface PendingMessageActionResult {
+	pendingMessages: PendingMessage[];
+	restored?: QueuedInput;
+}
+
+/** 运行中排队的消息（clearQueue 返回结构；停止时整体回填草稿用） */
 export interface QueuedMessages {
 	steering: string[];
 	followUp: string[];
@@ -532,7 +553,9 @@ export type SessionEvent =
 	| SubagentMutexEvent
 	| StreamGuardTrippedEvent
 	| { type: "subagent_update"; runs: SubagentRunData[] }
-	| { type: "channel_wake_pause"; pause: ChannelWakePause | null };
+	| { type: "channel_wake_pause"; pause: ChannelWakePause | null }
+	/** Percho 附加事件：带身份与附件的待发送列表（SDK 的 queue_update 仍原样转发，只作 SDK 侧事实）。 */
+	| { type: "pending_messages"; pendingMessages: PendingMessage[] };
 
 /** 渲染进程收到的统一事件包络 */
 export interface SessionEventEnvelope {
@@ -574,7 +597,7 @@ export interface LoadedSessionSummary {
 	channelWakePause?: ChannelWakePause | null;
 	compactionPause?: import("@earendil-works/pi-coding-agent").CompactionPause | null;
 	sequence: number;
-	followUpQueue: string[];
+	pendingMessages: PendingMessage[];
 	permissionMode: PermissionMode;
 	meta: SessionMeta;
 	streaming: boolean;

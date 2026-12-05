@@ -17,7 +17,12 @@ export {
 	type ToolCategory,
 } from "./meta-summary";
 export { type PatchHunk, type PatchLine, parsePatch, patchStat } from "./parse-patch";
-export { appendOptimisticUserMessage, removeOptimisticUserMessage } from "./pending-user";
+export {
+	appendOptimisticUserMessage,
+	removeOptimisticUserMessage,
+	removeSteeringUserMessage,
+	syncSteeringUserMessages,
+} from "./pending-user";
 export {
 	applySubagentSnapshot,
 	REDUCED_EVENT_TYPES,

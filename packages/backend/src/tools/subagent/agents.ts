@@ -53,7 +53,7 @@ export async function confirmProjectAgents(
 const BUILTIN_WORKER: SubagentDefinition = {
 	name: DEFAULT_AGENT,
 	description: "实现开发任务并自主验证，返回结论与改动。",
-	tools: ["read", "write", "edit", "bash", "grep", "find", "ls", "webfetch"],
+	tools: ["read", "write", "edit", "bash", "grep", "find", "ls", "webfetch", "web_search"],
 	systemPrompt: "You are worker, a development subagent responsible for implementing the assigned task.",
 	source: "builtin",
 };

@@ -1,5 +1,9 @@
+import type { PendingMessage } from "@percho/shared";
 import { emptyTranscript, reduceEvent } from "@percho/shared";
 import { describe, expect, it } from "vitest";
+
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
 describe("channel wake pause state", () => {
 	it("retains the pause across settlement and clears only on its event", () => {
@@ -14,7 +18,10 @@ describe("channel wake pause state", () => {
 
 describe("compaction pause state", () => {
 	it("preserves a pause and its queue after late settled and clears it on explicit recovery", () => {
-		let state = reduceEvent(emptyTranscript(), { type: "queue_update", steering: [], followUp: ["pending"] });
+		let state = reduceEvent(emptyTranscript(), {
+			type: "pending_messages",
+			pendingMessages: [{ id: "pending", kind: "queue", text: "pending", images: [] }],
+		});
 		state = reduceEvent(state, { type: "compaction_start", reason: "threshold" });
 		state = reduceEvent(state, {
 			type: "compaction_pause",
@@ -23,14 +30,14 @@ describe("compaction pause state", () => {
 		state = reduceEvent(state, { type: "agent_settled", aborted: false });
 		expect(state).toMatchObject({
 			compactionPause: { reason: "failed" },
-			followUpQueue: ["pending"],
+			pendingMessages: [pending("pending")],
 			compacting: false,
 			agentActive: false,
 			phase: "idle",
 		});
 		state = reduceEvent(state, { type: "compaction_pause", pause: null });
 		expect(state.compactionPause).toBeNull();
-		expect(state.followUpQueue).toEqual(["pending"]);
+		expect(state.pendingMessages).toEqual([{ id: "pending", kind: "queue", text: "pending", images: [] }]);
 	});
 
 	it("shows retry progress without a premature error card, and clears it on cancellation", () => {

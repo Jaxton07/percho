@@ -33,6 +33,7 @@ vi.mock("../../api", () => ({
 	getPi: () => ({ showComposerEditMenu: async () => {}, cancelComposerEditMenu: async () => {} }),
 }));
 vi.mock("../../environment-api", () => ({
+	environmentSupports: () => true,
 	getExecutionApi: () => ({
 		prompt: fixture.prompt,
 		createSession: fixture.createSession,

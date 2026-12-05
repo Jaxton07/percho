@@ -1,30 +1,44 @@
+import type { PendingMessage } from "@percho/shared";
 import { composerDocumentFromText, emptyTranscript, environmentEntityKey } from "@percho/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberDailyDirectory } from "../../lib/daily";
+import { withdrawPendingMessage } from "../../lib/pending-queue";
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/drafts";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useComposerSend } from "./use-composer-send";
 
-const { prompt, clearQueue, compact, sessions } = vi.hoisted(() => ({
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
+
+const { prompt, clearQueue, queueAction, compact, setSessionName, sessions } = vi.hoisted(() => ({
 	prompt: vi.fn(),
 	clearQueue: vi.fn(),
+	queueAction: vi.fn(),
 	compact: vi.fn(),
+	setSessionName: vi.fn(),
 	sessions: [] as Array<{ sessionId: string; cwd: string }>,
 }));
-vi.mock("../../environment-api", () => ({ getExecutionApi: () => ({ prompt, clearQueue, compact }) }));
+vi.mock("../../environment-api", () => ({
+	getExecutionApi: () => ({ prompt, clearQueue, queueAction, compact, setSessionName }),
+}));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../stores/session-event-boundary", () => ({ isSessionSynchronizing: () => false }));
 vi.mock("../../stores/sessions", () => ({
 	useSessionsStore: { getState: () => ({ activeSessionId: "fixture", sessions }) },
 }));
 vi.mock("../../stores/settings", () => ({ useSettingsStore: { getState: () => ({}) } }));
+const { pushToast } = vi.hoisted(() => ({ pushToast: vi.fn() }));
+vi.mock("../../stores/toasts", () => ({ pushToast }));
 
 beforeEach(() => {
 	prompt.mockReset().mockResolvedValue(undefined);
 	clearQueue.mockReset();
+	queueAction.mockReset();
+	pushToast.mockReset();
 	compact.mockReset();
+	setSessionName.mockReset();
 	sessions.length = 0;
 	vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
 		callback();
@@ -136,21 +150,143 @@ describe("多附件输入不能被历史展示引用替换", () => {
 		expect(useDraftStore.getState().bySession.fixture?.images).toEqual(images);
 		expect(useTranscriptStore.getState().bySession.fixture?.messages).toEqual([]);
 	});
-	it("取回排队多附件追加到已有草稿，仍可按原图再次发送", async () => {
+	it("取回单条把附件追加到已有草稿，仍可按原图再次发送", async () => {
 		useTranscriptStore.getState().loadHistory("fixture", []);
 		useDraftStore.getState().updateDraft("fixture", () => ({
 			...EMPTY_DRAFT,
 			document: composerDocumentFromText("already editing"),
 		}));
-		clearQueue.mockResolvedValueOnce({
-			followUp: ["queued"],
-			followUpInputs: [{ document: composerDocumentFromText("queued"), images }],
+		queueAction.mockResolvedValueOnce({
+			pendingMessages: [],
+			restored: { document: composerDocumentFromText("queued"), images },
 		});
 		const actions = composer();
-		await actions.handleRestoreQueue(() => {});
+		await actions.handleRestoreItem(pending("queued one"), () => {});
+		expect(queueAction).toHaveBeenCalledWith({
+			sessionId: "fixture",
+			itemId: "queued one",
+			action: "restore",
+		});
 		expect(useDraftStore.getState().bySession.fixture?.images).toEqual(images);
 		await actions.handleSend();
 		expect(prompt.mock.calls[0]?.[0]?.images).toEqual(images);
+	});
+
+	it("删除单条只动这一条，不碰草稿", async () => {
+		useTranscriptStore.getState().loadHistory("fixture", []);
+		const draft = { ...EMPTY_DRAFT, document: composerDocumentFromText("keep this") };
+		useDraftStore.getState().updateDraft("fixture", () => draft);
+		queueAction.mockResolvedValueOnce({ pendingMessages: [] });
+		await composer().handleDeleteItem(pending("throw me away"));
+		expect(queueAction).toHaveBeenCalledWith({
+			sessionId: "fixture",
+			itemId: "throw me away",
+			action: "delete",
+		});
+		expect(useDraftStore.getState().bySession.fixture).toBe(draft);
+	});
+});
+
+describe("三条待发送名额", () => {
+	const seed = (pendingMessages: PendingMessage[], running = true, paused = false) => {
+		useTranscriptStore.getState().loadHistory("fixture", []);
+		useTranscriptStore.setState((state) => ({
+			bySession: {
+				...state.bySession,
+				fixture: {
+					...emptyTranscript(),
+					pendingPermissions: [],
+					pendingDialogs: [],
+					agentActive: running,
+					phase: "idle",
+					compactionPause: paused ? { reason: "failed" } : null,
+					pendingMessages,
+				},
+			},
+		}));
+	};
+
+	it("排到三条后拦下第四条，草稿保留并用 toast 说明原因", async () => {
+		seed([pending("one"), pending("two"), pending("three")]);
+		const draft = { ...EMPTY_DRAFT, document: composerDocumentFromText("fourth") };
+		useDraftStore.getState().updateDraft("fixture", () => draft);
+		await composer().handleSend();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(useDraftStore.getState().bySession.fixture).toBe(draft);
+		expect(pushToast).toHaveBeenCalledWith("warning", "composer.queueFullTitle", "composer.queueFullDetail");
+	});
+
+	it("两条时仍能继续排队", async () => {
+		seed([pending("one"), pending("two")]);
+		useDraftStore.getState().updateDraft("fixture", () => ({
+			...EMPTY_DRAFT,
+			document: composerDocumentFromText("third"),
+		}));
+		await composer().handleSend();
+		expect(prompt).toHaveBeenCalledOnce();
+	});
+
+	it("满额时本地立即执行的命令不占名额也不被拦", async () => {
+		seed([pending("one"), pending("two"), pending("three")]);
+		useDraftStore.getState().updateDraft("fixture", () => ({
+			...EMPTY_DRAFT,
+			document: composerDocumentFromText("/name 新标题"),
+		}));
+		await composer().handleSend();
+		expect(setSessionName).toHaveBeenCalledOnce();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(pushToast).not.toHaveBeenCalled();
+		expect(useDraftStore.getState().bySession.fixture).toBeUndefined();
+	});
+
+	it("引导只发动作，列表与气泡由后端广播对齐；撤回同理", async () => {
+		seed([pending("one"), pending("two")]);
+		queueAction.mockResolvedValueOnce({ pendingMessages: [] });
+		await composer().handleSteerItem(pending("two"));
+		expect(queueAction).toHaveBeenCalledWith({ sessionId: "fixture", itemId: "two", action: "steer" });
+		// 结果不在这里写回：后端广播的列表才是唯一来源
+		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages).toEqual([
+			pending("one"),
+			pending("two"),
+		]);
+
+		// 广播到达后：这条离开排队区、对话区出现“引导中”气泡
+		useTranscriptStore.getState().applyEvent("fixture", {
+			type: "pending_messages",
+			pendingMessages: [{ ...pending("two"), kind: "steer" }, pending("one")],
+		});
+		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages.map((item) => item.kind)).toEqual(
+			["steer", "queue"],
+		);
+		const bubble = useTranscriptStore
+			.getState()
+			.bySession.fixture?.messages.find((item) => item.kind === "user");
+		expect(bubble).toMatchObject({ pending: true, steering: { itemId: "two" }, text: "two" });
+
+		queueAction.mockResolvedValueOnce({ pendingMessages: [] });
+		await withdrawPendingMessage("fixture", "two");
+		expect(queueAction).toHaveBeenLastCalledWith({ sessionId: "fixture", itemId: "two", action: "unsteer" });
+		useTranscriptStore.getState().applyEvent("fixture", {
+			type: "pending_messages",
+			pendingMessages: [pending("one"), pending("two")],
+		});
+		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages).toEqual([
+			pending("one"),
+			pending("two"),
+		]);
+		expect(
+			useTranscriptStore.getState().bySession.fixture?.messages.some((item) => item.kind === "user"),
+		).toBe(false);
+	});
+
+	it("暂停时不设名额上限，恢复路径不被队列堵死", async () => {
+		seed([pending("one"), pending("two"), pending("three")], false, true);
+		useDraftStore.getState().updateDraft("fixture", () => ({
+			...EMPTY_DRAFT,
+			document: composerDocumentFromText("continue"),
+		}));
+		await composer().handleSend();
+		expect(prompt).toHaveBeenCalledOnce();
 	});
 });
 
@@ -167,7 +303,7 @@ describe("运行展示不放宽原发送资格", () => {
 					agentActive: true,
 					phase: "idle",
 					compacting: reason === "compacting",
-					followUpQueue: reason === "full-queue" ? ["queued"] : [],
+					pendingMessages: reason === "full-queue" ? [pending("one"), pending("two"), pending("three")] : [],
 				},
 			},
 		}));
@@ -231,7 +367,7 @@ describe("compaction recovery send", () => {
 						...emptyTranscript(),
 						pendingPermissions: [],
 						pendingDialogs: [],
-						followUpQueue: ["modify config"],
+						pendingMessages: [pending("modify config")],
 						compactionPause: state === "paused" ? { reason: "failed" } : null,
 					},
 				},
@@ -247,7 +383,9 @@ describe("compaction recovery send", () => {
 				document: undefined,
 				images: undefined,
 			});
-			expect(useTranscriptStore.getState().bySession.fixture?.followUpQueue).toEqual(["modify config"]);
+			expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages).toEqual([
+				pending("modify config"),
+			]);
 			expect(useDraftStore.getState().bySession.fixture).toBeUndefined();
 		},
 	);

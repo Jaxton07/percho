@@ -137,3 +137,10 @@ export {
 	type WebFetchDetails,
 	type WebFetchOptions,
 } from "./tools/webfetch";
+export {
+	deepSeekSearchCredentials,
+	formatSearchOutput,
+	makeWebSearchTool,
+	normalizeQueries,
+	type WebSearchDetails,
+} from "./tools/websearch";

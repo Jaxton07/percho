@@ -100,6 +100,7 @@ function classifyTool(toolName: string | undefined, protectedTools: string[]): E
 		case "read":
 			return "read";
 		case "webfetch":
+		case "web_search":
 		case "mcp":
 		case "mcpScript":
 		case "search_pi_packages":

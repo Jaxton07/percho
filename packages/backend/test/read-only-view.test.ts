@@ -483,7 +483,9 @@ describe("只读检视不是第二个SDK会话", () => {
 			expect(baseline.transcript.streaming?.tools.find((tool) => tool.id === "live-call")?.state).toBe(
 				"running",
 			);
-			expect(baseline.transcript.followUpQueue).toEqual(["Queued while old history is read"]);
+			expect(baseline.transcript.pendingMessages.map((item) => item.text)).toEqual([
+				"Queued while old history is read",
+			]);
 			expect(
 				baseline.transcript.messages.filter(
 					(message) => message.kind === "user" && message.text === "current prompt, exactly once",

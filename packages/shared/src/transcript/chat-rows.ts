@@ -157,6 +157,7 @@ export function buildChatRows(
 	const turnIds: string[] = [];
 	let lastTextId: string | null = null;
 	for (const message of transcript.messages) {
+		if (message.kind === "user" && message.pending === true && message.steering) continue;
 		if (message.kind === "user") {
 			turnIds.push(message.id);
 			if (lastTextId) turnFinalTextIds.add(lastTextId);
@@ -260,7 +261,15 @@ export function buildChatRows(
 	};
 	const hasFooterRow = (turnIndex: number): boolean => Boolean(changesFor(turnIndex) || timingFor(turnIndex));
 
+	// 引导中的气泡是“已经说出去、还没被模型看到”的最后一条：不参与轮次边界（不算一条 user 轮），
+	// 渲染时放到流式正文和轮末行之后，否则会插到正在输出的回复上方。
+	const steeringPending: UIMessage[] = [];
+
 	for (const message of transcript.messages) {
+		if (message.kind === "user" && message.pending === true && message.steering) {
+			steeringPending.push(message);
+			continue;
+		}
 		if (message.kind === "subagent") {
 			// 子代理结果发生在调用工具之后：无论该轮是否还有普通工具/思考，都先落一条所属的
 			// 折叠状态行，再紧接卡片。不能回补“上一个”组，否则纯子代理轮会跳到前一轮顶部。
@@ -379,5 +388,14 @@ export function buildChatRows(
 	if (changeByTurn || timingByTurn) {
 		if (hasFooterRow(userRowCount - 1)) pushTurnDiffRow(userRowCount - 1, transcript.agentActive);
 	}
+	for (const message of steeringPending)
+		rows.push({
+			kind: "message",
+			key: message.id,
+			message,
+			metaInGroup: false,
+			showActions: false,
+			streaming: false,
+		});
 	return rows;
 }

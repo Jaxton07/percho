@@ -2,12 +2,35 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { discoverAgents, parseAgentMarkdown } from "../src/tools/subagent/agents";
+import { discoverAgents, parseAgentMarkdown, type SubagentDefinition } from "../src/tools/subagent/agents";
+import { subagentLoadout } from "../src/tools/subagent/tool-names";
 
 const tempDirs: string[] = [];
 
 afterEach(async () => {
 	await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+/** 只提供 loadout 判定用到的两个方法 */
+function parentWith(tools: string[]) {
+	return { getActiveToolNames: () => tools, getCallableToolNames: () => [] } as unknown as Parameters<
+		typeof subagentLoadout
+	>[0];
+}
+
+const worker: SubagentDefinition = {
+	name: "worker",
+	description: "x",
+	tools: ["read", "webfetch", "web_search"],
+	systemPrompt: "x",
+	source: "builtin",
+};
+
+describe("subagent 工具继承", () => {
+	it("web_search 跟着父会话实际可见工具走：父会话没有时子代理也拿不到", () => {
+		expect(subagentLoadout(parentWith(["read", "webfetch"]), worker).tools).not.toContain("web_search");
+		expect(subagentLoadout(parentWith(["read", "web_search"]), worker).tools).toContain("web_search");
+	});
 });
 
 describe("subagent agent definitions", () => {
@@ -18,7 +41,7 @@ describe("subagent agent definitions", () => {
 		expect(agents[0]).toMatchObject({
 			name: "worker",
 			source: "builtin",
-			tools: ["read", "write", "edit", "bash", "grep", "find", "ls", "webfetch"],
+			tools: ["read", "write", "edit", "bash", "grep", "find", "ls", "webfetch", "web_search"],
 		});
 	});
 

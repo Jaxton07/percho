@@ -400,6 +400,24 @@ describe("sanitizeSessionEvent", () => {
 		).toBeNull();
 	});
 
+	it("待发送列表转发时把附件换成占位、不带宽高与文档", () => {
+		const image = { data: "AQID", mimeType: "image/png" };
+		const sanitized = sanitizeSessionEvent({
+			type: "pending_messages",
+			pendingMessages: [
+				{ id: "p1", kind: "queue", text: "带图", images: [image] },
+				{ id: "p2", kind: "steer", text: "引导", images: [] },
+			],
+		} as SessionEvent);
+		expect(sanitized).toMatchObject({
+			type: "pending_messages",
+			pendingMessages: [
+				{ id: "p1", kind: "queue", text: "带图", images: [{ mimeType: "image/x-lan-stripped" }] },
+				{ id: "p2", kind: "steer", text: "引导", images: [] },
+			],
+		});
+	});
+
 	it("passes through simple lifecycle events unchanged", () => {
 		const event = { type: "agent_start" } as SessionEvent;
 		expect(sanitizeSessionEvent(event)).toBe(event);

@@ -31,7 +31,7 @@ function entryOf(sessionId: string): SessionGcEntry | undefined {
 		pendingDialogs: entry.pendingDialogs,
 		unseenCompletion: entry.unseenCompletion,
 		compacting: entry.compacting,
-		followUpQueue: entry.followUpQueue,
+		pendingMessages: entry.pendingMessages,
 		messageCount: entry.messages.length,
 	};
 }
