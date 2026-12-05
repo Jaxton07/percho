@@ -76,9 +76,9 @@ export function WebSearchCard() {
 	const canSave = hasKey || draft.trim().length > 0;
 
 	return (
-		<section className="rounded-xl bg-surface p-4 shadow-soft">
-			<h3 className="mb-3 text-ui-13 font-medium text-ink">{t("settings.webSearch.title")}</h3>
-			<div className="flex flex-col gap-3">
+		<section className="w-full rounded-xl border border-border bg-surface p-4">
+			<h3 className="mb-3 text-ui-15 font-medium text-ink">{t("settings.webSearch.title")}</h3>
+			<div className="flex max-w-[440px] flex-col gap-3">
 				<label className="flex flex-col gap-1">
 					<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.endpoint")}</span>
 					<input

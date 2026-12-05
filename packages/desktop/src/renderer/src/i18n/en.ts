@@ -1062,10 +1062,8 @@ export const en: Messages = {
 		models: {
 			providers: "Provider configuration",
 			subagents: "Subagents & tools",
-			subagentCardTitle: "Subagents",
+			subagentCardTitle: "Subagent configuration",
 			inherit: "Inherit parent session model",
-			subagentHint:
-				"Model and thinking depth: settings override > agent definition > inherited default; a thinking depth with no definition falls back to the global default level. Changes apply to subsequent subagent runs.",
 			subagentsEmpty: "No configurable subagents found",
 			subagentThinkingInherit: "Follow agent definition",
 			subagentThinkingInheritWith: "Follow agent definition ({level})",

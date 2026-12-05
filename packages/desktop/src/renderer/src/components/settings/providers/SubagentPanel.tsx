@@ -58,9 +58,9 @@ export function SubagentPanel() {
 	const thinkingLabel = (level: string) => t(`thinkingLevels.${level}` as MessageKey);
 
 	return (
-		<div className="flex max-w-[480px] flex-col gap-3">
-			<section className="rounded-xl bg-surface p-4 shadow-soft">
-				<h3 className="mb-3 text-ui-13 font-medium text-ink">{t("settings.models.subagentCardTitle")}</h3>
+		<div className="flex flex-col gap-4">
+			<section className="w-full rounded-xl border border-border bg-surface p-4">
+				<h3 className="mb-3 text-ui-15 font-medium text-ink">{t("settings.models.subagentCardTitle")}</h3>
 				<SettingsSwitchRow
 					title={t("settings.models.subagentExecutorTitle")}
 					hint={t("settings.models.subagentExecutorHint")}
@@ -73,8 +73,6 @@ export function SubagentPanel() {
 						{t("settings.models.subagentExecutorConflictHint", { names: conflicts.join(", ") })}
 					</p>
 				)}
-
-				<p className="mt-3 text-ui-11 text-ink-faint">{t("settings.models.subagentHint")}</p>
 				{subagents.length === 0 ? (
 					<p className="py-4 text-center text-ui-13 text-ink-faint">{t("settings.models.subagentsEmpty")}</p>
 				) : (
@@ -89,7 +87,7 @@ export function SubagentPanel() {
 										<p className="text-ui-13 font-medium text-ink">{agent.name}</p>
 										{agent.description && <p className="text-ui-11 text-ink-faint">{agent.description}</p>}
 									</div>
-									<div className="grid grid-cols-[minmax(0,1fr)_150px] gap-2">
+									<div className="grid max-w-[460px] grid-cols-[minmax(0,1fr)_150px] gap-2">
 										<Select
 											value={selected}
 											options={[

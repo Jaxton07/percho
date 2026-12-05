@@ -1025,10 +1025,8 @@ export const zh = {
 		models: {
 			providers: "Provider 配置",
 			subagents: "子代理与工具",
-			subagentCardTitle: "子代理",
+			subagentCardTitle: "Subagent 配置",
 			inherit: "继承主会话模型",
-			subagentHint:
-				"模型与思考深度：设置页指定 > agent 定义 > 默认继承；思考深度没有任何定义时走全局默认档。改动对后续新建的子代理调用生效。",
 			subagentsEmpty: "未发现可配置的子代理",
 			subagentThinkingInherit: "跟随 agent 定义",
 			subagentThinkingInheritWith: "跟随 agent 定义（{level}）",
