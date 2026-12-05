@@ -63,7 +63,7 @@ test.each([
 			expect(app.requests.map(isSummary)).toEqual(expected ? [true, false] : [false]);
 			expect(events).toEqual(expected ? ["compaction_start", "compaction_end"] : []);
 			expect(JSON.stringify(app.requests.at(-1)?.messages)).toContain("x".repeat(400));
-			expect(baseline.transcript.followUpQueue).toEqual([]);
+			expect(baseline.transcript.pendingMessages).toEqual([]);
 		} finally {
 			off();
 			await app.close();
@@ -87,7 +87,7 @@ test("native post-response reserve check survives disabled guard", async () => {
 		app.requests.length = 0;
 		const baseline = await app.run(sessionId, "NATIVE_ARM");
 		expect(app.requests.map(isSummary)).toEqual([false, true]);
-		expect(baseline.transcript.followUpQueue).toEqual([]);
+		expect(baseline.transcript.pendingMessages).toEqual([]);
 	} finally {
 		await app.close();
 	}
@@ -116,7 +116,7 @@ test("a large input makes previously uncompacted short history eligible before d
 		expect(
 			JSON.stringify(app.requests.find((context) => !isSummary(context))?.messages).split(input),
 		).toHaveLength(2);
-		expect(baseline.transcript.followUpQueue).toEqual([]);
+		expect(baseline.transcript.pendingMessages).toEqual([]);
 	} finally {
 		await app.close();
 	}
@@ -135,7 +135,7 @@ test("a large first input of a new turn compacts before dispatch without droppin
 		const baseline = await app.run(sessionId, input);
 		expect(app.requests.map(isSummary)).toEqual([true, false]);
 		expect(JSON.stringify(app.requests[1].messages).split(input)).toHaveLength(2);
-		expect(baseline.transcript.followUpQueue).toEqual([]);
+		expect(baseline.transcript.pendingMessages).toEqual([]);
 	} finally {
 		await app.close();
 	}
@@ -150,7 +150,7 @@ test("a large first-ever input is dispatched when there is no compactable histor
 		const baseline = await app.run(sessionId, input);
 		expect(app.requests.map(isSummary)).toEqual([false]);
 		expect(JSON.stringify(app.requests[0].messages).split(input)).toHaveLength(2);
-		expect(baseline.transcript.followUpQueue).toEqual([]);
+		expect(baseline.transcript.pendingMessages).toEqual([]);
 	} finally {
 		await app.close();
 	}
@@ -195,7 +195,7 @@ test("two real tool writes finish before the next request is compacted", async (
 		expect(calls).toBe(3);
 		for (let i = 0; i < 2; i++)
 			expect(await readFile(join(app.cwd, `effect-${i}.txt`), "utf8")).toBe(`effect ${i}`);
-		expect(baseline.transcript.followUpQueue).toEqual([]);
+		expect(baseline.transcript.pendingMessages).toEqual([]);
 	} finally {
 		off();
 		await app.close();

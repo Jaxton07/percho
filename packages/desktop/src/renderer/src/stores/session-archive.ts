@@ -40,7 +40,7 @@ export function archiveDisabledReason(meta: SessionMeta): "history" | "busy" | "
 		entry &&
 		(entry.phase !== "idle" ||
 			entry.streaming ||
-			entry.followUpQueue.length ||
+			entry.pendingMessages.length ||
 			entry.pendingPermissions.length ||
 			entry.pendingDialogs.length)
 	)

@@ -2,6 +2,7 @@ import type {
 	ComposerDocument,
 	ExtensionDialogRequest,
 	ImageInput,
+	PendingMessage,
 	SessionEvent,
 	PermissionRequest as SharedPermissionRequest,
 	TodoItem,
@@ -85,8 +86,8 @@ interface TranscriptStore {
 	resetSession: (sessionId: string) => void;
 	/** 打开历史会话时回放已有消息（不触发 reducer 事件流） */
 	loadHistory: (sessionId: string, messages: UIMessage[]) => void;
-	/** 直接设置排队中的 followUp（打开/切换会话时从 backend 拉初始值；运行中由 queue_update 事件驱动） */
-	setFollowUpQueue: (sessionId: string, queue: string[]) => void;
+	/** 直接设置待发送列表（打开/切换会话时从 backend 拉初始值；运行中由 pending_messages 事件驱动） */
+	setPendingMessages: (sessionId: string, queue: PendingMessage[]) => void;
 	/** 打开会话时从 backend 恢复任务列表（compaction 后 UI 面板数据源；仅写 todos，不动消息） */
 	loadTodos: (sessionId: string, todos: TodoItem[]) => void;
 }
@@ -282,7 +283,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						compacting: false,
 						compactionPause: current?.compactionPause ?? null,
 						summarizationRetry: null,
-						followUpQueue: current?.followUpQueue ?? [],
+						pendingMessages: current?.pendingMessages ?? [],
 						// loadHistory 只换消息流（backend 回放会话树完整分支），todo 列表保留
 						todos: current?.todos ?? [],
 						// 错误卡派生自消息流本身，pending 状态不穿越回放
@@ -296,7 +297,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			};
 		});
 	},
-	setFollowUpQueue: (sessionId, queue) => {
+	setPendingMessages: (sessionId, queue) => {
 		set((state) => {
 			const current = state.bySession[sessionId];
 			return {
@@ -304,7 +305,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 					...state.bySession,
 					[sessionId]: {
 						...(current ?? { ...EMPTY_ENTRY }),
-						followUpQueue: queue,
+						pendingMessages: queue,
 					},
 				},
 			};

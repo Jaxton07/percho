@@ -933,7 +933,7 @@ describe("request boundary compaction", () => {
 		expect(backend.getLoadedSessions()[0].compactionPause).toEqual(f.session.compactionPause);
 		expect(backend.getSessionBaseline(f.session.sessionId).transcript).toMatchObject({
 			compactionPause: null,
-			followUpQueue: [],
+			pendingMessages: [],
 		});
 		expect(await backend.closeSession(f.session.sessionId, "gc")).toEqual({ closed: true });
 		expect(f.requests).toHaveLength(count);

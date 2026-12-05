@@ -1,4 +1,4 @@
-import { isActiveSubagent, type SubagentRunData } from "@percho/shared";
+import { isActiveSubagent, type PendingMessage, type SubagentRunData } from "@percho/shared";
 
 /**
  * 会话内存驻留策略（**纯函数**：不 import React、不调 IPC、不读时钟——`now` 由调用方传入）。
@@ -28,8 +28,8 @@ export interface SessionGcEntry {
 	unseenCompletion: boolean;
 	/** 正在压缩上下文 */
 	compacting: boolean;
-	/** 排队跟发（**只活在后端会话内存里、不落盘**，卸载即丢） */
-	followUpQueue: string[];
+	/** 待发送内容（**只活在后端会话内存里、不落盘**，卸载即丢） */
+	pendingMessages: PendingMessage[];
 	/**
 	 * transcript 里已知的消息条数。与 `item.messageCount`（磁盘元数据，只在打开时读一次）**取较大值**判断
 	 * 「有没有会话文件」——本次进程内新建的会话 meta 恒为 0（store 不随流式事件更新），只看 meta 会把它
@@ -106,7 +106,7 @@ export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefin
 		entry.unseenCompletion ||
 		entry.pendingPermissions.length > 0 ||
 		entry.pendingDialogs.length > 0 ||
-		entry.followUpQueue.length > 0
+		entry.pendingMessages.length > 0
 	);
 }
 

@@ -3,6 +3,8 @@ import {
 	composerDocumentFromText,
 	composerDocumentText,
 	normalizeComposerDocument,
+	type PendingMessage,
+	type QueuedInput,
 } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
@@ -27,6 +29,25 @@ import { useTranscriptStore } from "../../stores/transcript";
 import { buildQuoteBlock } from "./quote";
 import { buildSendUiError } from "./send-error";
 import { createSendGuard } from "./send-guard";
+
+/** 运行中最多同时等待投递的条数（排队与引导合并计算） */
+export const PENDING_LIMIT = 3;
+
+/**
+ * 本地立即执行、不进入模型队列的命令名（与 runSlashCommand 的分支保持一致）。
+ * 这类命令不占名额；带附件或作为普通文本时仍按消息处理。
+ */
+const LOCAL_SLASH_COMMANDS = new Set(["compact", "name", "export", "settings"]);
+
+function localSlashCommand(input: {
+	content: string;
+	hasDocument: boolean;
+	hasImages: boolean;
+}): boolean {
+	if (input.hasDocument || input.hasImages || !input.content.startsWith("/")) return false;
+	const name = input.content.slice(1).split(/\s+/)[0] ?? "";
+	return LOCAL_SLASH_COMMANDS.has(name);
+}
 
 export interface UseComposerSendOptions {
 	draftKey: string;
@@ -208,7 +229,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		const current = options.activeSessionId
 			? useTranscriptStore.getState().bySession[options.activeSessionId]
 			: undefined;
-		const followUpQueue = current?.followUpQueue ?? [];
+		const pendingMessages = current?.pendingMessages ?? [];
 		const compacting = current?.compacting ?? false;
 		const agentActive = current?.agentActive ?? false;
 		const currentDraft = useDraftStore.getState().bySession[options.draftKey] ?? EMPTY_DRAFT;
@@ -246,9 +267,14 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			pushToast("warning", "composer.imageUnsupported");
 			return;
 		}
-		// 运行中保留单条排队上限；暂停或停止后的人工新消息必须能携带旧队列恢复。
-		if (agentActive && followUpQueue.length >= 1 && (document || !content.startsWith("/"))) {
-			showFeedback(t("composer.queueFull"), "warn");
+		// 名额只约束会进入模型队列的消息：本地立即执行的命令不占名额、也不排队。
+		// 暂停/停止后没有在跑的一轮，agentActive 为 false，天然不受名额限制（旧队列仍可携带恢复）。
+		if (
+			agentActive &&
+			!localSlashCommand({ content, hasDocument: Boolean(document), hasImages: images.length > 0 }) &&
+			pendingMessages.length >= PENDING_LIMIT
+		) {
+			pushToast("warning", "composer.queueFullTitle", t("composer.queueFullDetail", { count: PENDING_LIMIT }));
 			return;
 		}
 		// 同步锁：`sending` 下一帧才生效，挡不住「draft 页要先 await 转正」这个窗口里的第二次触发
@@ -263,6 +289,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		}
 	};
 
+	/** 整组回填（停止时用）：清空队列并把每条内容按原顺序追加到草稿末尾。 */
 	const restoreQueue = async (sessionId: string) => {
 		const cleared = await getExecutionApi(sessionId).clearQueue({ sessionId });
 		const inputs =
@@ -270,6 +297,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			cleared.followUp.map((text) => ({ document: composerDocumentFromText(text), images: [] }));
 		useDraftStore.getState().updateDraft(sessionId, (d) => inputs.reduce(appendDraftInput, d));
 	};
+
 	/** 清队列成功后才回填，保留新编辑；所有异步结果都绑定原目标。 */
 	const handleStop = async () => {
 		const sessionId = options.activeSessionId;
@@ -281,14 +309,33 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			setError(error instanceof Error ? error.message : String(error), sessionId);
 		}
 	};
-	const handleRestoreQueue = async (focus: () => void) => {
+
+	/** 逐条取回：只动这一条，其余留在队列里；回填规则与停止一致（追加到草稿末尾）。 */
+	const handleRestoreItem = async (item: PendingMessage, focus: () => void) => {
 		const sessionId = options.activeSessionId;
 		if (!sessionId) return;
 		try {
-			await restoreQueue(sessionId);
+			const result = await getExecutionApi(sessionId).queueAction({
+				sessionId,
+				itemId: item.id,
+				action: "restore",
+			});
+			if (result.restored)
+				useDraftStore.getState().updateDraft(sessionId, (d) => appendDraftInput(d, result.restored as QueuedInput));
 			requestAnimationFrame(() => {
 				if (useSessionsStore.getState().activeSessionId === sessionId) focus();
 			});
+		} catch (error) {
+			setError(error instanceof Error ? error.message : String(error), sessionId);
+		}
+	};
+
+	/** 逐条删除：连同该条的图片与引用一起丢弃。 */
+	const handleDeleteItem = async (item: PendingMessage) => {
+		const sessionId = options.activeSessionId;
+		if (!sessionId) return;
+		try {
+			await getExecutionApi(sessionId).queueAction({ sessionId, itemId: item.id, action: "delete" });
 		} catch (error) {
 			setError(error instanceof Error ? error.message : String(error), sessionId);
 		}
@@ -311,6 +358,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		runSlashCommand,
 		handleSend,
 		handleStop,
-		handleRestoreQueue,
+		handleRestoreItem,
+		handleDeleteItem,
 	};
 }

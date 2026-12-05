@@ -1180,7 +1180,7 @@ export async function synchronizeEnvironmentSessions(
 						compactionPause: null,
 						summarizationRetry: null,
 						phase: "idle",
-						followUpQueue: [],
+						pendingMessages: [],
 						retrying: null,
 						pendingLlmError: null,
 						pendingPermissions: [],
@@ -1226,7 +1226,7 @@ export async function synchronizeEnvironmentSessions(
 								: summary.streaming
 									? "streaming"
 									: "idle",
-							followUpQueue: summary.followUpQueue,
+							pendingMessages: summary.pendingMessages,
 						},
 					},
 				};

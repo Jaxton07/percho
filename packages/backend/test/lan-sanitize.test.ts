@@ -416,6 +416,7 @@ describe("FORWARDABLE 派生自 REDUCED_EVENT_TYPES（单一事实源）", () =>
 			"auto_retry_end",
 			"stream_guard_tripped",
 			"channel_wake_pause",
+			"pending_messages",
 		]);
 		for (const type of reduced) {
 			// 最小合成事件：载荷字段可能缺失（sanitize 内部访问会抛 TypeError）——

@@ -10,7 +10,7 @@ export function canRetryError(entry: SessionTranscriptState | undefined, cardId:
 		entry.compacting ||
 		entry.compactionPause ||
 		entry.retrying ||
-		entry.followUpQueue.length > 0
+		entry.pendingMessages.length > 0
 	)
 		return false;
 	const index = entry.messages.findLastIndex((message) => message.id === cardId);

@@ -49,6 +49,9 @@ import type {
 	McpServersChangedPayload,
 	McpUpsertInput,
 	PendingInteractions,
+	PendingMessage,
+	PendingMessageAction,
+	PendingMessageActionResult,
 	PermissionAnswer,
 	PermissionMode,
 	PermissionRequest,
@@ -78,6 +81,7 @@ import {
 	parseComposerDocument,
 	parseExpandedSkillInvocation,
 	projectMcpRuntime,
+	type QueuedInput,
 	type QueuedMessages,
 	REMOTE_DAILY_UNAVAILABLE,
 	readComposerDocument,
@@ -312,6 +316,9 @@ export class PiBackend {
 	private stopping = false;
 	private shutdownPromise?: Promise<void>;
 	private readonly creationFlights = new Set<Promise<unknown>>();
+	/** 待发送消息的进程内身份：同一个 SDK 消息对象恒等，供逐条操作与气泡认领定位。 */
+	private readonly pendingIds = new WeakMap<object, string>();
+	private pendingSeq = 0;
 	private readonly constructionGates = new Set<PermissionGate>();
 	private readonly constructionDialogs = new Set<ExtensionDialogHost>();
 	private readonly shutdownFailures: unknown[] = [];
@@ -1802,7 +1809,7 @@ export class PiBackend {
 			subagents: entry.readOnly ? undefined : this.subagentGroups.get(entry.modeRef)?.snapshot(entry.session),
 			meta: this.catalogMeta(this.registry.toMeta(entry)),
 			sequence: this.getSessionEventSequence(entry.session.sessionId),
-			followUpQueue: entry.session.getFollowUpMessages().map(composerQueueText),
+			pendingMessages: this.projectPendingMessages(entry),
 			permissionMode: entry.modeRef.current,
 			streaming: entry.session.isStreaming,
 			compacting: entry.session.isCompacting,
@@ -1867,7 +1874,7 @@ export class PiBackend {
 			transcript: {
 				...transcript,
 				compactionPause: entry.session.compactionPause ?? null,
-				followUpQueue: entry.session.getFollowUpMessages().map(composerQueueText),
+				pendingMessages: this.projectPendingMessages(entry),
 				todos: this.readTodos(entry),
 			},
 			permissionMode: entry.modeRef.current,
@@ -1972,10 +1979,23 @@ export class PiBackend {
 			event.type !== "subagent_mutex" &&
 			event.type !== "stream_guard_tripped" &&
 			event.type !== "subagent_update" &&
+			event.type !== "pending_messages" &&
 			event.type !== "channel_wake_pause"
 		)
-			this.traces.record(sessionId, event, options.traceOwner);
+			this.traces.record(
+				sessionId,
+				event as import("@earendil-works/pi-coding-agent").AgentSessionEvent,
+				options.traceOwner,
+			);
 		this.publishEvent(sessionId, event, options.forward, rawUser, rawToolResult);
+		if (event.type === "queue_update") this.publishPendingMessages(sessionId, options.forward);
+	}
+
+	/** 待发送列表的独立投影事件：SDK 的 queue_update 保持原样，UI 只读这一份带身份与附件的数据。 */
+	private publishPendingMessages(sessionId: string, forward = true): void {
+		const entry = this.registry.get(sessionId);
+		const pendingMessages = entry ? this.projectPendingMessages(entry) : [];
+		this.publishEvent(sessionId, { type: "pending_messages", pendingMessages }, forward);
 	}
 
 	async init(): Promise<void> {
@@ -2408,6 +2428,7 @@ export class PiBackend {
 			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
+			this.applyQueueModes(session);
 			this.assertRunning();
 			const mutex = applySubagentMutex(session, extensionsResult, preferBuiltin);
 			if (mutex.shadowed.length > 0) {
@@ -3255,6 +3276,95 @@ export class PiBackend {
 		return "ok";
 	}
 
+	/** 给 SDK 队列里的原始消息分配进程内身份（同一个消息对象恒等）。 */
+	private pendingId(raw: object): string {
+		let id = this.pendingIds.get(raw);
+		if (!id) {
+			id = `p${++this.pendingSeq}`;
+			this.pendingIds.set(raw, id);
+		}
+		return id;
+	}
+
+	/** 把两条 SDK 队列投影成带身份与附件的待发送列表（引导在前、排队在后，各自保持入队顺序）。 */
+	private projectPendingMessages(entry: RegisteredSession): PendingMessage[] {
+		// 只读检视没有原始消息：只能按文本投影，也不提供逐条操作（身份仅用于渲染 key）。
+		if (entry.readOnly)
+			return entry.session.getFollowUpMessages().map((text, index) => ({
+				id: `readonly:${index}`,
+				kind: "queue",
+				text,
+				images: [],
+			}));
+		const agent = entry.session.agent;
+		const project = (kind: PendingMessage["kind"], raws: readonly unknown[]) =>
+			raws
+				.filter((message): message is RawMessage => (message as RawMessage)?.role === "user")
+				.map((raw) => {
+					const text = composerQueueText(blockText(raw.content));
+					const document = composerQueueDocument(blockText(raw.content));
+					return {
+						id: this.pendingId(raw),
+						kind,
+						text,
+						document,
+						images: blockImages(raw.content),
+					};
+				});
+		return [
+			...project("steer", agent.getQueuedMessages("steer")),
+			...project("queue", agent.getQueuedMessages("followUp")),
+		];
+	}
+
+	/** 队列被逐条操作改动后主动广播：SDK 只在自己的入队/投递路径上发 queue_update。 */
+	private publishQueueUpdate(sessionId: string, entry: RegisteredSession): void {
+		this.publishEvent(
+			sessionId,
+			{ type: "pending_messages", pendingMessages: this.projectPendingMessages(entry) } as SessionEvent,
+		);
+	}
+
+	/** 对一条待发送消息做动作：引导 / 撤回 / 取回 / 删除，返回最新列表与被取回的内容。 */
+	async queueAction(input: {
+		sessionId: string;
+		itemId: string;
+		action: PendingMessageAction;
+	}): Promise<PendingMessageActionResult> {
+		const entry = this.requireWritable(input.sessionId);
+		if (entry.readOnly) throw new Error("Cannot change the queue of a read-only view");
+		const agent = entry.session.agent;
+		// 逐条操作必须是同步的一片：中间出现 await 就可能撞上边界投递，造成半投半排。
+		const queued = [
+			...agent.getQueuedMessages("steer").map((raw) => raw as RawMessage),
+			...agent.getQueuedMessages("followUp").map((raw) => raw as RawMessage),
+		].filter((raw) => raw.role === "user");
+		const target = queued.find((raw) => this.pendingId(raw) === input.itemId);
+		if (!target) throw new Error("Pending message not found");
+		const text = blockText(target.content);
+		const restored: QueuedInput | undefined =
+			input.action === "restore"
+				? {
+						document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
+						images: blockImages(target.content),
+					}
+				: undefined;
+		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
+		const message = target as unknown as Parameters<typeof agent.steer>[0];
+		agent.commitPendingMessages([message]);
+		if (input.action === "steer") agent.steer(message);
+		else if (input.action === "unsteer") agent.followUp(message);
+		this.publishQueueUpdate(input.sessionId, entry);
+		log.info("queue action", input.sessionId, { action: input.action });
+		return { pendingMessages: this.projectPendingMessages(entry), restored };
+	}
+
+	/** 待发送内容按“同一批一起投递”处理：不改用户设置文件，reload 后由调用点重新应用。 */
+	private applyQueueModes(session: AgentSession): void {
+		session.agent.steeringMode = "all";
+		session.agent.followUpMode = "all";
+	}
+
 	/** 清空运行中排队消息（steer+followUp 都清），返回被清内容；无会话返回空 */
 	async clearQueue(sessionId: string): Promise<QueuedMessages> {
 		const entry = this.registry.get(sessionId);
@@ -4073,6 +4183,8 @@ export class PiBackend {
 			try {
 				this.assertRunning();
 				await entry.session.reload();
+				// reload 会让 SDK 用设置值回写队列模式，这里再按 Percho 口径拿回来
+				this.applyQueueModes(entry.session);
 				this.mcpOwners.get(entry.modeRef)?.ensurePresent();
 				reloaded++;
 			} catch (err) {

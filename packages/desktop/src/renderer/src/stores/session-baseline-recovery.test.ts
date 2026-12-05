@@ -1,3 +1,4 @@
+import type { PendingMessage } from "@percho/shared";
 import {
 	emptyTranscript,
 	environmentEntityKey,
@@ -26,6 +27,10 @@ import { loadOlderHistory } from "./session-history-paging";
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { reloadSessionHistory, useSessionsStore } from "./sessions";
 import { useTranscriptStore } from "./transcript";
+
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
+
 
 const file = "/project/session.jsonl";
 const meta: SessionMeta = {
@@ -247,7 +252,7 @@ describe("安装与事件接续", () => {
 			pageTurns: 1,
 		};
 		snapshot.transcript.agentActive = true;
-		snapshot.transcript.followUpQueue = ["queued"];
+		snapshot.transcript.pendingMessages = [pending("queued")];
 		api.getSessionBaseline.mockResolvedValueOnce(snapshot);
 		await reloadSessionHistory(meta.sessionId);
 		const permission = {
@@ -270,7 +275,7 @@ describe("安装与事件接续", () => {
 		expect(after).toMatchObject({
 			agentActive: true,
 			pendingPermissions: [permission],
-			followUpQueue: ["queued"],
+			pendingMessages: [pending("queued")],
 		});
 		expect(after?.streaming).toBe(before?.streaming);
 		expect(useSessionsStore.getState().sessions).toEqual([snapshot.meta]);

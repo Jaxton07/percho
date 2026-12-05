@@ -40,7 +40,7 @@ import { ImageTray } from "./ImageTray";
 import { ModelPicker } from "./ModelPicker";
 import { PermissionPicker } from "./PermissionPicker";
 import { commitFilePaste, fileReferenceParts, planFilePaste } from "./paste-files";
-import { QueueBar } from "./QueueBar";
+import { PendingQueue } from "./PendingQueue";
 import { QuoteChip } from "./QuoteChip";
 import { SendErrorBar } from "./SendErrorBar";
 import { SlashMenu } from "./SlashMenu";
@@ -153,7 +153,9 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const boxRef = useRef<HTMLDivElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 
-	const followUpQueue = useTranscriptStore((s) => selectTranscript(s, activeSessionId).followUpQueue);
+	const pendingMessages = useTranscriptStore((s) => selectTranscript(s, activeSessionId).pendingMessages);
+	/** 排队区只放排队项；引导项在对话区做气泡（同一份列表，两种呈现） */
+	const queuedMessages = pendingMessages.filter((message) => message.kind === "queue");
 	/** 压缩进行中：禁发（SDK 拒绝压缩中的 prompt；提前拦截保住草稿，warn 提示代替报错丢文本） */
 	const compacting = useTranscriptStore((s) => selectTranscript(s, activeSessionId).compacting);
 	/** 输入框有内容：streaming 中按钮从停止切回发送（入队后文本清空自动切回停止） */
@@ -443,9 +445,11 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						onPick={at.handleAtPick}
 					/>
 				)}
-				{followUpQueue.length > 0 && (
-					<QueueBar texts={followUpQueue} onRestore={() => void send.handleRestoreQueue(focusEditor)} />
-				)}
+				<PendingQueue
+					items={queuedMessages}
+					onRestore={(item) => void send.handleRestoreItem(item, focusEditor)}
+					onDelete={(item) => void send.handleDeleteItem(item)}
+				/>
 				{/* 扩展 setEditorText 预填提示（画板⑩）：一次性来源标注，首次键入即清除 */}
 				{extensionPrefillSource && (
 					<div className="flex items-center gap-1.5 px-1 text-ui-11 text-ink-faint">

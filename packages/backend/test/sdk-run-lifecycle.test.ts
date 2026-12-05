@@ -1454,3 +1454,61 @@ describe("SDK 1.7.0 real offline tools", () => {
 		expect(existsSync(join(f.cwd, "permissions.json"))).toBe(false);
 	});
 });
+
+describe("同批投递", () => {
+	it("同一批排队消息在同一个边界一起进入同一次模型请求", async () => {
+		const f = await fixture(() => []);
+		const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+		backends.push(backend);
+		(backend as unknown as { registry: SessionRegistry }).registry.add({
+			session: f.session,
+			cwd: f.cwd,
+			unsubscribe: () => {},
+			gate: { dispose: () => {} },
+			dialogs: { dispose: () => {} },
+			modeRef: { current: "default" },
+		} as RegisteredSession);
+		// wireSession 在真实会话上做的是同一件事：两条队列都按“一次取全部”排水
+		f.session.agent.followUpMode = "all";
+		f.session.agent.steeringMode = "all";
+		const stream = f.session.agent.streamFunction;
+		let enter!: () => void, release!: () => void;
+		const entering = new Promise<void>((resolve) => {
+			enter = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let first = true;
+		f.session.agent.streamFunction = async (...args) => {
+			if (first) {
+				first = false;
+				enter();
+				await gate;
+			}
+			return stream(...args);
+		};
+		const settled = new Promise<void>((resolve) => {
+			const off = f.session.subscribe((event) => {
+				if (event.type === "agent_settled") {
+					off();
+					resolve();
+				}
+			});
+		});
+		await backend.prompt(f.session.sessionId, "first");
+		await entering;
+		await backend.prompt(f.session.sessionId, "second");
+		await backend.prompt(f.session.sessionId, "third");
+		await backend.prompt(f.session.sessionId, "fourth");
+		release();
+		await settled;
+		const texts = (request: unknown) =>
+			(request as { role: string; content: { type: string; text?: string }[] }[])
+				.filter((message) => message.role === "user")
+				.flatMap((message) => message.content.filter((block) => block.type === "text").map((b) => b.text));
+		// 首轮一次 + 三条排队合批一次，而不是每条各起一轮
+		expect(f.requests).toHaveLength(2);
+		expect(texts(f.requests[1]).slice(-3)).toEqual(["second", "third", "fourth"]);
+	});
+});

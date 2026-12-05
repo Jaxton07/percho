@@ -1,3 +1,4 @@
+import type { PendingMessage } from "@percho/shared";
 import { readFileSync } from "node:fs";
 import {
 	type AgentSessionEvent,
@@ -47,6 +48,10 @@ import {
 import { useToastsStore } from "./toasts";
 import { useTranscriptStore } from "./transcript";
 
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
+
+
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	let reject!: (error: unknown) => void;
@@ -94,13 +99,13 @@ beforeEach(() => {
 	// 兼容原有持久历史夹具；产品只调用getSessionBaseline，不再分别调用这些旧读取方法。
 	pi.getSessionBaseline.mockImplementation(
 		async ({ sessionId }: { sessionId: string }): Promise<SessionBaseline> => {
-			const [history, queue, todos, mode, loaded] = await Promise.all([
+			const [history, todos, mode, loaded] = await Promise.all([
 				pi.getSessionMessages({ sessionId }),
-				pi.getFollowUpMessages({ sessionId }),
 				pi.getTodos({ sessionId }),
 				pi.getPermissionMode({ sessionId }),
 				pi.getLoadedSessions(),
 			]);
+			const summary = loaded.find((item: LoadedSessionSummary) => item.meta.sessionId === sessionId);
 			return {
 				hydrationToken: `open:${sessionId}`,
 				meta: fixtureSessions.get(sessionId) ?? meta(sessionId),
@@ -109,11 +114,9 @@ beforeEach(() => {
 				transcript: {
 					...emptyTranscript(),
 					messages: messagesToUIMessages(history),
-					followUpQueue: queue,
+					pendingMessages: summary?.pendingMessages ?? [],
 					todos,
-					compactionPause:
-						loaded.find((item: LoadedSessionSummary) => item.meta.sessionId === sessionId)?.compactionPause ??
-						null,
+					compactionPause: summary?.compactionPause ?? null,
 				},
 			};
 		},
@@ -329,7 +332,7 @@ describe("session loader owns flights and data, not navigation", () => {
 			{
 				meta: meta("paused"),
 				sequence: 2,
-				followUpQueue: ["pending"],
+				pendingMessages: [pending("pending")],
 				permissionMode: "default",
 				streaming: false,
 				compacting: false,
@@ -340,7 +343,7 @@ describe("session loader owns flights and data, not navigation", () => {
 		await f.loader.loadSessionBundle("paused");
 		expect(useTranscriptStore.getState().bySession.paused).toMatchObject({
 			compactionPause: { reason: "failed", errorMessage: "offline" },
-			followUpQueue: ["pending"],
+			pendingMessages: [pending("pending")],
 			agentActive: false,
 		});
 		useTranscriptStore.getState().loadHistory("paused", []);
@@ -349,7 +352,7 @@ describe("session loader owns flights and data, not navigation", () => {
 		pi.getFollowUpMessages.mockResolvedValue([]);
 		await f.loader.loadSessionBundle("paused");
 		expect(useTranscriptStore.getState().bySession.paused?.compactionPause).toBeNull();
-		expect(useTranscriptStore.getState().bySession.paused?.followUpQueue).toEqual([]);
+		expect(useTranscriptStore.getState().bySession.paused?.pendingMessages).toEqual([]);
 		expect(emptyTranscript().compactionPause).toBeNull();
 	});
 	it("forget invalidates old file landing; old finally cannot remove a new flight", async () => {

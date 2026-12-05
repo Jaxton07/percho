@@ -10,7 +10,7 @@ const IDLE_ENTRY: SessionGcEntry = {
 	pendingDialogs: [],
 	unseenCompletion: false,
 	compacting: false,
-	followUpQueue: [],
+	pendingMessages: [],
 	messageCount: 0,
 };
 
@@ -155,7 +155,10 @@ it("retains paused queues independently in local and remote environments", async
 		open: ["paused", remoteId, "idle"].map((id) => openSession(id, NOW - 10_000_000)),
 		keep: 0,
 	});
-	let paused = reduceEvent(emptyTranscript(), { type: "queue_update", steering: [], followUp: ["pending"] });
+	let paused = reduceEvent(emptyTranscript(), {
+		type: "pending_messages",
+		pendingMessages: [{ id: "pending", kind: "queue", text: "pending", images: [] }],
+	});
 	paused = reduceEvent(paused, { type: "compaction_pause", pause: { reason: "failed" } });
 	const results = await runEnvironmentSessionGc([LOCAL_ENVIRONMENT, remote], {
 		...deps,

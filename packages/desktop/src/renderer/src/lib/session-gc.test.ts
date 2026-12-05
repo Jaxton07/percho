@@ -1,3 +1,4 @@
+import type { PendingMessage } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 import {
 	GC_DEFAULTS,
@@ -8,6 +9,10 @@ import {
 	type SessionGcOpen,
 } from "./session-gc";
 
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
+
+
 /** 空闲会话的 transcript 侧状态（全 false / 全空） */
 const IDLE_ENTRY: SessionGcEntry = {
 	agentActive: false,
@@ -15,7 +20,7 @@ const IDLE_ENTRY: SessionGcEntry = {
 	pendingDialogs: [],
 	unseenCompletion: false,
 	compacting: false,
-	followUpQueue: [],
+	pendingMessages: [],
 	messageCount: 0,
 };
 
@@ -56,7 +61,7 @@ describe("pickUnloadCandidates · 单条保护条件", () => {
 			...IDLE_ENTRY,
 			agentActive: true,
 			compacting: true,
-			followUpQueue: ["owned by actual child"],
+			pendingMessages: [pending("owned by actual child")],
 		};
 		expect(ids({ open, entryOf: () => busy })).toEqual(["view"]);
 		expect(ids({ open, activeSessionId: "view", entryOf: () => busy })).toEqual([]);
@@ -87,7 +92,7 @@ describe("pickUnloadCandidates · 单条保护条件", () => {
 		expect(
 			ids({
 				open: [session("q", NOW - 10_000_000)],
-				entryOf: () => ({ ...IDLE_ENTRY, followUpQueue: ["随便一句"] }),
+				entryOf: () => ({ ...IDLE_ENTRY, pendingMessages: [pending("随便一句")] }),
 			}),
 		).toEqual([]);
 	});

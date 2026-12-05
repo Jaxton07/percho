@@ -59,6 +59,7 @@ export function createExecutionHandlers(
 		getStats: ({ sessionId }) => backend.getStats(sessionId),
 		getContextUsage: ({ sessionId }) => backend.getContextUsage(sessionId),
 		getQuota: () => backend.getQuota(),
+		queueAction: (input) => backend.queueAction(input),
 		clearQueue: ({ sessionId }) => backend.clearQueue(sessionId),
 		getFollowUpMessages: ({ sessionId }) => backend.getFollowUpMessages(sessionId),
 		listSlashCommands: ({ sessionId }) => backend.listSlashCommands(sessionId),

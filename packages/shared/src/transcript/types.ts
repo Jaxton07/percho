@@ -4,7 +4,7 @@ import type { ComposerDocument } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
 import type { ModelGenerationStats } from "../model-generation";
-import type { CompactionPause } from "../session";
+import type { CompactionPause, PendingMessage } from "../session";
 import type { SessionHistoryWindow } from "../session-history";
 import type { SkillInvocationDisplay } from "../skill-invocation";
 import type { SubagentRunSummary } from "../subagent";
@@ -217,8 +217,8 @@ export interface SessionTranscriptState {
 	agentActive: boolean;
 	/** 后台会话完成未读（agentActive true→false 时该会话未被查看则置 true；查看/重新开工清除）。reducer 不维护，由 store 层按 isActiveViewing 处理 */
 	unseenCompletion: boolean;
-	/** 运行中排队的 followUp 消息文本（SDK queue_update 事件整组替换；agent 完成自动投递后清空） */
-	followUpQueue: string[];
+	/** 运行中的待发送列表（排队 + 引导，SDK queue_update 事件整组替换；投递/清空后变短或清空） */
+	pendingMessages: PendingMessage[];
 	/** 上下文压缩进行中（compaction_start/end 驱动；期间禁发——SDK 拒绝压缩中的 prompt，前端提前拦截保草稿） */
 	compacting: boolean;
 	/** todo 工具维护的任务列表（跨 turn 存活；compaction 后由 loadTodos 从 backend 恢复） */
@@ -243,7 +243,7 @@ export function emptyTranscript(): SessionTranscriptState {
 		phase: "idle",
 		agentActive: false,
 		unseenCompletion: false,
-		followUpQueue: [],
+		pendingMessages: [],
 		compacting: false,
 		todos: [],
 		pendingLlmError: null,
