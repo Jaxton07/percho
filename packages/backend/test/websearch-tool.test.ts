@@ -6,6 +6,7 @@ import {
 	makeWebSearchTool,
 	normalizeQueries,
 	type SearchRuntime,
+	searchEndpoint,
 } from "../src/tools/websearch";
 
 /**
@@ -186,6 +187,17 @@ describe("请求契约", () => {
 	});
 });
 
+describe("端点推导", () => {
+	it.each([
+		["https://api.deepseek.com", "https://api.deepseek.com/v1/tools/search"],
+		["https://api.deepseek.com/", "https://api.deepseek.com/v1/tools/search"],
+		["https://proxy.internal/v1", "https://proxy.internal/v1/tools/search"],
+		["https://proxy.internal/v1/", "https://proxy.internal/v1/tools/search"],
+	])("%s → %s（不出现重复 /v1）", (baseUrl, expected) => {
+		expect(searchEndpoint(baseUrl)).toBe(expected);
+	});
+});
+
 describe("合并与上限", () => {
 	it("多查询按轮转顺序交错合并，并按 URL 去重", async () => {
 		const server = await startServer();
@@ -359,6 +371,10 @@ describe("参数与结果校验", () => {
 describe("失败、超时与取消", () => {
 	it.each([
 		[401, /HTTP 401 — the DeepSeek API key was rejected/],
+		[
+			404,
+			/HTTP 404 — this base URL does not expose DeepSeek's search API; expected POST .*\/v1\/tools\/search/,
+		],
 		[402, /HTTP 402 — the DeepSeek account balance is insufficient/],
 		[429, /HTTP 429 — the search rate limit was hit/],
 		[500, /HTTP 500 — DeepSeek's search service is unavailable/],

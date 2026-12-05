@@ -10,6 +10,7 @@ export {
 	type SearchCredentials,
 	type SearchRuntime,
 	type SearchSource,
+	searchEndpoint,
 	searchWeb,
 	type WebSearchRun,
 } from "./client";
