@@ -199,7 +199,7 @@ import { makeTodoTool } from "./tools/todo";
 import { makeTodoReminderExtension } from "./tools/todo-reminder";
 import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
-import { deepSeekSearchCredentials, makeWebSearchTool } from "./tools/websearch";
+import { makeWebSearchTool, readWebSearchOverride } from "./tools/websearch";
 
 const log = createLogger("backend");
 
@@ -1375,27 +1375,22 @@ export class PiBackend {
 		};
 	}
 
-	/** 搜索工具是否进本会话工具集：只认 DeepSeek API key（端点用同一份配置） */
-	private async webSearchAvailable(runtime: ModelRuntime): Promise<boolean> {
-		return (await deepSeekSearchCredentials(runtime)) !== undefined;
-	}
-
 	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + todo + subagent + web_search（有 DeepSeek key 才注册） */
 	private buildCustomTools(
 		gate: PermissionGate,
 		preferBuiltin: boolean,
 		getPermissionMode: () => PermissionMode,
 		modeRef: PermissionModeRef,
-		runtime: ModelRuntime,
-		webSearch: boolean,
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
 		const webFetch = this.options.webFetch;
 		if (webFetch !== false) {
 			tools.push(makeWebFetchTool(typeof webFetch === "object" ? webFetch : undefined));
 		}
-		// 没有 DeepSeek API key 就完全不注册：工具定义不进请求，模型看不到（区别于运行时报错）
-		if (webSearch) tools.push(makeWebSearchTool({ runtime }));
+		// 联网搜索是独立链路：只有「设置 → 联网搜索」配了 API key 才注册，未配置时模型看不到
+		if (readWebSearchOverride(getAgentDir()).apiKey) {
+			tools.push(makeWebSearchTool({ agentDir: getAgentDir() }));
+		}
 		tools.push(
 			makeShowImageTool((owner, file) => {
 				const entry = this.registry.get(owner);
@@ -2086,7 +2081,6 @@ export class PiBackend {
 			undefined,
 			async (deps) => {
 				const { settingsManager, resourceLoader } = await deps.load();
-				const webSearch = await this.webSearchAvailable(runtime);
 				return createAgentSession({
 					cwd,
 					modelRuntime: runtime,
@@ -2098,8 +2092,6 @@ export class PiBackend {
 						deps.preferBuiltin,
 						deps.getPermissionMode,
 						deps.modeRef,
-						runtime,
-						webSearch,
 					),
 					sessionManager: SessionManager.create(cwd),
 					settingsManager,
@@ -2230,7 +2222,6 @@ export class PiBackend {
 			readOnly,
 			async (deps) => {
 				const { settingsManager, resourceLoader } = await deps.load();
-				const webSearch = await this.webSearchAvailable(runtime);
 				return createAgentSession({
 					sessionManager,
 					modelRuntime: runtime,
@@ -2244,8 +2235,6 @@ export class PiBackend {
 						deps.preferBuiltin,
 						deps.getPermissionMode,
 						deps.modeRef,
-						runtime,
-						webSearch,
 					),
 				});
 			},

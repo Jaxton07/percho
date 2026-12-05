@@ -138,9 +138,13 @@ export {
 	type WebFetchOptions,
 } from "./tools/webfetch";
 export {
-	deepSeekSearchCredentials,
 	formatSearchOutput,
 	makeWebSearchTool,
 	normalizeQueries,
+	readWebSearchOverride,
+	readWebSearchSettings,
+	resolveSearchCredentials,
 	type WebSearchDetails,
+	type WebSearchOverride,
+	writeWebSearchOverride,
 } from "./tools/websearch";

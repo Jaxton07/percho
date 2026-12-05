@@ -34,7 +34,7 @@ interface Fixture {
 	backend: PiBackend;
 }
 
-function setup(auth?: Record<string, unknown>): Fixture {
+function setup(auth?: Record<string, unknown>, searchConfig?: Record<string, unknown>): Fixture {
 	const base = resolve("../../.local/tmp/websearch-exposure");
 	mkdirSync(base, { recursive: true });
 	const dir = mkdtempSync(join(base, "capsule-"));
@@ -48,6 +48,7 @@ function setup(auth?: Record<string, unknown>): Fixture {
 	delete process.env.DEEPSEEK_API_KEY;
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "off" }));
 	if (auth) writeFileSync(join(agentDir, "auth.json"), JSON.stringify(auth));
+	if (searchConfig) writeFileSync(join(agentDir, "web-search.json"), JSON.stringify(searchConfig));
 	new ProjectTrustStore(agentDir).set(cwd, true);
 	const backend = new PiBackend({ permissionGates: false });
 	backends.push(backend);
@@ -78,9 +79,9 @@ describe("DeepSeek 搜索工具的暴露门控", () => {
 		expect(tools).toContain("webfetch");
 	});
 
-	it("配置了 DeepSeek API key 时出现", async () => {
+	it("只有聊天的 DeepSeek key 时不出现（联网搜索是独立配置）", async () => {
 		const tools = await visibleTools(setup({ deepseek: { type: "api_key", key: "sk-fixture-deepseek" } }));
-		expect(tools).toContain("web_search");
+		expect(tools).not.toContain("web_search");
 	});
 
 	it("只有其它 provider 的 key 时不出现在所有会话", async () => {
@@ -109,14 +110,28 @@ describe("DeepSeek 搜索工具的暴露门控", () => {
 		expect(tools).not.toContain("web_search");
 	});
 
-	it("会话创建后新增 key 不改已打开的会话，新会话才包含", async () => {
+	it("配了联网搜索的 key 才出现（聊天可走别的 provider 或网关）", async () => {
+		const tools = await visibleTools(
+			setup({ deepseek: { type: "api_key", key: "sk-fixture-deepseek" } }, { apiKey: "sk-fixture-search" }),
+		);
+		expect(tools).toContain("web_search");
+	});
+
+	it("只填搜索端点、没有搜索 key 时不出现", async () => {
+		const tools = await visibleTools(
+			setup(
+				{ deepseek: { type: "api_key", key: "sk-fixture-deepseek" } },
+				{ baseUrl: "https://api.deepseek.com" },
+			),
+		);
+		expect(tools).not.toContain("web_search");
+	});
+
+	it("会话创建后新增搜索配置不改已打开的会话，新会话才包含", async () => {
 		const fixture = setup();
 		const opened = await openSession(fixture);
 		expect(opened.tools).not.toContain("web_search");
-		writeFileSync(
-			join(fixture.agentDir, "auth.json"),
-			JSON.stringify({ deepseek: { type: "api_key", key: "sk-fixture-deepseek" } }),
-		);
+		writeFileSync(join(fixture.agentDir, "web-search.json"), JSON.stringify({ apiKey: "sk-fixture-search" }));
 		expect(opened.session.getActiveToolNames()).not.toContain("web_search");
 		expect(await visibleTools(fixture)).toContain("web_search");
 	});

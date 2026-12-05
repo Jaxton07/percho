@@ -955,6 +955,17 @@ export const en: Messages = {
 			lan: "Cross-device",
 			about: "About",
 		},
+		webSearch: {
+			title: "Web search",
+			endpoint: "Endpoint",
+			key: "API Key",
+			hint: "DeepSeek Search API only",
+			showHint: "Show last 4 digits",
+			hideHint: "Hide last 4 digits",
+			keyPlaceholder: "Enter a new API key",
+			savedKeyNote:
+				"The saved key cannot be shown in full; enter a new key to replace it (save an empty field to delete)",
+		},
 		moreInfo: "More info",
 		language: "Language",
 		languageHint: "Follows system language by default",
@@ -1052,10 +1063,9 @@ export const en: Messages = {
 		},
 		models: {
 			providers: "Provider configuration",
-			subagents: "Subagent configuration",
+			subagents: "Subagents & tools",
+			subagentCardTitle: "Subagent configuration",
 			inherit: "Inherit parent session model",
-			subagentHint:
-				"Model and thinking depth: settings override > agent definition > inherited default; a thinking depth with no definition falls back to the global default level. Changes apply to subsequent subagent runs.",
 			subagentsEmpty: "No configurable subagents found",
 			subagentThinkingInherit: "Follow agent definition",
 			subagentThinkingInheritWith: "Follow agent definition ({level})",
@@ -1150,7 +1160,6 @@ export const en: Messages = {
 		},
 		mcp: {
 			title: "MCP",
-			hint: "The built-in mcp extension handles connections; this edits mcp.json only (env vars are expanded by the official extension)",
 			summary: "{connected} connected · {total} server(s) · {tools} tool(s)",
 			connectedZero: "Connected · 0 tools",
 			context: "Project folder",
@@ -1201,8 +1210,6 @@ export const en: Messages = {
 			pathProject: "Project config",
 			searchPlaceholder: "Search servers",
 			emptyTitle: "No MCP servers yet",
-			emptyDesc:
-				'Once configured, their tools show up in the conversation ("deferred" by default — no context cost).',
 			pasteJson: "Paste JSON config",
 			pasteJsonTitle: "Paste JSON config",
 			pasteJsonHint:

@@ -3,7 +3,7 @@ import { ChevronDownIcon } from "../icons";
 import { SelectionMenu } from "./SelectionMenu";
 
 const SELECT_TRIGGER_CLASS =
-	"flex w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-left text-ui-12 text-ink outline-none transition-colors hover:border-border-strong focus:border-ink-faint disabled:cursor-not-allowed disabled:text-ink-faint";
+	"flex w-full items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-left text-ui-12 text-[var(--color-ink)] outline-none transition-colors hover:border-[var(--color-border-strong)] focus:border-[var(--color-ink-faint)] disabled:cursor-not-allowed disabled:text-[var(--color-ink-faint)]";
 
 /** 无边框变体：设置页里当「右侧取值控件」用，视觉上与旁边的开关同一层级 */
 const SELECT_TRIGGER_GHOST_CLASS =

@@ -1,4 +1,4 @@
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { readWebSearchOverride, type WebSearchOverride } from "./config";
 
 /**
  * DeepSeek Search API 客户端：每次调用按 query 各发一个请求，合并去重后交给工具层格式化。
@@ -31,21 +31,24 @@ export interface SearchCredentials {
 	baseUrl: string;
 }
 
-/** 搜索用的 provider 能力（ModelRuntime 的子集，测试可传替身） */
-export type SearchRuntime = Pick<ModelRuntime, "getAuth" | "getProvider">;
+/**
+ * 搜索端点：provider baseUrl 常写成 OpenAI 兼容形式并自带 `/v1`，
+ * 先去尾部斜杠与重复的版本段再拼官方路径，避免 `/v1/v1/tools/search`。
+ */
+export function searchEndpoint(baseUrl: string): string {
+	return `${baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "")}${SEARCH_PATH}`;
+}
 
 /**
- * 解析 DeepSeek 搜索凭据：只认 API key（Search API 不接受订阅登录），
- * 端点跟随 provider 当前配置的 baseUrl，不硬编码官方地址。
+ * 解析搜索凭据：联网搜索是独立链路，只认「联网搜索」里配置的 API key（DeepSeek Search API）。
+ * 端点留空时走官方地址；不借用聊天 provider 的 key —— 聊天网关通常不提供搜索接口。
  */
-export async function deepSeekSearchCredentials(
-	runtime: SearchRuntime,
-): Promise<SearchCredentials | undefined> {
-	const auth = await runtime.getAuth("deepseek");
-	const apiKey = auth?.auth.apiKey?.trim();
+export function resolveSearchCredentials(
+	override: WebSearchOverride = readWebSearchOverride(),
+): SearchCredentials | undefined {
+	const apiKey = override.apiKey?.trim();
 	if (!apiKey) return undefined;
-	const baseUrl = runtime.getProvider("deepseek")?.baseUrl?.replace(/\/+$/, "") || DEFAULT_BASE_URL;
-	return { apiKey, baseUrl };
+	return { apiKey, baseUrl: override.baseUrl?.trim() || DEFAULT_BASE_URL };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,7 +98,7 @@ function parseResults(payload: unknown): SearchSource[] {
 }
 
 /** HTTP 失败 → 模型能据以决定重试还是改配置的说明 */
-function httpFailure(status: number, statusText: string): Error {
+function httpFailure(status: number, statusText: string, endpoint: string): Error {
 	const reason =
 		status === 401
 			? "the DeepSeek API key was rejected"
@@ -103,13 +106,15 @@ function httpFailure(status: number, statusText: string): Error {
 				? "the DeepSeek account balance is insufficient"
 				: status === 403
 					? "the request was blocked by policy"
-					: status === 429
-						? "the search rate limit was hit, retry later"
-						: status === 408 || status === 504
-							? "DeepSeek's search service timed out, retry later"
-							: status >= 500
-								? "DeepSeek's search service is unavailable, retry later"
-								: `unexpected response (${statusText || "no status text"})`;
+					: status === 404
+						? `this base URL does not expose DeepSeek's search API; expected POST ${endpoint}`
+						: status === 429
+							? "the search rate limit was hit, retry later"
+							: status === 408 || status === 504
+								? "DeepSeek's search service timed out, retry later"
+								: status >= 500
+									? "DeepSeek's search service is unavailable, retry later"
+									: `unexpected response (${statusText || "no status text"})`;
 	return new Error(`HTTP ${status} — ${reason}`);
 }
 
@@ -119,8 +124,9 @@ async function searchOne(
 	signal: AbortSignal,
 ): Promise<SearchSource[]> {
 	let response: Response;
+	const endpoint = searchEndpoint(credentials.baseUrl);
 	try {
-		response = await fetch(`${credentials.baseUrl}${SEARCH_PATH}`, {
+		response = await fetch(endpoint, {
 			method: "POST",
 			headers: {
 				Authorization: `Bearer ${credentials.apiKey}`,
@@ -138,7 +144,7 @@ async function searchOne(
 		}
 		throw error;
 	}
-	if (!response.ok) throw httpFailure(response.status, response.statusText);
+	if (!response.ok) throw httpFailure(response.status, response.statusText, endpoint);
 	let payload: unknown;
 	try {
 		payload = await response.json();

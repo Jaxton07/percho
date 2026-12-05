@@ -921,6 +921,16 @@ export const zh = {
 			lan: "跨设备互联",
 			about: "关于",
 		},
+		webSearch: {
+			title: "联网搜索",
+			endpoint: "端点",
+			key: "API Key",
+			hint: "仅支持 DeepSeek Search API",
+			showHint: "显示末 4 位",
+			hideHint: "隐藏末 4 位",
+			keyPlaceholder: "输入新的 API Key",
+			savedKeyNote: "已保存的 key 不可回显完整内容；输入新的 key 后保存即可替换（清空后保存则删除）",
+		},
 		moreInfo: "更多说明",
 		language: "语言",
 		languageHint: "默认跟随系统语言",
@@ -1015,10 +1025,9 @@ export const zh = {
 		},
 		models: {
 			providers: "Provider 配置",
-			subagents: "Subagent 配置",
+			subagents: "子代理与工具",
+			subagentCardTitle: "Subagent 配置",
 			inherit: "继承主会话模型",
-			subagentHint:
-				"模型与思考深度：设置页指定 > agent 定义 > 默认继承；思考深度没有任何定义时走全局默认档。改动对后续新建的子代理调用生效。",
 			subagentsEmpty: "未发现可配置的子代理",
 			subagentThinkingInherit: "跟随 agent 定义",
 			subagentThinkingInheritWith: "跟随 agent 定义（{level}）",
@@ -1107,7 +1116,6 @@ export const zh = {
 		},
 		mcp: {
 			title: "MCP",
-			hint: "官方内置 mcp 扩展负责连接；这里只编辑 mcp.json（环境变量展开由官方处理）",
 			summary: "已连接 {connected} 个服务器 · 共 {total} 台 · {tools} 个工具",
 			connectedZero: "已连上 · 0 个工具",
 			context: "项目目录",
@@ -1154,7 +1162,6 @@ export const zh = {
 			pathProject: "项目配置",
 			searchPlaceholder: "搜索服务器",
 			emptyTitle: "还没有配置 MCP 服务器",
-			emptyDesc: "配好之后，它的工具会出现在对话里（默认「按需激活」，不占上下文）。",
 			pasteJson: "粘贴 JSON 配置",
 			pasteJsonTitle: "粘贴 JSON 配置",
 			pasteJsonHint:
