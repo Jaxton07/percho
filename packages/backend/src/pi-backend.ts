@@ -3352,11 +3352,26 @@ export class PiBackend {
 		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
 		const message = target as unknown as Parameters<typeof agent.steer>[0];
 		agent.commitPendingMessages([message]);
-		if (input.action === "steer") agent.steer(message);
-		else if (input.action === "unsteer") agent.followUp(message);
+		// 引导 / 撤回要回到“入队时的相对顺序”：SDK 按数组顺序投递，
+		// 而 followUp()/steer() 只会追加到队尾，所以按 orderPendingMessages 重排一次。
+		if (input.action === "steer") this.requeueByPendingOrder(agent, "steer", message);
+		else if (input.action === "unsteer") this.requeueByPendingOrder(agent, "followUp", message);
 		this.publishQueueUpdate(input.sessionId, entry);
 		log.info("queue action", input.sessionId, { action: input.action });
 		return { pendingMessages: this.projectPendingMessages(entry), restored };
+	}
+
+	/** 按入队先后重排一条队列：先取出该队列全部消息，排序后重新入队（SDK 只按数组顺序投递）。 */
+	private requeueByPendingOrder(
+		agent: AgentSession["agent"],
+		kind: "steer" | "followUp",
+		added: Parameters<AgentSession["agent"]["steer"]>[0],
+	): void {
+		const queued = [...agent.getQueuedMessages(kind)] as Parameters<AgentSession["agent"]["steer"]>[0][];
+		agent.commitPendingMessages(queued);
+		const enqueue =
+			kind === "steer" ? (m: typeof added) => agent.steer(m) : (m: typeof added) => agent.followUp(m);
+		for (const message of agent.orderPendingMessages([...queued, added])) enqueue(message);
 	}
 
 	/** 待发送内容按“同一批一起投递”处理：不改用户设置文件，reload 后由调用点重新应用。 */

@@ -15,10 +15,10 @@ import {
 	removeOptimisticUserMessage,
 	removeSteeringUserMessage,
 	type SessionPhase,
-	syncSteeringUserMessages,
 	type SessionTranscriptState,
 	type StreamingState,
 	type SubagentRunUi,
+	syncSteeringUserMessages,
 	type UIMessage,
 	type UIToolCall,
 } from "@percho/shared";
@@ -90,8 +90,6 @@ interface TranscriptStore {
 	resetSession: (sessionId: string) => void;
 	/** 打开历史会话时回放已有消息（不触发 reducer 事件流） */
 	loadHistory: (sessionId: string, messages: UIMessage[]) => void;
-	/** 直接设置待发送列表（打开/切换会话时从 backend 拉初始值；运行中由 pending_messages 事件驱动） */
-	setPendingMessages: (sessionId: string, queue: PendingMessage[]) => void;
 	/** 打开会话时从 backend 恢复任务列表（compaction 后 UI 面板数据源；仅写 todos，不动消息） */
 	loadTodos: (sessionId: string, todos: TodoItem[]) => void;
 }
@@ -313,13 +311,6 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 					},
 				},
 			};
-		});
-	},
-	setPendingMessages: (sessionId, queue) => {
-		set((state) => {
-			const current = state.bySession[sessionId] ?? EMPTY_ENTRY;
-			const next = syncSteeringUserMessages({ ...current, pendingMessages: queue });
-			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
 		});
 	},
 	loadTodos: (sessionId, todos) => {

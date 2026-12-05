@@ -81,11 +81,15 @@ it("多条时点箭头在收起与展开之间切换，条数写进无障碍名�
 	expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
 });
 
-it("收起时后面几张不接收指针，展开后恢复", () => {
+it("收起时后面几张不接收指针、也不进 Tab 顺序", () => {
 	render([pending("one"), pending("two")]);
 	expect(cards()[1]?.className).toContain("pointer-events-none");
+	expect(cards()[1]?.getAttribute("aria-hidden")).toBe("true");
+	expect(cards()[1]?.querySelectorAll("button")).toHaveLength(0);
 	act(() => toggle()?.click());
 	expect(cards()[1]?.className).not.toContain("pointer-events-none");
+	expect(cards()[1]?.getAttribute("aria-hidden")).toBeNull();
+	expect(cards()[1]?.querySelectorAll("button").length).toBeGreaterThan(0);
 });
 
 it("执行端不支持逐条操作时，一张卡上不出现任何操作按钮（旧远端运行时降级）", () => {
@@ -116,6 +120,8 @@ it("取回与删除各自只动被点的那一条", () => {
 	const onRestore = vi.fn();
 	const onDelete = vi.fn();
 	render([pending("keep"), pending("target")], { onRestore, onDelete });
+	// 收起时只有顶层可交互，先展开
+	act(() => toggle()?.click());
 	const second = cards()[1];
 	const buttons = [...(second?.querySelectorAll("button") ?? [])];
 	const restore = buttons.find((button) => button.getAttribute("aria-label") === "composer.pendingRestore");

@@ -1082,8 +1082,9 @@ code {
 	}
 }
 
-/* 引导中的用户气泡：一道横向高光扫过。白色叠加——浅灰底上用 ink 只会变脏，
-   深色主题把强度压到 14%。只在未进入上下文期间挂在气泡上。 */
+/* 引导中的用户气泡：一道横向高光扫过，只在未进入上下文期间挂在气泡上。
+   高光故意用白色字面量、不走语义 token：这是“反光”而不是界面色，
+   与 Tooltip 的纯白/纯黑同一类例外；用 ink 在浅灰底上只会把气泡弄脏。 */
 .queue-sweep {
 	background-image: linear-gradient(100deg, transparent 44%, rgb(255 255 255 / 0.8) 50%, transparent 56%);
 	background-size: 220% 100%;

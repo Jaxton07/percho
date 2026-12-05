@@ -22,7 +22,6 @@ import { useTranscriptStore } from "./transcript";
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
-
 const api = vi.hoisted(() => ({
 	getSessionBaseline: vi.fn(),
 	getSessionHistoryPage: vi.fn(),
@@ -304,7 +303,9 @@ describe("旧页前插与活动态隔离", () => {
 		expect(first).toBe(second);
 		await Promise.resolve();
 		expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
-		useTranscriptStore.getState().setPendingMessages("session", [pending("new queued")]);
+		useTranscriptStore
+			.getState()
+			.applyEvent("session", { type: "pending_messages", pendingMessages: [pending("new queued")] });
 		const streaming = reduceEvent(emptyTranscript(), { type: "turn_start" }).streaming;
 		if (!streaming) throw new Error("No active streaming state");
 		useTranscriptStore.setState((state) => {

@@ -111,6 +111,8 @@ export function useComposerSend(options: UseComposerSendOptions) {
 	const runSlashCommand = async (content: string, sessionId: string): Promise<boolean> => {
 		if (isRetiredSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
 		const [name, ...rest] = content.slice(1).split(/\s+/);
+		// 名额判断与这里共用同一份「本地命令」清单：不在清单里的命令一律透传给 SDK（照常排队）
+		if (!name || !LOCAL_SLASH_COMMANDS.has(name)) return false;
 		const arg = rest.join(" ").trim();
 		const pi = getExecutionApi(sessionId);
 		switch (name) {
@@ -271,6 +273,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			!localSlashCommand({ content, hasDocument: Boolean(document), hasImages: images.length > 0 }) &&
 			pendingMessages.length >= PENDING_LIMIT
 		) {
+			// toast 的第三参是详情正文，不做模板插值：标题只给固定文案
 			pushToast(
 				"warning",
 				"composer.queueFullTitle",
@@ -290,12 +293,18 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		}
 	};
 
-	/** 整组回填（停止时用）：清空队列并把每条内容按原顺序追加到草稿末尾。 */
+	/**
+	 * 整组回填（停止时用）：清空队列并把每条内容按原顺序追加到草稿末尾。
+	 * 引导先于排队（生效顺序），两条队列都要回填——只回填 followUp 会把已引导的内容丢掉。
+	 */
 	const restoreQueue = async (sessionId: string) => {
 		const cleared = await getExecutionApi(sessionId).clearQueue({ sessionId });
-		const inputs =
-			cleared.followUpInputs ??
-			cleared.followUp.map((text) => ({ document: composerDocumentFromText(text), images: [] }));
+		const asInputs = (inputs: QueuedInput[] | undefined, texts: string[]) =>
+			inputs ?? texts.map((text) => ({ document: composerDocumentFromText(text), images: [] }));
+		const inputs = [
+			...asInputs(cleared.steeringInputs, cleared.steering),
+			...asInputs(cleared.followUpInputs, cleared.followUp),
+		];
 		useDraftStore.getState().updateDraft(sessionId, (d) => inputs.reduce(appendDraftInput, d));
 	};
 

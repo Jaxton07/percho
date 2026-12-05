@@ -109,27 +109,40 @@ it("逐条删除只移走那一条", async () => {
 	expect(result.pendingMessages.map((item) => item.text)).toEqual(["第二条"]);
 });
 
-it("引导把这条挪到前面，撤回后再回到排队", async () => {
+it("引导越过排队项先执行，撤回后回到原来的相对位置", async () => {
 	const { backend, entry, id } = await fixture();
 	seed(entry, "排队一");
 	seed(entry, "排队二");
+	seed(entry, "排队三");
 	const before = backend.getSessionBaseline(id).transcript.pendingMessages;
-	const steered = await backend.queueAction({
-		sessionId: id,
-		itemId: before[1]?.id ?? "",
-		action: "steer",
-	});
+	const middle = before[1]?.id ?? "";
+	const steered = await backend.queueAction({ sessionId: id, itemId: middle, action: "steer" });
 	expect(steered.pendingMessages.map((item) => [item.kind, item.text])).toEqual([
 		["steer", "排队二"],
 		["queue", "排队一"],
+		["queue", "排队三"],
 	]);
-	const withdrawn = await backend.queueAction({
-		sessionId: id,
-		itemId: before[1]?.id ?? "",
-		action: "unsteer",
-	});
+	const withdrawn = await backend.queueAction({ sessionId: id, itemId: middle, action: "unsteer" });
+	// 回到原位（中间），不是追加到队尾
 	expect(withdrawn.pendingMessages.map((item) => [item.kind, item.text])).toEqual([
 		["queue", "排队一"],
+		["queue", "排队二"],
+		["queue", "排队三"],
+	]);
+	expect(entry.session.agent.getQueuedMessages("followUp")).toHaveLength(3);
+});
+
+it("两条引导之间按原来的入队先后排序", async () => {
+	const { backend, entry, id } = await fixture();
+	seed(entry, "排队一");
+	seed(entry, "排队二");
+	seed(entry, "排队三");
+	const before = backend.getSessionBaseline(id).transcript.pendingMessages;
+	await backend.queueAction({ sessionId: id, itemId: before[2]?.id ?? "", action: "steer" });
+	const after = await backend.queueAction({ sessionId: id, itemId: before[0]?.id ?? "", action: "steer" });
+	expect(after.pendingMessages.map((item) => [item.kind, item.text])).toEqual([
+		["steer", "排队一"],
+		["steer", "排队三"],
 		["queue", "排队二"],
 	]);
 });

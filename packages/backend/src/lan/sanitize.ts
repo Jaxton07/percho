@@ -23,14 +23,14 @@ const PLACEHOLDER_IMAGE = { data: LAN_IMAGE_PLACEHOLDER, mimeType: "image/x-lan-
  * - auto_retry_*：GUI 重试提示是桌面增值信息，LAN 视图不消费
  * - stream_guard_tripped：GUI-only 合成事件（LAN 端 agent_end 已表达「回复终止」）
  * - channel_wake_pause：桌面控制诊断，可能包含本机加载失败路径，不向 LAN 转发
- * - pending_messages：桌面排队区的带图投影（手机端只显示“有排队”角标，不消费正文与附件）
+ *
+ * pending_messages 转发但脱敏：手机端用它算“有排队”角标，附件换成占位、文档剥掉。
  */
 const LAN_EXCLUDED_EVENT_TYPES = new Set([
 	"auto_retry_start",
 	"auto_retry_end",
 	"stream_guard_tripped",
 	"channel_wake_pause",
-	"pending_messages",
 ]);
 const FORWARDABLE_EVENTS = new Set<string>(
 	REDUCED_EVENT_TYPES.filter((type) => !LAN_EXCLUDED_EVENT_TYPES.has(type)),
@@ -241,6 +241,16 @@ export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
 	if (event.type === "tool_execution_start" && event.toolName === "tool_result_read")
 		return { ...event, args: {} };
 	if (event.type === "subagent_update") return { ...event, runs: event.runs.map(publicSubagentRun) };
+	if (event.type === "pending_messages")
+		return {
+			...event,
+			pendingMessages: event.pendingMessages.map((item) => ({
+				id: item.id,
+				kind: item.kind,
+				text: item.text,
+				images: placeholderImages(item.images),
+			})),
+		};
 	if (!FORWARDABLE_EVENTS.has(event.type)) return null;
 	if (event.type === "subagent_mutex") {
 		return { ...event, extensionPath: "" };

@@ -400,6 +400,24 @@ describe("sanitizeSessionEvent", () => {
 		).toBeNull();
 	});
 
+	it("待发送列表转发时把附件换成占位、不带宽高与文档", () => {
+		const image = { data: "AQID", mimeType: "image/png" };
+		const sanitized = sanitizeSessionEvent({
+			type: "pending_messages",
+			pendingMessages: [
+				{ id: "p1", kind: "queue", text: "带图", images: [image] },
+				{ id: "p2", kind: "steer", text: "引导", images: [] },
+			],
+		} as SessionEvent);
+		expect(sanitized).toMatchObject({
+			type: "pending_messages",
+			pendingMessages: [
+				{ id: "p1", kind: "queue", text: "带图", images: [{ mimeType: "image/x-lan-stripped" }] },
+				{ id: "p2", kind: "steer", text: "引导", images: [] },
+			],
+		});
+	});
+
 	it("passes through simple lifecycle events unchanged", () => {
 		const event = { type: "agent_start" } as SessionEvent;
 		expect(sanitizeSessionEvent(event)).toBe(event);
@@ -416,7 +434,6 @@ describe("FORWARDABLE 派生自 REDUCED_EVENT_TYPES（单一事实源）", () =>
 			"auto_retry_end",
 			"stream_guard_tripped",
 			"channel_wake_pause",
-			"pending_messages",
 		]);
 		for (const type of reduced) {
 			// 最小合成事件：载荷字段可能缺失（sanitize 内部访问会抛 TypeError）——

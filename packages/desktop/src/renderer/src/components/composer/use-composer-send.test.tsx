@@ -239,13 +239,22 @@ describe("三条待发送名额", () => {
 		expect(useDraftStore.getState().bySession.fixture).toBeUndefined();
 	});
 
-	it("引导把这条从排队区移到对话区气泡，撤回后回到排队区", async () => {
+	it("引导只发动作，列表与气泡由后端广播对齐；撤回同理", async () => {
 		seed([pending("one"), pending("two")]);
-		queueAction.mockResolvedValueOnce({
-			pendingMessages: [{ ...pending("two"), kind: "steer" }, pending("one")],
-		});
+		queueAction.mockResolvedValueOnce({ pendingMessages: [] });
 		await composer().handleSteerItem(pending("two"));
 		expect(queueAction).toHaveBeenCalledWith({ sessionId: "fixture", itemId: "two", action: "steer" });
+		// 结果不在这里写回：后端广播的列表才是唯一来源
+		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages).toEqual([
+			pending("one"),
+			pending("two"),
+		]);
+
+		// 广播到达后：这条离开排队区、对话区出现“引导中”气泡
+		useTranscriptStore.getState().applyEvent("fixture", {
+			type: "pending_messages",
+			pendingMessages: [{ ...pending("two"), kind: "steer" }, pending("one")],
+		});
 		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages.map((item) => item.kind)).toEqual(
 			["steer", "queue"],
 		);
@@ -253,8 +262,14 @@ describe("三条待发送名额", () => {
 			.getState()
 			.bySession.fixture?.messages.find((item) => item.kind === "user");
 		expect(bubble).toMatchObject({ pending: true, steering: { itemId: "two" }, text: "two" });
-		queueAction.mockResolvedValueOnce({ pendingMessages: [pending("one"), pending("two")] });
+
+		queueAction.mockResolvedValueOnce({ pendingMessages: [] });
 		await withdrawPendingMessage("fixture", "two");
+		expect(queueAction).toHaveBeenLastCalledWith({ sessionId: "fixture", itemId: "two", action: "unsteer" });
+		useTranscriptStore.getState().applyEvent("fixture", {
+			type: "pending_messages",
+			pendingMessages: [pending("one"), pending("two")],
+		});
 		expect(useTranscriptStore.getState().bySession.fixture?.pendingMessages).toEqual([
 			pending("one"),
 			pending("two"),
