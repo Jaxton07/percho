@@ -949,7 +949,6 @@ export const en: Messages = {
 			general: "General",
 			appearance: "Appearance",
 			models: "Models",
-			web: "Web search",
 			skills: "Skills",
 			mcp: "MCP",
 			extensions: "Extensions",
@@ -957,6 +956,7 @@ export const en: Messages = {
 			about: "About",
 		},
 		webSearch: {
+			title: "Web search",
 			endpoint: "Endpoint",
 			key: "API Key",
 			hint: "DeepSeek Search API only",
@@ -1061,7 +1061,8 @@ export const en: Messages = {
 		},
 		models: {
 			providers: "Provider configuration",
-			subagents: "Subagent configuration",
+			subagents: "Subagents & tools",
+			subagentCardTitle: "Subagents",
 			inherit: "Inherit parent session model",
 			subagentHint:
 				"Model and thinking depth: settings override > agent definition > inherited default; a thinking depth with no definition falls back to the global default level. Changes apply to subsequent subagent runs.",

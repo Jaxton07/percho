@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({
 			{ source: "npm:project-subagent", scope: "project" },
 		],
 	})),
+	getWebSearch: vi.fn(async () => ({ baseUrl: "", hasKey: false })),
+	setWebSearch: vi.fn(async () => {}),
 }));
 vi.mock("../../../environment-api", () => ({ getExecutionApi: () => api }));
 vi.mock("../../../i18n", () => ({

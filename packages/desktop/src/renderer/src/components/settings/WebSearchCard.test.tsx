@@ -13,7 +13,7 @@ vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
 vi.mock("../../environment-context", () => ({ useEnvironment: () => environment }));
 
 import { useI18nStore } from "../../i18n";
-import { WebSearchPanel } from "./WebSearchPanel";
+import { WebSearchCard } from "./WebSearchCard";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -36,7 +36,7 @@ afterEach(async () => {
 });
 
 async function render() {
-	await act(async () => root.render(<WebSearchPanel />));
+	await act(async () => root.render(<WebSearchCard />));
 }
 
 function keyInput(): HTMLInputElement {

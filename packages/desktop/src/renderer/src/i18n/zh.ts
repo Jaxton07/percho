@@ -915,7 +915,6 @@ export const zh = {
 			general: "通用",
 			appearance: "外观",
 			models: "模型",
-			web: "联网搜索",
 			skills: "Skills",
 			mcp: "MCP",
 			extensions: "扩展",
@@ -923,6 +922,7 @@ export const zh = {
 			about: "关于",
 		},
 		webSearch: {
+			title: "联网搜索",
 			endpoint: "端点",
 			key: "API Key",
 			hint: "仅支持 DeepSeek Search API",
@@ -1024,7 +1024,8 @@ export const zh = {
 		},
 		models: {
 			providers: "Provider 配置",
-			subagents: "Subagent 配置",
+			subagents: "子代理与工具",
+			subagentCardTitle: "子代理",
 			inherit: "继承主会话模型",
 			subagentHint:
 				"模型与思考深度：设置页指定 > agent 定义 > 默认继承；思考深度没有任何定义时走全局默认档。改动对后续新建的子代理调用生效。",

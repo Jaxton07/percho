@@ -12,10 +12,10 @@ const inputClass =
 const MASK = "••••••••••••";
 
 /**
- * 设置 → 联网搜索：内置 web_search 的独立端点/凭据（只支持 DeepSeek Search API）。
+ * 模型 → 子代理与工具 里的联网搜索卡片：内置 web_search 的独立端点/凭据（只支持 DeepSeek Search API）。
  * 有 key 工具才出现；端点留空走官方地址。常见用法是聊天走自建网关、搜索单独指到官方。
  */
-export function WebSearchPanel() {
+export function WebSearchCard() {
 	const t = useT();
 	const environment = useEnvironment();
 	const [baseUrl, setBaseUrl] = useState("");
@@ -76,7 +76,8 @@ export function WebSearchPanel() {
 	const canSave = hasKey || draft.trim().length > 0;
 
 	return (
-		<section className="max-w-[420px] rounded-xl bg-surface p-4 shadow-soft">
+		<section className="rounded-xl bg-surface p-4 shadow-soft">
+			<h3 className="mb-3 text-ui-13 font-medium text-ink">{t("settings.webSearch.title")}</h3>
 			<div className="flex flex-col gap-3">
 				<label className="flex flex-col gap-1">
 					<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.endpoint")}</span>
