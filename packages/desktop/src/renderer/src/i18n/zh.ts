@@ -928,7 +928,7 @@ export const zh = {
 			hint: "仅支持 DeepSeek Search API",
 			showKey: "显示 Key",
 			hideKey: "隐藏 Key",
-			removeKey: "移除已保存的 Key",
+			keyPlaceholder: "输入新的 API Key",
 		},
 		moreInfo: "更多说明",
 		language: "语言",

@@ -51,12 +51,12 @@ describe("搜索配置读写", () => {
 		});
 	});
 
-	it("key 留空保持不变，clearKey 才删除；端点空串清除", async () => {
+	it("不传 apiKey 保持不变，传空串删除；端点空串清除", async () => {
 		const dir = agentDir();
 		await writeWebSearchOverride({ baseUrl: "https://api.deepseek.com", apiKey: "sk-search" }, dir);
 		await writeWebSearchOverride({ baseUrl: "https://api.deepseek.com" }, dir);
 		expect(readWebSearchSettings(dir).hasKey).toBe(true);
-		await writeWebSearchOverride({ baseUrl: "", clearKey: true }, dir);
+		await writeWebSearchOverride({ baseUrl: "", apiKey: "" }, dir);
 		expect(readWebSearchSettings(dir)).toEqual({ baseUrl: "", hasKey: false });
 	});
 

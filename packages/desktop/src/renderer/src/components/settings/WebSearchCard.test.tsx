@@ -45,13 +45,29 @@ function keyInput(): HTMLInputElement {
 	return input;
 }
 
-it("已保存 key 时输入框显示掩码，不额外显示「已保存」文字", async () => {
+function saveButton(): HTMLButtonElement {
+	const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+		(candidate) => candidate.textContent === "保存",
+	);
+	if (!button) throw new Error("Missing save button");
+	return button;
+}
+
+/** 模拟用户点进输入框（进入编辑态）后输入 */
+async function typeKey(value: string) {
+	await act(async () => keyInput().focus());
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(keyInput(), value);
+		keyInput().dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
+it("已保存 key 时输入框显示大圆点掩码，不额外显示「已保存」文字", async () => {
 	api.getWebSearch.mockResolvedValue({ baseUrl: "https://api.deepseek.com", hasKey: true, keyHint: "4620" });
 	await render();
-	expect(keyInput().placeholder).toBe("••••••••••••");
-	expect(keyInput().value).toBe("");
+	expect(keyInput().value).toBe("●●●●●●●●●●●●");
+	expect(keyInput().readOnly).toBe(true);
 	expect(host.textContent).not.toContain("已保存");
-	expect(host.querySelector('[aria-label="移除已保存的 Key"]')).not.toBeNull();
 });
 
 it("眼睛按钮切换：掩码 → 末 4 位，再点回掩码", async () => {
@@ -60,55 +76,59 @@ it("眼睛按钮切换：掩码 → 末 4 位，再点回掩码", async () => {
 	const eye = host.querySelector<HTMLButtonElement>('[aria-label="显示 Key"]');
 	if (!eye) throw new Error("Missing eye button");
 	await act(async () => eye.click());
-	expect(keyInput().placeholder).toBe("…4620");
+	expect(keyInput().value).toBe("…4620");
 	const eyeOff = host.querySelector<HTMLButtonElement>('[aria-label="隐藏 Key"]');
 	if (!eyeOff) throw new Error("Missing eye-off button");
 	await act(async () => eyeOff.click());
-	expect(keyInput().placeholder).toBe("••••••••••••");
+	expect(keyInput().value).toBe("●●●●●●●●●●●●");
 });
 
-it("没有保存过 key 时没有掩码与移除按钮，占位是字段名", async () => {
+it("只点一下输入框又没输入，保存不会清掉已存 key", async () => {
+	api.getWebSearch.mockResolvedValue({ baseUrl: "https://api.deepseek.com", hasKey: true, keyHint: "4620" });
+	await render();
+	await act(async () => keyInput().focus());
+	await act(async () => saveButton().click());
+	expect(api.setWebSearch).toHaveBeenCalledWith({ baseUrl: "https://api.deepseek.com" });
+});
+
+it("没有 key 时输入框为空，提示输入新 key；不再有单独的移除按钮", async () => {
 	api.getWebSearch.mockResolvedValue({ baseUrl: "", hasKey: false });
 	await render();
-	expect(keyInput().placeholder).toBe("");
+	expect(keyInput().value).toBe("");
+	await act(async () => keyInput().focus());
+	expect(keyInput().placeholder).toBe("输入新的 API Key");
 	expect(host.querySelector('[aria-label="移除已保存的 Key"]')).toBeNull();
-	// 没有 key 也没输入时保存不可用：联网搜索以 key 为准，单存端点没有意义
-	const save = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
-		(button) => button.textContent === "保存",
-	);
-	expect(save?.disabled).toBe(true);
 });
 
-it("保存时提交端点与新 key，并用返回状态刷新掩码", async () => {
+it("保存新 key 后提交端点与 key，并回到掩码态", async () => {
 	api.getWebSearch
 		.mockResolvedValueOnce({ baseUrl: "https://api.deepseek.com", hasKey: false })
 		.mockResolvedValueOnce({ baseUrl: "https://api.deepseek.com", hasKey: true, keyHint: "9999" });
 	await render();
-	await act(async () => {
-		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(keyInput(), "sk-new-key");
-		keyInput().dispatchEvent(new Event("input", { bubbles: true }));
-	});
-	const save = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
-		(button) => button.textContent === "保存",
-	);
-	if (!save) throw new Error("Missing save button");
-	await act(async () => save.click());
+	await typeKey("sk-new-key");
+	await act(async () => saveButton().click());
 	expect(api.setWebSearch).toHaveBeenCalledWith({
 		baseUrl: "https://api.deepseek.com",
 		apiKey: "sk-new-key",
 	});
-	expect(keyInput().value).toBe("");
-	expect(keyInput().placeholder).toBe("••••••••••••");
+	expect(keyInput().value).toBe("●●●●●●●●●●●●");
 });
 
-it("移除按钮清空已保存的 key", async () => {
+it("没动过输入框时保存只提交端点，不清掉已保存的 key", async () => {
+	api.getWebSearch.mockResolvedValue({ baseUrl: "https://api.deepseek.com", hasKey: true, keyHint: "4620" });
+	await render();
+	await act(async () => saveButton().click());
+	expect(api.setWebSearch).toHaveBeenCalledWith({ baseUrl: "https://api.deepseek.com" });
+});
+
+it("输入后清空输入框再保存 = 删除已保存的 key", async () => {
 	api.getWebSearch
 		.mockResolvedValueOnce({ baseUrl: "https://api.deepseek.com", hasKey: true, keyHint: "4620" })
 		.mockResolvedValueOnce({ baseUrl: "https://api.deepseek.com", hasKey: false });
 	await render();
-	const remove = host.querySelector<HTMLButtonElement>('[aria-label="移除已保存的 Key"]');
-	if (!remove) throw new Error("Missing remove button");
-	await act(async () => remove.click());
-	expect(api.setWebSearch).toHaveBeenCalledWith({ baseUrl: "https://api.deepseek.com", clearKey: true });
-	expect(keyInput().placeholder).toBe("");
+	await typeKey("sk-typing");
+	await typeKey("");
+	await act(async () => saveButton().click());
+	expect(api.setWebSearch).toHaveBeenCalledWith({ baseUrl: "https://api.deepseek.com", apiKey: "" });
+	expect(keyInput().value).toBe("");
 });

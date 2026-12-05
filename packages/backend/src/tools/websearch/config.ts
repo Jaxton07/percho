@@ -51,9 +51,9 @@ export function readWebSearchSettings(agentDir = getAgentDir()): {
 	};
 }
 
-/** 保存覆盖配置：baseUrl 空串 = 清除；apiKey 留空 = 保持不变；clearKey 显式删除已保存的 key */
+/** 保存覆盖配置：baseUrl 空串 = 清除；apiKey 未给出 = 保持不变，给出空串 = 删除已保存的 key */
 export async function writeWebSearchOverride(
-	input: { baseUrl: string; apiKey?: string; clearKey?: boolean },
+	input: { baseUrl: string; apiKey?: string },
 	agentDir = getAgentDir(),
 ): Promise<void> {
 	const baseUrl = input.baseUrl.trim();
@@ -61,8 +61,10 @@ export async function writeWebSearchOverride(
 	await configStore(agentDir).update((draft) => {
 		if (baseUrl) draft.baseUrl = baseUrl;
 		else delete draft.baseUrl;
-		if (input.clearKey) delete draft.apiKey;
-		const apiKey = input.apiKey?.trim();
-		if (apiKey) draft.apiKey = apiKey;
+		if (input.apiKey !== undefined) {
+			const apiKey = input.apiKey.trim();
+			if (apiKey) draft.apiKey = apiKey;
+			else delete draft.apiKey;
+		}
 	});
 }

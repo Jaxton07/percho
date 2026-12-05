@@ -36,9 +36,9 @@ export interface ModelPrefs {
 	subagentPreferBuiltin?: boolean;
 }
 
-/** 内置 web_search 的独立端点/凭据覆盖（<agentDir>/web-search.json）；留空表示跟随 deepseek provider。 */
+/** 内置 web_search 的独立端点/凭据覆盖（<agentDir>/web-search.json）；凭据只来自这里。 */
 export interface WebSearchSettings {
-	/** 覆盖端点；空串 = 跟随 deepseek provider 配置 */
+	/** 覆盖端点；空串 = 官方地址 */
 	baseUrl: string;
 	/** 是否已保存独立 API key（key 永不回读） */
 	hasKey: boolean;
@@ -48,10 +48,8 @@ export interface WebSearchSettings {
 
 export interface WebSearchSettingsInput {
 	baseUrl: string;
-	/** 留空 = 保持已保存的 key 不变 */
+	/** 不传 = 保持已保存的 key 不变；传空串 = 删除已保存的 key */
 	apiKey?: string;
-	/** 删除已保存的独立 key */
-	clearKey?: boolean;
 }
 
 /** 设置页可配置的子代理（仅内置与用户级定义，不含项目级）。 */

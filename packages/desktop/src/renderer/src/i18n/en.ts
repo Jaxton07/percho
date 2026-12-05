@@ -962,7 +962,7 @@ export const en: Messages = {
 			hint: "DeepSeek Search API only",
 			showKey: "Show key",
 			hideKey: "Hide key",
-			removeKey: "Remove the saved key",
+			keyPlaceholder: "Enter a new API key",
 		},
 		moreInfo: "More info",
 		language: "Language",
