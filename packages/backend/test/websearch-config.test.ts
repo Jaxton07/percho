@@ -45,7 +45,11 @@ describe("搜索配置读写", () => {
 	it("保存端点与 key 后能读回；key 只报 hasKey，不回读明文", async () => {
 		const dir = agentDir();
 		await writeWebSearchOverride({ baseUrl: " https://api.deepseek.com ", apiKey: " sk-search " }, dir);
-		expect(readWebSearchSettings(dir)).toEqual({ baseUrl: "https://api.deepseek.com", hasKey: true });
+		expect(readWebSearchSettings(dir)).toEqual({
+			baseUrl: "https://api.deepseek.com",
+			hasKey: true,
+			keyHint: "arch",
+		});
 	});
 
 	it("key 留空保持不变，clearKey 才删除；端点空串清除", async () => {

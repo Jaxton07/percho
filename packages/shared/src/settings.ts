@@ -42,6 +42,8 @@ export interface WebSearchSettings {
 	baseUrl: string;
 	/** 是否已保存独立 API key（key 永不回读） */
 	hasKey: boolean;
+	/** 已保存 key 的末 4 位，仅用于界面上的「已保存」提示 */
+	keyHint?: string;
 }
 
 export interface WebSearchSettingsInput {

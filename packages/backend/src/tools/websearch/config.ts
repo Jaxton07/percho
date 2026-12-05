@@ -36,10 +36,19 @@ export function readWebSearchOverride(agentDir = getAgentDir()): WebSearchOverri
 	return configStore(agentDir).readSync();
 }
 
-/** 设置页读到的配置（key 不回读，只报是否已保存） */
-export function readWebSearchSettings(agentDir = getAgentDir()): { baseUrl: string; hasKey: boolean } {
+/** 设置页读到的配置（key 不回读，只报是否已保存与末 4 位） */
+export function readWebSearchSettings(agentDir = getAgentDir()): {
+	baseUrl: string;
+	hasKey: boolean;
+	keyHint?: string;
+} {
 	const override = readWebSearchOverride(agentDir);
-	return { baseUrl: override.baseUrl ?? "", hasKey: Boolean(override.apiKey) };
+	const key = override.apiKey ?? "";
+	return {
+		baseUrl: override.baseUrl ?? "",
+		hasKey: key.length > 0,
+		...(key.length >= 4 ? { keyHint: key.slice(-4) } : {}),
+	};
 }
 
 /** 保存覆盖配置：baseUrl 空串 = 清除；apiKey 留空 = 保持不变；clearKey 显式删除已保存的 key */
