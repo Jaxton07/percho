@@ -737,6 +737,7 @@ export const en: Messages = {
 			find: "Find",
 			grep: "Grep",
 			webfetch: "Webfetch",
+			web_search: "Web search",
 			show_image: "Show_image",
 			show_chart: "Show chart",
 			todo: "Todo",

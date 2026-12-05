@@ -710,6 +710,7 @@ export const zh = {
 			find: "查找文件",
 			grep: "搜索内容",
 			webfetch: "读取网页",
+			web_search: "搜索网页",
 			show_image: "展示图片",
 			show_chart: "显示图表",
 			todo: "更新任务清单",

@@ -469,6 +469,24 @@ describe("permission-gate 扩展", () => {
 		expect(confirms).toHaveLength(0);
 	});
 
+	it("web_search 默认放行；显式规则 deny 直接 block、ask 时弹窗", async () => {
+		const tools = [toolInfo("web_search", { path: "<sdk:web_search>", readOnlyHint: true })];
+		const allowed = makeHarness(makeAgentDir(), false, { tools });
+		await expect(allowed.call("web_search", { queries: ["a"] })).resolves.toBeUndefined();
+		expect(allowed.confirms).toHaveLength(0);
+
+		const denying = makeAgentDir();
+		writeFileSync(join(denying, "permissions.json"), JSON.stringify({ rules: { web_search: "deny" } }));
+		const blocked = makeHarness(denying, false, { tools });
+		await expect(blocked.call("web_search", { queries: ["a"] })).resolves.toMatchObject({ block: true });
+
+		const asking = makeAgentDir();
+		writeFileSync(join(asking, "permissions.json"), JSON.stringify({ rules: { web_search: "ask" } }));
+		const prompted = makeHarness(asking, false, { tools });
+		await expect(prompted.call("web_search", { queries: ["a"] })).resolves.toMatchObject({ block: true });
+		expect(prompted.confirms).toHaveLength(1);
+	});
+
 	it("codemode 默认放行，内部工具各自检查权限", async () => {
 		const dir = makeAgentDir();
 		const { call, confirms } = makeHarness(dir, true, {

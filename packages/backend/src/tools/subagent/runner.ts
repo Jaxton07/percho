@@ -35,6 +35,7 @@ import { readSessionHeader } from "../../session/session-header";
 import type { SessionTraces } from "../../session/traces";
 import { makeUiContext } from "../../session/ui-context";
 import { makeWebFetchTool } from "../webfetch";
+import { deepSeekSearchCredentials, makeWebSearchTool } from "../websearch";
 import type { SubagentDefinition } from "./agents";
 import { diagnosticText } from "./observation";
 import { subagentPermissionMode } from "./policy";
@@ -322,7 +323,14 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			? [{ definition: { ...definition, exposure: tool.exposure }, sourceInfo: tool.sourceInfo }]
 			: [];
 	});
-	const customTools = !parent && safeTools.includes("webfetch") ? [makeWebFetchTool()] : [];
+	const customTools = parent
+		? []
+		: [
+				...(safeTools.includes("webfetch") ? [makeWebFetchTool()] : []),
+				...(safeTools.includes("web_search") && (await deepSeekSearchCredentials(runtime))
+					? [makeWebSearchTool({ runtime })]
+					: []),
+			];
 	const policy = { agentDir, deny: input.agent.deny ?? [], permissionMode: input.agent.permissionMode };
 	if (input.sessionFile) {
 		const path = await realpath(input.sessionFile);

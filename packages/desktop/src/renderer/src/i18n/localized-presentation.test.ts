@@ -87,6 +87,7 @@ describe("工具名称中文投影", () => {
 		["channel_read", "读取频道消息", "Read channel messages"],
 		["tool_search", "搜索工具", "Search tools"],
 		["show_chart", "显示图表", "Show chart"],
+		["web_search", "搜索网页", "Web search"],
 		["search_pi_packages", "搜索扩展包", "Search packages"],
 	])("%s 在卡片、摘要和插件 API 中均有翻译", (name, chinese, english) => {
 		for (const [language, label] of [
