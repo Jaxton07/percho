@@ -4,13 +4,15 @@ import { useEnvironment } from "../../environment-context";
 import { useT } from "../../i18n";
 import { CheckIcon, EyeIcon, EyeOffIcon } from "../icons";
 import { Button } from "../ui/Button";
+import { HintIcon } from "./HintIcon";
 
 const inputBase =
 	"rounded-lg border border-border px-2.5 py-1.5 text-ui-12 outline-none focus:border-ink-faint disabled:cursor-not-allowed disabled:text-ink-faint";
 const FIELD_CLASS = "w-[360px]";
 
-/** 已保存 key 的掩码：大圆点表示有值，眼睛切换末 4 位 */
+/** 已保存 key 的掩码：大圆点表示有值；「显示」只补出末 4 位，完整 key 不回显 */
 const MASK = "●●●●●●●●●●●●";
+const MASK_PREFIX = "●●●●●●●●";
 
 /**
  * 模型 → 子代理与工具 里的联网搜索卡片：内置 web_search 的独立端点/凭据（只支持 DeepSeek Search API）。
@@ -81,7 +83,8 @@ export function WebSearchCard() {
 		}
 	};
 
-	const revealed = `…${keyHint ?? ""}`;
+	// 揭示时保留掩码再补末 4 位：一眼看出是「部分显示」，不会误以为 key 只有这么长
+	const revealed = keyHint ? `${MASK_PREFIX}${keyHint}` : MASK;
 	const value = editing ? draft : hasKey ? (reveal ? revealed : MASK) : "";
 
 	return (
@@ -103,7 +106,10 @@ export function WebSearchCard() {
 						</div>
 					</div>
 					<div className="flex flex-col gap-1">
-						<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.key")}</span>
+						<span className="flex items-center gap-1.5 text-ui-12 text-ink-dim">
+							{t("settings.webSearch.key")}
+							{hasKey && <HintIcon label={t("settings.webSearch.savedKeyNote")} />}
+						</span>
 						<div className="flex items-center gap-2">
 							<span className={`relative block ${FIELD_CLASS}`}>
 								<input
@@ -127,16 +133,22 @@ export function WebSearchCard() {
 									size="sm"
 									className="absolute top-1/2 right-1 -translate-y-1/2"
 									onClick={() => setReveal((current) => !current)}
-									aria-label={t(reveal ? "settings.webSearch.hideKey" : "settings.webSearch.showKey")}
-									title={t(reveal ? "settings.webSearch.hideKey" : "settings.webSearch.showKey")}
+									aria-label={t(reveal ? "settings.webSearch.hideHint" : "settings.webSearch.showHint")}
+									title={t(reveal ? "settings.webSearch.hideHint" : "settings.webSearch.showHint")}
 								>
 									{reveal ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
 								</Button>
 							</span>
-							<Button variant="primary" size="sm" onClick={() => void submit()} disabled={saving}>
+							{saved && <CheckIcon className="ml-auto text-ink-faint" />}
+							<Button
+								variant="primary"
+								size="sm"
+								className={saved ? "" : "ml-auto"}
+								onClick={() => void submit()}
+								disabled={saving}
+							>
 								{saving ? t("settings.providers.submitting") : t("common.save")}
 							</Button>
-							{saved && <CheckIcon className="text-ink-faint" />}
 						</div>
 					</div>
 					{error && (

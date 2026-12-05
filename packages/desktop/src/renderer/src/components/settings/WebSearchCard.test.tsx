@@ -62,22 +62,21 @@ async function typeKey(value: string) {
 	});
 }
 
-it("已保存 key 时输入框显示大圆点掩码，不额外显示「已保存」文字", async () => {
+it("已保存 key 时输入框显示大圆点掩码，不额外显示「已保存」徽标", async () => {
 	api.getWebSearch.mockResolvedValue({ baseUrl: "https://api.deepseek.com", hasKey: true, keyHint: "4620" });
 	await render();
 	expect(keyInput().value).toBe("●●●●●●●●●●●●");
 	expect(keyInput().readOnly).toBe(true);
-	expect(host.textContent).not.toContain("已保存");
 });
 
-it("眼睛按钮切换：掩码 → 末 4 位，再点回掩码", async () => {
+it("眼睛按钮只补出末 4 位（保留掩码，避免误以为 key 填错），再点回纯掩码", async () => {
 	api.getWebSearch.mockResolvedValue({ baseUrl: "", hasKey: true, keyHint: "4620" });
 	await render();
-	const eye = host.querySelector<HTMLButtonElement>('[aria-label="显示 Key"]');
+	const eye = host.querySelector<HTMLButtonElement>('[aria-label="显示末 4 位"]');
 	if (!eye) throw new Error("Missing eye button");
 	await act(async () => eye.click());
-	expect(keyInput().value).toBe("…4620");
-	const eyeOff = host.querySelector<HTMLButtonElement>('[aria-label="隐藏 Key"]');
+	expect(keyInput().value).toBe("●●●●●●●●4620");
+	const eyeOff = host.querySelector<HTMLButtonElement>('[aria-label="隐藏末 4 位"]');
 	if (!eyeOff) throw new Error("Missing eye-off button");
 	await act(async () => eyeOff.click());
 	expect(keyInput().value).toBe("●●●●●●●●●●●●");

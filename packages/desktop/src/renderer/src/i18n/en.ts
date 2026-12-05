@@ -960,9 +960,11 @@ export const en: Messages = {
 			endpoint: "Endpoint",
 			key: "API Key",
 			hint: "DeepSeek Search API only",
-			showKey: "Show key",
-			hideKey: "Hide key",
+			showHint: "Show last 4 digits",
+			hideHint: "Hide last 4 digits",
 			keyPlaceholder: "Enter a new API key",
+			savedKeyNote:
+				"The saved key cannot be shown in full; enter a new key to replace it (save an empty field to delete)",
 		},
 		moreInfo: "More info",
 		language: "Language",
