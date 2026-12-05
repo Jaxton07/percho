@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
-
 describe("channel wake pause state", () => {
 	it("retains the pause across settlement and clears only on its event", () => {
 		const pause = { reason: "failed" as const, message: "offline", timestamp: 123 };

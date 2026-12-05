@@ -18,7 +18,6 @@ import { useTranscriptStore } from "./transcript";
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
-
 const { retry, prompt, toast, sessions } = vi.hoisted(() => ({
 	retry: vi.fn(),
 	prompt: vi.fn(),

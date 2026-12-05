@@ -9,7 +9,6 @@ import { extractSubagentRuns, subagentUiStatus } from "../subagent";
 import { sameSubagentData, sameSubagentUi } from "../subagent-equality";
 import { readSubagentInputText } from "../subagent-input";
 import { extractTodos, TODO_TOOL_NAME } from "../todo";
-import { syncSteeringUserMessages } from "./pending-user";
 import {
 	emptyStreaming,
 	extractEditPatch,
@@ -25,6 +24,7 @@ import {
 	updateToolActivity,
 } from "./helpers";
 import { buildRoundErrorCard, isLlmErrorRound } from "./llm-errors";
+import { syncSteeringUserMessages } from "./pending-user";
 import type {
 	CompactionUiState,
 	SessionTranscriptState,

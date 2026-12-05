@@ -12,7 +12,6 @@ import {
 /** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
 const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
-
 /** 空闲会话的 transcript 侧状态（全 false / 全空） */
 const IDLE_ENTRY: SessionGcEntry = {
 	agentActive: false,
