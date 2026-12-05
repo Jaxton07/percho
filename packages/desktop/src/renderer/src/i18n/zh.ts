@@ -1116,7 +1116,6 @@ export const zh = {
 		},
 		mcp: {
 			title: "MCP",
-			hint: "官方内置 mcp 扩展负责连接；这里只编辑 mcp.json（环境变量展开由官方处理）",
 			summary: "已连接 {connected} 个服务器 · 共 {total} 台 · {tools} 个工具",
 			connectedZero: "已连上 · 0 个工具",
 			context: "项目目录",
@@ -1163,7 +1162,6 @@ export const zh = {
 			pathProject: "项目配置",
 			searchPlaceholder: "搜索服务器",
 			emptyTitle: "还没有配置 MCP 服务器",
-			emptyDesc: "配好之后，它的工具会出现在对话里（默认「按需激活」，不占上下文）。",
 			pasteJson: "粘贴 JSON 配置",
 			pasteJsonTitle: "粘贴 JSON 配置",
 			pasteJsonHint:

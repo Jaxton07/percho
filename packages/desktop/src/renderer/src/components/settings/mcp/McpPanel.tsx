@@ -174,11 +174,11 @@ export function McpPanel() {
 			<div className="flex items-start gap-3">
 				<div className="min-w-0 flex-1">
 					<h3 className="text-ui-13 font-medium text-ink-2">{t("settings.mcp.title")}</h3>
-					<p className="mt-0.5 text-ui-11 text-ink-faint">
-						{hasServers
-							? t("settings.mcp.summary", { connected, total: servers.length, tools: toolCount })
-							: t("settings.mcp.hint")}
-					</p>
+					{hasServers && (
+						<p className="mt-0.5 text-ui-11 text-ink-faint">
+							{t("settings.mcp.summary", { connected, total: servers.length, tools: toolCount })}
+						</p>
+					)}
 				</div>
 				<button
 					type="button"
@@ -246,9 +246,6 @@ export function McpPanel() {
 			{!hasServers && (
 				<div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
 					<p className="text-ui-13 text-ink-2">{t("settings.mcp.emptyTitle")}</p>
-					<p className="max-w-[380px] text-ui-115 leading-relaxed text-ink-faint">
-						{t("settings.mcp.emptyDesc")}
-					</p>
 					<div className="mt-1.5 flex items-center gap-1.5">
 						<button
 							type="button"

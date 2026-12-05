@@ -1160,7 +1160,6 @@ export const en: Messages = {
 		},
 		mcp: {
 			title: "MCP",
-			hint: "The built-in mcp extension handles connections; this edits mcp.json only (env vars are expanded by the official extension)",
 			summary: "{connected} connected · {total} server(s) · {tools} tool(s)",
 			connectedZero: "Connected · 0 tools",
 			context: "Project folder",
@@ -1211,8 +1210,6 @@ export const en: Messages = {
 			pathProject: "Project config",
 			searchPlaceholder: "Search servers",
 			emptyTitle: "No MCP servers yet",
-			emptyDesc:
-				'Once configured, their tools show up in the conversation ("deferred" by default — no context cost).',
 			pasteJson: "Paste JSON config",
 			pasteJsonTitle: "Paste JSON config",
 			pasteJsonHint:
