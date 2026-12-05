@@ -1,13 +1,14 @@
 import { type AgentToolResult, defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
-	deepSeekSearchCredentials,
 	MAX_QUERIES,
+	resolveSearchCredentials,
 	type SearchRuntime,
 	type SearchSource,
 	searchWeb,
 	type WebSearchRun,
 } from "./client";
+import { readWebSearchOverride } from "./config";
 
 /**
  * 内置 web_search 工具：走 DeepSeek Search API 搜索、只返回摘要与来源链接。
@@ -24,6 +25,8 @@ export interface WebSearchDetails {
 export interface WebSearchOptions {
 	/** 生产传 PiBackend 的 ModelRuntime；测试传凭据替身 */
 	runtime: SearchRuntime;
+	/** 读取独立搜索配置的 agent 目录；缺省用 getAgentDir() */
+	agentDir?: string;
 	/** 整批等待上限的覆盖值（测试用）；生产用客户端的默认值 */
 	timeoutMs?: number;
 }
@@ -144,7 +147,10 @@ export function makeWebSearchTool(options: WebSearchOptions) {
 		parameters: webSearchParams,
 		execute: async (_toolCallId, params, signal): Promise<AgentToolResult<WebSearchDetails>> => {
 			const queries = normalizeQueries(params.queries);
-			const credentials = await deepSeekSearchCredentials(options.runtime);
+			const credentials = await resolveSearchCredentials(
+				options.runtime,
+				readWebSearchOverride(options.agentDir),
+			);
 			if (!credentials) {
 				throw new Error(
 					"web_search: no DeepSeek API key is configured; the user must add one in provider settings to use web search",

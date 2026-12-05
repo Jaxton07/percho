@@ -98,6 +98,8 @@ import type {
 	SubagentInfo,
 	UpstreamModelsInput,
 	UpstreamModelsResult,
+	WebSearchSettings,
+	WebSearchSettingsInput,
 } from "./settings";
 import type { StorageStartupAction, StorageStartupState } from "./storage-startup";
 import type { TodoItem } from "./todo";
@@ -723,6 +725,17 @@ export const SETTINGS_CHANNELS = {
 		"read",
 	)<{ options?: ListProvidersOptions }, ProviderInfo[]>({
 		options: input.optional(input.object({ forceNetwork: input.optional(input.boolean) })),
+	}),
+	/** 内置 web_search 的独立端点/凭据覆盖（不填则跟随 deepseek provider） */
+	getWebSearch: ch("settings:webSearch", "environment", "read")<void, WebSearchSettings>(),
+	setWebSearch: ch(
+		"settings:setWebSearch",
+		"environment",
+		"mutation",
+	)<WebSearchSettingsInput, void>({
+		baseUrl: input.text,
+		apiKey: input.optional(input.text),
+		clearKey: input.optional(input.boolean),
 	}),
 	saveApiKey: ch(
 		"settings:saveApiKey",

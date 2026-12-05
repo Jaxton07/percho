@@ -1,4 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:http";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	MAX_QUERIES,
@@ -15,6 +17,16 @@ import {
  */
 
 const API_KEY = "sk-fixture-deepseek";
+
+/** 每次调用用独立 agent 目录：工具会读 <agentDir>/web-search.json，绝不能读到宿主真实配置 */
+const agentDirs: string[] = [];
+function freshAgentDir(): string {
+	const base = resolve("../../.local/tmp/websearch-tool-agent");
+	mkdirSync(base, { recursive: true });
+	const dir = mkdtempSync(join(base, "agent-"));
+	agentDirs.push(dir);
+	return dir;
+}
 
 interface Recorded {
 	path: string;
@@ -43,6 +55,7 @@ const fixtures: Fixture[] = [];
 
 afterEach(async () => {
 	for (const fixture of fixtures.splice(0)) await fixture.close();
+	for (const dir of agentDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 async function startServer(): Promise<Fixture> {
@@ -99,6 +112,7 @@ function runtimeWith(credentials: { apiKey?: string; baseUrl?: string } | undefi
 function toolFor(baseUrl: string, options: { timeoutMs?: number; apiKey?: string } = {}) {
 	return makeWebSearchTool({
 		runtime: runtimeWith({ apiKey: options.apiKey ?? API_KEY, baseUrl }),
+		agentDir: freshAgentDir(),
 		...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
 	});
 }
@@ -164,6 +178,7 @@ describe("请求契约", () => {
 				getAuth: async () => (apiKey ? { auth: { apiKey } } : undefined),
 				getProvider: () => ({ baseUrl: server.baseUrl }),
 			} as unknown as SearchRuntime,
+			agentDir: freshAgentDir(),
 		});
 
 		await tool.execute("tc", { queries: ["a"] }, undefined, undefined, undefined as never);
@@ -178,7 +193,10 @@ describe("请求契约", () => {
 
 	it("凭据缺失时给出可读错误，不发请求", async () => {
 		const server = await startServer();
-		const tool = makeWebSearchTool({ runtime: runtimeWith({ baseUrl: server.baseUrl }) });
+		const tool = makeWebSearchTool({
+			runtime: runtimeWith({ baseUrl: server.baseUrl }),
+			agentDir: freshAgentDir(),
+		});
 
 		await expect(
 			tool.execute("tc", { queries: ["a"] }, undefined, undefined, undefined as never),

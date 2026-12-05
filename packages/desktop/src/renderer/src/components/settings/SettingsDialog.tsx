@@ -32,12 +32,14 @@ import { LanObserverPanel } from "./LanObserverPanel";
 import { McpPanel } from "./mcp/McpPanel";
 import { ProvidersPanel } from "./providers/ProvidersPanel";
 import { SkillsPanel } from "./SkillsPanel";
+import { WebSearchPanel } from "./WebSearchPanel";
 
 const STATIC_CATEGORIES = [
 	"general",
 	"appearance",
 	"archived",
 	"models",
+	"web",
 	"skills",
 	"mcp",
 	"extensions",
@@ -51,6 +53,7 @@ const CATEGORY_ICONS = {
 	appearance: "sun",
 	archived: "archive",
 	models: "sliders",
+	web: "globe",
 	skills: "file",
 	mcp: "plug",
 	extensions: "package",
@@ -65,6 +68,7 @@ const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
 	appearance: AppearancePanel,
 	archived: ArchivedChatsPanel,
 	models: ProvidersPanel,
+	web: WebSearchPanel,
 	skills: SkillsPanel,
 	mcp: McpPanel,
 	extensions: ExtensionsPanel,

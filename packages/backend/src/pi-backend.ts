@@ -199,7 +199,7 @@ import { makeTodoTool } from "./tools/todo";
 import { makeTodoReminderExtension } from "./tools/todo-reminder";
 import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
-import { deepSeekSearchCredentials, makeWebSearchTool } from "./tools/websearch";
+import { makeWebSearchTool, readWebSearchOverride, resolveSearchCredentials } from "./tools/websearch";
 
 const log = createLogger("backend");
 
@@ -1375,9 +1375,9 @@ export class PiBackend {
 		};
 	}
 
-	/** 搜索工具是否进本会话工具集：只认 DeepSeek API key（端点用同一份配置） */
+	/** 搜索工具是否进本会话工具集：独立搜索凭据或 DeepSeek provider 的 API key，有其一即可 */
 	private async webSearchAvailable(runtime: ModelRuntime): Promise<boolean> {
-		return (await deepSeekSearchCredentials(runtime)) !== undefined;
+		return (await resolveSearchCredentials(runtime, readWebSearchOverride(getAgentDir()))) !== undefined;
 	}
 
 	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + todo + subagent + web_search（有 DeepSeek key 才注册） */
@@ -1395,7 +1395,7 @@ export class PiBackend {
 			tools.push(makeWebFetchTool(typeof webFetch === "object" ? webFetch : undefined));
 		}
 		// 没有 DeepSeek API key 就完全不注册：工具定义不进请求，模型看不到（区别于运行时报错）
-		if (webSearch) tools.push(makeWebSearchTool({ runtime }));
+		if (webSearch) tools.push(makeWebSearchTool({ runtime, agentDir: getAgentDir() }));
 		tools.push(
 			makeShowImageTool((owner, file) => {
 				const entry = this.registry.get(owner);

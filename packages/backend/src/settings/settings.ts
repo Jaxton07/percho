@@ -12,9 +12,12 @@ import type {
 	UpstreamModelInfo,
 	UpstreamModelsInput,
 	UpstreamModelsResult,
+	WebSearchSettings,
+	WebSearchSettingsInput,
 } from "@percho/shared";
 import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { JsonStore } from "../json-store";
+import { readWebSearchSettings, writeWebSearchOverride } from "../tools/websearch";
 import { modelDiagnosticMessage } from "./model-diagnostics";
 import {
 	BASE_URL_PROBE_TIMEOUT_MS,
@@ -554,6 +557,15 @@ export class SettingsService {
 			});
 		}
 		await this.refreshLocalModels();
+	}
+
+	/** 内置 web_search 的独立端点/凭据（key 不回读；空值表示跟随 deepseek provider） */
+	getWebSearch(): WebSearchSettings {
+		return readWebSearchSettings();
+	}
+
+	async setWebSearch(input: WebSearchSettingsInput): Promise<void> {
+		await writeWebSearchOverride(input);
 	}
 
 	/** 真实发一个最小请求验证凭证可用 */

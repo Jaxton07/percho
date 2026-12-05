@@ -34,7 +34,7 @@ interface Fixture {
 	backend: PiBackend;
 }
 
-function setup(auth?: Record<string, unknown>): Fixture {
+function setup(auth?: Record<string, unknown>, searchConfig?: Record<string, unknown>): Fixture {
 	const base = resolve("../../.local/tmp/websearch-exposure");
 	mkdirSync(base, { recursive: true });
 	const dir = mkdtempSync(join(base, "capsule-"));
@@ -48,6 +48,7 @@ function setup(auth?: Record<string, unknown>): Fixture {
 	delete process.env.DEEPSEEK_API_KEY;
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ cacheWarming: "off" }));
 	if (auth) writeFileSync(join(agentDir, "auth.json"), JSON.stringify(auth));
+	if (searchConfig) writeFileSync(join(agentDir, "web-search.json"), JSON.stringify(searchConfig));
 	new ProjectTrustStore(agentDir).set(cwd, true);
 	const backend = new PiBackend({ permissionGates: false });
 	backends.push(backend);
@@ -107,6 +108,11 @@ describe("DeepSeek 搜索工具的暴露门控", () => {
 			}),
 		);
 		expect(tools).not.toContain("web_search");
+	});
+
+	it("只有独立搜索 key 时也暴露（聊天仍走别的 provider 或网关）", async () => {
+		const tools = await visibleTools(setup({}, { apiKey: "sk-fixture-search" }));
+		expect(tools).toContain("web_search");
 	});
 
 	it("会话创建后新增 key 不改已打开的会话，新会话才包含", async () => {

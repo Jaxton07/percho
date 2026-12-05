@@ -85,6 +85,8 @@ export function createExecutionHandlers(
 		mcpReconnect: (input) => backend.reconnectMcpServer(input),
 		listProviders: ({ options }) => backend.settings.listProviders(options),
 		getModelDiagnostics: () => backend.settings.getModelDiagnostics(),
+		getWebSearch: () => backend.settings.getWebSearch(),
+		setWebSearch: (input) => backend.settings.setWebSearch(input),
 		saveApiKey: ({ providerId, key }) => backend.settings.saveApiKey(providerId, key),
 		removeCredential: ({ providerId }) => backend.settings.removeCredential(providerId),
 		addCustomProvider: ({ input }) => backend.settings.addCustomProvider(input),

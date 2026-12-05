@@ -36,6 +36,7 @@ export type SettingsCategory =
 	| "appearance"
 	| "archived"
 	| "models"
+	| "web"
 	| "skills"
 	| "mcp"
 	| "extensions"
@@ -420,6 +421,7 @@ function createSettingsStore(environment: EnvironmentRef) {
 					break;
 				case "remote":
 				case "appearance":
+				case "web":
 				case "mcp":
 				case "about":
 					break;
