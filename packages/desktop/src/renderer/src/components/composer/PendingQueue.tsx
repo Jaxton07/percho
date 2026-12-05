@@ -80,7 +80,10 @@ export function PendingQueue({ items, onRestore, onDelete, onSteer }: PendingQue
 								</button>
 							)}
 						</span>
-						<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">{item.text}</span>
+						{/* 收起时后面几张只露出底边：文字不画，否则会把半截字透出来 */}
+						{interactive && (
+							<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">{item.text}</span>
+						)}
 						{interactive && (onRestore || onDelete || onSteer) && (
 							<div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-0.5 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100">
 								{/* 渐变遮罩压住文字；不用 backdrop-blur（遮罩边缘会露出直角） */}
