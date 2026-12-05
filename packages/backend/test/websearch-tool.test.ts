@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,7 +7,6 @@ import {
 	MAX_RESULTS,
 	makeWebSearchTool,
 	normalizeQueries,
-	type SearchRuntime,
 	searchEndpoint,
 } from "../src/tools/websearch";
 
@@ -18,14 +17,21 @@ import {
 
 const API_KEY = "sk-fixture-deepseek";
 
-/** 每次调用用独立 agent 目录：工具会读 <agentDir>/web-search.json，绝不能读到宿主真实配置 */
+/**
+ * 每次调用用独立 agent 目录：工具读 <agentDir>/web-search.json，
+ * 既不能读到宿主真实配置，也让「执行期改配置」可测。
+ */
 const agentDirs: string[] = [];
-function freshAgentDir(): string {
+function freshAgentDir(config: { baseUrl?: string; apiKey?: string } | null = null): string {
 	const base = resolve("../../.local/tmp/websearch-tool-agent");
 	mkdirSync(base, { recursive: true });
 	const dir = mkdtempSync(join(base, "agent-"));
 	agentDirs.push(dir);
+	if (config) writeConfig(dir, config);
 	return dir;
+}
+function writeConfig(agentDir: string, config: { baseUrl?: string; apiKey?: string }): void {
+	writeFileSync(join(agentDir, "web-search.json"), JSON.stringify(config));
 }
 
 interface Recorded {
@@ -101,18 +107,10 @@ async function startServer(): Promise<Fixture> {
 	return fixture;
 }
 
-function runtimeWith(credentials: { apiKey?: string; baseUrl?: string } | undefined): SearchRuntime {
-	return {
-		getAuth: async () => (credentials?.apiKey ? { auth: { apiKey: credentials.apiKey } } : undefined),
-		getProvider: (id: string) =>
-			id === "deepseek" && credentials?.baseUrl ? { baseUrl: credentials.baseUrl } : undefined,
-	} as unknown as SearchRuntime;
-}
-
 function toolFor(baseUrl: string, options: { timeoutMs?: number; apiKey?: string } = {}) {
+	const agentDir = freshAgentDir({ baseUrl, apiKey: options.apiKey ?? API_KEY });
 	return makeWebSearchTool({
-		runtime: runtimeWith({ apiKey: options.apiKey ?? API_KEY, baseUrl }),
-		agentDir: freshAgentDir(),
+		agentDir,
 		...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
 	});
 }
@@ -170,37 +168,28 @@ describe("请求契约", () => {
 		expect(server.requests.map((request) => request.body.query).sort()).toEqual(["a", "b"]);
 	});
 
-	it("执行前凭据被移除时按新凭据判定，不再发请求", async () => {
+	it("执行前移除搜索配置后按新配置判定，不再发请求", async () => {
 		const server = await startServer();
-		let apiKey: string | undefined = API_KEY;
-		const tool = makeWebSearchTool({
-			runtime: {
-				getAuth: async () => (apiKey ? { auth: { apiKey } } : undefined),
-				getProvider: () => ({ baseUrl: server.baseUrl }),
-			} as unknown as SearchRuntime,
-			agentDir: freshAgentDir(),
-		});
+		const agentDir = freshAgentDir({ baseUrl: server.baseUrl, apiKey: API_KEY });
+		const tool = makeWebSearchTool({ agentDir });
 
 		await tool.execute("tc", { queries: ["a"] }, undefined, undefined, undefined as never);
 		expect(server.requests).toHaveLength(1);
 
-		apiKey = undefined;
+		writeConfig(agentDir, {});
 		await expect(
 			tool.execute("tc", { queries: ["b"] }, undefined, undefined, undefined as never),
-		).rejects.toThrow(/no DeepSeek API key is configured/);
+		).rejects.toThrow(/no search API key is configured/);
 		expect(server.requests).toHaveLength(1);
 	});
 
-	it("凭据缺失时给出可读错误，不发请求", async () => {
+	it("没有配置搜索 key 时给出可读错误，不发请求", async () => {
 		const server = await startServer();
-		const tool = makeWebSearchTool({
-			runtime: runtimeWith({ baseUrl: server.baseUrl }),
-			agentDir: freshAgentDir(),
-		});
+		const tool = makeWebSearchTool({ agentDir: freshAgentDir() });
 
 		await expect(
 			tool.execute("tc", { queries: ["a"] }, undefined, undefined, undefined as never),
-		).rejects.toThrow(/no DeepSeek API key is configured/);
+		).rejects.toThrow(/no search API key is configured/);
 		expect(server.requests).toHaveLength(0);
 	});
 });

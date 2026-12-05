@@ -959,7 +959,7 @@ export const en: Messages = {
 		webSearch: {
 			endpoint: "Endpoint",
 			key: "API Key",
-			hint: "Empty follows the DeepSeek provider",
+			hint: "DeepSeek Search API only",
 			showKey: "Show key",
 			hideKey: "Hide key",
 			removeKey: "Remove the saved key",

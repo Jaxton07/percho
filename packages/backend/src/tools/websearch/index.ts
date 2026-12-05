@@ -9,7 +9,6 @@ export {
 	MAX_RESULTS,
 	resolveSearchCredentials,
 	type SearchCredentials,
-	type SearchRuntime,
 	type SearchSource,
 	searchEndpoint,
 	searchWeb,

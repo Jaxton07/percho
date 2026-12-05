@@ -1,4 +1,3 @@
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readWebSearchOverride, type WebSearchOverride } from "./config";
 
 /**
@@ -32,9 +31,6 @@ export interface SearchCredentials {
 	baseUrl: string;
 }
 
-/** 搜索用的 provider 能力（ModelRuntime 的子集，测试可传替身） */
-export type SearchRuntime = Pick<ModelRuntime, "getAuth" | "getProvider">;
-
 /**
  * 搜索端点：provider baseUrl 常写成 OpenAI 兼容形式并自带 `/v1`，
  * 先去尾部斜杠与重复的版本段再拼官方路径，避免 `/v1/v1/tools/search`。
@@ -44,21 +40,15 @@ export function searchEndpoint(baseUrl: string): string {
 }
 
 /**
- * 解析搜索凭据：独立覆盖优先（自建网关聊天 + 官方搜索的常见组合），否则跟随 deepseek provider。
- * 只认 API key —— Search API 不接受订阅登录。
+ * 解析搜索凭据：联网搜索是独立链路，只认「联网搜索」里配置的 API key（DeepSeek Search API）。
+ * 端点留空时走官方地址；不借用聊天 provider 的 key —— 聊天网关通常不提供搜索接口。
  */
-export async function resolveSearchCredentials(
-	runtime: SearchRuntime,
+export function resolveSearchCredentials(
 	override: WebSearchOverride = readWebSearchOverride(),
-): Promise<SearchCredentials | undefined> {
-	const overrideKey = override.apiKey?.trim();
-	const apiKey = overrideKey || (await runtime.getAuth("deepseek"))?.auth.apiKey?.trim();
+): SearchCredentials | undefined {
+	const apiKey = override.apiKey?.trim();
 	if (!apiKey) return undefined;
-	const providerBaseUrl = runtime.getProvider("deepseek")?.baseUrl?.replace(/\/+$/, "");
-	// 只填了独立 key 时按官方端点理解（独立搜索链路），否则仍跟随 provider 配置
-	const baseUrl =
-		override.baseUrl?.trim() || (overrideKey ? DEFAULT_BASE_URL : providerBaseUrl) || DEFAULT_BASE_URL;
-	return { apiKey, baseUrl };
+	return { apiKey, baseUrl: override.baseUrl?.trim() || DEFAULT_BASE_URL };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

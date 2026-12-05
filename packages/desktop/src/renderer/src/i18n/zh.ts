@@ -925,7 +925,7 @@ export const zh = {
 		webSearch: {
 			endpoint: "端点",
 			key: "API Key",
-			hint: "留空则跟随 DeepSeek provider",
+			hint: "仅支持 DeepSeek Search API",
 			showKey: "显示 Key",
 			hideKey: "隐藏 Key",
 			removeKey: "移除已保存的 Key",

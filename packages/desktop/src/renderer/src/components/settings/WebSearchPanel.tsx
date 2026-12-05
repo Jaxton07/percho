@@ -3,18 +3,17 @@ import { getExecutionApi } from "../../environment-api";
 import { useEnvironment } from "../../environment-context";
 import { useT } from "../../i18n";
 import { CheckIcon, EyeIcon, EyeOffIcon, TrashIcon } from "../icons";
+import { Button } from "../ui/Button";
 
 const inputClass =
 	"w-full rounded-lg border border-border px-2.5 py-1.5 text-ui-12 outline-none focus:border-ink-faint disabled:cursor-not-allowed disabled:text-ink-faint";
-const iconButtonClass =
-	"rounded-lg p-1.5 text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-40";
 
 /** 已保存 key 的掩码：星号表示已存，眼睛切换末 4 位提示 */
 const MASK = "••••••••••••";
 
 /**
- * 设置 → 联网搜索：内置 web_search 的独立端点/凭据。
- * 留空表示跟随 deepseek provider；常见用法是聊天走自建网关、搜索单独指到官方端点。
+ * 设置 → 联网搜索：内置 web_search 的独立端点/凭据（只支持 DeepSeek Search API）。
+ * 有 key 工具才出现；端点留空走官方地址。常见用法是聊天走自建网关、搜索单独指到官方。
  */
 export function WebSearchPanel() {
 	const t = useT();
@@ -72,74 +71,80 @@ export function WebSearchPanel() {
 		}
 	};
 
-	// 已保存时把掩码画成「已填入的值」（正常字色 + 字距），未保存时留空由字段名说明
+	// 已保存时把掩码画成「已填入的值」（正常字色 + 大字号），未保存时留空由字段名说明
 	const placeholder = hasKey ? (reveal && keyHint ? `…${keyHint}` : MASK) : "";
+	const canSave = hasKey || draft.trim().length > 0;
 
 	return (
-		<div className="flex max-w-[360px] flex-col gap-4">
-			<label className="flex flex-col gap-1">
-				<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.endpoint")}</span>
-				<input
-					className={inputClass}
-					placeholder="https://api.deepseek.com"
-					value={baseUrl}
-					onChange={(e) => setBaseUrl(e.target.value)}
-					disabled={saving}
-				/>
-			</label>
-			<label className="flex flex-col gap-1">
-				<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.key")}</span>
-				<span className="relative block">
+		<section className="max-w-[420px] rounded-xl bg-surface p-4 shadow-soft">
+			<div className="flex flex-col gap-3">
+				<label className="flex flex-col gap-1">
+					<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.endpoint")}</span>
 					<input
-						type={reveal ? "text" : "password"}
-						className={`${inputClass} pr-9 placeholder:text-ink ${hasKey ? "placeholder:tracking-[0.18em]" : ""}`}
-						placeholder={placeholder}
-						value={draft}
-						onChange={(e) => setDraft(e.target.value)}
+						className={inputClass}
+						placeholder="https://api.deepseek.com"
+						value={baseUrl}
+						onChange={(e) => setBaseUrl(e.target.value)}
 						disabled={saving}
 					/>
-					<button
-						type="button"
-						className={`${iconButtonClass} absolute top-1/2 right-1 -translate-y-1/2`}
-						onClick={() => setReveal((value) => !value)}
-						aria-label={t(reveal ? "settings.webSearch.hideKey" : "settings.webSearch.showKey")}
-						title={t(reveal ? "settings.webSearch.hideKey" : "settings.webSearch.showKey")}
-					>
-						{reveal ? <EyeOffIcon /> : <EyeIcon />}
-					</button>
-				</span>
-			</label>
-			<div className="flex items-center justify-between gap-2">
-				<span className="text-ui-11 text-ink-faint">{t("settings.webSearch.hint")}</span>
-				<span className="flex shrink-0 items-center gap-1">
-					{hasKey && (
-						<button
-							type="button"
-							className={iconButtonClass}
-							onClick={() => void submit({ clearKey: true })}
-							aria-label={t("settings.webSearch.removeKey")}
-							title={t("settings.webSearch.removeKey")}
+				</label>
+				<label className="flex flex-col gap-1">
+					<span className="text-ui-12 text-ink-dim">{t("settings.webSearch.key")}</span>
+					<span className="relative block">
+						<input
+							type={reveal ? "text" : "password"}
+							className={`${inputClass} pr-9 placeholder:text-ui-15 placeholder:text-ink ${
+								hasKey ? "placeholder:tracking-[0.15em]" : ""
+							}`}
+							placeholder={placeholder}
+							value={draft}
+							onChange={(e) => setDraft(e.target.value)}
 							disabled={saving}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							className="absolute top-1/2 right-1 -translate-y-1/2"
+							onClick={() => setReveal((value) => !value)}
+							aria-label={t(reveal ? "settings.webSearch.hideKey" : "settings.webSearch.showKey")}
+							title={t(reveal ? "settings.webSearch.hideKey" : "settings.webSearch.showKey")}
 						>
-							<TrashIcon />
-						</button>
-					)}
-					<button
-						type="button"
-						className="rounded-lg bg-ink px-3 py-1.5 text-ui-12 font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
-						onClick={() => void submit({ apiKey: draft.trim() || undefined })}
-						disabled={saving}
-					>
-						{saving ? t("settings.providers.submitting") : t("common.save")}
-					</button>
-					{saved && <CheckIcon className="text-ink-faint" />}
-				</span>
+							{reveal ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
+						</Button>
+					</span>
+				</label>
+				<div className="flex items-center justify-between gap-2 pt-1">
+					<span className="text-ui-11 text-ink-faint">{t("settings.webSearch.hint")}</span>
+					<span className="flex shrink-0 items-center gap-1">
+						{hasKey && (
+							<Button
+								variant="ghost"
+								size="sm"
+								onClick={() => void submit({ clearKey: true })}
+								aria-label={t("settings.webSearch.removeKey")}
+								title={t("settings.webSearch.removeKey")}
+								disabled={saving}
+							>
+								<TrashIcon />
+							</Button>
+						)}
+						<Button
+							variant="primary"
+							size="sm"
+							onClick={() => void submit({ apiKey: draft.trim() || undefined })}
+							disabled={saving || !canSave}
+						>
+							{saving ? t("settings.providers.submitting") : t("common.save")}
+						</Button>
+						{saved && <CheckIcon className="text-ink-faint" />}
+					</span>
+				</div>
+				{error && (
+					<p role="alert" className="text-ui-11 text-danger">
+						{error}
+					</p>
+				)}
 			</div>
-			{error && (
-				<p role="alert" className="text-ui-11 text-danger">
-					{error}
-				</p>
-			)}
-		</div>
+		</section>
 	);
 }

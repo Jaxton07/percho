@@ -5,7 +5,6 @@ import {
 	readWebSearchOverride,
 	readWebSearchSettings,
 	resolveSearchCredentials,
-	type SearchRuntime,
 	writeWebSearchOverride,
 } from "../src/tools/websearch";
 
@@ -73,52 +72,22 @@ describe("搜索配置读写", () => {
 	});
 });
 
-describe("凭据解析优先级", () => {
+describe("凭据解析", () => {
 	const official = "https://api.deepseek.com";
-	const proxy = "https://proxy.internal/v1";
 
-	it("没有独立配置时跟随 deepseek provider", async () => {
-		expect(await resolveSearchCredentials(runtimeWith({ apiKey: "provider", baseUrl: proxy }), {})).toEqual({
-			apiKey: "provider",
-			baseUrl: proxy,
-		});
+	it("联网搜索是独立链路：没有独立 key 就不可用，不借用聊天 provider 的 key", () => {
+		expect(resolveSearchCredentials({})).toBeUndefined();
+		expect(resolveSearchCredentials({ baseUrl: "https://proxy.internal/v1" })).toBeUndefined();
 	});
 
-	it("独立端点 + 独立 key 同时生效", async () => {
-		expect(
-			await resolveSearchCredentials(runtimeWith({ apiKey: "provider", baseUrl: proxy }), {
-				baseUrl: official,
-				apiKey: "search",
-			}),
-		).toEqual({ apiKey: "search", baseUrl: official });
+	it("只填 key 时端点回退官方地址", () => {
+		expect(resolveSearchCredentials({ apiKey: " search " })).toEqual({ apiKey: "search", baseUrl: official });
 	});
 
-	it("只填独立 key 时按官方端点理解，不把该 key 发给 provider 网关", async () => {
-		expect(
-			await resolveSearchCredentials(runtimeWith({ apiKey: "provider", baseUrl: proxy }), {
-				apiKey: "search",
-			}),
-		).toEqual({ apiKey: "search", baseUrl: official });
-	});
-
-	it("只填独立端点时沿用 provider 的 key", async () => {
-		expect(
-			await resolveSearchCredentials(runtimeWith({ apiKey: "provider", baseUrl: proxy }), {
-				baseUrl: official,
-			}),
-		).toEqual({ apiKey: "provider", baseUrl: official });
-	});
-
-	it("两处都没有 key 时不可用（工具不暴露）", async () => {
-		expect(
-			await resolveSearchCredentials(runtimeWith({ baseUrl: proxy }), { baseUrl: official }),
-		).toBeUndefined();
-	});
-
-	it("provider 没有配置端点时回退官方地址", async () => {
-		expect(await resolveSearchCredentials(runtimeWith({ apiKey: "provider" }), {})).toEqual({
-			apiKey: "provider",
-			baseUrl: official,
+	it("key + 端点同时生效", () => {
+		expect(resolveSearchCredentials({ apiKey: "search", baseUrl: "https://proxy.internal/v1" })).toEqual({
+			apiKey: "search",
+			baseUrl: "https://proxy.internal/v1",
 		});
 	});
 });

@@ -72,6 +72,11 @@ it("没有保存过 key 时没有掩码与移除按钮，占位是字段名", as
 	await render();
 	expect(keyInput().placeholder).toBe("");
 	expect(host.querySelector('[aria-label="移除已保存的 Key"]')).toBeNull();
+	// 没有 key 也没输入时保存不可用：联网搜索以 key 为准，单存端点没有意义
+	const save = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+		(button) => button.textContent === "保存",
+	);
+	expect(save?.disabled).toBe(true);
 });
 
 it("保存时提交端点与新 key，并用返回状态刷新掩码", async () => {

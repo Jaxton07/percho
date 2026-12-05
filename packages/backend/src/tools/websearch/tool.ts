@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import {
 	MAX_QUERIES,
 	resolveSearchCredentials,
-	type SearchRuntime,
 	type SearchSource,
 	searchWeb,
 	type WebSearchRun,
@@ -23,8 +22,6 @@ export interface WebSearchDetails {
 }
 
 export interface WebSearchOptions {
-	/** 生产传 PiBackend 的 ModelRuntime；测试传凭据替身 */
-	runtime: SearchRuntime;
 	/** 读取独立搜索配置的 agent 目录；缺省用 getAgentDir() */
 	agentDir?: string;
 	/** 整批等待上限的覆盖值（测试用）；生产用客户端的默认值 */
@@ -147,13 +144,10 @@ export function makeWebSearchTool(options: WebSearchOptions) {
 		parameters: webSearchParams,
 		execute: async (_toolCallId, params, signal): Promise<AgentToolResult<WebSearchDetails>> => {
 			const queries = normalizeQueries(params.queries);
-			const credentials = await resolveSearchCredentials(
-				options.runtime,
-				readWebSearchOverride(options.agentDir),
-			);
+			const credentials = resolveSearchCredentials(readWebSearchOverride(options.agentDir));
 			if (!credentials) {
 				throw new Error(
-					"web_search: no DeepSeek API key is configured; the user must add one in provider settings to use web search",
+					"web_search: no search API key is configured; the user must add one in settings → web search",
 				);
 			}
 			const run = await searchWeb(credentials, queries, {
