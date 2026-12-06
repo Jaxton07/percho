@@ -2,6 +2,7 @@ import type { AskUserAnswer, AskUserQuestion, ExtensionDialogRespond } from "@pe
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { CheckIcon, ChevronRightIcon, CloseIcon, HelpIcon, PencilIcon } from "../icons";
+import { Tooltip } from "../ui/Tooltip";
 
 interface Draft {
 	selected: string[];
@@ -11,6 +12,36 @@ interface Draft {
 const EMPTY: Draft = { selected: [], custom: "" };
 const answered = (draft: Draft | undefined) =>
 	!!draft && (draft.selected.length > 0 || draft.custom.trim() !== "");
+
+/** 被省略的文字（单行 truncate / 多行 line-clamp）：悬停时量一下，只有真的放不下才显示全文 */
+function ClippedText({
+	text,
+	className,
+	wrapperClassName,
+}: {
+	text: string;
+	className: string;
+	wrapperClassName: string;
+}) {
+	const ref = useRef<HTMLSpanElement>(null);
+	const [open, setOpen] = useState(false);
+	return (
+		<Tooltip label={text} open={open} className={wrapperClassName}>
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: 悬停只决定是否显示全文提示，不承载交互 */}
+			<span
+				ref={ref}
+				onMouseEnter={() => {
+					const el = ref.current;
+					setOpen(!!el && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight));
+				}}
+				onMouseLeave={() => setOpen(false)}
+				className={className}
+			>
+				{text}
+			</span>
+		</Tooltip>
+	);
+}
 
 function IconButton({
 	label,
@@ -144,7 +175,12 @@ export function AskUserCard({
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: 聚焦容器吃键盘（数字直选 / 方向键 / 翻页），Esc 冒泡给停靠槽
-		<div ref={rootRef} tabIndex={-1} onKeyDown={onKeyDown} className="flex flex-col gap-2.5 outline-none">
+		<div
+			ref={rootRef}
+			tabIndex={-1}
+			onKeyDown={onKeyDown}
+			className="flex min-h-0 flex-col gap-2.5 outline-none"
+		>
 			<div className="flex min-h-6 items-center gap-2">
 				<span className="flex-none text-ink-faint" aria-hidden="true">
 					<HelpIcon size={14} />
@@ -166,7 +202,7 @@ export function AskUserCard({
 											: "text-ink-faint hover:bg-hover hover:text-ink-2"
 								}`}
 							>
-								<span className="truncate">{q.header}</span>
+								<ClippedText text={q.header} wrapperClassName="min-w-0" className="min-w-0 truncate" />
 								{i !== current && answered(drafts[i]) && (
 									<span className="flex-none text-ink-faint">
 										<CheckIcon size={9} />
@@ -176,7 +212,11 @@ export function AskUserCard({
 						))}
 					</div>
 				) : (
-					<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-dim">{question.header}</span>
+					<ClippedText
+						text={question.header}
+						wrapperClassName="min-w-0 flex-1"
+						className="min-w-0 truncate text-ui-13 text-ink-dim"
+					/>
 				)}
 				{queueCount > 0 && (
 					<span className="shrink-0 text-ui-11 text-ink-faint">
@@ -206,48 +246,55 @@ export function AskUserCard({
 					<CloseIcon size={10} />
 				</IconButton>
 			</div>
-			<div className="flex items-baseline gap-2">
-				<p className="min-w-0 flex-1 text-ui-14 font-medium leading-relaxed tracking-[-0.01em] break-words whitespace-pre-wrap text-ink">
-					{question.question}
-				</p>
-				{question.multiSelect && (
-					<span className="shrink-0 text-ui-11 text-ink-faint">{t("interaction.askUser.multiSelect")}</span>
-				)}
-			</div>
-			<div className="-mx-2 flex flex-col gap-px">
-				{question.options.map((option, i) => {
-					const selected = draft.selected.includes(option.label);
-					return (
-						<button
-							key={option.label}
-							type="button"
-							aria-pressed={selected}
-							onClick={() => choose(i)}
-							onMouseEnter={() => setHighlight(i)}
-							className={`flex items-start gap-2.5 rounded-[9px] px-2 py-1.5 text-left transition-colors ${
-								i === highlight ? "bg-hover" : ""
-							}`}
-						>
-							<span
-								className={`mt-px flex h-5 w-5 flex-none items-center justify-center rounded-[5px] text-ui-11 tabular-nums transition-colors ${
-									selected ? "bg-ink text-canvas" : "border-[0.5px] border-border bg-hover text-ink-dim"
+			{/* 卡片限高时问题与选项在这里内部滚动；顶部行和底部回复行固定 */}
+			<div className="-mx-2 flex min-h-0 flex-col gap-2.5 overflow-y-auto px-2">
+				<div className="flex items-baseline gap-2">
+					<p className="min-w-0 flex-1 text-ui-14 font-medium leading-relaxed tracking-[-0.01em] break-words whitespace-pre-wrap text-ink">
+						{question.question}
+					</p>
+					{question.multiSelect && (
+						<span className="shrink-0 text-ui-11 text-ink-faint">{t("interaction.askUser.multiSelect")}</span>
+					)}
+				</div>
+				<div className="-mx-2 flex flex-col gap-px">
+					{question.options.map((option, i) => {
+						const selected = draft.selected.includes(option.label);
+						return (
+							<button
+								key={option.label}
+								type="button"
+								aria-pressed={selected}
+								onClick={() => choose(i)}
+								onMouseEnter={() => setHighlight(i)}
+								className={`flex items-start gap-2.5 rounded-[9px] px-2 py-1.5 text-left transition-colors ${
+									i === highlight ? "bg-hover" : ""
 								}`}
 							>
-								{i + 1}
-							</span>
-							<span className="min-w-0 flex-1">
 								<span
-									className={`block text-ui-13 leading-5 break-words ${selected ? "font-medium text-ink" : "text-ink-2"}`}
+									className={`mt-px flex h-5 w-5 flex-none items-center justify-center rounded-[5px] text-ui-11 tabular-nums transition-colors ${
+										selected ? "bg-ink text-canvas" : "border-[0.5px] border-border bg-hover text-ink-dim"
+									}`}
 								>
-									{option.label}
+									{i + 1}
 								</span>
-								{option.description && (
-									<span className="block text-ui-12 leading-snug text-ink-faint">{option.description}</span>
-								)}
-							</span>
-						</button>
-					);
-				})}
+								<span className="min-w-0 flex-1">
+									<span
+										className={`block text-ui-13 leading-5 break-words ${selected ? "font-medium text-ink" : "text-ink-2"}`}
+									>
+										{option.label}
+									</span>
+									{option.description && (
+										<ClippedText
+											text={option.description}
+											wrapperClassName="w-full"
+											className="line-clamp-2 text-ui-12 leading-snug text-ink-faint"
+										/>
+									)}
+								</span>
+							</button>
+						);
+					})}
+				</div>
 			</div>
 			<div className="flex items-center gap-2 pt-0.5">
 				<span className={`flex-none ${draft.custom ? "text-ink-dim" : "text-ink-faint"}`}>
