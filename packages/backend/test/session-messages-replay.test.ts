@@ -1,5 +1,12 @@
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { messagesToUIMessages } from "@percho/shared";
 import { describe, expect, it } from "vitest";
-import { readSessionMessagesFromContent, toSessionMessages } from "../src/session/messages";
+import {
+	assignEntryIds,
+	readSessionMessagesFromContent,
+	toBranchSessionMessages,
+	toSessionMessages,
+} from "../src/session/messages";
 
 /**
  * 压缩分割线的回放（重开会话）：磁盘上的 compaction entry 不参与模型上下文，
@@ -233,5 +240,276 @@ describe("压缩分割线回放（会话文件 → UI 历史）", () => {
 
 		const divider = readSessionMessagesFromContent(content).find((m) => m.role === "compaction");
 		expect(Number.isNaN(divider?.timestamp)).toBe(false);
+	});
+});
+
+describe("正文 + 后置工具拆分消息的错误字段与重试定位", () => {
+	const splitErrorContent = [
+		{ type: "text", text: "先读取配置" },
+		{
+			type: "toolCall",
+			id: "tc-post",
+			name: "read",
+			arguments: { path: "config.json" },
+		},
+	];
+
+	it("可见正文 + 后置 toolCall + stopReason:error 仅在尾片挂错误字段，UI 顺序为正文→工具→错误卡", () => {
+		const rawOut = toSessionMessages([
+			{
+				role: "assistant",
+				content: splitErrorContent,
+				stopReason: "error",
+				errorMessage: "503: upstream unavailable",
+				timestamp: 1000,
+			},
+		]);
+		expect(rawOut).toHaveLength(2);
+		expect(rawOut[0]).toMatchObject({
+			role: "assistant",
+			text: "先读取配置",
+			tools: [],
+		});
+		expect(rawOut[0]).not.toHaveProperty("stopReason");
+		expect(rawOut[0]).not.toHaveProperty("errorMessage");
+		expect(rawOut[0]).not.toHaveProperty("errorOmitted");
+		expect(rawOut[1]).toMatchObject({
+			role: "assistant",
+			text: "",
+			tools: [{ id: "tc-post", name: "read" }],
+			generation: null,
+			stopReason: "error",
+			errorMessage: "503: upstream unavailable",
+			timestamp: 1000,
+		});
+
+		const fileContent = [
+			header("b6-order"),
+			userEntry("u1", null, "请检查配置", 500),
+			line({
+				type: "message",
+				id: "a1",
+				parentId: "u1",
+				timestamp: new Date(1000).toISOString(),
+				message: {
+					role: "assistant",
+					content: splitErrorContent,
+					stopReason: "error",
+					errorMessage: "503: upstream unavailable",
+					timestamp: 1000,
+				},
+			}),
+		].join("\n");
+		const sessionMessages = readSessionMessagesFromContent(fileContent);
+		const ui = messagesToUIMessages(sessionMessages);
+		expect(ui.map((m) => m.kind)).toEqual(["user", "assistant", "assistant", "error"]);
+		expect(ui[1]).toMatchObject({
+			kind: "assistant",
+			text: "先读取配置",
+			tools: [],
+			entryId: "a1",
+		});
+		expect(ui[2]).toMatchObject({
+			kind: "assistant",
+			text: "",
+			tools: [{ id: "tc-post", name: "read" }],
+			generation: null,
+			entryId: "a1",
+		});
+		expect(ui[3]).toMatchObject({
+			kind: "error",
+			error: {
+				detail: "503: upstream unavailable",
+				retryTarget: { entryId: "a1", timestamp: 1000 },
+			},
+		});
+	});
+
+	it("拆分错误轮带 context_edit(null)：末尾最终失败保留错误卡，后续有新 assistant 重试时抑制旧错误卡", () => {
+		const baseLines = [
+			header("b6-omitted"),
+			userEntry("u1", null, "执行任务", 500),
+			line({
+				type: "message",
+				id: "a1",
+				parentId: "u1",
+				timestamp: new Date(1000).toISOString(),
+				message: {
+					role: "assistant",
+					content: splitErrorContent,
+					stopReason: "error",
+					errorMessage: "502: bad gateway",
+					timestamp: 1000,
+				},
+			}),
+			line({
+				type: "context_edit",
+				id: "ce1",
+				parentId: "a1",
+				timestamp: new Date(1001).toISOString(),
+				targetId: "a1",
+				replacement: null,
+			}),
+		];
+
+		const tailFailed = readSessionMessagesFromContent(baseLines.join("\n"));
+		expect(tailFailed[1]).not.toHaveProperty("errorOmitted");
+		expect(tailFailed[2]).toMatchObject({
+			role: "assistant",
+			generation: null,
+			stopReason: "error",
+			errorOmitted: true,
+			errorMessage: "502: bad gateway",
+		});
+		const tailUi = messagesToUIMessages(tailFailed);
+		expect(tailUi.map((m) => m.kind)).toEqual(["user", "assistant", "assistant", "error"]);
+		expect(tailUi[3]).toMatchObject({
+			kind: "error",
+			error: {
+				detail: "502: bad gateway",
+				retryTarget: { entryId: "a1", timestamp: 1000 },
+			},
+		});
+
+		const retried = readSessionMessagesFromContent(
+			[
+				...baseLines,
+				line({
+					type: "message",
+					id: "a2",
+					parentId: "ce1",
+					timestamp: new Date(2000).toISOString(),
+					message: {
+						role: "assistant",
+						content: [{ type: "text", text: "重试后成功完成" }],
+						stopReason: "stop",
+						timestamp: 2000,
+					},
+				}),
+			].join("\n"),
+		);
+		const retriedUi = messagesToUIMessages(retried);
+		expect(retriedUi.filter((m) => m.kind === "error")).toHaveLength(0);
+		expect(retriedUi.map((m) => (m.kind === "assistant" ? m.text : m.kind))).toEqual([
+			"user",
+			"先读取配置",
+			"",
+			"重试后成功完成",
+		]);
+	});
+
+	it("assignEntryIds 同毫秒两条 assistant entry：错误拆分尾片复用第一条 entryId 且不抢占第二条", () => {
+		const firstEntry = {
+			type: "message",
+			id: "entry-split-err",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:05.000Z",
+			message: {
+				role: "assistant",
+				content: splitErrorContent,
+				stopReason: "error",
+				errorMessage: "504: gateway timeout",
+				timestamp: 5000,
+			},
+		} as unknown as SessionEntry;
+		const secondEntry = {
+			type: "message",
+			id: "entry-next-ok",
+			parentId: "entry-split-err",
+			timestamp: "2026-01-01T00:00:05.000Z",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "同毫秒后续回复" }],
+				stopReason: "stop",
+				timestamp: 5000,
+			},
+		} as unknown as SessionEntry;
+
+		const messages = toSessionMessages([
+			(firstEntry as Extract<SessionEntry, { type: "message" }>).message,
+			(secondEntry as Extract<SessionEntry, { type: "message" }>).message,
+		]);
+		assignEntryIds(messages, [firstEntry, secondEntry]);
+
+		expect(messages).toHaveLength(3);
+		expect(messages.map((m) => m.entryId)).toEqual(["entry-split-err", "entry-split-err", "entry-next-ok"]);
+
+		const ui = messagesToUIMessages(messages);
+		expect(ui.map((m) => m.kind)).toEqual(["assistant", "assistant", "error", "assistant"]);
+		expect(ui[2]).toMatchObject({
+			kind: "error",
+			error: {
+				detail: "504: gateway timeout",
+				retryTarget: { entryId: "entry-split-err", timestamp: 5000 },
+			},
+		});
+		expect(ui[3]).toMatchObject({
+			kind: "assistant",
+			text: "同毫秒后续回复",
+			entryId: "entry-next-ok",
+		});
+
+		expect(toBranchSessionMessages([firstEntry, secondEntry]).map((m) => m.entryId)).toEqual([
+			"entry-split-err",
+			"entry-split-err",
+			"entry-next-ok",
+		]);
+	});
+
+	it("assignEntryIds 遇到前导无正文 meta + 带正文 generation:null 片段仍正常消费一次队列", () => {
+		const firstEntry = {
+			type: "message",
+			id: "entry-ui-split",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:06.000Z",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "含前置展示结果的正文" }],
+				stopReason: "stop",
+				timestamp: 6000,
+			},
+		} as unknown as SessionEntry;
+		const secondEntry = {
+			type: "message",
+			id: "entry-after-ui-split",
+			parentId: "entry-ui-split",
+			timestamp: "2026-01-01T00:00:06.000Z",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "同毫秒下一条" }],
+				stopReason: "stop",
+				timestamp: 6000,
+			},
+		} as unknown as SessionEntry;
+
+		const messages = [
+			{
+				role: "assistant" as const,
+				text: "",
+				thinking: "t",
+				tools: [],
+				images: [],
+				timestamp: 6000,
+			},
+			{
+				role: "assistant" as const,
+				text: "含前置展示结果的正文",
+				thinking: "",
+				tools: [],
+				generation: null,
+				images: [],
+				timestamp: 6000,
+			},
+			{
+				role: "assistant" as const,
+				text: "同毫秒下一条",
+				thinking: "",
+				tools: [],
+				images: [],
+				timestamp: 6000,
+			},
+		];
+		assignEntryIds(messages, [firstEntry, secondEntry]);
+		expect(messages.map((m) => m.entryId)).toEqual([undefined, "entry-ui-split", "entry-after-ui-split"]);
 	});
 });

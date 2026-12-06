@@ -339,6 +339,13 @@ export function toSessionMessages(
 				for (const tool of tools) toolById.set(tool.id, tool);
 				const text = blockText(raw.content);
 				const generation = modelGenerationStats(raw);
+				const errorFields = {
+					...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
+					...(raw.stopReason === "error" && raw.sourceErrorOmitted === true ? { errorOmitted: true } : {}),
+					...(typeof raw.errorMessage === "string" && raw.errorMessage.length > 0
+						? { errorMessage: raw.errorMessage }
+						: {}),
+				};
 				// 正文后的工具（块序在首个非空白 text 块之后，同 turn 内 text→toolCall 交错）：拆成独立 meta 消息
 				// 排在正文消息之后，与 renderer finalizeStreaming 的拆分一致——否则渲染时会被倒挂到正文上方
 				const textIndex = content.findIndex((c) => c?.type === "text" && c.text?.trim());
@@ -365,6 +372,7 @@ export function toSessionMessages(
 						generation: null,
 						images: [],
 						timestamp,
+						...errorFields,
 					});
 					continue;
 				}
@@ -376,11 +384,7 @@ export function toSessionMessages(
 					...(generation ? { generation } : {}),
 					images: [],
 					timestamp: raw.timestamp ?? Date.now(),
-					...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
-					...(raw.stopReason === "error" && raw.sourceErrorOmitted === true ? { errorOmitted: true } : {}),
-					...(typeof raw.errorMessage === "string" && raw.errorMessage.length > 0
-						? { errorMessage: raw.errorMessage }
-						: {}),
+					...errorFields,
 				};
 				// 真实空回复也是请求：保留未知统计，避免把缺失请求跳过后误显整轮均速。
 				// 无内容的 assistant 不生成可见行；错误卡仍按 stopReason/errorMessage 派生。
@@ -452,6 +456,11 @@ export function toSessionMessages(
 	return out;
 }
 
+function matchEntryId(table: Map<number, string[]>, message: { timestamp: number; entryId?: string }): void {
+	const id = table.get(message.timestamp)?.shift();
+	if (id && !message.entryId) message.entryId = id;
+}
+
 /**
  * 配对消息与会话树 entry id（assistant 供 fork 定位、user 供撤回定位）：branch 上
  * 同角色消息 entry 按 timestamp 建队列，与上下文消息同序消费；compaction 只截断更早
@@ -471,19 +480,29 @@ export function assignEntryIds(messages: SessionMessage[], branch: readonly Sess
 		if (queue) queue.push(e.id);
 		else table.set(m.timestamp, [e.id]);
 	}
+	let lastAssistantEntryId: string | undefined;
 	for (const message of messages) {
 		// 无正文的拆分消息（同 turn 正文后的工具组）不参与配对：无 fork 按钮不消费 entry 队列，
 		// 避免挤占后续正文消息的 entryId（同 ms timestamp 碰撞时）
 		if (message.role === "assistant") {
+			// 正文后的无正文拆分尾片（generation===null 且 !text）：主消息已消费队列，此处只复用 entryId 供错误重试。
+			// ui-result-history 拆出的正文段虽也是 generation===null，但前导 :meta 无正文未消费队列，须照常走下方消费。
+			if (!message.text && message.generation === null) {
+				if (message.stopReason === "error" && !message.entryId && lastAssistantEntryId) {
+					message.entryId = lastAssistantEntryId;
+				}
+				continue;
+			}
 			// Empty failed rounds still need their authoritative entry for retry after reconnect.
-			if (!message.text && message.stopReason !== "error") continue;
-			const id = assistantByTimestamp.get(message.timestamp)?.shift();
-			if (id && !message.entryId) message.entryId = id;
+			if (message.text || message.stopReason === "error") {
+				matchEntryId(assistantByTimestamp, message);
+				lastAssistantEntryId = message.entryId;
+			}
 			continue;
 		}
 		if (message.role === "user") {
-			const id = userByTimestamp.get(message.timestamp)?.shift();
-			if (id && !message.entryId) message.entryId = id;
+			lastAssistantEntryId = undefined;
+			matchEntryId(userByTimestamp, message);
 		}
 	}
 }
