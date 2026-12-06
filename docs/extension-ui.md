@@ -29,6 +29,10 @@
 - renderer `components/session/DockSlot.tsx` / `InteractionDock.tsx`：权限审批与扩展交互的停靠槽展示；`ApprovalDock.tsx` 仍处理工具权限。
 - renderer `stores/toasts.ts`：notify；`stores/drafts.ts`：编辑器预填。
 
+内置 `ask_user` 工具借用同一条链路，新增 `questions` 卡片类型：题目随请求下发，答案由 backend 校验（不合法时应答报错、请求保持待回答），用户关闭、停止信号与会话关闭分别结算。它不进 `ExtensionUIContext`，第三方扩展仍只有四种对话框；子代理不继承该工具。
+
+本机页面重载后，renderer 启动时按待处理快照补回仍在等待的权限审批、对话框与信任请求（事件只推送一次）；远程环境走连接恢复时的同一快照。
+
 **超时和取消的裁决在 backend，不依赖 renderer 倒计时。** 会话关闭必须结算所有等待请求；通用 confirm 不走 PermissionGate，不能把扩展提问与高危工具授权混成一种语义。
 
 notify/预填的来源通过 stack 启发式归因，失败时不显示来源，不把猜测当精确扩展身份。错误回调进入日志/trace，不静默吞掉扩展异常。

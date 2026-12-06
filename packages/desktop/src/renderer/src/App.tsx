@@ -36,7 +36,7 @@ import {
 	syncActiveSession,
 } from "./stores/channel-subscriptions";
 import { startEnvironmentUiPersistence } from "./stores/environment-ui-restore";
-import { useInteractionStore } from "./stores/interactions";
+import { restoreLocalInteractions, useInteractionStore } from "./stores/interactions";
 import { useNavigationPersistenceStatus } from "./stores/navigation-persistence-status";
 import { isProjectHidden } from "./stores/project-visibility";
 import { initRemoteConnectionBridge } from "./stores/remote-connection";
@@ -93,6 +93,10 @@ export default function App() {
 		useInteractionStore.getState().addTrust(req);
 	}, []);
 	useSessionEventBridge({ onTrustRequest: pushTrustRequest });
+	// 页面重载：事件桥已订阅后补回重载前就在等待的交互（否则 agent 会一直挂在提问 / 审批上）
+	useEffect(() => {
+		void restoreLocalInteractions().catch(() => {});
+	}, []);
 
 	// 一次性 bootstrap：开屏就绪信号 + 更新状态 + UI 插件加载
 	// 会话内存策略（K=3 热会话 + 受保护不卸）：全局挂一次，策略细节在 lib/session-gc.ts
