@@ -5,6 +5,7 @@ import { Select } from "../ui/Select";
 import { CacheWarmingSettings } from "./CacheWarmingSettings";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 import { TaskNotificationSettings } from "./TaskNotificationSettings";
+import { UsageStatsSettings } from "./UsageStatsSettings";
 
 const LANGUAGES: Language[] = ["zh", "en"];
 
@@ -65,6 +66,7 @@ export function GeneralPanel() {
 				disabled={channelWatchEnabled === null}
 				onCheckedChange={(enabled) => void setChannelWatchEnabled(enabled)}
 			/>
+			<UsageStatsSettings />
 		</div>
 	);
 }

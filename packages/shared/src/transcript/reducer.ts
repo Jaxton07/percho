@@ -1,3 +1,4 @@
+import { ASK_USER_TOOL_NAME, type AskUserReceipt, readAskUserReceipt } from "../ask-user";
 import { channelWakeDetails } from "../channel-wakeup";
 import { readChartDetails } from "../chart";
 import { readComposerDocument } from "../composer-document";
@@ -76,15 +77,31 @@ function reuseChart(tool: UIToolCall, chart: UIToolCall["chart"]): UIToolCall["c
 		: chart;
 }
 
-function applyChartToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
+function reuseAskUser(tool: UIToolCall, receipt: AskUserReceipt | null): AskUserReceipt | undefined {
+	if (!receipt) return undefined;
+	return tool.askUser && JSON.stringify(tool.askUser) === JSON.stringify(receipt) ? tool.askUser : receipt;
+}
+
+/** 结构化展示结果（图表 / 问答回执）随 toolResult 写回流式工具：断线重放与 turn_end 结果补齐同一入口 */
+function applyDisplayToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
 	if (!result || typeof result !== "object") return state;
 	const raw = result as { toolCallId?: unknown; isError?: unknown; details?: unknown };
 	if (typeof raw.toolCallId !== "string") return state;
 	const chart = raw.isError === false ? readChartDetails(raw.details) : null;
+	const receipt = raw.isError === false ? readAskUserReceipt(raw.details) : null;
 	return withStreaming(state, (streaming) => {
 		let changed = false;
 		const tools = patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
-			if (tool.name !== "show_chart" || (raw.isError !== true && raw.isError !== false)) return tool;
+			if (raw.isError !== true && raw.isError !== false) return tool;
+			if (tool.name === ASK_USER_TOOL_NAME) {
+				const askUser = reuseAskUser(tool, receipt);
+				const nextState = raw.isError ? "error" : "done";
+				if (tool.state === nextState && tool.askUser === askUser) return tool;
+				changed = true;
+				const { askUser: _previous, ...rest } = tool;
+				return { ...rest, state: nextState, ...(askUser ? { askUser } : {}) };
+			}
+			if (tool.name !== "show_chart") return tool;
 			const nextChart = reuseChart(tool, chart ?? undefined);
 			const nextState = raw.isError ? "error" : "done";
 			if (tool.state === nextState && tool.chart === nextChart) return tool;
@@ -419,7 +436,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			// Providers may emit only a final snapshot, or leave a partial tool slot unfinished.
 			// Bind roots before tool execution so nested displays never depend on text deltas.
 			const message = event.message;
-			if (message.role === "toolResult") return applyChartToolResult(state, message);
+			if (message.role === "toolResult") return applyDisplayToolResult(state, message);
 			if (message.role !== "assistant") return state;
 			return withStreaming(state, (streaming) => {
 				const tools = [...streaming.tools];
@@ -453,7 +470,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			});
 		}
 		case "message_start": {
-			if (event.message.role === "toolResult") return applyChartToolResult(state, event.message);
+			if (event.message.role === "toolResult") return applyDisplayToolResult(state, event.message);
 			const parentText = readSubagentInputText(event.message);
 			if (parentText !== null)
 				return appendMessage(state, {
@@ -688,7 +705,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) {
 				// 图表仍须接受权威终态撤销；不重新追加状态型结果或任务。
 				return event.toolName === "show_chart"
-					? applyChartToolResult(state, {
+					? applyDisplayToolResult(state, {
 							...(event.result as object),
 							toolCallId: event.toolCallId,
 							isError: event.isError,
@@ -777,10 +794,10 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			}
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
-			const chart =
-				event.toolName === "show_chart" && !event.isError
-					? readChartDetails((event.result as { details?: unknown } | undefined)?.details)
-					: null;
+			const details = (event.result as { details?: unknown } | undefined)?.details;
+			const chart = event.toolName === "show_chart" && !event.isError ? readChartDetails(details) : null;
+			const receipt =
+				event.toolName === ASK_USER_TOOL_NAME && !event.isError ? readAskUserReceipt(details) : null;
 			const tools = patchStreamingTool(streaming.tools, event.toolCallId, (t) => ({
 				...t,
 				state: (event.isError ? "error" : "done") as "error" | "done",
@@ -788,6 +805,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
 				...(event.toolName === "show_chart" ? { chart: reuseChart(t, chart ?? undefined) } : {}),
+				...(receipt ? { askUser: reuseAskUser(t, receipt) } : {}),
 			}));
 			// show_image：图片先入 pendingImages 缓冲，turn_end 固化时排在 assistant 消息之后
 			const shown = event.toolName === "show_image" && !event.isError ? extractShowImage(event.result) : null;
@@ -823,7 +841,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "auto_retry_end":
 			return { ...state, retrying: null };
 		case "turn_end": {
-			const withResults = event.toolResults?.reduce(applyChartToolResult, state) ?? state;
+			const withResults = event.toolResults?.reduce(applyDisplayToolResult, state) ?? state;
 			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message);
 			// LLM 错误轮：不当场落卡，挂 pending 等 agent_end 的 willRetry 判定（决策 D1：
 			// SDK 每个 retry 轮都发 turn_end(error)，只有最终失败才落卡；判定与 replay 路径

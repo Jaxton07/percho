@@ -6,6 +6,7 @@ import { useCanAnswerInteraction } from "../../stores/interactions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { ErrorCard } from "../chat/ErrorCard";
 import { ClockIcon, FileTextIcon, HelpIcon, PencilIcon } from "../icons";
+import { AskUserCard } from "./AskUserCard";
 
 /** 退出动画时长，与 globals.css 的 dock-exit（approval-exit）同步 */
 const EXIT_MS = 150;
@@ -16,6 +17,7 @@ const KIND_GLYPH = {
 	editor: FileTextIcon,
 	// confirm 与 select 同为提问语义（accent 问号），琥珀三角只保留给权限审批（D2 双身份）
 	confirm: HelpIcon,
+	questions: HelpIcon,
 } as const;
 
 function GhostAction({
@@ -113,9 +115,9 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 		return () => clearTimeout(timer);
 	}, [request, shown]);
 
-	// 聚焦：select/confirm 聚卡容器（吃方向键/数字/Enter），input/editor 聚输入件
+	// 聚焦：select/confirm 聚卡容器（吃方向键/数字/Enter），input/editor 聚输入件；questions 卡自己聚焦
 	useEffect(() => {
-		if (!shown || leaving || !canAnswer) return;
+		if (!shown || leaving || !canAnswer || shown.kind === "questions") return;
 		if (shown.kind === "input") inputRef.current?.focus();
 		else if (shown.kind === "editor") editorRef.current?.focus();
 		else cardRef.current?.focus();
@@ -199,98 +201,110 @@ export function InteractionDock({ sessionId }: { sessionId: string | null }) {
 					}`}
 				>
 					<fieldset disabled={!canAnswer || sending} className="contents">
-						<div className="flex min-h-5 items-center gap-2">
-							<span className="flex-none text-accent" aria-hidden="true">
-								<Glyph />
-							</span>
-							<h3 className="min-w-0 flex-1 truncate text-ui-13 font-medium tracking-[-0.01em] text-ink-2">
-								{shown.title}
-							</h3>
-							<HeadMeta request={shown} queueCount={queueCount} />
-						</div>
-
-						{shown.kind === "select" && (
-							<div className="-mx-1.5 flex flex-col gap-px">
-								{options.map((option, i) => (
-									<button
-										// biome-ignore lint/suspicious/noArrayIndexKey: 选项无稳定 id，顺序即语义
-										key={`${i}-${option}`}
-										type="button"
-										onClick={() => void respond({ value: option })}
-										onMouseEnter={() => setHighlight(i)}
-										className={`flex items-baseline gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-ui-13 text-ink-2 transition-colors ${
-											i === highlight ? "bg-hover" : ""
-										}`}
-									>
-										<span className="w-3 flex-none text-right text-ui-105 text-ink-faint tabular-nums">
-											{i + 1}
-										</span>
-										<span className="min-w-0 break-words">{option}</span>
-									</button>
-								))}
-							</div>
-						)}
-
-						{shown.kind === "input" && (
-							<InputBody
-								inputRef={inputRef}
-								placeholder={shown.placeholder}
-								onSubmit={(value) => void respond({ value })}
+						{shown.kind === "questions" ? (
+							<AskUserCard
+								questions={shown.questions ?? []}
+								queueCount={queueCount}
+								disabled={!canAnswer || sending}
+								onRespond={(answer) => void respond(answer)}
+								onClose={() => void respond({ cancelled: true })}
 							/>
-						)}
+						) : (
+							<>
+								<div className="flex min-h-5 items-center gap-2">
+									<span className="flex-none text-accent" aria-hidden="true">
+										<Glyph />
+									</span>
+									<h3 className="min-w-0 flex-1 truncate text-ui-13 font-medium tracking-[-0.01em] text-ink-2">
+										{shown.title}
+									</h3>
+									<HeadMeta request={shown} queueCount={queueCount} />
+								</div>
 
-						{shown.kind === "editor" && (
-							<EditorBody
-								editorRef={editorRef}
-								prefill={shown.prefill}
-								onSubmit={(value) => void respond({ value })}
-							/>
-						)}
-
-						{shown.kind === "confirm" && shown.message && (
-							<p className="text-ui-13 leading-relaxed break-words whitespace-pre-wrap text-ink-2">
-								{shown.message}
-							</p>
-						)}
-
-						<div className="flex items-center gap-0.5">
-							<span className="text-ui-11 text-ink-faint">{hint}</span>
-							<div className="ml-auto flex items-center gap-0.5">
-								{shown.timeoutMs !== undefined && (
-									<span className="mr-1 text-ui-11 text-ink-faint">{t("interaction.timedOutNote")}</span>
-								)}
-								{shown.kind === "confirm" ? (
-									<>
-										<GhostAction onClick={() => void respond({ cancelled: true })}>
-											{t("interaction.no")}
-										</GhostAction>
-										<GhostAction strong onClick={() => void respond({ confirmed: true })}>
-											{t("interaction.yes")}
-										</GhostAction>
-									</>
-								) : (
-									<>
-										<GhostAction onClick={() => void respond({ cancelled: true })}>
-											{t("interaction.cancel")}
-										</GhostAction>
-										{(shown.kind === "input" || shown.kind === "editor") && (
-											<GhostAction
-												strong
-												onClick={() => {
-													const value =
-														shown.kind === "input"
-															? (inputRef.current?.value ?? "")
-															: (editorRef.current?.value ?? shown.prefill ?? "");
-													void respond({ value });
-												}}
+								{shown.kind === "select" && (
+									<div className="-mx-1.5 flex flex-col gap-px">
+										{options.map((option, i) => (
+											<button
+												// biome-ignore lint/suspicious/noArrayIndexKey: 选项无稳定 id，顺序即语义
+												key={`${i}-${option}`}
+												type="button"
+												onClick={() => void respond({ value: option })}
+												onMouseEnter={() => setHighlight(i)}
+												className={`flex items-baseline gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-ui-13 text-ink-2 transition-colors ${
+													i === highlight ? "bg-hover" : ""
+												}`}
 											>
-												{t("interaction.submit")}
-											</GhostAction>
-										)}
-									</>
+												<span className="w-3 flex-none text-right text-ui-105 text-ink-faint tabular-nums">
+													{i + 1}
+												</span>
+												<span className="min-w-0 break-words">{option}</span>
+											</button>
+										))}
+									</div>
 								)}
-							</div>
-						</div>
+
+								{shown.kind === "input" && (
+									<InputBody
+										inputRef={inputRef}
+										placeholder={shown.placeholder}
+										onSubmit={(value) => void respond({ value })}
+									/>
+								)}
+
+								{shown.kind === "editor" && (
+									<EditorBody
+										editorRef={editorRef}
+										prefill={shown.prefill}
+										onSubmit={(value) => void respond({ value })}
+									/>
+								)}
+
+								{shown.kind === "confirm" && shown.message && (
+									<p className="text-ui-13 leading-relaxed break-words whitespace-pre-wrap text-ink-2">
+										{shown.message}
+									</p>
+								)}
+
+								<div className="flex items-center gap-0.5">
+									<span className="text-ui-11 text-ink-faint">{hint}</span>
+									<div className="ml-auto flex items-center gap-0.5">
+										{shown.timeoutMs !== undefined && (
+											<span className="mr-1 text-ui-11 text-ink-faint">{t("interaction.timedOutNote")}</span>
+										)}
+										{shown.kind === "confirm" ? (
+											<>
+												<GhostAction onClick={() => void respond({ cancelled: true })}>
+													{t("interaction.no")}
+												</GhostAction>
+												<GhostAction strong onClick={() => void respond({ confirmed: true })}>
+													{t("interaction.yes")}
+												</GhostAction>
+											</>
+										) : (
+											<>
+												<GhostAction onClick={() => void respond({ cancelled: true })}>
+													{t("interaction.cancel")}
+												</GhostAction>
+												{(shown.kind === "input" || shown.kind === "editor") && (
+													<GhostAction
+														strong
+														onClick={() => {
+															const value =
+																shown.kind === "input"
+																	? (inputRef.current?.value ?? "")
+																	: (editorRef.current?.value ?? shown.prefill ?? "");
+															void respond({ value });
+														}}
+													>
+														{t("interaction.submit")}
+													</GhostAction>
+												)}
+											</>
+										)}
+									</div>
+								</div>
+							</>
+						)}
 					</fieldset>
 					{error && <ErrorCard title={t("interaction.responseFailed")} severity="error" detail={error} />}
 				</div>

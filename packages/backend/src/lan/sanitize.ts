@@ -209,7 +209,7 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 		const { sourceText: _st, ...rest } = message;
 		return {
 			...rest,
-			tools: rest.tools.map(({ chart: _chart, fullSessionOnly, ...tool }) =>
+			tools: rest.tools.map(({ chart: _chart, askUser: _askUser, fullSessionOnly, ...tool }) =>
 				fullSessionOnly || tool.name === "tool_result_read"
 					? { ...tool, args: "{}", output: "" }
 					: SUBAGENT_CONTROLS.has(tool.name)

@@ -2,6 +2,7 @@ import type { AgentSessionEvent as PiAgentSessionEvent } from "@earendil-works/p
 
 export type { CompactionPause } from "@earendil-works/pi-coding-agent";
 
+import type { AskUserReceipt } from "./ask-user";
 import type { ChannelWakePause } from "./channel-wakeup";
 import type { ChartResult } from "./chart";
 import type { ComposerDocument } from "./composer-document";
@@ -165,6 +166,8 @@ export interface SessionStats {
 /** 历史会话中的一次工具调用（渲染用） */
 export interface SessionToolCall {
 	chart?: ChartResult;
+	/** ask_user 成功结束时的问答回执 */
+	askUser?: AskUserReceipt;
 	/** 从真实工具来源派生；LAN 不转发该工具的参数/输出，非持久化授权。 */
 	fullSessionOnly?: true;
 	id: string;

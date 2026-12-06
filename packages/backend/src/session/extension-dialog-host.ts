@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type {
-	ExtensionDialogKind,
-	ExtensionDialogRequest,
-	ExtensionDialogResolved,
-	ExtensionDialogRespond,
+import {
+	type AskUserAnswer,
+	type AskUserQuestion,
+	type ExtensionDialogKind,
+	type ExtensionDialogRequest,
+	type ExtensionDialogResolved,
+	type ExtensionDialogRespond,
+	normalizeAskUserAnswers,
 } from "@percho/shared";
 
 /** 请求分发回调（PiBackend 注入 → IPC → renderer 停靠槽），仿 PermissionGate responder */
@@ -18,7 +21,16 @@ export interface ExtensionDialogFields {
 	options?: string[];
 	placeholder?: string;
 	prefill?: string;
+	questions?: AskUserQuestion[];
 }
+
+/** 提问卡片的结算：用户作答 / 用户关闭 / 系统中止（停止信号、超时、会话关闭） */
+export type AskQuestionsResult =
+	| { status: "answered"; answers: AskUserAnswer[] }
+	| { status: "dismissed" }
+	| { status: "cancelled" };
+
+type DialogValue = string | boolean | AskUserAnswer[] | undefined;
 
 /** 对齐 SDK ExtensionUIDialogOptions（types.d.ts） */
 export interface ExtensionDialogOpts {
@@ -27,16 +39,17 @@ export interface ExtensionDialogOpts {
 }
 
 /** 各 kind 的契约取消值（spec D3 诚实取消：永不伪造「第一项/空串」当用户输入） */
-const CANCEL_VALUE: Record<ExtensionDialogKind, string | boolean | undefined> = {
+const CANCEL_VALUE: Record<ExtensionDialogKind, DialogValue> = {
 	select: undefined,
 	input: undefined,
 	editor: undefined,
 	confirm: false,
+	questions: undefined,
 };
 
 interface PendingEntry {
 	request: ExtensionDialogRequest;
-	resolve: (value: string | boolean | undefined) => void;
+	resolve: (value: DialogValue, reason: ExtensionDialogResolved["reason"]) => void;
 	timer: ReturnType<typeof setTimeout> | undefined;
 	signal: AbortSignal | undefined;
 	onAbort: (() => void) | undefined;
@@ -71,12 +84,27 @@ export class ExtensionDialogHost {
 	}
 
 	/** 实现 ctx.ui.select/confirm/input/editor 的统一入口；取消值按 kind 契约 */
-	ask(
-		kind: ExtensionDialogKind,
+	async ask(
+		kind: Exclude<ExtensionDialogKind, "questions">,
 		fields: ExtensionDialogFields,
 		opts?: ExtensionDialogOpts,
 	): Promise<string | boolean | undefined> {
-		if (this.closed) return Promise.resolve(CANCEL_VALUE[kind]);
+		return (await this.open(kind, fields, opts)).value as string | boolean | undefined;
+	}
+
+	/** 内置 ask_user 的提问卡片：无超时，停止信号中止；区分用户作答、用户关闭与系统中止 */
+	async askQuestions(questions: AskUserQuestion[], signal?: AbortSignal): Promise<AskQuestionsResult> {
+		const { value, reason } = await this.open("questions", { title: "", questions }, { signal });
+		if (Array.isArray(value)) return { status: "answered", answers: value };
+		return reason === "answered" ? { status: "dismissed" } : { status: "cancelled" };
+	}
+
+	private open(
+		kind: ExtensionDialogKind,
+		fields: ExtensionDialogFields,
+		opts?: ExtensionDialogOpts,
+	): Promise<{ value: DialogValue; reason: ExtensionDialogResolved["reason"] }> {
+		if (this.closed) return Promise.resolve({ value: CANCEL_VALUE[kind], reason: "sessionClosed" });
 		const id = `dlg-${randomUUID()}`;
 		const request: ExtensionDialogRequest = {
 			id,
@@ -88,18 +116,19 @@ export class ExtensionDialogHost {
 			...(fields.options !== undefined ? { options: fields.options } : {}),
 			...(fields.placeholder !== undefined ? { placeholder: fields.placeholder } : {}),
 			...(fields.prefill !== undefined ? { prefill: fields.prefill } : {}),
+			...(fields.questions !== undefined ? { questions: fields.questions } : {}),
 			...(opts?.timeout !== undefined ? { timeoutMs: opts.timeout } : {}),
 			requestedAt: Date.now(),
 		};
 		// 请求到达前已中止：不 dispatch，直接按取消结算（诚实取消，fail-closed）
 		if (opts?.signal?.aborted) {
 			this.listeners.onResolved({ sessionId: this.sessionId, requestId: id, reason: "aborted" });
-			return Promise.resolve(CANCEL_VALUE[kind]);
+			return Promise.resolve({ value: CANCEL_VALUE[kind], reason: "aborted" });
 		}
 		return new Promise((resolve) => {
 			const entry: PendingEntry = {
 				request,
-				resolve,
+				resolve: (value, reason) => resolve({ value, reason }),
 				timer: undefined,
 				signal: opts?.signal,
 				onAbort: undefined,
@@ -121,7 +150,10 @@ export class ExtensionDialogHost {
 		return [...this.pending.values()].map((entry) => entry.request);
 	}
 
-	/** 用户应答（renderer IPC；confirm 的 confirmed !== true 一律 false，fail-closed） */
+	/**
+	 * 用户应答（renderer IPC；confirm 的 confirmed !== true 一律 false，fail-closed）。
+	 * questions 的答案不合法时抛错且请求保持待回答（提交方展示错误、可重试）。
+	 */
 	respond(requestId: string, answer: ExtensionDialogRespond): void {
 		const entry = this.pending.get(requestId);
 		if (!entry || entry.settled) return;
@@ -129,7 +161,14 @@ export class ExtensionDialogHost {
 			this.settle(requestId, "answered");
 			return;
 		}
-		if (entry.request.kind === "confirm") {
+		if (entry.request.kind === "questions") {
+			if (!("answers" in answer)) throw new Error("Questions require answers");
+			this.settle(
+				requestId,
+				"answered",
+				normalizeAskUserAnswers(entry.request.questions ?? [], answer.answers),
+			);
+		} else if (entry.request.kind === "confirm") {
 			this.settle(requestId, "answered", "confirmed" in answer && answer.confirmed === true);
 		} else {
 			this.settle(
@@ -155,7 +194,7 @@ export class ExtensionDialogHost {
 	private settle(
 		requestId: string,
 		reason: ExtensionDialogResolved["reason"],
-		value?: string | boolean,
+		value?: Exclude<DialogValue, undefined>,
 	): void {
 		const entry = this.pending.get(requestId);
 		if (!entry || entry.settled) return;
@@ -163,7 +202,7 @@ export class ExtensionDialogHost {
 		if (entry.timer !== undefined) clearTimeout(entry.timer);
 		if (entry.signal && entry.onAbort) entry.signal.removeEventListener("abort", entry.onAbort);
 		this.pending.delete(requestId);
-		entry.resolve(value !== undefined ? value : CANCEL_VALUE[entry.request.kind]);
+		entry.resolve(value !== undefined ? value : CANCEL_VALUE[entry.request.kind], reason);
 		this.listeners.onResolved({
 			sessionId: entry.request.sessionId,
 			requestId,

@@ -572,6 +572,14 @@ export const en: Messages = {
 		hintPermissionDir: "Enter {allowOnce} · A {always} · D {dir} · Esc {deny}",
 		timedOutNote: 'Times out to "cancel" if unanswered',
 		prefillNote: 'Extension "{source}" filled the draft',
+		askUser: {
+			customPlaceholder: "Or write your own answer",
+			skip: "Skip",
+			next: "Next",
+			previous: "Previous",
+			close: "Close",
+			multiSelect: "Select all that apply",
+		},
 	},
 	permission: {
 		deny: "Deny",
@@ -612,6 +620,12 @@ export const en: Messages = {
 		historyReload: "Reload current history",
 		historyLoadFull: "Load full history (may be slow)",
 		fromParentAgent: "From parent agent",
+		askUser: {
+			answered: "Your answers ({count})",
+			dismissed: "You dismissed the questions; the agent continues on its own judgment",
+			skipped: "Skipped",
+			separator: ", ",
+		},
 		thinking: "Thinking",
 		thinkingPreview: "Thinking",
 		working: "Working",
@@ -624,6 +638,7 @@ export const en: Messages = {
 			web: "Searching online",
 			subagent: "Dispatching subagent tasks",
 			todo: "Editing TODO content",
+			askUser: "Waiting for your answer",
 			subagentSend: "Messaging subagent",
 			subagentWait: "Waiting for subagents",
 			subagentStatus: "Inspecting subagents",
@@ -733,6 +748,7 @@ export const en: Messages = {
 			visibleShare: "Share of visible categories",
 		},
 		running: "Running…",
+		askUserSummary: "{header} · {count} questions",
 		names: {
 			read: "Read",
 			edit: "Edit",
@@ -748,6 +764,7 @@ export const en: Messages = {
 			show_image: "Show_image",
 			show_chart: "Show chart",
 			todo: "Todo",
+			ask_user: "Ask user",
 			subagent: "Subagent",
 			subagent_send: "Message subagent",
 			subagent_wait: "Wait for subagents",
@@ -1022,6 +1039,9 @@ export const en: Messages = {
 		},
 		codemodeHint:
 			"Let AI combine tool calls in scripts, run them in parallel, and filter results. On by default; applies to new sessions or after restarting the app.",
+		usageStats: "Send anonymous usage statistics",
+		usageStatsHint:
+			"At most once a day, containing only the version, OS, architecture and a random ID; never conversations, files, paths or IP. Helps us understand how many people use Percho.",
 		channelWatchHint:
 			"Use message channels in trusted projects. Subscriptions and reading positions persist with the session; unread messages do not wake it. Changes apply the next time a session is loaded.",
 		topBar: "Show sessions in the top bar",

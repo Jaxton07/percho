@@ -86,6 +86,12 @@ Prebuilt installers are published on the [Releases](https://github.com/Jaxton07/
 >
 > On Linux: make the AppImage executable before first launch (`chmod +x percho-linux-x86_64.AppImage`). On Ubuntu 22.04+/24.04+ and derivatives, install `libfuse2` first — AppImages mount via FUSE 2, which is no longer preinstalled. Linux builds download and install updates in-app.
 
+## Privacy & usage statistics
+
+Official and Beta builds send one anonymous heartbeat per day so we can count how many people use Percho. It contains only a random install ID (generated locally, unrelated to your account or device), the app version, release channel, OS and CPU architecture. It never includes conversations, prompts, files, paths, project names, model settings or keys. The server records the country Cloudflare attaches to the request but not your IP address.
+
+Turn it off in **Settings → General → Send anonymous usage statistics**, or set the environment variable `DO_NOT_TRACK=1`. The receiving server is a small Cloudflare Worker; its full source is in [`services/usage-worker`](services/usage-worker).
+
 ## Community
 
 Join the Percho WeChat group to share tips, ask questions, and discuss ideas. Scan the QR code below with WeChat:

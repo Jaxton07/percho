@@ -86,6 +86,12 @@ Percho 把官方 Pi SDK（`@earendil-works/pi-coding-agent`）跑在 Electron �
 >
 > Linux：首次运行前给 AppImage 加执行位（`chmod +x percho-linux-x86_64.AppImage`）；Ubuntu 22.04+/24.04+ 及衍生发行版需先安装 `libfuse2`（AppImage 依赖 FUSE 2 挂载，新版系统默认未装）。Linux 版在应用内下载并安装更新。
 
+## 隐私与使用统计
+
+正式版和 Beta 版每天最多发送一次匿名心跳，用来统计有多少人在使用 Percho。内容只有：随机安装 ID（本地生成，与账号、设备无关）、应用版本、发行通道、系统和处理器架构。不包含对话、提示词、文件、路径、项目名、模型配置或密钥。服务端记录 Cloudflare 附带的国家信息，不保存 IP。
+
+可以在 **设置 → 通用 → 发送匿名使用统计** 中关闭，或设置环境变量 `DO_NOT_TRACK=1`。接收端是一个很小的 Cloudflare Worker，完整源码见 [`services/usage-worker`](services/usage-worker)。
+
 ## 社群交流
 
 欢迎加入 Percho 微信交流群，交流使用心得、反馈问题、分享想法。使用微信扫描下方二维码即可加入：

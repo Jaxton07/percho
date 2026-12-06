@@ -24,6 +24,7 @@ import {
 	getUpdateDiagnostics,
 	installUpdate,
 } from "../updater";
+import { getUsageStatsEnabled, setUsageStatsEnabled } from "../usage-stats";
 import { windowLifecycle } from "../window-lifecycle";
 import { registerInvokeHandlers } from "./invoke";
 
@@ -124,6 +125,8 @@ export function registerAppIpc(backend: PiBackend): void {
 		downloadUpdate: () => downloadUpdate(),
 		installUpdate: () => installUpdate(),
 		getUpdateDiagnostics: () => getUpdateDiagnostics(),
+		getUsageStatsEnabled,
+		setUsageStatsEnabled,
 		exportUpdateDiagnostics: async () => {
 			const window = BrowserWindow.getAllWindows()[0];
 			const options: Electron.SaveDialogOptions = {

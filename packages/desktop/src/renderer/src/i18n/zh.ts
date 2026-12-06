@@ -553,6 +553,14 @@ export const zh = {
 		hintPermissionDir: "Enter {allowOnce} · A {always} · D {dir} · Esc {deny}",
 		timedOutNote: "超时未应答将按「取消」处理",
 		prefillNote: "扩展「{source}」填入了一段草稿",
+		askUser: {
+			customPlaceholder: "或自行撰写回复",
+			skip: "跳过",
+			next: "下一题",
+			previous: "上一题",
+			close: "关闭",
+			multiSelect: "可多选",
+		},
 	},
 	trust: {
 		title: "信任此项目文件夹？",
@@ -584,6 +592,12 @@ export const zh = {
 		historyReload: "重新读取当前历史",
 		historyLoadFull: "读取完整历史（可能较慢）",
 		fromParentAgent: "来自主代理",
+		askUser: {
+			answered: "你回答了 {count} 个问题",
+			dismissed: "你关闭了提问，Agent 按自己的判断继续",
+			skipped: "已跳过",
+			separator: "、",
+		},
 		thinking: "思考过程",
 		thinkingPreview: "思考中",
 		working: "工作中",
@@ -596,6 +610,7 @@ export const zh = {
 			web: "正在联网查询",
 			subagent: "正在派发子代理任务",
 			todo: "正在编辑 TODO 内容",
+			askUser: "正在等你回答",
 			subagentSend: "正在向子代理发送消息",
 			subagentWait: "正在等待子代理",
 			subagentStatus: "正在查看子代理状态",
@@ -706,6 +721,7 @@ export const zh = {
 			visibleShare: "当前可见分类占比",
 		},
 		running: "运行中…",
+		askUserSummary: "{header} 等 {count} 题",
 		names: {
 			read: "读取",
 			edit: "编辑",
@@ -721,6 +737,7 @@ export const zh = {
 			show_image: "展示图片",
 			show_chart: "显示图表",
 			todo: "更新任务清单",
+			ask_user: "提问",
 			subagent: "子代理",
 			subagent_send: "向子代理发送消息",
 			subagent_wait: "等待子代理",
@@ -986,6 +1003,9 @@ export const zh = {
 			other: "当前无需保温",
 		},
 		codemodeHint: "允许 AI 通过脚本组合调用工具、并行处理和筛选结果。默认开启，新建会话或重启应用后生效。",
+		usageStats: "发送匿名使用统计",
+		usageStatsHint:
+			"每天最多一次，只包含版本、系统、架构和随机 ID；不含对话、文件、路径和 IP。帮助我们了解有多少人在使用 Percho。",
 		channelWatchHint:
 			"在已信任项目中使用消息频道。订阅和阅读位置随会话保留；未读消息不会自动唤醒会话。更改在下次加载会话时生效。",
 		topBar: "顶栏显示会话",

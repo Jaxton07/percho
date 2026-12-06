@@ -1,3 +1,4 @@
+import { ASK_USER_TOOL_NAME } from "@percho/shared";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { UIToolCall } from "../../stores/transcript";
@@ -104,11 +105,28 @@ export function summarizeArgs(args: string): string {
 	return trimmed.length < args.length ? `${trimmed}…` : trimmed;
 }
 
+/** ask_user 折叠摘要：第一题短标签（多题附题数），参数未完整时不显示 */
+export function summarizeAskUserArgs(args: string, t: ReturnType<typeof useT>): string {
+	try {
+		const questions = (JSON.parse(args) as { questions?: Array<{ header?: unknown }> }).questions;
+		const header = questions?.[0]?.header;
+		if (typeof header !== "string") return "";
+		return questions && questions.length > 1
+			? t("tool.askUserSummary", { header, count: questions.length })
+			: header;
+	} catch {
+		return "";
+	}
+}
+
 /** 工具调用行：无边框、默认折叠；折叠态 = 工具名 + 执行对象（单行渐变截断），展开显示完整参数与结果 */
 export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolCall }) {
 	const t = useT();
 	const name = displayName(tool.name, t);
-	const summary = useMemo(() => summarizeArgs(tool.args), [tool.args]);
+	const summary = useMemo(
+		() => (tool.name === ASK_USER_TOOL_NAME ? summarizeAskUserArgs(tool.args, t) : summarizeArgs(tool.args)),
+		[tool.args, tool.name, t],
+	);
 	/** 内容是否超过一行（决定渐变 + 箭头是否贴行尾） */
 	const [overflowing, setOverflowing] = useState(false);
 	const textRef = useRef<HTMLSpanElement>(null);

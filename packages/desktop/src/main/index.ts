@@ -16,6 +16,7 @@ import { prepareLocalStorage } from "./storage-startup";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
+import { startUsageStats } from "./usage-stats";
 import { applyChromeTheme, createWindow, resolveTheme } from "./window";
 import { sanitizeWindowBounds } from "./window-bounds";
 import { windowLifecycle } from "./window-lifecycle";
@@ -129,6 +130,7 @@ app.whenReady().then(async () => {
 		registerIpc(backend, uiPluginsManager, lanObserver);
 		await initUpdater();
 		scheduleAutoUpdateCheck();
+		startUsageStats();
 		storage.launchWorkbench();
 		windowLifecycle.start();
 
