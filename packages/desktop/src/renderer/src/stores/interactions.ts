@@ -39,6 +39,8 @@ export const useInteractionStore = create<InteractionState>((set) => ({
 		})),
 }));
 const boundary = createEventBoundary();
+/** 本机重载恢复期间：本机交互事件也走修订号缓冲（平时直接应用） */
+let localRestoring = false;
 export function canAnswerInteraction(id: string | null | undefined): boolean {
 	if (!id) return false;
 	const env = environmentEntityRef(id).environment;
@@ -62,7 +64,7 @@ export function acceptInteractionEvent(
 	payload: unknown,
 	apply: () => void,
 ): void {
-	if (environment.kind === "local") {
+	if (environment.kind === "local" && !localRestoring) {
 		apply();
 		return;
 	}
@@ -82,18 +84,16 @@ export async function synchronizeInteractions(environment: EnvironmentRef): Prom
 }
 /**
  * 本机页面重载后补回仍在等待的权限审批、提问卡片与信任请求：这些请求只推送一次事件，
- * 重载前到达的会丢，而后端仍在阻塞等待（ask_user 不设超时）。按 id 去重，不覆盖重载后已到达的事件。
+ * 重载前到达的会丢，而后端仍在阻塞等待（ask_user 不设超时）。读快照期间本机事件按修订号缓冲，
+ * 快照之后的事件（含撤卡）在安装快照后重放，与远程恢复同一套衔接规则。
  */
 export async function restoreLocalInteractions(): Promise<void> {
-	const snapshot = await getExecutionApi(LOCAL_ENVIRONMENT).getPendingInteractions();
-	const transcript = useTranscriptStore.getState();
-	for (const request of snapshot.permissions)
-		if (!transcript.bySession[request.sessionId]?.pendingPermissions.some((p) => p.id === request.id))
-			useTranscriptStore.getState().addPermission(request.sessionId, request);
-	for (const request of snapshot.dialogs)
-		if (!transcript.bySession[request.sessionId]?.pendingDialogs.some((d) => d.id === request.id))
-			useTranscriptStore.getState().addExtensionDialog(request.sessionId, request);
-	for (const request of snapshot.trust) useInteractionStore.getState().addTrust(request);
+	localRestoring = true;
+	try {
+		await synchronizeInteractions(LOCAL_ENVIRONMENT);
+	} finally {
+		localRestoring = false;
+	}
 }
 function install(environment: EnvironmentRef, snapshot: PendingInteractions): void {
 	const key = environmentKey(environment),

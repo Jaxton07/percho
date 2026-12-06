@@ -129,7 +129,8 @@ export function AskUserCard({
 			e.preventDefault();
 			const n = question.options.length;
 			setHighlight((h) => (h + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
-		} else if (e.key === "Enter") {
+		} else if (e.key === "Enter" && e.target === e.currentTarget) {
+			// 焦点在按钮上（Tab 到关闭 / 跳过 / 翻页）时 Enter 交给按钮本身
 			e.preventDefault();
 			choose(highlight);
 		} else if (multi && e.key === "ArrowLeft" && current > 0) {

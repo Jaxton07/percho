@@ -107,6 +107,12 @@ it("单题单选：数字键直选，方向键 + 回车选高亮项", async () =
 	expect(lastAnswer()?.answer).toEqual({ answers: [{ selected: ["API Key"] }] });
 });
 
+it("焦点在按钮上时 Enter 不会替用户选中高亮项", async () => {
+	await ask([AUTH]);
+	await press("Enter", button("interaction.askUser.skip"));
+	expect(api.respondExtensionDialog).not.toHaveBeenCalled();
+});
+
 it("× 与 Esc 关闭整张卡", async () => {
 	await ask([AUTH]);
 	await click("interaction.askUser.close");

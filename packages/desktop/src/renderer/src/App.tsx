@@ -95,7 +95,7 @@ export default function App() {
 	useSessionEventBridge({ onTrustRequest: pushTrustRequest });
 	// 页面重载：事件桥已订阅后补回重载前就在等待的交互（否则 agent 会一直挂在提问 / 审批上）
 	useEffect(() => {
-		void restoreLocalInteractions().catch(() => {});
+		void restoreLocalInteractions().catch((error) => console.error("恢复待处理交互失败", error));
 	}, []);
 
 	// 一次性 bootstrap：开屏就绪信号 + 更新状态 + UI 插件加载
