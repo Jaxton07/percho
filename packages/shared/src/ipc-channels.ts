@@ -1008,6 +1008,14 @@ export const APP_CHANNELS = {
 	getUpdateDiagnostics: ch("update:diagnostics", "desktop")<void, UpdateDiagnosticsInfo>(),
 	/** 用户选择路径后导出专用更新诊断；取消返回 null，不含会话/认证文件 */
 	exportUpdateDiagnostics: ch("update:exportDiagnostics", "desktop")<void, string | null>(),
+	/** 匿名使用统计开关（缺省打开）；只影响每日心跳是否发送 */
+	getUsageStatsEnabled: ch("usageStats:getEnabled", "desktop", "read")<void, boolean>(),
+	setUsageStatsEnabled: ch(
+		"usageStats:setEnabled",
+		"desktop",
+	)<{ enabled: boolean }, void>({
+		enabled: input.boolean,
+	}),
 	/** 渲染端声明退出确认已就绪 */
 	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>({ enabled: input.boolean }),
 	/** 当前退出确认窗已上屏 */

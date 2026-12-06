@@ -17,6 +17,7 @@ vi.mock("../../stores/settings", () => ({
 }));
 vi.mock("./TaskNotificationSettings", () => ({ TaskNotificationSettings: () => null }));
 vi.mock("./CacheWarmingSettings", () => ({ CacheWarmingSettings: () => null }));
+vi.mock("./UsageStatsSettings", () => ({ UsageStatsSettings: () => null }));
 
 import { useI18nStore } from "../../i18n";
 import { GeneralPanel } from "./GeneralPanel";

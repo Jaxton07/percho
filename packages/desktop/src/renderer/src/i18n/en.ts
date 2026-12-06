@@ -1022,6 +1022,9 @@ export const en: Messages = {
 		},
 		codemodeHint:
 			"Let AI combine tool calls in scripts, run them in parallel, and filter results. On by default; applies to new sessions or after restarting the app.",
+		usageStats: "Send anonymous usage statistics",
+		usageStatsHint:
+			"At most once a day, containing only the version, OS, architecture and a random ID; never conversations, files, paths or IP. Helps us understand how many people use Percho.",
 		channelWatchHint:
 			"Use message channels in trusted projects. Subscriptions and reading positions persist with the session; unread messages do not wake it. Changes apply the next time a session is loaded.",
 		topBar: "Show sessions in the top bar",
