@@ -123,6 +123,7 @@ export function messagesToUIMessages(
 			output: tool.output,
 			...(tool.diff ? { diff: tool.diff } : {}),
 			...(tool.chart ? { chart: tool.chart } : {}),
+			...(tool.askUser ? { askUser: tool.askUser } : {}),
 			...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),
 			state: tool.isError ? "error" : "done",
 		}));

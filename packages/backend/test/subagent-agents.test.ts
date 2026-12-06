@@ -31,6 +31,21 @@ describe("subagent 工具继承", () => {
 		expect(subagentLoadout(parentWith(["read", "webfetch"]), worker).tools).not.toContain("web_search");
 		expect(subagentLoadout(parentWith(["read", "web_search"]), worker).tools).toContain("web_search");
 	});
+
+	it("ask_user 只留给主会话：内置与自定义子代理都拿不到，即使自定义定义显式列出", () => {
+		const parent = parentWith(["read", "ask_user"]);
+		const custom: SubagentDefinition = {
+			...worker,
+			name: "custom",
+			source: "user",
+			tools: ["read", "ask_user"],
+		};
+		for (const agent of [worker, custom]) {
+			const loadout = subagentLoadout(parent, agent);
+			expect(loadout.tools).toEqual(["read"]);
+			expect(loadout.toolRestrictions).toContain("ask_user reserved for the main session");
+		}
+	});
 });
 
 describe("subagent agent definitions", () => {

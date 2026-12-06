@@ -13,6 +13,7 @@ export type ActivityStatusKind =
 	| "subagentStatus"
 	| "subagentCancel"
 	| "todo"
+	| "askUser"
 	| "toolSearch"
 	| "packageSearch"
 	| "chart"
@@ -48,6 +49,7 @@ export const STATUS = Object.fromEntries(
 		"subagentStatus",
 		"subagentCancel",
 		"todo",
+		"askUser",
 		"toolSearch",
 		"packageSearch",
 		"chart",
@@ -88,6 +90,7 @@ const tools: Record<string, ActivityStatusKind> = {
 	subagent_status: "subagentStatus",
 	subagent_cancel: "subagentCancel",
 	todo: "todo",
+	ask_user: "askUser",
 	tool_search: "toolSearch",
 	search_pi_packages: "packageSearch",
 	show_chart: "chart",

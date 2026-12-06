@@ -1,5 +1,6 @@
 import { parseSessionEntries, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+	ASK_USER_TOOL_NAME,
 	channelWakeDetails,
 	composerDocumentText,
 	displayImagesFromDetails,
@@ -8,6 +9,7 @@ import {
 	isReferenceImage,
 	modelGenerationStats,
 	parseExpandedSkillInvocation,
+	readAskUserReceipt,
 	readChartDetails,
 	readComposerDocument,
 	readSubagentInputText,
@@ -395,6 +397,11 @@ export function toSessionMessages(
 						delete tool.chart;
 						const chart = !tool.isError ? readChartDetails(raw.details) : null;
 						if (chart) tool.chart = chart;
+					}
+					if (tool.name === ASK_USER_TOOL_NAME) {
+						delete tool.askUser;
+						const receipt = !tool.isError ? readAskUserReceipt(raw.details) : null;
+						if (receipt) tool.askUser = receipt;
 					}
 					// 工具执行结束时刻（entry 自带；轮次计时 deriveTurnTimings 的历史回放数据源）
 					if (typeof raw.timestamp === "number") tool.endedAt = raw.timestamp;

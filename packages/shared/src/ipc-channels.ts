@@ -710,6 +710,11 @@ export const EXTENSION_DIALOG_CHANNELS = {
 		answer: input.union<ExtensionDialogRespond>(
 			input.object({ value: input.text }),
 			input.object({ confirmed: input.boolean }),
+			input.object({
+				answers: input.array(
+					input.object({ selected: input.array(input.text), custom: input.optional(input.text) }),
+				),
+			}),
 			input.object({ cancelled: input.oneOf(true) }),
 		),
 	}),

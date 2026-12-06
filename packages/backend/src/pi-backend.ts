@@ -176,6 +176,7 @@ import { SettingsService } from "./settings/settings";
 import { slashCommandsForLoader, slashCommandsForSession } from "./slash-commands";
 import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
+import { makeAskUserTool } from "./tools/ask-user";
 import { readChannelWatchEnabled, writeChannelWatchEnabled } from "./tools/channel-watch";
 import { ChannelBackendHost } from "./tools/channels/backend-host";
 import { type ChannelsExtensionOptions, makeChannelsExtension } from "./tools/channels/extension";
@@ -1375,7 +1376,7 @@ export class PiBackend {
 		};
 	}
 
-	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + todo + subagent + web_search（有 DeepSeek key 才注册） */
+	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + show_chart + todo + ask_user + subagent + web_search（有 DeepSeek key 才注册） */
 	private buildCustomTools(
 		gate: PermissionGate,
 		preferBuiltin: boolean,
@@ -1408,7 +1409,11 @@ export class PiBackend {
 				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
 			}),
 		);
-		tools.push(makeShowChartTool(), makeTodoTool());
+		tools.push(
+			makeShowChartTool(),
+			makeTodoTool(),
+			makeAskUserTool((sessionId) => this.registry.get(sessionId)?.dialogs),
+		);
 		if (preferBuiltin) {
 			const parentProblem = (parent: AgentSession): string | undefined => {
 				const entry = this.registry.get(parent.sessionId);

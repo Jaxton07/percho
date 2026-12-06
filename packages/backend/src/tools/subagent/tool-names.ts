@@ -1,5 +1,5 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { isSubagentToolName } from "@percho/shared";
+import { ASK_USER_TOOL_NAME, isSubagentToolName } from "@percho/shared";
 import type { SubagentDefinition } from "./agents";
 
 const OPTIONAL_CHILD_TOOLS = new Set([
@@ -10,9 +10,12 @@ const OPTIONAL_CHILD_TOOLS = new Set([
 	"show_chart",
 ]);
 
-/** The current runner and its capability description share the same management-family exclusion. */
+/**
+ * The current runner and its capability description share the same exclusions: the management family,
+ * and ask_user (only the main session may stop and question the user).
+ */
 export function subagentToolNames(names: readonly string[]): string[] {
-	return names.filter((name) => !isSubagentToolName(name));
+	return names.filter((name) => !isSubagentToolName(name) && name !== ASK_USER_TOOL_NAME);
 }
 
 export function subagentLoadout(parent: AgentSession | undefined, agent: SubagentDefinition) {
@@ -27,6 +30,7 @@ export function subagentLoadout(parent: AgentSession | undefined, agent: Subagen
 		),
 		toolRestrictions: [
 			"Subagent management excluded",
+			"ask_user reserved for the main session",
 			...(agent.source === "builtin"
 				? ["Channel and presentation tools require an explicit agent tool list"]
 				: []),

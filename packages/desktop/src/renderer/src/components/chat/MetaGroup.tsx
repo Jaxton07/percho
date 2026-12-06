@@ -7,6 +7,7 @@ import { ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { ActivityStatusRow } from "./ActivityStatusRow";
+import { AskUserReceiptView } from "./AskUserReceiptView";
 import { ChartCard } from "./chart/ChartCard";
 import { ErrorCard } from "./ErrorCard";
 import { summaryLabel } from "./meta-summary-label";
@@ -150,12 +151,19 @@ export const MetaGroup = memo(function MetaGroup({
 			),
 		[items, t, viewKey],
 	);
+	// 问答回执与图表同位：组下方、折叠之外（工具报错时 reducer 不写回执）
+	const receipts = items.flatMap((item) =>
+		item.tools.flatMap((tool) =>
+			tool.askUser ? [<AskUserReceiptView key={`receipt:${tool.key}`} receipt={tool.askUser} />] : [],
+		),
+	);
 	const showWrapper = count >= 2 || shownWorking || subagentCount > 0 || hasShowImage;
 	if (!showWrapper) {
 		return (
 			<div className="-mb-4 flex flex-col gap-1.5">
 				{content()}
 				{charts}
+				{receipts}
 			</div>
 		);
 	}
@@ -211,6 +219,7 @@ export const MetaGroup = memo(function MetaGroup({
 				{content}
 			</DeferredDetails>
 			{charts.length > 0 && <div className="mt-3 flex flex-col gap-3">{charts}</div>}
+			{receipts.length > 0 && <div className="mt-1.5 flex flex-col gap-3">{receipts}</div>}
 		</div>
 	);
 }, metaGroupPropsEqual);
