@@ -84,6 +84,15 @@ export interface SshPreflight {
 	serviceState?: "running" | "stopped" | "unreachable";
 	service?: RuntimeInfo & { controller?: { clientTag: string } | null };
 }
+/**
+ * A live runtime holds the owner lock for its whole lifetime, so an unreachable socket whose lock was
+ * released is only a leftover file from an unclean exit; it must not block installing or starting.
+ */
+export function isRemoteServiceStopped(probe: Pick<SshPreflight, "serviceState" | "ownerReleased">): boolean {
+	return (
+		probe.serviceState === "stopped" || (probe.serviceState === "unreachable" && probe.ownerReleased === true)
+	);
+}
 /** Desktop-owned saved records; a bookmark is not an executable environment. */
 export interface RemoteConnectionBinding {
 	environmentId: string;

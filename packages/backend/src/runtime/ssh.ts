@@ -6,6 +6,7 @@ import {
 	compareRuntimeReleaseIds,
 	type EnvironmentMethod,
 	executionContract,
+	isRemoteServiceStopped,
 	type MutationReceipt,
 	type MutationReference,
 	OPTIONAL_EXECUTION_METHODS,
@@ -284,7 +285,7 @@ export class SshRuntimeConnection {
 			}
 		}
 		if (probe.serviceState === "running") checkContract(probe.service as RuntimeInfo);
-		if (probe.serviceState === "unreachable")
+		if (probe.serviceState === "unreachable" && !isRemoteServiceStopped(probe))
 			throw new Error(
 				"Runtime owner may be active but unreachable; verify it before installing or starting another release",
 			);

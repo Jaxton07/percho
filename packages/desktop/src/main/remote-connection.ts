@@ -17,6 +17,7 @@ import {
 	compareRuntimeReleaseIds,
 	type EnvironmentRef,
 	isRemoteConnectionBusy,
+	isRemoteServiceStopped,
 	type LoadedSessionSummary,
 	type MutationReceipt,
 	type RemoteAddCommand,
@@ -392,8 +393,7 @@ export class RemoteConnectionManager {
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
 			this.controller = undefined;
 			const maintenanceKey = maintenanceIdentityKey(probe);
-			if (probe.serviceState === "stopped" && probe.ownerReleased === true)
-				this.unconfirmedStops.delete(maintenanceKey);
+			if (probe.ownerReleased === true) this.unconfirmedStops.delete(maintenanceKey);
 			this.update({
 				...this.status,
 				state: "disconnected",
@@ -624,7 +624,7 @@ export class RemoteConnectionManager {
 				probe = await fresh();
 				if (this.checkVersion(probe, manifest)) return probe;
 			}
-			if (probe.serviceState !== "stopped")
+			if (!isRemoteServiceStopped(probe))
 				throw new Error("Runtime owner may be active but unreachable; verify ownership before installation");
 			this.phase(generation, existing ? "installing" : "preparing");
 			const selected = await this.distribution.select(probe, metadata, signal);
@@ -669,8 +669,7 @@ export class RemoteConnectionManager {
 			await this.checkIdentity(record, probe, signal);
 			if (!this.current(generation)) return this.status;
 			const maintenanceKey = maintenanceIdentityKey(probe);
-			if (probe.serviceState === "stopped" && probe.ownerReleased === true)
-				this.unconfirmedStops.delete(maintenanceKey);
+			if (probe.ownerReleased === true) this.unconfirmedStops.delete(maintenanceKey);
 			this.update({
 				...this.status,
 				preflight: probe,
@@ -782,7 +781,7 @@ export class RemoteConnectionManager {
 				});
 				this.publishCatalog(catalog);
 				const committed = catalog.records.find((item) => item.connectionId === record.connectionId);
-				if (committed && probe.serviceState === "stopped" && probe.ownerReleased === true)
+				if (committed && probe.ownerReleased === true)
 					this.unconfirmedStops.delete(this.maintenanceKey(committed));
 				if (!this.current(generation) || closed) throw new Error("Remote connection cancelled");
 				environment = { kind: "ssh", connectionId: record.connectionId, environmentId: info.environmentId };
