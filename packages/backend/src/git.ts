@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -16,20 +17,30 @@ async function git(cwd: string, args: string[], timeout = 5000): Promise<string>
 		"GIT_NAMESPACE",
 	])
 		delete env[key];
+	env.LC_ALL = "C";
+	delete env.LANGUAGE;
 	try {
 		return (
 			await exec("git", args, { cwd, env, timeout, maxBuffer: 1024 * 1024, windowsHide: true })
 		).stdout.trim();
 	} catch (error) {
 		const failure = error as Error & { stderr?: string; code?: string | number };
+		if (failure.code === "ENOENT" || failure.code === "EACCES") {
+			const info = await stat(cwd);
+			if (!info.isDirectory()) {
+				throw Object.assign(new Error(`Working directory is not a directory: ${cwd}`), {
+					code: "ENOTDIR",
+				});
+			}
+			throw Object.assign(new Error("Git unavailable"), { code: failure.code });
+		}
 		const message = failure.stderr?.trim() || failure.message;
-		// Git 不可用（未安装 / macOS 未装 Xcode 命令行工具）：统一报「Git unavailable」
-		// ENOENT/EACCES 是 execFile 找不到可执行文件的标准错误码（Windows/Linux 未装 Git 走这里）
+		// Git 不可用（macOS 未装 Xcode 命令行工具 / shell 包装器找不到 git）：统一报「Git unavailable」
+		// 排除以 fatal: 开头的真实 Git 仓库报错，避免路径含 "developer tools" 等字样时误判
 		if (
-			failure.code === "ENOENT" ||
-			failure.code === "EACCES" ||
-			/xcode-select|developer tools/i.test(message) ||
-			/command not found.*git/i.test(message)
+			!/^\s*fatal:/i.test(message) &&
+			(/xcode-select|developer tools|invalid active developer path|xcrun:\s*error:/i.test(message) ||
+				/command not found.*git|\bgit:\s*command not found/i.test(message))
 		) {
 			throw Object.assign(new Error("Git unavailable"), { code: failure.code });
 		}
