@@ -140,7 +140,7 @@ describe("Git unavailable is reported as one actionable message", () => {
 		expect(capturedEnv?.LANGUAGE).toBeUndefined();
 	});
 	it("reports Git unavailable when the executable is missing (ENOENT, any platform)", async () => {
-		mockFailure(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }));
+		mockFailure(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT", syscall: "spawn git" }));
 		const { listGitBranches } = await import("../src/git");
 		await expect(listGitBranches(process.cwd())).rejects.toThrow("Git unavailable");
 	});

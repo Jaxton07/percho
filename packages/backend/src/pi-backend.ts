@@ -93,6 +93,7 @@ import {
 } from "@percho/shared";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
+import { isGitUnavailableError } from "./git";
 import { createLogger } from "./log";
 import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
 import { McpRuntimeStore } from "./mcp/runtime-store";
@@ -181,7 +182,7 @@ import { readChannelWatchEnabled, writeChannelWatchEnabled } from "./tools/chann
 import { ChannelBackendHost } from "./tools/channels/backend-host";
 import { type ChannelsExtensionOptions, makeChannelsExtension } from "./tools/channels/extension";
 import { ChannelPostRejectedError } from "./tools/channels/post-rejected";
-import { isGitUnavailableError, resolveChannelProject } from "./tools/channels/project";
+import { resolveChannelProject } from "./tools/channels/project";
 import { CHANNEL_POST_RULES } from "./tools/channels/prompt";
 import { ChannelDatabaseService, ChannelService } from "./tools/channels/service";
 import type { ChannelNotificationSnapshotEntry } from "./tools/channels/types";

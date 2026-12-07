@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { isGitUnavailableError } from "../src/git";
 import { PiBackend } from "../src/pi-backend";
 import { clearChannelWatchEnabledCache } from "../src/tools/channel-watch/config";
 import { ChannelBackendHost } from "../src/tools/channels/backend-host";
@@ -258,7 +259,7 @@ describe("sessions without Git or macOS Command Line Tools", () => {
 		await rm(vanishedDir, { recursive: true, force: true });
 		const realpathErr = await realpath(vanishedDir).catch((error: unknown) => error);
 		expect((realpathErr as NodeJS.ErrnoException).code).toBe("ENOENT");
-		expect(channelProject.isGitUnavailableError(realpathErr)).toBe(false);
+		expect(isGitUnavailableError(realpathErr)).toBe(false);
 
 		const backend = f.makeBackend();
 		const meta = await backend.openSession(historical.file);

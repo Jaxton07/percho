@@ -4,6 +4,22 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
+/**
+ * execFile 原始错误是否表示本机 Git 不可用：git 进程启动失败（未安装 / 无执行权限），
+ * 或 macOS 未装 Xcode 命令行工具。以 fatal: 开头的是真实仓库报错，避免路径含 "developer tools" 时误判。
+ */
+export function isGitUnavailableError(error: unknown): boolean {
+	const failure = error as { code?: unknown; syscall?: unknown; stderr?: unknown; message?: unknown };
+	if (failure.code === "ENOENT" || failure.code === "EACCES")
+		return typeof failure.syscall === "string" && failure.syscall.startsWith("spawn");
+	const message = (typeof failure.stderr === "string" && failure.stderr.trim()) || String(failure.message);
+	return (
+		!/^\s*fatal:/i.test(message) &&
+		(/xcode-select|developer tools|invalid active developer path|xcrun:\s*error:/i.test(message) ||
+			/command not found.*git|\bgit:\s*command not found/i.test(message))
+	);
+}
+
 /** Cwd determines the repository; inherited shell/extension overrides cannot redirect UI actions. */
 async function git(cwd: string, args: string[], timeout = 5000): Promise<string> {
 	const env = { ...process.env };
@@ -25,25 +41,19 @@ async function git(cwd: string, args: string[], timeout = 5000): Promise<string>
 		).stdout.trim();
 	} catch (error) {
 		const failure = error as Error & { stderr?: string; code?: string | number };
-		if (failure.code === "ENOENT" || failure.code === "EACCES") {
-			const info = await stat(cwd);
-			if (!info.isDirectory()) {
-				throw Object.assign(new Error(`Working directory is not a directory: ${cwd}`), {
-					code: "ENOTDIR",
-				});
+		if (isGitUnavailableError(failure)) {
+			// 工作目录缺失时 spawn 同样报 ENOENT：先确认目录存在，避免误报 Git 不可用
+			if (failure.code === "ENOENT" || failure.code === "EACCES") {
+				const info = await stat(cwd);
+				if (!info.isDirectory()) {
+					throw Object.assign(new Error(`Working directory is not a directory: ${cwd}`), {
+						code: "ENOTDIR",
+					});
+				}
 			}
 			throw Object.assign(new Error("Git unavailable"), { code: failure.code });
 		}
 		const message = failure.stderr?.trim() || failure.message;
-		// Git 不可用（macOS 未装 Xcode 命令行工具 / shell 包装器找不到 git）：统一报「Git unavailable」
-		// 排除以 fatal: 开头的真实 Git 仓库报错，避免路径含 "developer tools" 等字样时误判
-		if (
-			!/^\s*fatal:/i.test(message) &&
-			(/xcode-select|developer tools|invalid active developer path|xcrun:\s*error:/i.test(message) ||
-				/command not found.*git|\bgit:\s*command not found/i.test(message))
-		) {
-			throw Object.assign(new Error("Git unavailable"), { code: failure.code });
-		}
 		throw Object.assign(new Error(message), { code: failure.code });
 	}
 }

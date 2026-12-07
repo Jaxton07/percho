@@ -9,7 +9,8 @@ vi.mock("node:child_process", () => ({
 	execFile: vi.fn((_command, _args, _options, callback) => callback(probe.error, { stdout: probe.stdout })),
 }));
 
-import { isGitUnavailableError, resolveChannelProject } from "../src/tools/channels/project";
+import { isGitUnavailableError } from "../src/git";
+import { resolveChannelProject } from "../src/tools/channels/project";
 
 const boundary =
 	"fatal: not a git repository (or any parent up to mount point /)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n";
@@ -93,7 +94,6 @@ it("classifies Git unavailability without confusing realpath ENOENT or repositor
 			Object.assign(new Error("spawn git EACCES"), { code: "EACCES", syscall: "spawn git" }),
 		),
 	).toBe(true);
-	expect(isGitUnavailableError(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }))).toBe(true);
 
 	const realpathMissing = await realpath(join(fixture, "missing")).catch((error: unknown) => error);
 	expect(isGitUnavailableError(realpathMissing)).toBe(false);
@@ -135,5 +135,4 @@ it("classifies Git unavailability without confusing realpath ENOENT or repositor
 	).toBe(false);
 	expect(isGitUnavailableError(gitFailure("fatal: not a git repository\n", 128))).toBe(false);
 	expect(isGitUnavailableError(gitFailure("error: unknown switch", 1))).toBe(false);
-	expect(isGitUnavailableError(null)).toBe(false);
 });

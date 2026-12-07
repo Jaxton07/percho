@@ -47,29 +47,3 @@ export async function resolveChannelProject(cwd: string, boundRoot?: string): Pr
 	}
 	return bound;
 }
-
-/** Detect missing local Git or unconfigured macOS Command Line Tools without masking path or repo errors. */
-export function isGitUnavailableError(error: unknown): boolean {
-	if (!error || typeof error !== "object") return false;
-	const failure = error as {
-		code?: unknown;
-		syscall?: unknown;
-		stderr?: unknown;
-		message?: unknown;
-	};
-	if (failure.code === "ENOENT" || failure.code === "EACCES") {
-		if (typeof failure.syscall === "string") return failure.syscall.startsWith("spawn");
-		return typeof failure.message === "string" && /\bspawn\s+git(?:\.exe)?\b/i.test(failure.message);
-	}
-	if (typeof failure.code === "number" && failure.code !== 0) {
-		if (typeof failure.stderr === "string" && /^\s*fatal:/i.test(failure.stderr)) return false;
-		const detail = [failure.stderr, failure.message]
-			.filter((part): part is string => typeof part === "string")
-			.join("\n");
-		return (
-			/xcode-select|developer tools|invalid active developer path|xcrun:\s*error:/i.test(detail) ||
-			/command not found.*git|\bgit:\s*command not found/i.test(detail)
-		);
-	}
-	return false;
-}
