@@ -339,6 +339,13 @@ export function toSessionMessages(
 				for (const tool of tools) toolById.set(tool.id, tool);
 				const text = blockText(raw.content);
 				const generation = modelGenerationStats(raw);
+				const errorFields = {
+					...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
+					...(raw.stopReason === "error" && raw.sourceErrorOmitted === true ? { errorOmitted: true } : {}),
+					...(typeof raw.errorMessage === "string" && raw.errorMessage.length > 0
+						? { errorMessage: raw.errorMessage }
+						: {}),
+				};
 				// 正文后的工具（块序在首个非空白 text 块之后，同 turn 内 text→toolCall 交错）：拆成独立 meta 消息
 				// 排在正文消息之后，与 renderer finalizeStreaming 的拆分一致——否则渲染时会被倒挂到正文上方
 				const textIndex = content.findIndex((c) => c?.type === "text" && c.text?.trim());
@@ -365,6 +372,7 @@ export function toSessionMessages(
 						generation: null,
 						images: [],
 						timestamp,
+						...errorFields,
 					});
 					continue;
 				}
@@ -376,11 +384,7 @@ export function toSessionMessages(
 					...(generation ? { generation } : {}),
 					images: [],
 					timestamp: raw.timestamp ?? Date.now(),
-					...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
-					...(raw.stopReason === "error" && raw.sourceErrorOmitted === true ? { errorOmitted: true } : {}),
-					...(typeof raw.errorMessage === "string" && raw.errorMessage.length > 0
-						? { errorMessage: raw.errorMessage }
-						: {}),
+					...errorFields,
 				};
 				// 真实空回复也是请求：保留未知统计，避免把缺失请求跳过后误显整轮均速。
 				// 无内容的 assistant 不生成可见行；错误卡仍按 stopReason/errorMessage 派生。
