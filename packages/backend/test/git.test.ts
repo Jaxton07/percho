@@ -21,7 +21,7 @@ async function initialize(path: string) {
 	await writeFile(`${path}/file.txt`, "FEATURE");
 	await git(path, "commit", "-qam", "Feature fixture");
 	await git(path, "checkout", "-q", "main");
-	expect(await git(path, "rev-parse", "--show-toplevel")).toBe(path);
+	expect(resolve(await git(path, "rev-parse", "--show-toplevel"))).toBe(resolve(path));
 }
 beforeEach(async () => {
 	const parent = resolve("../../.local/tmp/ssh-remote-runtime/git-tests");
@@ -85,7 +85,11 @@ describe("Git bound to its repository", () => {
 		await mkdir(`${root}/empty`);
 		await git(`${root}/empty`, "init", "-q", "-b", "main");
 		expect(await getGitBranch(`${root}/empty`)).toBe("main");
-		await expect(getGitBranch(`${root}/missing`)).rejects.toThrow();
+		await expect(getGitBranch(`${root}/missing`)).rejects.not.toThrow("Git unavailable");
+		await expect(getGitBranch(`${root}/missing`)).rejects.toThrow(/ENOENT/);
+		await writeFile(`${root}/not-a-dir`, "plain file");
+		await expect(getGitBranch(`${root}/not-a-dir`)).rejects.not.toThrow("Git unavailable");
+		await expect(getGitBranch(`${root}/not-a-dir`)).rejects.toMatchObject({ code: "ENOTDIR" });
 	});
 });
 
@@ -106,6 +110,35 @@ describe("Git unavailable is reported as one actionable message", () => {
 			) => callback(error, "", error.stderr ?? ""),
 		}));
 	};
+	it("forces C locale and clears LANGUAGE so Git diagnostics stay matchable in English", async () => {
+		vi.stubEnv("LANG", "zh_CN.UTF-8");
+		vi.stubEnv("LC_ALL", "zh_CN.UTF-8");
+		vi.stubEnv("LANGUAGE", "zh_CN:zh");
+		let capturedEnv: NodeJS.ProcessEnv | undefined;
+		vi.resetModules();
+		vi.doMock("node:child_process", () => ({
+			execFile: (
+				_file: string,
+				_args: string[],
+				options: { env?: NodeJS.ProcessEnv },
+				callback: (err: unknown, stdout: string, stderr: string) => void,
+			) => {
+				capturedEnv = options.env;
+				callback(
+					Object.assign(new Error("Command failed"), {
+						stderr: "fatal: not a git repository (or any of the parent directories): .git",
+						code: 128,
+					}),
+					"",
+					"fatal: not a git repository (or any of the parent directories): .git",
+				);
+			},
+		}));
+		const { listGitBranches } = await import("../src/git");
+		expect(await listGitBranches(process.cwd())).toEqual({ current: null, branches: [] });
+		expect(capturedEnv?.LC_ALL).toBe("C");
+		expect(capturedEnv?.LANGUAGE).toBeUndefined();
+	});
 	it("reports Git unavailable when the executable is missing (ENOENT, any platform)", async () => {
 		mockFailure(Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }));
 		const { listGitBranches } = await import("../src/git");
@@ -121,5 +154,27 @@ describe("Git unavailable is reported as one actionable message", () => {
 		);
 		const { getGitBranch } = await import("../src/git");
 		await expect(getGitBranch(process.cwd())).rejects.toThrow("Git unavailable");
+	});
+	it("reports Git unavailable when macOS xcrun reports an invalid active developer path", async () => {
+		mockFailure(
+			Object.assign(new Error("Command failed"), {
+				stderr:
+					"xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun",
+				code: 1,
+			}),
+		);
+		const { getGitBranch } = await import("../src/git");
+		await expect(getGitBranch(process.cwd())).rejects.toThrow("Git unavailable");
+	});
+	it("preserves genuine fatal Git errors even when the repository path mentions developer tools", async () => {
+		const fatalMessage = "fatal: detected dubious ownership in repository at '/tmp/developer tools/repo'";
+		mockFailure(
+			Object.assign(new Error("Command failed"), {
+				stderr: fatalMessage,
+				code: 128,
+			}),
+		);
+		const { listGitBranches } = await import("../src/git");
+		await expect(listGitBranches(process.cwd())).rejects.toThrow(fatalMessage);
 	});
 });
