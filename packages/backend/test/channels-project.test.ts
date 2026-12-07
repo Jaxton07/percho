@@ -9,6 +9,7 @@ vi.mock("node:child_process", () => ({
 	execFile: vi.fn((_command, _args, _options, callback) => callback(probe.error, { stdout: probe.stdout })),
 }));
 
+import { isGitUnavailableError } from "../src/git";
 import { resolveChannelProject } from "../src/tools/channels/project";
 
 const boundary =
@@ -54,9 +55,18 @@ it.each([
 	[128, "fatal: detected dubious ownership in repository at '/other'\n"],
 	[128, `${boundary}fatal: unexpected error\n`],
 	[1, boundary],
+	[
+		1,
+		"xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun\n",
+	],
 	["ENOENT", boundary],
 ])("does not hide unrelated Git failures (%s)", async (code, stderr) => {
 	probe.error = gitFailure(String(stderr), code);
+	await expect(resolveChannelProject(fixture)).rejects.toBe(probe.error);
+});
+
+it("does not hide missing Git spawn errors inside resolveChannelProject", async () => {
+	probe.error = Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT", syscall: "spawn git" });
 	await expect(resolveChannelProject(fixture)).rejects.toBe(probe.error);
 });
 
@@ -64,7 +74,65 @@ it("uses the Git root while removing inherited repository overrides", async () =
 	vi.stubEnv("GIT_DIR", "/other");
 	vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1");
 	expect(await resolveChannelProject(join(fixture, "project"))).toBe(await realpath(fixture));
-	const options = vi.mocked(execFile).mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+	const options = vi.mocked(execFile).mock.calls[0]?.[2] as {
+		env: NodeJS.ProcessEnv;
+		windowsHide?: boolean;
+	};
 	expect(Object.keys(options.env).filter((key) => key.toUpperCase().startsWith("GIT_"))).toEqual([]);
 	expect(options.env.LC_ALL).toBe("C");
+	expect(options.windowsHide).toBe(true);
+});
+
+it("classifies Git unavailability without confusing realpath ENOENT or repository errors", async () => {
+	expect(
+		isGitUnavailableError(
+			Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT", syscall: "spawn git" }),
+		),
+	).toBe(true);
+	expect(
+		isGitUnavailableError(
+			Object.assign(new Error("spawn git EACCES"), { code: "EACCES", syscall: "spawn git" }),
+		),
+	).toBe(true);
+
+	const realpathMissing = await realpath(join(fixture, "missing")).catch((error: unknown) => error);
+	expect(isGitUnavailableError(realpathMissing)).toBe(false);
+	expect(
+		isGitUnavailableError(
+			Object.assign(new Error("ENOENT: no such file or directory, realpath '/tmp/spawn git'"), {
+				code: "ENOENT",
+				syscall: "realpath",
+			}),
+		),
+	).toBe(false);
+	expect(isGitUnavailableError(gitFailure(boundary, "ENOENT"))).toBe(false);
+
+	expect(
+		isGitUnavailableError(
+			gitFailure(
+				"xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun\n",
+				1,
+			),
+		),
+	).toBe(true);
+	expect(
+		isGitUnavailableError(
+			gitFailure(
+				"xcode-select: note: no developer tools were found at '/Applications/Xcode.app', requesting install.\n",
+				1,
+			),
+		),
+	).toBe(true);
+	expect(isGitUnavailableError(gitFailure("sh: git: command not found\n", 127))).toBe(true);
+
+	expect(
+		isGitUnavailableError(gitFailure("fatal: detected dubious ownership in repository at '/other'\n", 128)),
+	).toBe(false);
+	expect(
+		isGitUnavailableError(
+			gitFailure("fatal: detected dubious ownership in repository at '/tmp/developer tools/repo'\n", 128),
+		),
+	).toBe(false);
+	expect(isGitUnavailableError(gitFailure("fatal: not a git repository\n", 128))).toBe(false);
+	expect(isGitUnavailableError(gitFailure("error: unknown switch", 1))).toBe(false);
 });

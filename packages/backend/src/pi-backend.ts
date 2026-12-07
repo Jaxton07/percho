@@ -93,6 +93,7 @@ import {
 } from "@percho/shared";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
+import { isGitUnavailableError } from "./git";
 import { createLogger } from "./log";
 import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
 import { McpRuntimeStore } from "./mcp/runtime-store";
@@ -2077,7 +2078,11 @@ export class PiBackend {
 				if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
 					throw new Error("Channel project root does not contain cwd");
 			}
-			channelRoot = await resolveChannelProject(current, bound);
+			try {
+				channelRoot = await resolveChannelProject(current, bound);
+			} catch (error) {
+				if (options.channelProjectRoot || !isGitUnavailableError(error)) throw error;
+			}
 		}
 		const model =
 			options.provider && options.modelId ? runtime.getModel(options.provider, options.modelId) : undefined;
@@ -2218,8 +2223,8 @@ export class PiBackend {
 			try {
 				channelRoot = await resolveChannelProject(cwd);
 			} catch (error) {
-				// Historical browsing must not require a vanished working directory.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				// Historical browsing must not require a vanished working directory or a local Git binary.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !isGitUnavailableError(error)) throw error;
 			}
 		}
 		const session = await this.wireSession(
@@ -2687,7 +2692,13 @@ export class PiBackend {
 		}
 		if (entry.readOnly) return before;
 		const bound = this.channelRoots.get(entry.modeRef);
-		const root = await resolveChannelProject(entry.cwd, bound);
+		let root: string;
+		try {
+			root = await resolveChannelProject(entry.cwd, bound);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT" || isGitUnavailableError(error)) return before;
+			throw error;
+		}
 		if (bound && root !== bound) throw new Error("Channel project root changed");
 		if (
 			!(

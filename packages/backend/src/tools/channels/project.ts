@@ -18,6 +18,7 @@ export async function resolveChannelProject(cwd: string, boundRoot?: string): Pr
 			env,
 			shell: false,
 			timeout: 5000,
+			windowsHide: true,
 		});
 		root = await realpath(result.stdout.trim());
 	} catch (error) {
