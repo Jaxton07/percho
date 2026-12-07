@@ -39,6 +39,7 @@ beforeEach(() => {
 	vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
@@ -49,26 +50,26 @@ const statePath = () => join(fake.dir, "usage-stats.json");
 const state = () => (existsSync(statePath()) ? JSON.parse(readFileSync(statePath(), "utf8")) : {});
 const sentBodies = () => fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body));
 
-/** 文件读写走真实 IO，用 setImmediate 轮询等待检查流程收尾 */
-async function settle(done: () => boolean) {
-	for (let i = 0; i < 2000 && !done(); i++) await new Promise((r) => setImmediate(r));
-	for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
-}
-async function advance(ms: number, done: () => boolean = () => false) {
-	await vi.advanceTimersByTimeAsync(ms);
-	await settle(done);
-}
+/** 捕获实际注册的检查，等真实磁盘 IO 完成后再触发下一轮，不猜测要等多少次事件循环。 */
 async function start() {
 	const stats = await import("./usage-stats");
+	const timeout = vi.spyOn(globalThis, "setTimeout");
+	const interval = vi.spyOn(globalThis, "setInterval");
 	stats.startUsageStats();
-	return stats;
+	const initial = timeout.mock.calls[0];
+	const recurring = interval.mock.calls[0];
+	if (!initial || !recurring) throw new Error("Usage stats checks were not scheduled");
+	const [first, delay] = initial;
+	const [repeat, period] = recurring;
+	return { stats, first, repeat, delay, period };
 }
 
 it("正式版启动约 1 分钟后发送一次，只含约定字段，并记录标识和日期", async () => {
-	await start();
-	await advance(MINUTE - 1000);
+	const { first, delay, period } = await start();
+	expect(delay).toBe(MINUTE);
+	expect(period).toBe(HOURS_6);
 	expect(fetchMock).not.toHaveBeenCalled();
-	await advance(1000, () => state().lastSentDay !== undefined);
+	await first();
 	expect(fetchMock).toHaveBeenCalledOnce();
 	const [url, init] = fetchMock.mock.calls[0] ?? [];
 	expect(url).toBe("https://stats.percho.org/hb");
@@ -81,46 +82,56 @@ it("正式版启动约 1 分钟后发送一次，只含约定字段，并记录�
 });
 
 it("同一天只发一次，跨过 UTC 零点后用同一标识再发", async () => {
-	await start();
-	await advance(MINUTE, () => state().lastSentDay !== undefined);
-	await advance(HOURS_6); // 16:01
-	await advance(HOURS_6); // 22:01
+	const { first, repeat } = await start();
+	await first();
+	await repeat();
 	expect(fetchMock).toHaveBeenCalledOnce();
-	await advance(HOURS_6, () => state().lastSentDay === "2026-12-07"); // 次日 04:01
+	vi.setSystemTime(new Date("2026-12-07T00:00:00Z"));
+	await repeat();
 	expect(fetchMock).toHaveBeenCalledTimes(2);
-	const [first, second] = sentBodies();
-	expect(second.id).toBe(first.id);
+	const [a, b] = sentBodies();
+	expect(b.id).toBe(a.id);
 });
 
 it("Beta 版上报 beta 通道", async () => {
 	fake.channel = "beta";
-	await start();
-	await advance(MINUTE, () => fetchMock.mock.calls.length > 0);
+	const { first } = await start();
+	await first();
 	expect(sentBodies()[0].channel).toBe("beta");
 });
 
 it.each([
 	["开发运行", () => Object.assign(fake, { packaged: false, channel: "dev" })],
 	["隔离实例", () => vi.stubEnv("PERCHO_AGENT_DIR", "/tmp/isolated-agent")],
-	["DO_NOT_TRACK", () => vi.stubEnv("DO_NOT_TRACK", "1")],
-])("%s不发送", async (_name, arrange) => {
+])("%s不安排发送", async (_name, arrange) => {
 	arrange();
-	await start();
-	await advance(MINUTE + HOURS_6);
+	const { startUsageStats } = await import("./usage-stats");
+	const before = vi.getTimerCount();
+	startUsageStats();
+	expect(vi.getTimerCount()).toBe(before);
+	expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("DO_NOT_TRACK 不发送", async () => {
+	vi.stubEnv("DO_NOT_TRACK", "1");
+	const { first, repeat } = await start();
+	await first();
+	await repeat();
 	expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it("开关缺省打开；关闭后不发送，重新打开沿用原标识", async () => {
-	const stats = await start();
+	const { stats, first, repeat } = await start();
 	expect(await stats.getUsageStatsEnabled()).toBe(true);
-	await advance(MINUTE, () => state().lastSentDay !== undefined);
+	await first();
 	const { id } = state();
 	await stats.setUsageStatsEnabled({ enabled: false });
 	expect(await stats.getUsageStatsEnabled()).toBe(false);
-	await advance(3 * HOURS_6); // 跨日
+	vi.setSystemTime(new Date("2026-12-07T00:00:00Z"));
+	await repeat();
 	expect(fetchMock).toHaveBeenCalledOnce();
 	await stats.setUsageStatsEnabled({ enabled: true });
-	await advance(HOURS_6, () => fetchMock.mock.calls.length > 1);
+	await repeat();
 	expect(fetchMock).toHaveBeenCalledTimes(2);
 	expect(sentBodies()[1].id).toBe(id);
 });
@@ -128,11 +139,12 @@ it("开关缺省打开；关闭后不发送，重新打开沿用原标识", asyn
 it("请求失败或服务端报错时不记录日期、不抛出，下次检查重试", async () => {
 	fetchMock.mockRejectedValueOnce(new Error("timeout"));
 	fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
-	await start();
-	await advance(MINUTE, () => fetchMock.mock.calls.length > 0);
-	await advance(HOURS_6, () => fetchMock.mock.calls.length > 1);
+	const { first, repeat } = await start();
+	await first();
 	expect(state().lastSentDay).toBeUndefined();
-	await advance(HOURS_6, () => state().lastSentDay !== undefined);
+	await repeat();
+	expect(state().lastSentDay).toBeUndefined();
+	await repeat();
 	expect(fetchMock).toHaveBeenCalledTimes(3);
 	expect(state().lastSentDay).toBe("2026-12-06");
 	expect(new Set(sentBodies().map((body) => body.id)).size).toBe(1);
