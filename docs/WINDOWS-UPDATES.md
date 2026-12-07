@@ -1,47 +1,33 @@
 # Windows 更新诊断与恢复
 
-仅在 Windows 更新失败、诊断或修改安装链路时阅读；常规打包见 [构建发布](build-release.md)。
+适用于 Windows 安装或更新失败。常规打包见[构建与验包](build-release.md)，已发布版本的处理见[发版流程](release.md)。
 
-## 诊断能力
+## 先保留证据，再恢复
 
-当前链路提供取证与恢复能力，不把诊断增强当作已定位所有更新失败根因。
+1. 保存弹窗、原版本与目标版本、安装范围（当前用户/所有用户）、完整安装目录和 TEMP 路径；保存下述现有日志后取消本次安装，不反复重试。
+2. 退出应用和安装器，重启 Windows，再从官方 Release 选**同一通道**的安装包并保持原安装范围。Beta 不连接正式更新源，须手动选对应 Beta 包，“关于”的最新 Release 链接不能代替通道核对。
+3. 仍失败时，先备份[该通道的 agent 根](local-agent-storage.md)和实际 Electron userData，再通过 Windows 设置正常卸载、重装。不要手删用户数据或卸载登记、强制覆盖文件、强杀进程或绕过旧卸载器。已恢复的用户不为调查降级现有环境；复现用隔离设备或 VM。
 
-- Electron updater 的专用日志 `userData/update-diagnostics/updater.jsonl`：版本/OS/可执行文件与临时目录、检查/下载元数据、SDK 下载/校验/安装启动日志、交接请求、退出事件、异常。512KiB 轮转，保留上一份；同步写盘，不依赖 app 退出后的 async flush。
-- `install-attempt.json`：安装前记录来源/目标版本、触发方式与请求 ID；下次启动观察目标版本是否运行。**尚未观察到目标版本 ≠ 安装失败**，异常退出时 updater 也可能跳过自动安装。
-- Windows NSIS 新安装器的 `%LOCALAPPDATA%\Percho\update-diagnostics\nsis.log`：UTF-16LE，stage/PID/系统 tick/构建版本、模式、updated/force-run 类别、当前目标目录、旧卸载器返回码/启动错误、对应注册表旧目录与卸载命令、临时旧卸载器位置。初始化的目录和模式还可能被向导改变，不能视为最终值。
-- 设置 → 关于 → **导出更新诊断**：用户自行选择 JSON 文件，合并专用 updater/NSIS 日志和当前环境；Windows 附只读相关进程路径、Percho 卸载登记、最多 10000 文件的长路径样本。只采 Name/PID/父 PID/可执行路径，不采 CommandLine、进程环境、认证文件或会话；不上传。路径可能含用户名，分享前须检查。
-- 设置 → 关于也有官方安装包入口、手动恢复说明。NSIS 卸载失败的最终弹窗保留原错误与 exit code，并给出诊断路径（目录可写时才有文件）。
+## 日志在哪里
 
-## 对已有旧包的生效边界
+| 来源 | 路径与含义 |
+|---|---|
+| 应用 | 实际 Electron `userData` 下的 `update-diagnostics`，不是 agent 根。正式版沿用原 userData，Beta 默认用 `%APPDATA%\Percho Beta`；导出文件中的 `environment.userData` 是实际路径。`updater.jsonl` 同步记录检查、下载、交接、退出等事件，按 512 KiB 阈值轮转，留一份 `.1`。同目录的 `install-attempt.json` 记录安装交接；下次启动只观察运行版本，**未观察到目标版本不等于安装失败**。 |
+| 正式版 NSIS | `%LOCALAPPDATA%\Percho\update-diagnostics\nsis.log` |
+| Beta NSIS | `%LOCALAPPDATA%\Percho Beta\update-diagnostics\nsis.log` |
 
-新的诊断安装器即使调用的是旧包卸载器，也能在新安装器侧记录其最终退出结果；但旧卸载器内部的失败文件/操作不可追溯补写。已发布的 0.6.3/0.6.4 本身没有这些诊断，不能凭空产生历史日志；需下一诊断构建/版本参与该链路。
+NSIS 日志为 UTF-16LE，按安装器产品名和运行账户写入；换管理员账号提权时按失败弹窗显示的路径取文件。目录不可写或旧包不带诊断时可能没有日志。日志记录阶段、安装范围与目录、旧卸载器启动错误或返回码及其登记路径；安装器初始化的目录和范围并非向导最终值。
 
-“Percho 无法关闭”是 electron-builder 重试旧卸载失败时也会复用的文案，**不是主进程仍存活的证据**。旧卸载器返回 2 不是 Windows 系统错误 2 的直接等价。结果 hook 在旧卸载步骤最终返回后才执行，循环中可能尚无结果行；取消本次安装后保留日志，不无限重试。
+能打开应用时，优先用 **设置 → 关于 → 导出更新诊断**；由用户选择 JSON 保存位置，不上传。正式版会尝试合并本账户的 NSIS 日志；Beta 导出不含 NSIS 日志，须另取。Windows 还会只读采集相关进程（名称、PID、父 PID、可执行路径）、名为 `Percho` 的卸载登记（不含 `Percho Beta`），以及安装目录最多 10,000 个文件的长路径样本。不采集进程命令行、环境、认证文件或会话。策略拒绝、权限不足或超时只记录采集错误，不调整系统策略；快照只代表导出当时。路径可能含用户名，分享前请检查。
 
-- 自动升级退出后，app 不能观察外部 NSIS 弹窗；应用内 `error` 只覆盖 SDK 已上报的下载/启动错误。
-- 用另一管理员账号提权时，NSIS trace 可能位于该管理员的 LOCALAPPDATA，应用侧会显示未取得；请按失败弹窗路径取文件。
-- 导出的 Windows 快照是**导出当时**的状态，不证明故障发生时没有占用；读写打开文件也不证明能重命名/删除。
-- PowerShell/CIM 被策略拒绝、无权限或采集超时：导出仍保留已有日志并记录采集异常，不调整系统策略。
+## 如何解读
 
-## 用户恢复（先保留证据）
+- “Percho 无法关闭”也可能是 electron-builder 在重试旧卸载器失败时复用的文案，不证明主进程仍存活。旧卸载器的返回码 2 不是 Windows 系统错误 2；卸载结果在重试循环结束后才记入，循环中可能没有结果行。
+- 带诊断的新安装器能记录旧卸载器的最终结果，不能补写不含诊断的旧包日志，也不能据此定位旧卸载器内部失败文件。应用退出后看不到外部 NSIS 弹窗，只能记录 updater 已上报的错误；异常退出还可能让 updater 跳过自动安装。
+- 要定位具体文件，可在隔离 Windows 环境用 Microsoft Process Monitor 捕获一次同通道“旧包 → 新包”更新，按新安装器 PID 和 `old-uninstaller.exe` 过滤，查看重命名、删除与进程退出。保留失败前后的成功操作，不把正常探测失败当根因；能打开文件不代表能重命名或删除。分享 PML 前检查个人路径。
 
-1. 保存弹窗截图、原版本、安装范围/完整目录以及 TEMP 路径；取消本次安装。
-2. 若仍能启动旧版且支持诊断导出，先从“关于”导出；否则按弹窗路径保存 NSIS trace。旧版本没有 trace 时如实记录“无日志”。
-3. 退出安装器与 app，重启 Windows，再从官方 Release 下载对应安装包，保持原安装范围。
-4. 仍失败时先备份 `~/.percho/agent` 及应用 userData，再通过系统设置正常卸载/重装；不要手删用户数据、注册表或绕过旧卸载器。
-5. 已通过其他方式升级成功的用户，不要为调查直接降级现有环境。复现在 VM/隔离设备进行。
+## 工程验证
 
-## 进一步定位具体失败文件
-
-使用 Microsoft Process Monitor，捕获一次官方“旧包 → 新包”更新，过滤旧卸载器 `old-uninstaller.exe` 与新安装器 PID，观察文件重命名/删除、失败 Result 与 Process Exit。保留错误前后的成功操作，不只过滤所有非 SUCCESS（正常探测也会失败）。文件占用/权限/长路径须结合实际操作判断。PML 可能含更多个人路径，不应未经检查上传。
-
-## 工程验证与守门
-
-- 代码入口：desktop `main/updater.ts`、`update-diagnostics.ts`、`build/update-diagnostics.nsh`、`resources/update-diagnostics/collect.ps1`；相邻单测覆盖交接、脱敏与失败兜底。
-- 专项验证：`node scripts/check-windows-update-diagnostics.mjs`，具体模式见脚本头；Windows CI 同时编译真实生产 NSIS，不只验证 mock hook。
-- 升级 electron-builder 必须重核 `handleUninstallResult` hook 契约，保留 stock Errors/寄存器和原退出语义；日志失败不能改变安装决策。
-- macOS 上的 NSIS 编译不能替代 Windows 实际编译/执行；诊断 harness 通过不等于原始“旧包 → 新包”故障已解决。
-
-## 不做什么
-
-不改变下载/自动安装策略，不跳过进程检查，不强行覆盖文件、不删卸载登记、不强杀进程、不改认证/会话数据、不改 SDK；不在 0.6.4 已发布 tag 上覆盖安装包。
+- 入口：`packages/desktop/src/main/updater.ts`、同目录的 `update-diagnostics.ts`、`packages/desktop/build/update-diagnostics.nsh` 和 `packages/desktop/resources/update-diagnostics/collect.ps1`。
+- 在装好项目依赖的仓库根运行 `node scripts/check-windows-update-diagnostics.mjs`（无参数）。脚本用打包工具的 NSIS 编译隔离验证程序，只在 Windows 执行并检查只读 PowerShell 采集，不安装/卸载应用或修改注册表；产物在 `.local/tmp/windows-update-hook-check/`。非 Windows 不做执行验收；Windows CI 另走生产安装器打包。两项都不能证明原始升级故障已解决。
+- 升级 electron-builder 时重核其卸载结果 hook：保留原错误标志、寄存器和退出语义。诊断失败不得改变安装决策。
