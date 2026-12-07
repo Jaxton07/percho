@@ -407,6 +407,7 @@ export class PiBackend {
 			const channels = await this.stopChannels();
 			// Callers may remove private storage after shutdown; worker exit must precede that.
 			const workers = await Promise.allSettled([
+				this.login.shutdown(),
 				this.sessionCatalog?.dispose(),
 				this.mediaMaintenance?.dispose(),
 			]);

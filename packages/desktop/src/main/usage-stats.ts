@@ -62,8 +62,8 @@ async function check(): Promise<void> {
 /** 启动约 1 分钟后检查一次，之后每 6 小时检查一次；每个 UTC 日最多成功发送一次 */
 export function startUsageStats(): void {
 	if (!eligible()) return;
-	setTimeout(() => void check(), FIRST_CHECK_DELAY);
-	setInterval(() => void check(), CHECK_INTERVAL);
+	setTimeout(check, FIRST_CHECK_DELAY);
+	setInterval(check, CHECK_INTERVAL);
 }
 
 export async function getUsageStatsEnabled(): Promise<boolean> {

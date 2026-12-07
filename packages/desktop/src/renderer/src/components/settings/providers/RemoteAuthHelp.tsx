@@ -7,7 +7,7 @@ import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { ChevronRightIcon } from "../../icons";
 import { Button } from "../../ui/Button";
 
-/** Instructions only: interactive credentials are entered in the user's own remote terminal. */
+/** 远端凭据说明与终端维护后备；常规订阅登录直接在桌面完成。 */
 export function RemoteAuthHelp() {
 	const environment = useEnvironment();
 	if (environment.kind !== "ssh") return null;

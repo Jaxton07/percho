@@ -1,251 +1,263 @@
-import type { LoginEventPayload } from "@percho/shared";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { LoginEventPayload, LoginResult } from "@percho/shared";
 import { describe, expect, it, vi } from "vitest";
-import { filterAuthSelectOptions, LoginService, type LoginServiceDeps } from "../src/settings/login";
+import { filterAuthSelectOptions, LoginService } from "../src/settings/login";
 
-/** 登录流程的 provider 最小 stub（只覆盖 LoginService 用到的字段） */
-function makeProvider(overrides: { id: string; name: string; oauth?: unknown; apiKeyLogin?: boolean }) {
-	return {
-		id: overrides.id,
-		name: overrides.name,
-		auth: {
-			...(overrides.oauth ? { oauth: overrides.oauth } : {}),
-			apiKey: overrides.apiKeyLogin ? { login: async () => ({ type: "api_key", key: "k" }) } : undefined,
-		},
-	} as never;
+type Interaction = Parameters<ModelRuntime["login"]>[2];
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<T>((yes, no) => {
+		resolve = yes;
+		reject = no;
+	});
+	return { promise, resolve, reject };
 }
 
+/** 只替换 SDK 登录实现；公开事件与应答仍走真实服务。 */
 function makeService(
-	providers: ReturnType<typeof makeProvider>[],
-	runtimeLogin?: (providerId: string, type: string, interaction: unknown) => Promise<unknown>,
+	providerId = "anthropic",
+	auth: { oauth?: object; apiKey?: { login: () => Promise<unknown> } } = { oauth: {} },
+	implementation: (interaction: Interaction) => Promise<unknown> = async () => ({}),
 ) {
-	const events = [] as LoginEventPayload[];
-	const captured = [] as { providerId: string; type: string }[];
+	const events: LoginEventPayload[] = [];
+	const results = new Map<string, ReturnType<typeof deferred<LoginResult>>>();
+	const login = vi.fn(async (_id: string, _method: string, interaction: Interaction) =>
+		implementation(interaction),
+	);
+	const runtime = {
+		getProvider: (id: string) => (id === providerId ? { id, name: id, auth } : undefined),
+		login,
+	} as unknown as ModelRuntime;
 	const service = new LoginService({
-		getRuntime: async () =>
-			({
-				getProvider: (id: string) => providers.find((p) => p.id === id),
-				login: vi.fn(async (providerId: string, type: string, interaction: unknown) => {
-					captured.push({ providerId, type });
-					return runtimeLogin ? runtimeLogin(providerId, type, interaction) : { type: "api_key", key: "k" };
-				}),
-			}) as never,
-		send: (payload) => events.push(payload),
-	} as LoginServiceDeps);
-	return { service, events, captured };
+		getRuntime: async () => runtime,
+		send: (payload) => {
+			events.push(payload);
+			if (payload.kind === "result") results.get(payload.loginId)?.resolve(payload.result);
+		},
+	});
+	const resultFor = (id: string) => {
+		const completion = deferred<LoginResult>();
+		results.set(id, completion);
+		return completion.promise;
+	};
+	return { service, events, login, runtime, resultFor };
+}
+
+function promptEvent(events: LoginEventPayload[], loginId: string) {
+	const event = events.find((event) => event.kind === "prompt" && event.loginId === loginId);
+	if (event?.kind !== "prompt") throw new Error("Missing prompt");
+	return event;
 }
 
 describe("filterAuthSelectOptions", () => {
-	const vertexOptions = [
-		{ id: "api-key", label: "Google Cloud API key" },
-		{ id: "adc", label: "Application Default Credentials" },
-		{ id: "service-account", label: "Service account credentials file" },
-	];
-
-	it("google-vertex 剔除 api-key（Vertex 端点不接受 API key，见 PITFALLS）", () => {
-		const filtered = filterAuthSelectOptions("google-vertex", vertexOptions);
-		expect(filtered.map((o) => o.id)).toEqual(["adc", "service-account"]);
-	});
-
-	it("其他 provider 原样透传（不含 description 的类型也兼容）", () => {
+	it("只剔除 Vertex 不支持的 API key 选项，其他服务商原样透传", () => {
 		const options = [
-			{ id: "a", label: "A" },
-			{ id: "b", label: "B", description: "B desc" },
+			{ id: "api-key", label: "API key" },
+			{ id: "adc", label: "ADC" },
+			{ id: "service-account", label: "Service account", description: "file" },
 		];
-		expect(filterAuthSelectOptions("other-provider", options)).toEqual(options);
-	});
-
-	it("google-vertex 无多余选项时安全返回空", () => {
+		expect(filterAuthSelectOptions("google-vertex", options).map((option) => option.id)).toEqual([
+			"adc",
+			"service-account",
+		]);
+		expect(filterAuthSelectOptions("other", options)).toBe(options);
 		expect(filterAuthSelectOptions("google-vertex", [])).toEqual([]);
 	});
 });
 
 describe("LoginService.startLogin", () => {
-	it("完整流程：auth_url 事件转发 + manual_code 提示应答 + 成功收尾", async () => {
-		const { service, events, captured } = makeService(
-			[makeProvider({ id: "anthropic", name: "Anthropic", oauth: { loginLabel: "Sign in" } })],
-			async (_pid, _type, interaction) => {
-				await (interaction as { notify: (e: unknown) => void }).notify({ type: "auth_url" });
-				const code = await (interaction as { prompt: (p: unknown) => Promise<string> }).prompt({
-					type: "manual_code",
-					message: "paste code",
-				});
-				expect(code).toBe("auth-code-123");
-				return { type: "oauth" };
-			},
-		);
-		const promise = service.startLogin("L1", "anthropic");
-		await vi.waitFor(() => {
-			expect(events.some((e) => e.kind === "prompt")).toBe(true);
+	it("受理后即返回 void，auth_url/manual_code 通过事件与应答完成，结果只发送一次", async () => {
+		const f = makeService("anthropic", { oauth: {} }, async (interaction) => {
+			interaction.notify({ type: "auth_url", url: "https://example.test/login" });
+			expect(await interaction.prompt({ type: "manual_code", message: "paste code" })).toBe("code");
 		});
-		const promptPayload = events.find((e) => e.kind === "prompt");
-		if (promptPayload?.kind !== "prompt") throw new Error("unreachable");
-		service.respond("L1", promptPayload.promptId, "auth-code-123");
-		await expect(promise).resolves.toEqual({ ok: true });
-		expect(events.map((e) => e.kind)).toEqual(["event", "prompt"]);
-		expect(captured).toEqual([{ providerId: "anthropic", type: "oauth" }]);
+		const result = f.resultFor("L1");
+		await expect(f.service.startLogin("L1", "anthropic")).resolves.toBeUndefined();
+		expect(f.events.map((event) => event.kind)).toEqual(["event", "prompt"]);
+		const prompt = promptEvent(f.events, "L1");
+		f.service.respond("L1", "bogus", "junk");
+		f.service.respond("OTHER", prompt.promptId, "junk");
+		expect(f.events.some((event) => event.kind === "result")).toBe(false);
+		f.service.respond("L1", prompt.promptId, "code");
+		await expect(result).resolves.toEqual({ ok: true });
+		expect(f.events.map((event) => event.kind)).toEqual(["event", "prompt", "result"]);
+		expect(f.login.mock.calls[0].slice(0, 2)).toEqual(["anthropic", "oauth"]);
 	});
 
-	it("prompt.signal 外部取消（浏览器回调先到）：prompt-cancel 事件 + 挂起 promise 被拒", async () => {
-		const { service, events } = makeService(
-			[makeProvider({ id: "anthropic", name: "Anthropic", oauth: {} })],
-			async (_pid, _type, interaction) => {
-				// 模拟 codex：挂起 manual_code 后浏览器回调先到，SDK abort 该 prompt 的 signal
-				const controller = new AbortController();
-				const pending = (interaction as { prompt: (p: unknown) => Promise<string> }).prompt({
-					type: "manual_code",
-					message: "paste",
-					signal: controller.signal,
-				});
-				controller.abort();
-				await expect(pending).rejects.toThrow("Login cancelled");
-				return { type: "oauth" };
-			},
-		);
-		const result = await service.startLogin("L2", "anthropic");
-		expect(result).toEqual({ ok: true });
-		expect(events.filter((e) => e.kind === "prompt-cancel")).toHaveLength(1);
-	});
-
-	it("用户取消：abort 后返回 cancelled:true 并回收挂起 prompt", async () => {
-		const { service, events } = makeService(
-			[makeProvider({ id: "anthropic", name: "Anthropic", oauth: {} })],
-			async (_pid, _type, interaction) => {
-				const pending = (interaction as { prompt: (p: unknown) => Promise<string> }).prompt({
-					type: "text",
-					message: "domain?",
-				});
-				void pending.catch((e: Error) => e.message);
-				// 等取消信号后按 SDK 语义抛错
-				await new Promise<void>((resolve) => {
-					const sig = (interaction as { signal: AbortSignal }).signal;
-					if (sig.aborted) return resolve();
-					sig.addEventListener("abort", () => resolve(), { once: true });
-				});
-				throw new Error("Login cancelled");
-			},
-		);
-		const promise = service.startLogin("L3", "anthropic");
-		await vi.waitFor(() => {
-			expect(events.some((e) => e.kind === "prompt")).toBe(true);
+	it("浏览器先完成时取消手动提示，但登录仍成功", async () => {
+		const controller = new AbortController();
+		const f = makeService("anthropic", { oauth: {} }, async (interaction) => {
+			const prompt = interaction.prompt({ type: "manual_code", message: "paste", signal: controller.signal });
+			const cancelled = expect(prompt).rejects.toThrow("Login cancelled");
+			controller.abort();
+			await cancelled;
 		});
-		service.cancel("L3");
-		await expect(promise).resolves.toMatchObject({ ok: false, cancelled: true });
-		expect(events.filter((e) => e.kind === "prompt-cancel")).toHaveLength(1);
+		const result = f.resultFor("L2");
+		await f.service.startLogin("L2", "anthropic");
+		await expect(result).resolves.toEqual({ ok: true });
+		expect(f.events.filter((event) => event.kind === "prompt-cancel")).toHaveLength(1);
 	});
 
-	it("未知 promptId / 非当前 loginId 的应答静默忽略", async () => {
-		const { service, events } = makeService(
-			[makeProvider({ id: "anthropic", name: "Anthropic", oauth: {} })],
-			async (_pid, _type, interaction) => {
-				const value = await (interaction as { prompt: (p: unknown) => Promise<string> }).prompt({
-					type: "text",
-					message: "x",
-				});
-				expect(value).toBe("real");
-				return { type: "oauth" };
-			},
-		);
-		const promise = service.startLogin("L6", "anthropic");
-		await vi.waitFor(() => {
-			expect(events.some((e) => e.kind === "prompt")).toBe(true);
+	it("用户取消与重复取消只发送一次取消结果，并回收提示；旧应答无效", async () => {
+		const f = makeService("anthropic", { oauth: {} }, async (interaction) => {
+			await interaction.prompt({ type: "secret", message: "secret" });
 		});
-		service.respond("L6", "bogus", "junk");
-		service.respond("OTHER", "L6:1", "junk");
-		const promptPayload = events.find((e) => e.kind === "prompt");
-		if (promptPayload?.kind !== "prompt") throw new Error("unreachable");
-		service.respond("L6", promptPayload.promptId, "real");
-		await expect(promise).resolves.toEqual({ ok: true });
+		const result = f.resultFor("L3");
+		await f.service.startLogin("L3", "anthropic");
+		f.service.cancel("OTHER");
+		expect(f.events).toHaveLength(1);
+		f.service.cancel("L3");
+		f.service.cancel("L3");
+		f.service.respond("L3", promptEvent(f.events, "L3").promptId, "late");
+		await expect(result).resolves.toEqual({ ok: false, cancelled: true, error: "Login cancelled" });
+		expect(f.events.map((event) => event.kind)).toEqual(["prompt", "prompt-cancel", "result"]);
 	});
 
-	it("oauth provider 走 oauth 登录", async () => {
-		const { service, captured } = makeService([
-			makeProvider({ id: "anthropic", name: "Anthropic", oauth: { loginLabel: "Sign in" } }),
-		]);
-		const result = await service.startLogin("l1", "anthropic");
-		expect(result).toEqual({ ok: true });
-		expect(captured).toEqual([{ providerId: "anthropic", type: "oauth" }]);
+	it.each([new Error("device request failed"), "access denied"])(
+		"已受理的 SDK 失败通过结果事件报告且保留原因：%s",
+		async (error) => {
+			const f = makeService("anthropic", { oauth: {} }, async () => {
+				throw error;
+			});
+			const result = f.resultFor("failure");
+			await expect(f.service.startLogin("failure", "anthropic")).resolves.toBeUndefined();
+			await expect(result).resolves.toEqual({
+				ok: false,
+				cancelled: false,
+				error: error instanceof Error ? error.message : error,
+			});
+			expect(f.events).toHaveLength(1);
+		},
+	);
+
+	it.each([
+		["", "anthropic", "loginId"],
+		["L", "", "providerId"],
+		["L", "unknown", "未知 provider"],
+	])("立即拒绝无效参数/未知服务商 %s/%s，不发送结果", async (id, provider, message) => {
+		const f = makeService();
+		await expect(f.service.startLogin(id, provider)).rejects.toThrow(message);
+		expect(f.login).not.toHaveBeenCalled();
+		expect(f.events).toEqual([]);
 	});
 
-	it("无 oauth 但有 api_key 交互登录的 provider 走 api_key（如 Google Vertex）", async () => {
-		const { service, captured } = makeService([
-			makeProvider({ id: "google-vertex", name: "Google Vertex AI", apiKeyLogin: true }),
-		]);
-		const result = await service.startLogin("l1", "google-vertex");
-		expect(result).toEqual({ ok: true });
-		expect(captured).toEqual([{ providerId: "google-vertex", type: "api_key" }]);
+	it("不支持登录的服务商直接拒绝；失败后可重新发起", async () => {
+		const f = makeService("local", {});
+		await expect(f.service.startLogin("L", "local")).rejects.toThrow("不支持登录");
+		expect(f.events).toEqual([]);
+		await expect(f.service.startLogin("retry", "local")).rejects.toThrow("不支持登录");
+		expect(f.login).not.toHaveBeenCalled();
 	});
 
-	it("两者皆无返回不支持登录", async () => {
-		const { service, captured } = makeService([
-			// resolve-only provider（模型.json 自定义之外的场景）：无 oauth 也无交互 login
-			makeProvider({ id: "local", name: "Local" }),
-		]);
-		const result = await service.startLogin("l1", "local");
-		expect(result.ok).toBe(false);
-		expect(captured).toHaveLength(0);
+	it("runtime 初始化错误直接拒绝且释放流程", async () => {
+		const getRuntime = vi.fn().mockRejectedValueOnce(new Error("cannot load models"));
+		const send = vi.fn();
+		const service = new LoginService({ getRuntime, send });
+		await expect(service.startLogin("L", "anthropic")).rejects.toThrow("cannot load models");
+		expect(send).not.toHaveBeenCalled();
 	});
 
-	it("未知 provider 报错", async () => {
-		const { service } = makeService([]);
-		const result = await service.startLogin("l1", "nope");
-		expect(result.ok).toBe(false);
-	});
-
-	it("重复发起会先取消旧流程（renderer 崩溃残留场景）", async () => {
-		// 旧流程挂起在 SDK 交互上（不响应 prompt），新发起应取消它并正常完成
+	it("重复发起先取消旧流程；旧流程的迟到结算不影响新提示", async () => {
+		const oldCleanup = deferred<void>();
 		let calls = 0;
-		const { service, captured } = makeService(
-			[makeProvider({ id: "google-vertex", name: "Google Vertex AI", apiKeyLogin: true })],
-			async (_pid, _type, interaction) => {
-				calls++;
-				if (calls === 1) {
-					// 第一次：挂起等 signal abort（模拟旧流程无应答）
-					await new Promise((_resolve, reject) => {
-						const sig = (interaction as { signal: AbortSignal }).signal;
-						if (sig.aborted) return reject(new Error("Login cancelled"));
-						sig.addEventListener("abort", () => reject(new Error("Login cancelled")), { once: true });
-					});
+		const f = makeService("anthropic", { oauth: {} }, async (interaction) => {
+			if (++calls === 1) {
+				try {
+					await interaction.prompt({ type: "text", message: "old" });
+				} finally {
+					await oldCleanup.promise;
 				}
-				return { type: "api_key", key: "k" };
-			},
-		);
-		const p1 = service.startLogin("l-old", "google-vertex");
-		await vi.waitFor(() => expect(captured.length).toBe(1));
-		const p2 = service.startLogin("l-new", "google-vertex");
-		await expect(p1).resolves.toEqual({ ok: false, cancelled: true, error: "Login cancelled" });
-		await expect(p2).resolves.toEqual({ ok: true });
+			} else await interaction.prompt({ type: "text", message: "new" });
+		});
+		const old = f.resultFor("old");
+		const current = f.resultFor("new");
+		await f.service.startLogin("old", "anthropic");
+		await f.service.startLogin("new", "anthropic");
+		oldCleanup.resolve();
+		await expect(old).resolves.toMatchObject({ ok: false, cancelled: true });
+		f.service.respond("new", promptEvent(f.events, "new").promptId, "answer");
+		await expect(current).resolves.toEqual({ ok: true });
+		expect(f.events.filter((event) => event.kind === "result")).toHaveLength(2);
 	});
 
-	it("vertex select 提示经桥接层剔除 api-key 选项", async () => {
-		const { service, events } = makeService(
-			[makeProvider({ id: "google-vertex", name: "Google Vertex AI", apiKeyLogin: true })],
-			async (_pid, _type, interaction) => {
-				// 模拟 SDK 交互：发出三选一 select，等待 renderer 应答
-				await (interaction as { prompt: (p: unknown) => Promise<string> }).prompt({
-					type: "select",
-					message: "Select auth method",
-					options: [
-						{ id: "api-key", label: "Google Cloud API key" },
-						{ id: "adc", label: "Application Default Credentials" },
-					],
-				});
-				return { type: "api_key", key: undefined as never };
-			},
-		);
-		const promise = service.startLogin("l1", "google-vertex");
-		// 事件先到：拿到挂起的 select prompt 后模拟 renderer 应答
-		await vi.waitFor(() => {
-			expect(events.some((e) => e.kind === "prompt")).toBe(true);
+	it("初始化乱序返回时只有最新流程能进入 SDK，旧流程发送一次取消结果", async () => {
+		const pending = deferred<ModelRuntime>();
+		const f = makeService();
+		const send = vi.fn();
+		const service = new LoginService({
+			getRuntime: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(f.runtime),
+			send,
 		});
-		const promptEvent = events.find((e) => e.kind === "prompt");
-		expect(promptEvent?.kind).toBe("prompt");
-		if (promptEvent?.kind === "prompt") {
-			expect(promptEvent.prompt.type).toBe("select");
-			if (promptEvent.prompt.type === "select") {
-				expect(promptEvent.prompt.options.map((o) => o.id)).toEqual(["adc"]);
-			}
-		}
-		service.respond("l1", promptEvent?.kind === "prompt" ? promptEvent.promptId : "", "adc");
-		await expect(promise).resolves.toEqual({ ok: true });
+		const first = service.startLogin("old", "anthropic");
+		await service.startLogin("new", "anthropic");
+		pending.resolve(f.runtime);
+		await expect(first).resolves.toBeUndefined();
+		await vi.waitFor(() =>
+			expect(send.mock.calls.filter(([event]) => event.kind === "result")).toHaveLength(2),
+		);
+		expect(f.login).toHaveBeenCalledTimes(1);
+		expect(send).toHaveBeenCalledWith({
+			loginId: "old",
+			kind: "result",
+			result: { ok: false, cancelled: true, error: "Login cancelled" },
+		});
+	});
+
+	it("Vertex 使用 api_key 并仅在 select 提示剔除 api-key；signal 不跨进程", async () => {
+		const f = makeService("google-vertex", { apiKey: { login: async () => ({}) } }, async (interaction) => {
+			await interaction.prompt({
+				type: "select",
+				message: "Select auth",
+				options: [
+					{ id: "api-key", label: "API key" },
+					{ id: "adc", label: "ADC" },
+				],
+				signal: new AbortController().signal,
+			});
+		});
+		const result = f.resultFor("vertex");
+		await f.service.startLogin("vertex", "google-vertex");
+		const prompt = promptEvent(f.events, "vertex");
+		expect(prompt.prompt).toEqual({
+			type: "select",
+			message: "Select auth",
+			options: [{ id: "adc", label: "ADC" }],
+		});
+		f.service.respond("vertex", prompt.promptId, "adc");
+		await expect(result).resolves.toEqual({ ok: true });
+		expect(f.login.mock.calls[0].slice(0, 2)).toEqual(["google-vertex", "api_key"]);
+	});
+
+	it("shutdown 等待已受理 SDK 登录真正结算，不在凭据操作完成前结束宿主", async () => {
+		const cleanup = deferred<void>();
+		const f = makeService("anthropic", { oauth: {} }, async (interaction) => {
+			await cleanup.promise;
+			if (interaction.signal.aborted) throw new Error("Login cancelled");
+		});
+		const result = f.resultFor("shutdown");
+		await f.service.startLogin("shutdown", "anthropic");
+		let stopped = false;
+		const shutdown = f.service.shutdown().then(() => {
+			stopped = true;
+		});
+		await Promise.resolve();
+		expect(stopped).toBe(false);
+		cleanup.resolve();
+		await shutdown;
+		await expect(result).resolves.toMatchObject({ ok: false, cancelled: true });
+	});
+
+	it("dispose 取消进行中的登录并发出一次结果，完成后再次 dispose 无副作用", async () => {
+		const f = makeService("anthropic", { oauth: {} }, async (interaction) => {
+			await interaction.prompt({ type: "text", message: "waiting" });
+		});
+		const result = f.resultFor("dispose");
+		await f.service.startLogin("dispose", "anthropic");
+		f.service.dispose();
+		await expect(result).resolves.toMatchObject({ ok: false, cancelled: true });
+		f.service.dispose();
+		expect(f.events.filter((event) => event.kind === "result")).toHaveLength(1);
 	});
 });

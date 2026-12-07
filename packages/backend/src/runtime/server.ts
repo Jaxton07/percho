@@ -30,9 +30,7 @@ export function createRuntimeExecution(paths: RuntimePaths) {
 	});
 	return {
 		backend,
-		handlers: createExecutionHandlers(backend, {
-			allowInteractiveAuth: false,
-		}),
+		handlers: createExecutionHandlers(backend),
 	};
 }
 

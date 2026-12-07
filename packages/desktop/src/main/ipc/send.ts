@@ -8,6 +8,15 @@ import {
 } from "@percho/shared";
 import { BrowserWindow } from "electron";
 
+/** Window-owned sensitive events must never fall back to the first available window. */
+export function sendToWindow<C extends SubscriptionChannel>(
+	window: Electron.BrowserWindow,
+	channel: C,
+	payload: NoInfer<SubscriptionPayload<C>>,
+): void {
+	if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, payload);
+}
+
 /** 向 renderer 推事件（backend 事件转发 + 更新状态共用） */
 export function sendToRenderer<C extends SubscriptionChannel>(
 	channel: C,

@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../../i18n";
 import { useProviderLoginStore } from "../../../stores/provider-login";
+import { CheckIcon, CopyIcon } from "../../icons";
 import { Button } from "../../ui/Button";
+import { Tooltip } from "../../ui/Tooltip";
 
 /**
  * 交互登录对话框：渲染 backend LoginService 桥接来的 AuthInteraction 事件。
@@ -54,13 +56,7 @@ export function LoginDialog() {
 						<p className="mt-1 select-all text-center font-mono text-ui-18 leading-[calc(1.75_/_1.125)] font-semibold tracking-widest text-ink">
 							{deviceCode.userCode}
 						</p>
-						<button
-							type="button"
-							className="mt-1 block w-full truncate text-center text-ui-11 text-ink-dim underline underline-offset-2 hover:text-ink"
-							onClick={() => void window.pi.openExternal({ url: deviceCode.verificationUri })}
-						>
-							{deviceCode.verificationUri}
-						</button>
+						<LoginLink key={deviceCode.verificationUri} url={deviceCode.verificationUri} centered />
 						{deviceCode.expiresInSeconds ? (
 							<p className="mt-1 text-center text-ui-10 text-ink-faint">
 								{t("settings.login.deviceCodeExpires", {
@@ -75,14 +71,10 @@ export function LoginDialog() {
 				{authUrl && (
 					<div className="mt-3 rounded-lg bg-hover px-3 py-2.5">
 						<p className="text-ui-11 text-ink-2">{t("settings.login.browserHint")}</p>
-						<button
-							type="button"
-							className="mt-1 block w-full truncate text-left font-mono text-ui-11 text-ink-dim underline underline-offset-2 hover:text-ink"
-							title={authUrl.url}
-							onClick={() => void window.pi.openExternal({ url: authUrl.url })}
-						>
-							{authUrl.url}
-						</button>
+						<LoginLink key={authUrl.url} url={authUrl.url} />
+						{login.callbackUnavailable && (
+							<p className="mt-1 text-ui-11 text-ink-2">{t("settings.login.callbackUnavailable")}</p>
+						)}
 						{authUrl.instructions && <p className="mt-1 text-ui-10 text-ink-faint">{authUrl.instructions}</p>}
 					</div>
 				)}
@@ -163,6 +155,45 @@ export function LoginDialog() {
 			</div>
 		</div>,
 		document.body,
+	);
+}
+
+function LoginLink({ url, centered = false }: { url: string; centered?: boolean }) {
+	const t = useT();
+	const [copied, setCopied] = useState(false);
+	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(timer.current), []);
+	const copy = async () => {
+		try {
+			await navigator.clipboard.writeText(url);
+			setCopied(true);
+			clearTimeout(timer.current);
+			timer.current = setTimeout(() => setCopied(false), 1800);
+		} catch {
+			setCopied(false);
+		}
+	};
+	const label = t(copied ? "settings.login.linkCopied" : "settings.login.copyLink");
+	return (
+		<div className="mt-1 flex items-center gap-1">
+			<button
+				type="button"
+				className={`min-w-0 flex-1 truncate text-ui-11 text-ink-dim underline underline-offset-2 hover:text-ink ${centered ? "text-center" : "text-left font-mono"}`}
+				onClick={() => void window.pi.openExternal({ url })}
+			>
+				{url}
+			</button>
+			<Tooltip label={label} align="end" zIndex={70}>
+				<button
+					type="button"
+					aria-label={label}
+					className="rounded p-1 text-ink-faint hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-faint"
+					onClick={() => void copy()}
+				>
+					{copied ? <CheckIcon /> : <CopyIcon />}
+				</button>
+			</Tooltip>
+		</div>
 	);
 }
 
