@@ -108,3 +108,42 @@ it("waits for the installation child to close after an error", async () => {
 	child.emit("close", null);
 	expect(await result).toBe(error);
 });
+
+it("refuses to install over an unreachable service whose owner lock is still held", async () => {
+	mocks.spawn.mockClear();
+	const probe = { alias: "host", serviceState: "unreachable", ownerReleased: false } as SshPreflight;
+	mocks.preflight.mockResolvedValue(probe);
+	await expect(
+		installSshRuntime(
+			probe,
+			"unused",
+			{ releaseId: "v1.0.0", arch: "x64", bytes: 1, sha256: "hash", protocol: 3 },
+			new AbortController().signal,
+		),
+	).rejects.toThrow("Explicitly stop the remote service");
+	expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
+it("installs over a stale socket once the owner lock is released", async () => {
+	mocks.spawn.mockClear();
+	const child = Object.assign(new EventEmitter(), {
+		stdout: new PassThrough(),
+		stderr: new PassThrough(),
+		stdin: new PassThrough(),
+		kill: vi.fn(),
+	});
+	mocks.spawn.mockReturnValue(child);
+	const probe = { alias: "host", serviceState: "unreachable", ownerReleased: true } as SshPreflight;
+	mocks.preflight.mockResolvedValue(probe);
+	const result = installSshRuntime(
+		probe,
+		"unused",
+		{ releaseId: "v1.0.0", arch: "x64", bytes: 1, sha256: "hash", protocol: 3 },
+		new AbortController().signal,
+	).catch((error: unknown) => error);
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(mocks.spawn).toHaveBeenCalled();
+	child.emit("error", new Error("interrupted"));
+	child.emit("close", null);
+	expect(await result).toMatchObject({ message: "interrupted" });
+});

@@ -185,6 +185,27 @@ describe("SSH runtime boundary", () => {
 		expect(await stopSshRuntime(probe, new AbortController().signal, "ours")).toBe("changed");
 		expect(fixture.stopCalls).toBe(0);
 	});
+	it("starts the installed release when a stale socket left its owner lock released", async () => {
+		fixture.preflightExtras = { serviceState: "unreachable", ownerReleased: true };
+		const connection = await SshRuntimeConnection.connect("company", {
+			signal: new AbortController().signal,
+			onEvent: () => {},
+			onClose: () => {},
+		});
+		expect(fixture.spawn.mock.calls.some(([, args]) => args.at(-1).endsWith(" start"))).toBe(true);
+		await connection.disconnect();
+	});
+	it("refuses to start over an unreachable socket while the owner lock is held", async () => {
+		fixture.preflightExtras = { serviceState: "unreachable", ownerReleased: false };
+		await expect(
+			SshRuntimeConnection.connect("company", {
+				signal: new AbortController().signal,
+				onEvent: () => {},
+				onClose: () => {},
+			}),
+		).rejects.toThrow("may be active but unreachable");
+		expect(fixture.spawn.mock.calls.some(([, args]) => args.at(-1).endsWith(" start"))).toBe(false);
+	});
 	it("rejects an equal-precedence different installed identity during fresh preflight", async () => {
 		fixture.installedReleaseId = "v0.1.0+private";
 		await expect(

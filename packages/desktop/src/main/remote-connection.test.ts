@@ -723,6 +723,34 @@ describe("automatic runtime upgrades", () => {
 		expect(fixture.download).not.toHaveBeenCalled();
 		expect(fixture.install).not.toHaveBeenCalled();
 	});
+	it("installs over a stale socket once the owner lock is released", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "unreachable",
+			ownerReleased: true,
+		});
+		expect((await connect()).state).toBe("connected");
+		expect(fixture.maintain).not.toHaveBeenCalled();
+		expect(fixture.install).toHaveBeenCalled();
+	});
+	it("refuses a stale socket while the owner lock is still held", async () => {
+		fixture.probe.mockResolvedValue({
+			...probe,
+			installedReleaseId: "v0.6.10",
+			serviceState: "unreachable",
+			ownerReleased: false,
+		});
+		fixture.inspectRelease.mockResolvedValue(true);
+		await expect(connect()).rejects.toThrow("may be active but unreachable");
+		expect(await manager.getStatus()).toMatchObject({
+			state: "error",
+			errorKind: "other",
+			failedPhase: "preparing",
+		});
+		expect(fixture.selectRelease).not.toHaveBeenCalled();
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
 	it("rechecks a concurrently upgraded target after download without stopping it", async () => {
 		fixture.probe.mockResolvedValue({
 			...probe,

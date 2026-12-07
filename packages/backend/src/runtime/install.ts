@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import type { SshPreflight } from "@percho/shared";
+import { isRemoteServiceStopped, type SshPreflight } from "@percho/shared";
 import { INSTALL_SCRIPT } from "./install-script";
 import { MAINTENANCE_SCRIPT } from "./maintenance-script";
 import { sshArguments } from "./ssh-arguments";
@@ -84,7 +84,7 @@ export async function installSshRuntime(
 	const fresh = await preflightSsh(probe.alias, signal);
 	checkSshRequirements(fresh);
 	if (identity(probe) !== identity(fresh)) throw new Error("Remote identity changed before installation");
-	if (fresh.serviceState !== "stopped")
+	if (!isRemoteServiceStopped(fresh))
 		throw new Error("Explicitly stop the remote service and verify ownership release before installation");
 	const child = spawn(
 		"ssh",
