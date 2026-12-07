@@ -359,6 +359,8 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 						"respondPermission",
 						"respondTrust",
 						"respondExtensionDialog",
+						"respondProviderLogin",
+						"cancelProviderLogin",
 						"markSessionHistoryReady",
 						"setViewedSubagent",
 					];

@@ -44,6 +44,10 @@ vi.mock("../api", () => ({
 			},
 		}),
 }));
+vi.mock("../i18n", () => ({
+	translate: (_: string, key: string) => key,
+	useI18nStore: { getState: () => ({ language: "en" }) },
+}));
 const toasts = vi.hoisted(() => ({ pushToast: vi.fn() }));
 vi.mock("./toasts", () => ({ pushToast: toasts.pushToast }));
 // 目录同步还会捕获会话基线代次；这些目录仲裁用例不装配会话。
@@ -278,9 +282,14 @@ describe("D10 consumer and mutation responsibilities", () => {
 		async (outcome) => {
 			const off = vi.fn();
 			api.onProviderLoginEvent.mockReturnValue(off);
-			api.startProviderLogin.mockResolvedValue(
-				outcome === "failed" ? { ok: false, error: "login denied" } : { ok: false, cancelled: true },
-			);
+			api.startProviderLogin.mockImplementation(async ({ loginId }) => {
+				api.onProviderLoginEvent.mock.calls[0]?.[0]({
+					loginId,
+					kind: "result",
+					result:
+						outcome === "failed" ? { ok: false, error: "login denied" } : { ok: false, cancelled: true },
+				});
+			});
 			const login = (await import("./provider-login")).useProviderLoginStore;
 			await login.getState().startProviderLogin(providers("login-provider")[0] as ProviderInfo);
 			expect(off).toHaveBeenCalledOnce();
@@ -332,10 +341,12 @@ describe("D10 consumer and mutation responsibilities", () => {
 		expect(api.getLoadedResources).toHaveBeenCalledTimes(2);
 		const off = vi.fn();
 		api.onProviderLoginEvent.mockReturnValue(off);
-		api.startProviderLogin.mockResolvedValue({ ok: true });
+		api.startProviderLogin.mockImplementation(async ({ loginId }) => {
+			api.onProviderLoginEvent.mock.calls[0]?.[0]({ loginId, kind: "result", result: { ok: true } });
+		});
 		const login = (await import("./provider-login")).useProviderLoginStore;
 		await login.getState().startProviderLogin(providers("login-provider")[0] as ProviderInfo);
-		expect(api.loadModels).toHaveBeenCalledTimes(3);
+		await vi.waitFor(() => expect(api.loadModels).toHaveBeenCalledTimes(3));
 		expect(api.getLoadedResources).toHaveBeenCalledTimes(2);
 		expect(off).toHaveBeenCalledOnce();
 		expect(login.getState().login).toBeNull();

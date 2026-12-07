@@ -13,6 +13,7 @@ const fixture = vi.hoisted(() => {
 	const makeApi = () => {
 		const events = new Set<(payload: unknown) => void>();
 		const permissions = new Set<(payload: unknown) => void>();
+		const logins = new Set<(payload: unknown) => void>();
 		const meta = {
 			sessionId: "same-id",
 			sessionFile: "/same/history.jsonl",
@@ -24,6 +25,16 @@ const fixture = vi.hoisted(() => {
 		return {
 			events,
 			permissions,
+			logins,
+			startProviderLogin: vi.fn(async () => {}),
+			respondProviderLogin: vi.fn(async () => {}),
+			cancelProviderLogin: vi.fn(async () => {}),
+			onProviderLoginEvent: vi.fn((cb: (payload: unknown) => void) => {
+				logins.add(cb);
+				return () => {
+					logins.delete(cb);
+				};
+			}),
 			archiveSession: vi.fn(async () => ({
 				sessionId: "same-id",
 				sessionFile: "/same/history.jsonl",
@@ -165,7 +176,11 @@ import { createEnvironmentApi } from "../../preload/environment-api";
 import { getExecutionApi, subscribeExecutionEnvironments } from "./environment-api";
 import { registerEnvironment } from "./environment-registry";
 import { NEW_SESSION_DRAFT_KEY, newSessionDraftKey, useDraftStore } from "./stores/drafts";
-import { acceptSessionEvent } from "./stores/session-event-boundary";
+import {
+	acceptSessionEvent,
+	pauseEnvironmentEvents,
+	resumeEnvironmentEvents,
+} from "./stores/session-event-boundary";
 import { clearSessionHistory } from "./stores/session-history";
 import { loadOlderHistory } from "./stores/session-history-paging";
 import { useSessionWorkspaceStore } from "./stores/session-workspace";
@@ -241,6 +256,51 @@ it("shares one event bridge per environment and releases it with the last subscr
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "remote-data" };
 const disposers: Array<() => void> = [];
+
+describe("远端登录路由", () => {
+	it("登录、应答、取消与结果订阅保持原目标，流程和提示 ID 不改写", async () => {
+		const api = getExecutionApi(remote);
+		const notify = vi.fn();
+		const off = api.onProviderLoginEvent(notify);
+		try {
+			await api.startProviderLogin({ loginId: "login", providerId: "codex" });
+			await api.respondProviderLogin({ loginId: "login", promptId: "manual", value: "callback" });
+			await api.cancelProviderLogin({ loginId: "login" });
+			const payload = { loginId: "login", kind: "result", result: { ok: true } };
+			for (const listener of fixture.remote.logins) listener(payload);
+			expect(notify).toHaveBeenCalledWith(payload);
+			expect(fixture.remote.startProviderLogin).toHaveBeenCalledWith({
+				loginId: "login",
+				providerId: "codex",
+			});
+			expect(fixture.remote.respondProviderLogin).toHaveBeenCalledWith({
+				loginId: "login",
+				promptId: "manual",
+				value: "callback",
+			});
+			expect(fixture.remote.cancelProviderLogin).toHaveBeenCalledWith({ loginId: "login" });
+			expect(fixture.local.startProviderLogin).not.toHaveBeenCalled();
+		} finally {
+			off();
+		}
+		expect(fixture.remote.logins.size).toBe(0);
+	});
+	it("同步恢复期间仍可回答/取消已有登录，但不能开始新登录", async () => {
+		const api = getExecutionApi(remote);
+		pauseEnvironmentEvents(remote);
+		try {
+			await expect(api.startProviderLogin({ loginId: "new", providerId: "codex" })).rejects.toThrow(
+				"synchronizing",
+			);
+			await expect(
+				api.respondProviderLogin({ loginId: "login", promptId: "manual", value: "callback" }),
+			).resolves.toBeUndefined();
+			await expect(api.cancelProviderLogin({ loginId: "login" })).resolves.toBeUndefined();
+		} finally {
+			resumeEnvironmentEvents(remote);
+		}
+	});
+});
 
 describe("preload 远端事件代次隔离", () => {
 	it.each(["disconnected", "connecting", "connected"])(

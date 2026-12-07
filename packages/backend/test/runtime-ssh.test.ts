@@ -369,7 +369,13 @@ describe("SSH runtime boundary", () => {
 		});
 		connection.disconnect();
 	});
-	it.each(["abort", "getSessionHistoryPage"])(
+	it.each([
+		"abort",
+		"getSessionHistoryPage",
+		"startProviderLogin",
+		"respondProviderLogin",
+		"cancelProviderLogin",
+	])(
 		"rejects an incomplete contract missing required method %s before opening a business bridge",
 		async (missing) => {
 			const info = fixture.info as RuntimeInfo;
@@ -384,8 +390,23 @@ describe("SSH runtime boundary", () => {
 			expect(fixture.spawn).toHaveBeenCalledTimes(3);
 		},
 	);
-	it.each([2, 4, 5, 6])(
-		"rejects older event contract %s, including full-only history and mutation-classified exports",
+	it("rejects a runtime missing provider login events before opening a business bridge", async () => {
+		const info = fixture.info as RuntimeInfo;
+		fixture.info = {
+			...info,
+			subscriptions: info.subscriptions.filter((method) => method !== "onProviderLoginEvent"),
+		};
+		await expect(
+			SshRuntimeConnection.connect("company", {
+				signal: new AbortController().signal,
+				onEvent: () => {},
+				onClose: () => {},
+			}),
+		).rejects.toThrow("incompatible execution/event contract");
+		expect(fixture.spawn).toHaveBeenCalledTimes(3);
+	});
+	it.each([2, 4, 5, 6, 7, 8])(
+		"rejects older event contract %s, including login completion returned by invoke",
 		async (eventContract) => {
 			fixture.info = { ...(fixture.info as RuntimeInfo), eventContract };
 			await expect(

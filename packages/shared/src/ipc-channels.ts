@@ -91,7 +91,6 @@ import type {
 	CustomProviderUpdateInput,
 	ListProvidersOptions,
 	LoginEventPayload,
-	LoginResult,
 	ModelPrefs,
 	ProviderInfo,
 	ProviderTestResult,
@@ -850,12 +849,12 @@ export const SETTINGS_CHANNELS = {
 	)<{ enabled: boolean }, ModelPrefs>({ enabled: input.boolean }),
 	/** 只列内置与用户级 subagent（设置是全局配置，不绑定项目） */
 	listSubagents: ch("settings:listSubagents", "environment", "read")<void, SubagentInfo[]>(),
-	/** 启动 provider 交互登录（事件经 onProviderLoginEvent 推送，流程结束 resolve，取消不算错误） */
+	/** 启动 provider 交互登录（预检通过即返回；终态由 onProviderLoginEvent 的 result 事件推送） */
 	startProviderLogin: ch(
 		"settings:loginStart",
 		"environment",
 		"mutation",
-	)<{ loginId: string; providerId: string }, LoginResult>({ loginId: input.id, providerId: input.id }),
+	)<{ loginId: string; providerId: string }, void>({ loginId: input.id, providerId: input.id }),
 	/** 取消进行中的登录流程（未知 loginId 静默忽略） */
 	cancelProviderLogin: ch(
 		"settings:loginCancel",
@@ -937,6 +936,21 @@ export const SETTINGS_CHANNELS = {
 
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
+	/** Resolve only after the verified loopback callback listeners are ready. */
+	startLoginCallback: ch(
+		"loginCallback:start",
+		"desktop",
+	)<{ loginId: string; providerId: string; url: string }, { ready: boolean }>({
+		loginId: input.id,
+		providerId: input.id,
+		url: input.text,
+	}),
+	cancelLoginCallback: ch(
+		"loginCallback:cancel",
+		"desktop",
+	)<{ loginId: string }, void>({
+		loginId: input.id,
+	}),
 	getSessionSwitchFixtures: ch("app:sessionSwitchFixtures", "desktop", "read")<
 		void,
 		SessionSwitchFixture[]
@@ -1260,6 +1274,10 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
+	onLoginCallback: subscription<{ loginId: string; url: string }, "desktop">("desktop")(
+		"LoginCallback",
+		"loginCallback:received",
+	),
 	onChannelDataChanged: subscription<import("./collaboration-channels").ChannelDataChange>()(
 		"ChannelDataChanged",
 		"channel:dataChanged",

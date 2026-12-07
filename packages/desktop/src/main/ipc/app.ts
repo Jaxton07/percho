@@ -8,6 +8,7 @@ import { cancelComposerEditMenu, showComposerEditMenu } from "../composer-edit-m
 import { ensureDailyDir } from "../daily";
 import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-ui-state";
 import { checkoutBranch, getGitBranch, listGitBranches } from "../git";
+import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
 import { resolveExistingPath } from "../path-target";
 import {
@@ -45,6 +46,8 @@ function localDirectory(cwd: string | null): string | null {
  */
 export function registerAppIpc(backend: PiBackend): void {
 	registerInvokeHandlers(APP_CHANNELS, {
+		startLoginCallback,
+		cancelLoginCallback,
 		getSessionSwitchFixtures,
 		beginSessionSwitchProbe: beginIsolatedSessionSwitchProbe,
 		finishSessionSwitchProbe: async () => ({
@@ -55,6 +58,7 @@ export function registerAppIpc(backend: PiBackend): void {
 		setNotificationLanguage: ({ language }) => {
 			nativeNotifications.setLanguage(language);
 			windowLifecycle.setLanguage(language);
+			setLoginCallbackLanguage(language);
 		},
 		testTaskNotification: () => nativeNotifications.send("test"),
 		showComposerEditMenu,

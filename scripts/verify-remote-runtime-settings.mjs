@@ -49,7 +49,12 @@ await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve));
 let client, maintenance, authChild, maintenanceInput;
 try {
 	await cli("start");
-	client = await RuntimeClient.connect(socket);
+	let loginPrompt, loginResult;
+	client = await RuntimeClient.connect(socket, (method, payload) => {
+		if (method !== "onProviderLoginEvent" || payload.loginId !== "fixture-login") return;
+		if (payload.kind === "prompt") loginPrompt = payload.prompt;
+		if (payload.kind === "result") loginResult = payload.result;
+	});
 	await client.attach("settings-fixture");
 	await Promise.all([client.invoke("getLoadedSessions"), client.invoke("getPendingInteractions")]);
 	const providers = await client.invoke("listProviders", { options: { forceNetwork: false } });
@@ -87,10 +92,12 @@ try {
 	assert.equal((await stat(`${root}/agent/auth.json`)).mode & 0o777, 0o600);
 	assert.equal(JSON.parse(await readFile(`${root}/agent/auth.json`, "utf8"))["remote-settings"].key, fakeKey);
 	assert.equal(await readFile("/root/.pi/agent/auth.json", "utf8"), cliSentinel);
-	await assert.rejects(
-		client.invoke("startProviderLogin", { loginId: "unsupported", providerId: "openai" }),
-		/maintenance/,
-	);
+	// Stop at the SDK's method selector: exercise the packaged login without an account or network.
+	await client.invoke("startProviderLogin", { loginId: "fixture-login", providerId: "openai-codex" });
+	await until(() => loginPrompt?.type === "select", "Codex login methods");
+	assert.ok(loginPrompt.options.some((option) => option.id === "device_code"));
+	await client.invoke("cancelProviderLogin", { loginId: "fixture-login" });
+	await until(() => loginResult?.cancelled, "remote login cancellation event");
 	await assert.rejects(cli("auth", "--help"), /AUTH_OWNER_BUSY/);
 	await client.stop();
 	client.close();
@@ -154,7 +161,7 @@ try {
 			diagnosticsRedactedAndCleared: true,
 			existingCliUnchanged: true,
 			authModePrivate: true,
-			remoteDesktopLoginRejected: true,
+			remoteDesktopLoginCancellable: true,
 			sameSdkMaintenanceExecutable: true,
 			maintenanceSurvivesParentWithOwnerLock: true,
 			noCredentialInLogs: true,

@@ -1,164 +1,278 @@
-import type { LoginAuthPrompt, ProviderInfo } from "@percho/shared";
-import { LOCAL_ENVIRONMENT } from "@percho/shared";
+import type { EnvironmentRef, LoginAuthPrompt, ProviderInfo } from "@percho/shared";
+import { environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
-import { useSettingsStore } from "./settings";
+import { translate, useI18nStore } from "../i18n";
+import { useRemoteConnectionStore } from "./remote-connection";
+import { getSettingsStore } from "./settings";
 
-/** 交互登录（OAuth / api_key，如 Google Vertex）流程的 UI 状态机；事件来自 backend LoginService 桥接 */
+/** 一次登录始终归属于发起时的环境，不跟随设置页选择变化。 */
 export interface LoginFlowState {
-	/** renderer 生成的流程 id（事件归属/应答/取消关联） */
 	loginId: string;
+	environment: EnvironmentRef;
 	providerId: string;
 	providerName: string;
-	/** 登录形态：oauth=订阅登录；apiKey=交互式 api_key 登录（Vertex 的 ADC/服务账号等） */
 	loginKind?: "oauth" | "apiKey";
-	/** 最新 progress/info 文案（SDK 原文） */
 	statusLine?: string;
-	/** info 事件附带的链接 */
 	infoLinks?: readonly { url: string; label?: string }[];
-	/** 浏览器授权地址（auth_url 事件；收到时自动开一次浏览器） */
 	authUrl?: { url: string; instructions?: string };
-	/** 设备码（device_code 事件；SDK 侧自行轮询） */
+	/** 本机不能接收远端浏览器跳回，保留手动粘贴。 */
+	callbackUnavailable?: boolean;
 	deviceCode?: { userCode: string; verificationUri: string; expiresInSeconds?: number };
-	/** 当前挂起的输入/选择提示（应答或 prompt-cancel 后清空） */
 	pendingPrompt?: { promptId: string; prompt: LoginAuthPrompt };
-	/** 流程已结束但失败（保留对话框展示错误；cancelled 直接关闭不设此字段） */
 	error?: string;
 }
 
 interface ProviderLoginStore {
-	/** 进行中的订阅登录流程（同一时刻一个；null = 无） */
 	login: LoginFlowState | null;
-	/** 启动 provider 交互登录（OAuth / api_key）；事件驱动 login 状态机，结束自动收尾 */
-	startProviderLogin: (provider: ProviderInfo) => Promise<void>;
-	/** 应答登录中的输入/选择提示 */
+	startProviderLogin: (provider: ProviderInfo, environment?: EnvironmentRef) => Promise<void>;
 	respondLoginPrompt: (value: string) => void;
-	/** 取消进行中的登录（invoke 收尾时统一清空状态） */
 	cancelProviderLogin: () => void;
-	/** 关闭登录对话框（错误态保留展示时用） */
 	dismissLogin: () => void;
 }
 
+let disposeActive: (() => void) | undefined;
+
 export const useProviderLoginStore = create<ProviderLoginStore>((set, get) => ({
 	login: null,
-
-	startProviderLogin: async (provider) => {
+	startProviderLogin: async (provider, environment = LOCAL_ENVIRONMENT) => {
 		if (get().login) return;
 		const loginId = `login-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+		const api = getExecutionApi(environment);
+		const desktop = getPi();
+		let disposed = false;
+		let browserOpened = false;
+		let callbackReceived = false;
+		let callbackUrl: string | undefined;
+		const subscriptions: Array<() => void> = [];
+		const current = () => !disposed && get().login?.loginId === loginId;
+		const cancelCallback = () => {
+			if (environment.kind === "ssh") void desktop.cancelLoginCallback({ loginId }).catch(() => {});
+		};
+		const dispose = () => {
+			if (disposed) return;
+			disposed = true;
+			for (const off of subscriptions) off();
+			callbackUrl = undefined;
+			cancelCallback();
+			if (disposeActive === dispose) {
+				disposeActive = undefined;
+			}
+		};
+		const fail = (error: string, cancelRemote = false) => {
+			if (!current()) return;
+			set((state) => ({ login: state.login && { ...state.login, pendingPrompt: undefined, error } }));
+			dispose();
+			if (cancelRemote) void api.cancelProviderLogin({ loginId }).catch(() => {});
+		};
+		// 自动回填只消费这次流程的第一个合法跳回，绝不回答 select/text/secret。
+		const submitCallback = () => {
+			const state = get().login;
+			if (!current() || callbackUrl === undefined || state?.pendingPrompt?.prompt.type !== "manual_code")
+				return;
+			const { promptId } = state.pendingPrompt;
+			const value = callbackUrl;
+			callbackUrl = undefined;
+			void api.respondProviderLogin({ loginId, promptId, value }).then(
+				() => {
+					const latest = get().login;
+					if (current() && latest?.pendingPrompt?.promptId === promptId) {
+						set({ login: { ...latest, pendingPrompt: undefined } });
+					}
+				},
+				(error) => {
+					// 已撤销的提示丢弃即可；仍在等待时按调用失败收尾，不留下远端挂起流程。
+					if (current() && get().login?.pendingPrompt?.promptId === promptId) {
+						fail(error instanceof Error ? error.message : String(error), true);
+					}
+				},
+			);
+		};
+		disposeActive = dispose;
 		set({
 			login: {
 				loginId,
+				environment,
 				providerId: provider.id,
 				providerName: provider.name,
 				loginKind: provider.oauth ? "oauth" : provider.apiKeyLogin ? "apiKey" : undefined,
 			},
 		});
-		// 每个流程只自动开一次浏览器（auth_url 可能重复发）
-		let browserOpened = false;
-		// 先订阅再 invoke：事件可能在 invoke 返回前到达
-		const unsubscribe = getExecutionApi(LOCAL_ENVIRONMENT).onProviderLoginEvent((payload) => {
-			if (payload.loginId !== loginId) return;
-			const state = get().login;
-			if (!state || state.loginId !== loginId) return;
-			if (payload.kind === "prompt") {
-				set({ login: { ...state, pendingPrompt: { promptId: payload.promptId, prompt: payload.prompt } } });
-				return;
-			}
-			if (payload.kind === "prompt-cancel") {
-				if (state.pendingPrompt?.promptId === payload.promptId) {
-					set({ login: { ...state, pendingPrompt: undefined } });
+		const openBrowser = async (url: string) => {
+			if (browserOpened) return;
+			browserOpened = true;
+			if (environment.kind === "ssh") {
+				let ready = false;
+				try {
+					({ ready } = await desktop.startLoginCallback({ loginId, providerId: provider.id, url }));
+				} catch {
+					// 接收器不可用不妨碍用户在远端手动粘贴。
 				}
-				return;
-			}
-			const event = payload.event;
-			if (event.type === "auth_url") {
-				set({ login: { ...state, authUrl: { url: event.url, instructions: event.instructions } } });
-				if (!browserOpened) {
-					browserOpened = true;
-					void getPi().openExternal({ url: event.url });
+				const latest = get().login;
+				if (!current() || !latest) {
+					cancelCallback();
+					return;
 				}
-			} else if (event.type === "device_code") {
-				set({
-					login: {
-						...state,
-						deviceCode: {
-							userCode: event.userCode,
-							verificationUri: event.verificationUri,
-							expiresInSeconds: event.expiresInSeconds,
-						},
-					},
-				});
-			} else if (event.type === "progress") {
-				set({ login: { ...state, statusLine: event.message } });
-			} else if (event.type === "info") {
-				set({ login: { ...state, statusLine: event.message, infoLinks: event.links } });
+				if (!ready) {
+					set({ login: { ...latest, callbackUnavailable: true } });
+					// 不把授权结果自动送往未知的本机端口监听者；用户仍可主动打开或复制链接。
+					return;
+				}
 			}
-		});
+			if (current()) {
+				try {
+					await desktop.openExternal({ url });
+				} catch (error) {
+					fail(error instanceof Error ? error.message : String(error), true);
+				}
+			}
+		};
 		try {
-			const result = await getExecutionApi(LOCAL_ENVIRONMENT).startProviderLogin({
-				loginId,
-				providerId: provider.id,
-			});
-			if (result.ok) {
-				set({ login: null });
-				// 凭证已持久化并同步运行时：刷新 provider 徽章 + 模型选择器
-				await useSettingsStore.getState().refreshAfterMutation("provider");
-			} else if (result.cancelled) {
-				set({ login: null });
-			} else {
-				const state = get().login;
-				if (state) {
-					set({
-						login: { ...state, pendingPrompt: undefined, error: result.error ?? "unknown error" },
-					});
-				}
+			// 先订阅所有通知，再发起登录/接收跳回，避免快速完成时漏事件。
+			if (environment.kind === "ssh") {
+				subscriptions.push(
+					desktop.onLoginCallback((payload) => {
+						if (!current() || !browserOpened || callbackReceived || payload.loginId !== loginId) return;
+						callbackReceived = true;
+						// 主进程已校验跳回来源；SDK 的手动输入不识别 OAuth 错误，不能当授权码提交。
+						if (new URL(payload.url).searchParams.has("error")) {
+							fail(
+								translate(useI18nStore.getState().language, "settings.login.authorizationNotGranted"),
+								true,
+							);
+							return;
+						}
+						callbackUrl = payload.url;
+						submitCallback();
+					}),
+				);
+				const baseline = useRemoteConnectionStore.getState().status;
+				const checkConnection = () => {
+					const status = useRemoteConnectionStore.getState().status;
+					if (
+						status.state !== "connected" ||
+						!status.environment ||
+						environmentKey(status.environment) !== environmentKey(environment) ||
+						status.generation !== baseline.generation ||
+						status.instanceId !== baseline.instanceId
+					) {
+						fail(translate(useI18nStore.getState().language, "remote.authDisconnected"));
+					}
+				};
+				subscriptions.push(useRemoteConnectionStore.subscribe(checkConnection));
+				checkConnection();
+				if (!current()) return;
 			}
+			subscriptions.push(
+				api.onProviderLoginEvent((payload) => {
+					const state = get().login;
+					if (!current() || !state || payload.loginId !== loginId) return;
+					if (payload.kind === "result") {
+						const { result } = payload;
+						if (result.ok || result.cancelled) {
+							dispose();
+							set({ login: null });
+						} else fail(result.error ?? "unknown error");
+						if (result.ok) void getSettingsStore(environment).getState().refreshAfterMutation("provider");
+						return;
+					}
+					if (payload.kind === "prompt") {
+						let prompt = payload.prompt;
+						// Radius 浏览器流程只等待远端监听，没有 manual_code；SSH 只能走设备码。
+						if (
+							environment.kind === "ssh" &&
+							provider.id === "radius" &&
+							!provider.custom &&
+							prompt.type === "select" &&
+							prompt.options.some((option) => option.id === "browser") &&
+							prompt.options.some((option) => option.id === "device-code")
+						) {
+							prompt = { ...prompt, options: prompt.options.filter((option) => option.id === "device-code") };
+						}
+						set({
+							login: { ...state, pendingPrompt: { promptId: payload.promptId, prompt } },
+						});
+						submitCallback();
+						return;
+					}
+					if (payload.kind === "prompt-cancel") {
+						if (state.pendingPrompt?.promptId === payload.promptId) {
+							if (state.pendingPrompt.prompt.type === "manual_code") callbackUrl = undefined;
+							set({ login: { ...state, pendingPrompt: undefined } });
+						}
+						return;
+					}
+					const event = payload.event;
+					if (event.type === "auth_url") {
+						set({ login: { ...state, authUrl: { url: event.url, instructions: event.instructions } } });
+						void openBrowser(event.url);
+					} else if (event.type === "device_code") {
+						set({
+							login: {
+								...state,
+								deviceCode: {
+									userCode: event.userCode,
+									verificationUri: event.verificationUri,
+									expiresInSeconds: event.expiresInSeconds,
+								},
+							},
+						});
+					} else if (event.type === "progress") {
+						set({ login: { ...state, statusLine: event.message } });
+					} else if (event.type === "info") {
+						set({ login: { ...state, statusLine: event.message, infoLinks: event.links } });
+					}
+				}),
+			);
+			await api.startProviderLogin({ loginId, providerId: provider.id });
 		} catch (error) {
-			// invoke 层错误（并发守卫等）：保留对话框展示
-			const state = get().login;
-			if (state) {
-				set({
-					login: {
-						...state,
-						pendingPrompt: undefined,
-						error: error instanceof Error ? error.message : String(error),
-					},
-				});
-			}
-		} finally {
-			unsubscribe();
+			fail(error instanceof Error ? error.message : String(error), true);
 		}
 	},
 
-	/** 应答登录 prompt：await IPC 成功才清 pendingPrompt；失败恢复 prompt + 记 error（可重答）。
-	 * 注意竞态：SDK 在同一事件循环内会连续发多个 prompt（如 Vertex 的 select→info→text 链），
-	 * 新 prompt 事件可能先于本次 IPC reply 到达——清理必须只针对「仍是本次应答的 promptId」，否则会误清新 prompt（2026-09-05 实测发现）。 */
 	respondLoginPrompt: async (value) => {
 		const state = get().login;
-		if (!state?.pendingPrompt) return;
+		if (!state?.pendingPrompt || state.error) return;
 		const { promptId } = state.pendingPrompt;
 		try {
-			await getExecutionApi(LOCAL_ENVIRONMENT).respondProviderLogin({
+			await getExecutionApi(state.environment).respondProviderLogin({
 				loginId: state.loginId,
 				promptId,
 				value,
 			});
-			set((s) => {
-				if (!s.login?.pendingPrompt || s.login.pendingPrompt.promptId !== promptId) return {};
-				return { login: { ...s.login, pendingPrompt: undefined } };
-			});
+			set((s) =>
+				s.login?.loginId === state.loginId && s.login.pendingPrompt?.promptId === promptId
+					? { login: { ...s.login, pendingPrompt: undefined } }
+					: {},
+			);
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			set((s) => (s.login ? { login: { ...s.login, error: message } } : {}));
+			const latest = get().login;
+			if (latest?.loginId !== state.loginId || latest.pendingPrompt?.promptId !== promptId) return;
+			disposeActive?.();
+			set({
+				login: {
+					...latest,
+					pendingPrompt: undefined,
+					error: error instanceof Error ? error.message : String(error),
+				},
+			});
+			void getExecutionApi(state.environment)
+				.cancelProviderLogin({ loginId: state.loginId })
+				.catch(() => {});
 		}
 	},
-
 	cancelProviderLogin: () => {
 		const state = get().login;
 		if (!state) return;
-		void getExecutionApi(LOCAL_ENVIRONMENT).cancelProviderLogin({ loginId: state.loginId });
+		disposeActive?.();
+		set({ login: null });
+		void getExecutionApi(state.environment)
+			.cancelProviderLogin({ loginId: state.loginId })
+			.catch(() => {});
 	},
-
-	dismissLogin: () => set({ login: null }),
+	dismissLogin: () => {
+		disposeActive?.();
+		set({ login: null });
+	},
 }));

@@ -10,6 +10,7 @@ import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
+import { shutdownLoginCallbacks } from "./login-callback-desktop";
 import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
@@ -151,6 +152,7 @@ installAppShutdown(app, async () => {
 	windowLifecycle.markQuitting();
 	uiPluginsManager?.disposeWatcher();
 	const results = await Promise.allSettled([
+		shutdownLoginCallbacks(),
 		backend?.shutdown(),
 		lanObserver?.stop(),
 		remoteConnectionManager.shutdown(),

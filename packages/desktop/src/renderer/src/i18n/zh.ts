@@ -244,11 +244,12 @@ export const zh = {
 		remoteProject: "远端项目",
 		unavailableEnvironment: "原远端（连接不可用）",
 		authHint:
-			"远端使用自己的模型配置和凭据，可在这里保存 API key 或自定义服务商。交互式登录请使用远端维护入口；不会复制本机账号。",
+			"远端使用自己的模型配置和凭据，可在这里保存 API key、添加自定义服务商或直接登录订阅；不会复制本机账号。",
+		authDisconnected: "与远端的连接已断开",
 		authInstructions: "查看终端登录步骤",
 		authStopFirst: "先在“SSH 连接”中停止服务并确认退出，再在外部终端连接原服务器：",
 		authRunRemotely:
-			"进入服务器终端后运行同版维护入口，使用 /login；MCP 授权使用 /mcp login。服务存活时维护入口会拒绝启动：",
+			"MCP 授权或桌面登录不可用时，在服务器终端运行同版维护入口：订阅登录使用 /login，MCP 授权使用 /mcp login。服务存活时维护入口会拒绝启动：",
 		authFinish:
 			"登录完成后退出终端维护，再回 Percho 点“连接”并刷新模型。凭据仅保存在以下 Percho 专属目录，不与现有 Pi CLI 共享：",
 		stopping: "正在停止服务",
@@ -1115,7 +1116,12 @@ export const zh = {
 		login: {
 			title: "订阅登录 · {name}",
 			apiKeyTitle: "登录 · {name}",
-			browserHint: "授权页面已在浏览器中打开；没有自动完成时，把浏览器地址栏最终的回调地址粘贴到下方输入框",
+			browserHint: "请在浏览器中完成授权；没有自动完成时，将最终的跳回地址或授权码粘贴到下方输入框",
+			authorizationNotGranted: "服务商未授予访问权限。你可以重新发起登录。",
+			copyLink: "复制登录链接",
+			linkCopied: "已复制",
+			callbackUnavailable:
+				"自动回填不可用。请打开或复制登录链接，可在其他浏览器或设备完成授权，再将最终的跳回地址或授权码手动粘贴到下方；也可取消并改用设备码登录（如支持）。",
 			deviceCodeHint: "在打开的验证页面输入以下代码",
 			deviceCodeExpires: "代码 {minutes} 分钟内有效",
 			waiting: "等待授权完成…",

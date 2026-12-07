@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { Rect, ThemeMode } from "@percho/shared";
 import { BrowserWindow, nativeTheme, shell } from "electron";
 import { attachComposerEditMenu } from "./composer-edit-menu";
+import { attachLoginCallbacks } from "./login-callback-desktop";
 import { taskNotificationNavigation } from "./task-notifications";
 import { saveUiState, saveUiStateSync } from "./ui-state";
 import {
@@ -123,6 +124,7 @@ export function createWindow(
 	windowLifecycle.bind(window);
 	lockWindowZoom(window);
 	attachComposerEditMenu(window);
+	attachLoginCallbacks(window);
 	window.once("ready-to-show", () => {
 		if (windowLifecycle.isQuitting || window.isDestroyed()) return;
 		window.show();

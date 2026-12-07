@@ -4,18 +4,20 @@ import type { PiBackend } from "../src/pi-backend";
 import { remoteAuthGuide } from "../src/runtime/ssh";
 
 describe("remote authentication boundary", () => {
-	it("rejects interactive login before starting any provider or callback, while retaining the local flow", async () => {
-		const startLogin = vi.fn(async () => ({ ok: true }));
-		const backend = { login: { startLogin } } as unknown as PiBackend;
-		expect(() =>
-			createExecutionHandlers(backend, { allowInteractiveAuth: false }).startProviderLogin({
-				loginId: "login",
-				providerId: "provider",
-			}),
-		).toThrow("maintenance");
-		expect(startLogin).not.toHaveBeenCalled();
-		await createExecutionHandlers(backend).startProviderLogin({ loginId: "local", providerId: "provider" });
-		expect(startLogin).toHaveBeenCalledWith("local", "provider");
+	it("本机与远端共用登录受理、应答和取消入口，不过滤登录方式", async () => {
+		const startLogin = vi.fn(async () => {});
+		const respond = vi.fn();
+		const cancel = vi.fn();
+		const backend = { login: { startLogin, respond, cancel } } as unknown as PiBackend;
+		const handlers = createExecutionHandlers(backend);
+		await expect(
+			handlers.startProviderLogin({ loginId: "remote", providerId: "provider" }),
+		).resolves.toBeUndefined();
+		handlers.respondProviderLogin({ loginId: "remote", promptId: "prompt", value: "device_code" });
+		handlers.cancelProviderLogin({ loginId: "remote" });
+		expect(startLogin).toHaveBeenCalledWith("remote", "provider");
+		expect(respond).toHaveBeenCalledWith("remote", "prompt", "device_code");
+		expect(cancel).toHaveBeenCalledWith("remote");
 	});
 	it("uses the original installed release and quotes the remote executable literally", () => {
 		const guide = remoteAuthGuide("company-dev", "/home/a'b/node", "0.6.5-linux-arm64");

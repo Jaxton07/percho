@@ -256,12 +256,13 @@ export const en: Messages = {
 		remoteProject: "Remote project",
 		unavailableEnvironment: "Original remote (connection unavailable)",
 		authHint:
-			"The remote uses its own models and credentials. Save API keys or custom providers here. Interactive login uses remote terminal maintenance; local accounts are never copied.",
+			"The remote uses its own models and credentials. Save API keys, add custom providers, or sign in to subscriptions here; local accounts are never copied.",
+		authDisconnected: "The connection to the remote has been lost",
 		authInstructions: "Show terminal login steps",
 		authStopFirst:
 			"Stop the service in SSH connection and confirm exit, then connect to the original server in an external terminal:",
 		authRunRemotely:
-			"Inside the server terminal, run the same-version maintenance entry and use /login, or /mcp login for MCP authorization. Maintenance refuses to start while the service owns the data directory:",
+			"For MCP authorization or when desktop sign-in is unavailable, run the same-version maintenance entry in the server terminal: /login for subscriptions, or /mcp login for MCP authorization. Maintenance refuses to start while the service owns the data directory:",
 		authFinish:
 			"Exit maintenance after login, reconnect in Percho, and refresh models. Credentials stay in this Percho-only directory, separate from an existing Pi CLI:",
 		stopping: "Stopping service",
@@ -1158,7 +1159,12 @@ export const en: Messages = {
 			title: "Subscription sign-in · {name}",
 			apiKeyTitle: "Sign in · {name}",
 			browserHint:
-				"Authorization page opened in your browser. If it doesn't complete automatically, paste the final redirect URL from the browser address bar into the input below",
+				"Complete authorization in your browser. If sign-in does not finish automatically, paste the final redirect URL or authorization code below.",
+			authorizationNotGranted: "The provider did not grant access. You can start sign-in again.",
+			copyLink: "Copy sign-in link",
+			linkCopied: "Copied",
+			callbackUnavailable:
+				"Automatic callback is unavailable. Open or copy the sign-in link to authorize in another browser or on another device, then paste the final redirect URL or authorization code below. You can also cancel and choose device-code sign-in if supported.",
 			deviceCodeHint: "Enter this code on the verification page",
 			deviceCodeExpires: "Code expires in {minutes} min",
 			waiting: "Waiting for authorization…",

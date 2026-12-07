@@ -141,9 +141,10 @@ export type LoginEventPayload = { loginId: string } & (
 	| { kind: "event"; event: LoginAuthEvent }
 	| { kind: "prompt"; promptId: string; prompt: LoginAuthPrompt }
 	| { kind: "prompt-cancel"; promptId: string }
+	| { kind: "result"; result: LoginResult }
 );
 
-/** 登录流程最终结果（settings:loginStart 的 invoke 返回值；取消不算错误） */
+/** 已受理登录的最终结果（经 settings:loginEvent 推送；取消不算错误） */
 export interface LoginResult {
 	ok: boolean;
 	/** 用户主动取消（或 SDK 侧流程中止） */

@@ -192,7 +192,7 @@ describe("只读检视不是第二个SDK会话", () => {
 		await writeFile(file, rows.join("\n"));
 		const before = await readFile(file);
 		const { backend: b, modelRuntimeFactory } = backend(),
-			handlers = createExecutionHandlers(b, { allowInteractiveAuth: false });
+			handlers = createExecutionHandlers(b);
 		await b.openSession(file);
 		const full = await handlers.getSessionBaseline({ sessionId: "child", imageMode: "references" });
 		expect(full.transcript.history).toBeUndefined();
@@ -225,7 +225,7 @@ describe("只读检视不是第二个SDK会话", () => {
 	});
 	it("生产handler与分块协议传递引用基线和单图原字节，不接受路径式读取", async () => {
 		const { backend: b } = backend(),
-			handlers = createExecutionHandlers(b, { allowInteractiveAuth: false });
+			handlers = createExecutionHandlers(b);
 		const requests = new PassThrough(),
 			responses = new PassThrough(),
 			writer = new RuntimeWriter(responses);

@@ -1,13 +1,22 @@
 import { Duplex, PassThrough } from "node:stream";
-import { executionContract, REMOTE_PROTOCOL_VERSION, type RuntimeRequest } from "@percho/shared";
+import {
+	CHANNEL_TABLE,
+	executionContract,
+	REMOTE_PROTOCOL_VERSION,
+	type RuntimeRequest,
+} from "@percho/shared";
 import { createExecutionHandlers } from "../../src/execution-handlers";
 import type { PiBackend } from "../../src/pi-backend";
 import { RuntimeClient } from "../../src/runtime/client";
+import { bindExecutionEvents } from "../../src/runtime/events";
 import { RuntimeWriter, readRuntimeFrames } from "../../src/runtime/frames";
+import { MutationBook } from "../../src/runtime/mutations";
 
 /** 模拟attach桥；真实生产handler/分块编解码，不是SSH/Linux宿主证据。 */
 export function runtimeLoopback(backend: PiBackend, directory: string) {
-	const handlers = createExecutionHandlers(backend, { allowInteractiveAuth: false });
+	const handlers = createExecutionHandlers(backend);
+	const mutations = new MutationBook();
+	mutations.beginEpoch(1);
 	const requests = new PassThrough(),
 		responses = new PassThrough(),
 		writer = new RuntimeWriter(responses);
@@ -47,11 +56,24 @@ export function runtimeLoopback(backend: PiBackend, directory: string) {
 				}
 				if (request.type !== "invoke") return;
 				try {
-					writer.write({
-						type: "result",
-						id: request.id,
-						result: await handlers[request.method](request.args),
-					});
+					const definition = CHANNEL_TABLE[request.method];
+					const execute = () => {
+						definition.validate(request.args);
+						return handlers[request.method](request.args);
+					};
+					const validate = () => definition.validate(request.args);
+					const result =
+						definition.operation === "mutation"
+							? await mutations.submit(
+									1,
+									request.mutationSeq as number,
+									request.method,
+									request.args,
+									validate,
+									execute,
+								)
+							: await execute();
+					writer.write({ type: "result", id: request.id, result });
 				} catch (error) {
 					writer.write({
 						type: "result",
@@ -65,20 +87,18 @@ export function runtimeLoopback(backend: PiBackend, directory: string) {
 		() => client.close(),
 	);
 	requests.on("data", reader);
-	const off = backend.onEvent((sessionId, event, sequence) =>
-		writer.write(
-			{
-				type: "event",
-				method: "onEvent",
-				payload: { sessionId, event, sequence, instanceId: "loopback", epoch: 1 },
-			},
-			true,
-		),
+	const off = bindExecutionEvents(backend, (method, payload) =>
+		writer.write({
+			type: "event",
+			method,
+			payload: method === "onEvent" ? { ...(payload as object), instanceId: "loopback", epoch: 1 } : payload,
+		}),
 	);
 	return {
 		client,
 		events,
 		chunkCount: () => chunks,
+		heartbeat: (nonce: string) => writer.write({ type: "ping", nonce, instanceId: "loopback", epoch: 1 }),
 		close: () => {
 			off();
 			client.close();
