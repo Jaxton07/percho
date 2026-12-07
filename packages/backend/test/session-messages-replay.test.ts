@@ -2,7 +2,6 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { messagesToUIMessages } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 import {
-	assignEntryIds,
 	readSessionMessagesFromContent,
 	toBranchSessionMessages,
 	toSessionMessages,
@@ -398,7 +397,7 @@ describe("正文 + 后置工具拆分消息的错误字段与重试定位", () =
 		]);
 	});
 
-	it("assignEntryIds 同毫秒两条 assistant entry：错误拆分尾片复用第一条 entryId 且不抢占第二条", () => {
+	it("同毫秒两条 assistant entry：错误拆分尾片沿用自身 entryId，不抢占下一条", () => {
 		const firstEntry = {
 			type: "message",
 			id: "entry-split-err",
@@ -425,13 +424,7 @@ describe("正文 + 后置工具拆分消息的错误字段与重试定位", () =
 			},
 		} as unknown as SessionEntry;
 
-		const messages = toSessionMessages([
-			(firstEntry as Extract<SessionEntry, { type: "message" }>).message,
-			(secondEntry as Extract<SessionEntry, { type: "message" }>).message,
-		]);
-		assignEntryIds(messages, [firstEntry, secondEntry]);
-
-		expect(messages).toHaveLength(3);
+		const messages = toBranchSessionMessages([firstEntry, secondEntry]);
 		expect(messages.map((m) => m.entryId)).toEqual(["entry-split-err", "entry-split-err", "entry-next-ok"]);
 
 		const ui = messagesToUIMessages(messages);
@@ -448,68 +441,5 @@ describe("正文 + 后置工具拆分消息的错误字段与重试定位", () =
 			text: "同毫秒后续回复",
 			entryId: "entry-next-ok",
 		});
-
-		expect(toBranchSessionMessages([firstEntry, secondEntry]).map((m) => m.entryId)).toEqual([
-			"entry-split-err",
-			"entry-split-err",
-			"entry-next-ok",
-		]);
-	});
-
-	it("assignEntryIds 遇到前导无正文 meta + 带正文 generation:null 片段仍正常消费一次队列", () => {
-		const firstEntry = {
-			type: "message",
-			id: "entry-ui-split",
-			parentId: null,
-			timestamp: "2026-01-01T00:00:06.000Z",
-			message: {
-				role: "assistant",
-				content: [{ type: "text", text: "含前置展示结果的正文" }],
-				stopReason: "stop",
-				timestamp: 6000,
-			},
-		} as unknown as SessionEntry;
-		const secondEntry = {
-			type: "message",
-			id: "entry-after-ui-split",
-			parentId: "entry-ui-split",
-			timestamp: "2026-01-01T00:00:06.000Z",
-			message: {
-				role: "assistant",
-				content: [{ type: "text", text: "同毫秒下一条" }],
-				stopReason: "stop",
-				timestamp: 6000,
-			},
-		} as unknown as SessionEntry;
-
-		const messages = [
-			{
-				role: "assistant" as const,
-				text: "",
-				thinking: "t",
-				tools: [],
-				images: [],
-				timestamp: 6000,
-			},
-			{
-				role: "assistant" as const,
-				text: "含前置展示结果的正文",
-				thinking: "",
-				tools: [],
-				generation: null,
-				images: [],
-				timestamp: 6000,
-			},
-			{
-				role: "assistant" as const,
-				text: "同毫秒下一条",
-				thinking: "",
-				tools: [],
-				images: [],
-				timestamp: 6000,
-			},
-		];
-		assignEntryIds(messages, [firstEntry, secondEntry]);
-		expect(messages.map((m) => m.entryId)).toEqual([undefined, "entry-ui-split", "entry-after-ui-split"]);
 	});
 });

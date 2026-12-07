@@ -456,11 +456,6 @@ export function toSessionMessages(
 	return out;
 }
 
-function matchEntryId(table: Map<number, string[]>, message: { timestamp: number; entryId?: string }): void {
-	const id = table.get(message.timestamp)?.shift();
-	if (id && !message.entryId) message.entryId = id;
-}
-
 /**
  * 配对消息与会话树 entry id（assistant 供 fork 定位、user 供撤回定位）：branch 上
  * 同角色消息 entry 按 timestamp 建队列，与上下文消息同序消费；compaction 只截断更早
@@ -480,29 +475,19 @@ export function assignEntryIds(messages: SessionMessage[], branch: readonly Sess
 		if (queue) queue.push(e.id);
 		else table.set(m.timestamp, [e.id]);
 	}
-	let lastAssistantEntryId: string | undefined;
 	for (const message of messages) {
 		// 无正文的拆分消息（同 turn 正文后的工具组）不参与配对：无 fork 按钮不消费 entry 队列，
 		// 避免挤占后续正文消息的 entryId（同 ms timestamp 碰撞时）
 		if (message.role === "assistant") {
-			// 正文后的无正文拆分尾片（generation===null 且 !text）：主消息已消费队列，此处只复用 entryId 供错误重试。
-			// ui-result-history 拆出的正文段虽也是 generation===null，但前导 :meta 无正文未消费队列，须照常走下方消费。
-			if (!message.text && message.generation === null) {
-				if (message.stopReason === "error" && !message.entryId && lastAssistantEntryId) {
-					message.entryId = lastAssistantEntryId;
-				}
-				continue;
-			}
 			// Empty failed rounds still need their authoritative entry for retry after reconnect.
-			if (message.text || message.stopReason === "error") {
-				matchEntryId(assistantByTimestamp, message);
-				lastAssistantEntryId = message.entryId;
-			}
+			if (!message.text && message.stopReason !== "error") continue;
+			const id = assistantByTimestamp.get(message.timestamp)?.shift();
+			if (id && !message.entryId) message.entryId = id;
 			continue;
 		}
 		if (message.role === "user") {
-			lastAssistantEntryId = undefined;
-			matchEntryId(userByTimestamp, message);
+			const id = userByTimestamp.get(message.timestamp)?.shift();
+			if (id && !message.entryId) message.entryId = id;
 		}
 	}
 }
