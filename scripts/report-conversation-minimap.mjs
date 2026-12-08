@@ -19,34 +19,32 @@ export function summarize(results) {
 			groups.set(key, group);
 		}
 	}
-	return [...groups].map(([name, samples]) => ({
-		name,
-		count: samples.length,
-		medianMs: percentile(
-			samples.map((sample) => sample.elapsedMs),
-			0.5,
-		),
-		p95Ms: percentile(
-			samples.map((sample) => sample.elapsedMs),
-			0.95,
-		),
-		frameP95Ms: percentile(
-			samples.flatMap((sample) => sample.frames),
-			0.95,
-		),
-		longTasks: samples.reduce((sum, sample) => sum + sample.longTasks.length, 0),
-		maxRows: Math.max(...samples.map((sample) => sample.rows)),
-		maxRailMounted: Math.max(...samples.map((sample) => sample.railMounted)),
-		inputP95Ms: samples.some((sample) => sample.inputs?.length)
-			? percentile(
-					samples
-						.flatMap((sample) => sample.inputs ?? [])
-						.filter((input) => input.duringStream)
-						.map((input) => input.ms),
-					0.95,
-				)
-			: null,
-	}));
+	return [...groups].map(([name, samples]) => {
+		const liveInputs = samples
+			.flatMap((sample) => sample.inputs ?? [])
+			.filter((input) => input.duringStream)
+			.map((input) => input.ms);
+		return {
+			name,
+			count: samples.length,
+			medianMs: percentile(
+				samples.map((sample) => sample.elapsedMs),
+				0.5,
+			),
+			p95Ms: percentile(
+				samples.map((sample) => sample.elapsedMs),
+				0.95,
+			),
+			frameP95Ms: percentile(
+				samples.flatMap((sample) => sample.frames),
+				0.95,
+			),
+			longTasks: samples.reduce((sum, sample) => sum + sample.longTasks.length, 0),
+			maxRows: Math.max(...samples.map((sample) => sample.rows)),
+			maxRailMounted: Math.max(...samples.map((sample) => sample.railMounted)),
+			inputP95Ms: liveInputs.length ? percentile(liveInputs, 0.95) : null,
+		};
+	});
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

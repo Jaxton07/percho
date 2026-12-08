@@ -428,7 +428,7 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 				},
 			]);
 			await waitFor(
-				"document.querySelector('.activity-status-label')?.textContent === 'Waiting for subagent tasks to finish'",
+				"document.querySelector('.activity-status-label')?.textContent === 'Dispatching subagent tasks'",
 				"A new-message subagent must outrank the previous message tool",
 				7000,
 			);

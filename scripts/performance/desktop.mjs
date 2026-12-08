@@ -17,6 +17,7 @@ import {
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { transform } from "esbuild";
@@ -207,6 +208,8 @@ async function startDesktop(
 		userDataDir = `${dataArg}-dev`;
 	await mkdir(agentDir, { recursive: true, mode: 0o700 });
 	assert.equal(await realpath(agentDir), agentDir, "Agent directory must not contain symlinks");
+	validateNoSymlinks(join(agentDir, "sessions"));
+	await mkdir(join(agentDir, "sessions"), { recursive: true, mode: 0o700 });
 	// Fixtures never execute project resources. Restrict only this private agent, not the user's trust policy.
 	validateNoSymlinks(join(agentDir, "settings.json"));
 	const settings = SettingsManager.create(dataRoot, agentDir, { projectTrusted: false });
@@ -362,12 +365,13 @@ async function startDesktop(
 		assert.equal(await pidAt(cdpPort), pid, "Debug ports belong to different processes");
 		main = boundedClient(await connect(inspectPort));
 		const identity = await main.eval(
-			`(()=>{const e=process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')('electron');return {pid:process.pid,argv:process.argv,cwd:process.cwd(),appPath:e.app.getAppPath(),exe:e.app.getPath('exe'),userData:e.app.getPath('userData'),owner:process.env.MINIMAP_OWNER}})()`,
+			`(()=>{const e=process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')('electron');return {pid:process.pid,argv:process.argv,cwd:process.cwd(),appPath:e.app.getAppPath(),exe:e.app.getPath('exe'),userData:e.app.getPath('userData'),agentDir:process.env.PI_CODING_AGENT_DIR,rendererUrl:process.env.ELECTRON_RENDERER_URL,owner:process.env.MINIMAP_OWNER}})()`,
 		);
 		assert.equal(identity.pid, pid);
 		assert.equal(identity.owner, owner);
 		assert.equal(identity.cwd, join(repo, "packages/desktop"));
 		assert.equal(identity.userData, userDataDir);
+		assert.equal(identity.agentDir, agentDir, "Desktop selected an unexpected SDK agent directory");
 		assert(identity.argv.includes(`--user-data-dir=${dataArg}`));
 		assert.equal(identity.appPath, host.hostDir);
 		if (mode === "built-renderer") assert.equal(identity.exe, host.executable);
@@ -377,7 +381,19 @@ async function startDesktop(
 		host.main = main;
 		if (kind === "large-text")
 			host.backendStats = () => main.eval("globalThis.__perfBackend().getSessionSourceStats()");
-		renderer = boundedClient(await connect(cdpPort));
+		const pageUrl =
+			mode === "built-renderer"
+				? pathToFileURL(join(host.hostDir, "out/renderer/index.html")).href
+				: new URL(identity.rendererUrl).href;
+		if (mode === "dev") assert.match(pageUrl, /^http:\/\/(127\.0\.0\.1|localhost):5173\/$/);
+		const ownPage = (target) => target.type === "page" && target.url.split(/[?#]/)[0] === pageUrl;
+		while (!(await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()).some(ownPage)) {
+			signal?.throwIfAborted();
+			assert(Date.now() < deadline, "Owned desktop page did not appear");
+			await pause(100);
+		}
+		renderer = boundedClient(await connect(cdpPort, { select: ownPage }));
+		assert.equal(await renderer.eval("location.href.split(/[?#]/)[0]"), pageUrl);
 		host.renderer = renderer;
 		await renderer.send("Emulation.setFocusEmulationEnabled", { enabled: true });
 		for (;;) {
@@ -390,13 +406,18 @@ async function startDesktop(
 				break;
 			const startup = await renderer.eval("window.pi?.storageStartupGet().catch(()=>null)");
 			if (startup?.phase === "error") throw new Error(String(startup.error));
-			if (["existing", "choice"].includes(startup?.phase))
+			if (["existing", "choice"].includes(startup?.phase)) {
+				assert.equal(startup.target, agentDir, "Refusing to initialize a different storage target");
 				await renderer.eval(
 					`window.pi.storageStartupAct({action:${JSON.stringify(startup.phase === "existing" ? "adopt" : "empty")}})`,
 				);
+			}
 			assert(Date.now() < deadline, "Desktop startup timed out");
 			await pause(100);
 		}
+		const storage = await renderer.eval("window.pi.storageStartupGet()");
+		assert.equal(storage.target, agentDir, "Backend selected an unexpected storage target");
+		assert.equal(await realpath(join(agentDir, "sessions")), join(agentDir, "sessions"));
 		host.startupMs = performance.now() - launchStarted;
 		return await runOwnedTask(
 			{

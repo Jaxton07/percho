@@ -170,15 +170,19 @@ export function Markdown({
 			},
 		};
 	}, [codeFontSize]);
-	const plainNodes = useMemo(
-		() => plainParagraphNodes(text, { streaming, smoothStreaming: smoothableRef.current }),
-		[text, streaming],
-	);
+	const { plainNodes, singleSpaced } = useMemo(() => {
+		const plainNodes = plainParagraphNodes(text, { streaming, smoothStreaming: smoothableRef.current });
+		return { plainNodes, singleSpaced: plainNodes !== undefined && !text.includes("  ") };
+	}, [text, streaming]);
 	return (
 		<>
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates native anchor clicks */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: native anchors dispatch keyboard clicks */}
-			<div className="markdown-body text-ui-15 leading-[1.75] text-ink select-text" onClick={onLinkClick}>
+			<div
+				className="markdown-body text-ui-15 leading-[1.75] text-ink select-text"
+				data-single-spaced-prose={singleSpaced ? "" : undefined}
+				onClick={onLinkClick}
+			>
 				{/* key 里带 codeFontSize：monaco 的字号/行高**只在编辑器创建时**应用（库内没有 updateOptions
 			    调用，`monacoOptions` 换了也不会生效），所以换代码字号时必须让代码块重新挂载。
 			    改档位会重建这一条消息的 markdown 子树，MarkdownContent 重新以已有正文为基线，

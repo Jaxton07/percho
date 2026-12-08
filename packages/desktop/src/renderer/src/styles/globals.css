@@ -1132,6 +1132,11 @@ code {
 .markdown-body .paragraph-node {
 	margin: 0.55rem 0;
 }
+/* 普通词间空格无需 pre-wrap；在数 MB 的纯文本上，它会显著增加 Chromium
+   序列化无障碍树的时间。不拆文本节点，保留整段原生查找、选择和朗读。 */
+.markdown-body[data-single-spaced-prose] .text-node {
+	white-space: normal;
+}
 .markdown-body ul,
 .markdown-body ol {
 	margin: 0.55rem 0;
