@@ -380,6 +380,71 @@ it("restores the visible message after variable-height prepend and later measure
 	vi.unstubAllGlobals();
 });
 
+it.each([
+	["database", { databaseId: "other-db" }],
+	["project", { projectRoot: "/other" }],
+	["environment", { environment: { kind: "ssh", connectionId: "remote", environmentId: "fixture" } }],
+] as const)("restores separate reading positions when only the %s changes", async (dimension, change) => {
+	state.messages = [{ id: "1" }];
+	state.page = {};
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	let resize: ResizeObserverCallback | undefined;
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			constructor(callback: ResizeObserverCallback) {
+				resize = callback;
+			}
+			observe() {}
+			disconnect() {}
+		},
+	);
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	const a = {
+		environment: LOCAL_ENVIRONMENT,
+		databaseId: `position-${dimension}`,
+		projectRoot: "/p",
+		topic: "news",
+	};
+	const b = { ...a, ...change };
+	const open = (target: typeof a) => act(() => root.render(<ChannelView target={target} />));
+	const main = () => {
+		const element = host.querySelector("main");
+		if (!element) throw new Error("Missing channel history");
+		return element;
+	};
+	const scrollTo = (top: number) =>
+		act(() => {
+			main().scrollTop = top;
+			main().dispatchEvent(new Event("scroll"));
+		});
+	const measure = () =>
+		act(() => {
+			Object.defineProperty(main(), "scrollHeight", { configurable: true, value: 1000 });
+			Object.defineProperty(main(), "clientHeight", { configurable: true, value: 200 });
+			resize?.([], {} as ResizeObserver);
+		});
+	try {
+		await open(a);
+		await measure();
+		await scrollTo(300);
+		await open(b);
+		await measure();
+		expect(main().scrollTop).toBe(1000);
+		await scrollTo(650);
+		await open(a);
+		expect(main().scrollTop).toBe(300);
+		await open(b);
+		expect(main().scrollTop).toBe(650);
+	} finally {
+		await act(() => root.unmount());
+		host.remove();
+		vi.unstubAllGlobals();
+	}
+});
+
 it("follows measured content, preserves reading position and anchors older pages across targets", async () => {
 	state.messages = [{ id: "1" }];
 	state.page = {};

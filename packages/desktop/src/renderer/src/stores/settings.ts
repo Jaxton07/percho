@@ -45,8 +45,15 @@ export type SettingsCategory =
 	// 插件自带设置页分类（settings.panel 贡献动态拼接，id = plugin:<pluginName>:<contributionId>）
 	| `plugin:${string}`;
 
+interface RemoteManagementIntent {
+	readonly visit: number;
+	readonly target: EnvironmentRef | null;
+}
+
 interface SettingsStore {
 	open: boolean;
+	remoteManagement: RemoteManagementIntent | null;
+	openRemoteManagement: (target?: EnvironmentRef) => void;
 	/** 当前设置分类（/settings 命令可定位到指定面板） */
 	category: SettingsCategory;
 	providers: ProviderInfo[];
@@ -442,9 +449,26 @@ function createSettingsStore(environment: EnvironmentRef) {
 			await loadLoadedResources();
 		};
 
+		let remoteVisit = 0;
+		const remoteIntent = (target: EnvironmentRef | null) => ({ target, visit: ++remoteVisit });
+		const showPanel = (category: SettingsCategory, target: EnvironmentRef | null = null) => {
+			const previous = get();
+			set({
+				category,
+				open: true,
+				remoteManagement: category === "remote" ? remoteIntent(target) : null,
+				testResults: {},
+				error: null,
+			});
+			if (!previous.open) void loadPermissionGate();
+			if (!previous.open || previous.category !== category) loadPanel(category);
+		};
+
 		return {
 			open: false,
 			category: "general",
+			remoteManagement: null,
+			openRemoteManagement: (target) => showPanel("remote", target),
 			providers: [],
 			modelPrefs: null,
 			modelDiagnostic: null,
@@ -470,20 +494,14 @@ function createSettingsStore(environment: EnvironmentRef) {
 					get().openWith();
 					return;
 				}
-				set({ open, testResults: {}, error: null });
+				set({ open, remoteManagement: open ? get().remoteManagement : null, testResults: {}, error: null });
 			},
 
-			openWith: (category) => {
-				const previous = get();
-				const target = category ?? "general";
-				set({ category: target, open: true, testResults: {}, error: null });
-				if (!previous.open) void loadPermissionGate();
-				if (!previous.open || previous.category !== target) loadPanel(target);
-			},
+			openWith: (category = "general") => showPanel(category),
 
 			setCategory: (category) => {
 				if (get().category === category) return;
-				set({ category });
+				set({ category, remoteManagement: category === "remote" ? remoteIntent(null) : null });
 				if (get().open) loadPanel(category);
 			},
 			loadPermissionGate,

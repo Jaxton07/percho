@@ -1,15 +1,14 @@
 import type { TrustRequest } from "@percho/shared";
-import { environmentEntityRef, LOCAL_ENVIRONMENT } from "@percho/shared";
+import { LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useCallback, useEffect } from "react";
 import { getPi } from "./api";
-import { ChannelView, channelTargetKey } from "./components/channels/ChannelView";
+import { ChannelView } from "./components/channels/ChannelView";
 import { CornerStack } from "./components/chat/CornerStack";
 import { EmptyState } from "./components/chat/EmptyState";
 import { MessageList } from "./components/chat/MessageList";
 import { SubagentBackButton } from "./components/chat/SubagentBackButton";
 import { DiffSidebar } from "./components/diff/DiffSidebar";
 import { RemoteAttentionBanner } from "./components/remote/RemoteAttentionBanner";
-import { RemoteConnectionDialog } from "./components/remote/RemoteConnectionDialog";
 import { DockSlot } from "./components/session/DockSlot";
 import { SessionMediaMaintenanceDialog } from "./components/session/SessionMediaMaintenanceDialog";
 import { SessionRail } from "./components/session/SessionRail";
@@ -18,10 +17,8 @@ import { TrustDialog } from "./components/session/TrustDialog";
 import { SettingsDialog } from "./components/settings/SettingsDialog";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { Toaster } from "./components/Toaster";
-import { getExecutionApi } from "./environment-api";
 import { useSessionEventBridge } from "./hooks/use-session-event-bridge";
 import { useI18nStore } from "./i18n";
-import { selectActiveCwd } from "./lib/active-cwd";
 import { initDailyDir } from "./lib/daily";
 import { useSessionGc } from "./lib/use-session-gc";
 import { initUiPlugins } from "./plugins/loader";
@@ -35,12 +32,11 @@ import {
 	invalidateChannelSubscriptionQueries,
 	syncActiveSession,
 } from "./stores/channel-subscriptions";
-import { startEnvironmentUiPersistence } from "./stores/environment-ui-restore";
+import { finishNavigationRestore } from "./stores/environment-ui-restore";
 import { restoreLocalInteractions, useInteractionStore } from "./stores/interactions";
 import { useNavigationPersistenceStatus } from "./stores/navigation-persistence-status";
 import { isProjectHidden } from "./stores/project-visibility";
 import { initRemoteConnectionBridge } from "./stores/remote-connection";
-import { restoreSessionWorkspace } from "./stores/session-workspace-restore";
 import { useSessionsStore } from "./stores/sessions";
 import { useHasParentRelation } from "./stores/subagent-return";
 import { initTaskNotificationNavigation } from "./stores/task-notification-navigation";
@@ -76,17 +72,6 @@ export default function App() {
 		const entry = activeSessionId ? s.bySession[activeSessionId] : undefined;
 		return !entry || (entry.messages.length === 0 && !entry.streaming);
 	});
-	const trustRequests = useInteractionStore((state) => state.trustRequests);
-	const selectedTrustId = useInteractionStore((state) => state.selectedTrustId);
-	const activeCwd = useSessionsStore(selectActiveCwd);
-	const foregroundTrustCwd = useInteractionStore((state) => state.foregroundTrustCwd);
-	const visibleTrustRequests = trustRequests.filter(
-		(request) =>
-			environmentEntityRef(request.id).environment.kind === "local" ||
-			request.id === selectedTrustId ||
-			request.cwd === activeCwd ||
-			request.cwd === foregroundTrustCwd,
-	);
 
 	// 事件桥：conflator 装配 + 事件/权限/信任订阅（回调稳定引用，桥只订阅一次不重挂）
 	const pushTrustRequest = useCallback((req: TrustRequest) => {
@@ -133,8 +118,7 @@ export default function App() {
 			finishSplash(),
 		);
 		// 后台恢复工作区成员与顺序；历史内容只在用户点击会话时加载。
-		if (useNavigationPersistenceStatus.getState().read === "ready")
-			void restoreSessionWorkspace().finally(startEnvironmentUiPersistence);
+		void finishNavigationRestore();
 		initUpdateStore();
 		// 退出确认（Windows）：挂载即向 main 声明接管，点 ✕ 才会拦下来弹窗
 		initAppQuit();
@@ -145,11 +129,6 @@ export default function App() {
 	}, []);
 
 	useEffect(() => initTaskNotificationNavigation(), []);
-	const respondTrust = async (requestId: string, optionIndex: number) => {
-		await getExecutionApi(requestId).respondTrust({ requestId, answer: optionIndex });
-		useInteractionStore.getState().removeTrust(requestId);
-	};
-
 	const bgImage = useThemeStore((s) => s.background.image);
 	const bgDim = useThemeStore((s) => s.background.dim);
 
@@ -173,7 +152,7 @@ export default function App() {
 					   用 data-session-id 判定「新内容已上屏」）。顶栏与左栏不在此容器内 ⇒ 导航时保持静态 */}
 					{channelContent === "channel" && channelTarget ? (
 						<div className="flex min-w-0 flex-1 flex-col">
-							<ChannelView key={channelTargetKey(channelTarget)} target={channelTarget} />
+							<ChannelView target={channelTarget} />
 							<DockSlot sessionId={activeSessionId} hideComposer />
 						</div>
 					) : (
@@ -209,9 +188,8 @@ export default function App() {
 			<RegionHost region={UI_REGIONS.AppOverlay} />
 			<SettingsDialog />
 			<SessionMediaMaintenanceDialog />
-			<RemoteConnectionDialog />
 			<RemoteAttentionBanner />
-			<TrustDialog requests={visibleTrustRequests} onRespond={respondTrust} />
+			<TrustDialog />
 			<Toaster />
 		</div>
 	);

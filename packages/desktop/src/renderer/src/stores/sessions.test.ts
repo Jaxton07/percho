@@ -3,6 +3,8 @@ import {
 	composerDocumentFromText,
 	emptyTranscript,
 	environmentEntityKey,
+	environmentKey,
+	LOCAL_ENVIRONMENT,
 	messagesToUIMessages,
 	type SessionBaseline,
 	type SessionEvent,
@@ -328,7 +330,8 @@ function resetStore() {
 		sessions: [],
 		activeSessionId: null,
 		cwd: null,
-		models: [],
+		modelsByEnvironment: {},
+		modelPreferencesByEnvironment: {},
 		lastUsedModel: null,
 		lastUsedThinkingLevel: "medium",
 		trustVersion: 0,
@@ -959,7 +962,11 @@ describe("forkSession", () => {
 describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 	it("切模型成功：跟随值 + 会话条目乐观更新，ui-state 持久化", async () => {
 		useSessionsStore.setState({
-			models: [{ provider: "deepseek", providerName: "DeepSeek", id: "v4", label: "V4", authed: true }],
+			modelsByEnvironment: {
+				[environmentKey(LOCAL_ENVIRONMENT)]: [
+					{ provider: "deepseek", providerName: "DeepSeek", id: "v4", label: "V4", authed: true },
+				],
+			},
 			sessions: [{ ...realMeta("s1", "/p"), modelFallbackMessage: "saved model unavailable" }],
 			activeSessionId: "s1",
 		});
@@ -976,9 +983,11 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 	it("切模型失败：跟随值 + 会话条目整体回滚，ui-state 以旧值重新持久化", async () => {
 		const previousModel = { provider: "deepseek", modelId: "v4" };
 		useSessionsStore.setState({
-			models: [
-				{ provider: "anthropic", providerName: "Anthropic", id: "sonnet", label: "Sonnet", authed: true },
-			],
+			modelsByEnvironment: {
+				[environmentKey(LOCAL_ENVIRONMENT)]: [
+					{ provider: "anthropic", providerName: "Anthropic", id: "sonnet", label: "Sonnet", authed: true },
+				],
+			},
 			sessions: [
 				{
 					...realMeta("s1", "/p"),
@@ -988,8 +997,9 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 				},
 			],
 			activeSessionId: "s1",
-			lastUsedModel: previousModel,
-			lastUsedThinkingLevel: "high",
+			modelPreferencesByEnvironment: {
+				[environmentKey(LOCAL_ENVIRONMENT)]: { lastUsedModel: previousModel, lastUsedThinkingLevel: "high" },
+			},
 		});
 		piMock.setModel.mockRejectedValueOnce(new Error("no key"));
 		await useSessionsStore.getState().setCurrentModel("anthropic", "sonnet");
@@ -1007,7 +1017,9 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 		useSessionsStore.setState({
 			sessions: [{ ...realMeta("s1", "/p"), thinkingLevel: "low" }],
 			activeSessionId: "s1",
-			lastUsedThinkingLevel: "low",
+			modelPreferencesByEnvironment: {
+				[environmentKey(LOCAL_ENVIRONMENT)]: { lastUsedModel: null, lastUsedThinkingLevel: "low" },
+			},
 		});
 		piMock.setThinkingLevel.mockRejectedValueOnce(new Error("boom"));
 		await useSessionsStore.getState().setThinkingLevel("high");
@@ -1547,8 +1559,12 @@ describe("单例新会话 draft（newSessionDraft）", () => {
 			],
 			activeSessionId: "a",
 			cwd: "/proj/alpha",
-			lastUsedModel: { provider: "pB", modelId: "mB" },
-			lastUsedThinkingLevel: "low",
+			modelPreferencesByEnvironment: {
+				[environmentKey(LOCAL_ENVIRONMENT)]: {
+					lastUsedModel: { provider: "pB", modelId: "mB" },
+					lastUsedThinkingLevel: "low",
+				},
+			},
 			permissionModes: { a: "fullAccess" },
 		});
 		useSessionsStore.getState().activateNewSessionDraft();
@@ -1777,7 +1793,6 @@ describe("单例新会话 draft（newSessionDraft）", () => {
 			}),
 		);
 		// 冷启动：模型列表还没回来，lastUsedThinkingLevel 只是占位 medium
-		useSessionsStore.setState({ lastUsedThinkingLevel: "medium" });
 		useSessionsStore.getState().activateNewSessionDraft();
 		expect(useSessionsStore.getState().newSessionDraft?.thinkingLevel).toBe("medium");
 
@@ -1958,8 +1973,12 @@ describe("promotion：首条消息把 draft 转成真实会话", () => {
 			],
 			activeSessionId: "a",
 			cwd: "/proj/alpha",
-			lastUsedModel: { provider: "pB", modelId: "mB" },
-			lastUsedThinkingLevel: "low",
+			modelPreferencesByEnvironment: {
+				[environmentKey(LOCAL_ENVIRONMENT)]: {
+					lastUsedModel: { provider: "pB", modelId: "mB" },
+					lastUsedThinkingLevel: "low",
+				},
+			},
 		});
 		useSessionsStore.getState().activateNewSessionDraft();
 

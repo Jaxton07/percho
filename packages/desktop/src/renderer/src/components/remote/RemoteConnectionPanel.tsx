@@ -1,4 +1,5 @@
 import {
+	type EnvironmentRef,
 	environmentEntityRef,
 	isRemoteConnectionBusy,
 	type RemoteAddCommand,
@@ -12,7 +13,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { type RemoteProjectEntry, useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { SettingsIcon } from "../icons/SettingsIcon";
 import { ContextMenu } from "../ui/ContextMenu";
@@ -24,17 +25,10 @@ import { RemoteAddDialog } from "./RemoteAddDialog";
 import { RemoteModal } from "./RemoteModal";
 import "./remote.css";
 
-export function RemoteConnectionDialog() {
-	const open = useRemoteConnectionStore((state) => state.open);
-	useEffect(() => {
-		if (open) useLocalSettingsStore.getState().openWith("remote");
-	}, [open]);
-	return null;
-}
-
 type Dialog =
 	| { type: "add"; observation: Omit<RemoteAddCommand, "alias"> }
-	| { type: "details" | "project"; record: RemoteConnectionRecord }
+	| { type: "details"; record: RemoteConnectionRecord }
+	| { type: "project"; record: RemoteConnectionRecord; entry: RemoteProjectEntry }
 	| {
 			type: "switch" | "stop" | "remove";
 			record: RemoteConnectionRecord;
@@ -81,6 +75,11 @@ function focusListEntry() {
 const shownTokens = new Set<string>();
 
 export function RemoteConnectionPanel() {
+	const intent = useLocalSettingsStore((state) => state.remoteManagement);
+	return <ManagementVisit key={intent?.visit} target={intent?.target} />;
+}
+
+function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 	const t = useT();
 	const store = useRemoteConnectionStore();
 	const { status, catalog } = store;
@@ -93,10 +92,9 @@ export function RemoteConnectionPanel() {
 	const [path, setPath] = useState("");
 	const dialogRef = useRef(dialog);
 	dialogRef.current = dialog;
+	const workRef = useRef<symbol | null>(null);
 	const initialToken = useRef(status.targetConfirmation?.token);
-	const initialTarget = useRef(store.targetEnvironment);
 	const listRef = useRef<HTMLUListElement>(null);
-	const target = store.targetEnvironment;
 	const busy = isRemoteConnectionBusy(status);
 	const current = catalog.records.find((r) => r.connectionId === status.connectionId);
 	const visibleTarget =
@@ -121,14 +119,15 @@ export function RemoteConnectionPanel() {
 		),
 	];
 	useEffect(() => {
-		useRemoteConnectionStore.getState().setOpen(true, initialTarget.current ?? undefined);
 		return () => {
-			useRemoteConnectionStore.getState().setOpen(false);
+			const child = dialogRef.current;
+			if (child?.type === "project") child.entry.cancelValidation();
+			workRef.current = null;
 		};
 	}, []);
 	useEffect(() => {
 		const pending = status.targetConfirmation;
-		if (!pending || !current || !store.open) return;
+		if (!pending || !current) return;
 		const key = `${status.epoch}:${status.generation}:${pending.token}`;
 		if (shownTokens.has(key)) return;
 		shownTokens.add(key);
@@ -149,22 +148,29 @@ export function RemoteConnectionPanel() {
 		} catch {
 			/* state changed before capture */
 		}
-	}, [status.targetConfirmation, status.epoch, status.generation, current, store.open, store.capture]);
-	useEffect(() => {
-		if (!store.open && dialogRef.current?.type === "project") setDialog(null);
-	}, [store.open]);
-	const run = async (action: () => Promise<void>, close = false) => {
+	}, [status.targetConfirmation, status.epoch, status.generation, current, store.capture]);
+	const run = async (action: (handoff: () => void) => Promise<void>, close = false) => {
 		if (working) return;
 		const originalDialog = dialog;
+		const work = Symbol();
+		workRef.current = work;
+		const closeOriginal = () =>
+			setDialog((currentDialog) => (currentDialog === originalDialog ? null : currentDialog));
 		setWorking(true);
 		setError("");
 		try {
-			await action();
-			if (close) setDialog((currentDialog) => (currentDialog === originalDialog ? null : currentDialog));
+			await action(() => {
+				closeOriginal();
+				setWorking(false);
+			});
+			if (close && workRef.current === work) closeOriginal();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (workRef.current === work) setError(e instanceof Error ? e.message : String(e));
 		} finally {
-			setWorking(false);
+			if (workRef.current === work) {
+				workRef.current = null;
+				setWorking(false);
+			}
 		}
 	};
 	const start = (action: () => Promise<void>) => {
@@ -189,8 +195,9 @@ export function RemoteConnectionPanel() {
 			return;
 		}
 		if (dialog?.type === "project") {
-			store.setOpen(false);
-			store.setOpen(true);
+			dialog.entry.cancelValidation();
+			workRef.current = null;
+			setWorking(false);
 		}
 		setDialog(null);
 		setError("");
@@ -410,8 +417,14 @@ export function RemoteConnectionPanel() {
 												type="button"
 												className="remote-button"
 												onClick={() => {
-													setPath("");
-													setDialog({ type: "project", record });
+													try {
+														const entry = store.beginProjectEntry(record.connectionId);
+														setPath("");
+														setError("");
+														setDialog({ type: "project", record, entry });
+													} catch (e) {
+														setError(String(e));
+													}
 												}}
 											>
 												<SettingsIcon name="folder" size={16} />
@@ -598,7 +611,8 @@ export function RemoteConnectionPanel() {
 											start(() => store.confirmTarget(dialog.command));
 										} else if (dialog.type === "reset")
 											void run(() => store.resetCatalog(dialog.token), true);
-										else if (dialog.type === "project") void run(() => store.openProject(path), true);
+										else if (dialog.type === "project")
+											void run((handoff) => dialog.entry.submit(path, handoff), true);
 									}}
 								>
 									{working

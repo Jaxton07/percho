@@ -1,4 +1,4 @@
-import type { SessionMeta } from "@percho/shared";
+import { environmentEntityRef, type SessionMeta } from "@percho/shared";
 import { deriveProjects, type ProjectEntry } from "../stores/projects";
 import { partitionSessionsByPin } from "../stores/sessions";
 import { getDailyDirCached, getDailyDirsCached } from "./daily";
@@ -92,6 +92,40 @@ export function mergeSidebarSessions(
 		byId.set(session.sessionId, previous ? mergeSessionMeta(previous, session) : session);
 	}
 	return [...byId.values()];
+}
+
+export function sidebarCatalogQuery(cwd: string, search: string) {
+	return { cwd, ...(search ? { search } : {}), archived: false, limit: 6 };
+}
+
+/** Only an exhausted current search can rule out a group with no visible candidates. */
+export function hideSidebarCatalogGroup(search: string, exhausted: boolean, hasCandidate: () => boolean) {
+	return !!search && exhausted && !hasCandidate();
+}
+
+export function projectSidebarCatalogSessions(
+	page: readonly SessionMeta[],
+	candidates: readonly SessionMeta[],
+	memory: readonly SessionMeta[],
+	cwd: string,
+	search: string,
+) {
+	const query = search.toLowerCase();
+	const history = [
+		...candidates.filter(
+			(session) =>
+				session.cwd === cwd &&
+				(!query ||
+					(session.name ?? "").toLowerCase().includes(query) ||
+					environmentEntityRef(session.sessionId).id.toLowerCase().includes(query)),
+		),
+		...page,
+	];
+	const ids = new Set(history.map((session) => session.sessionId));
+	return mergeSidebarSessions(
+		history,
+		memory.filter((session) => session.cwd === cwd && ids.has(session.sessionId)),
+	).filter((session) => !session.archivedAt && isPrimaryNavigationSession(session));
 }
 
 export type SidebarGroupsInput = {

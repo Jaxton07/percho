@@ -20,6 +20,7 @@ import { useNavigationPersistenceStatus } from "./navigation-persistence-status"
 import { configureProjectVisibilityPersistence, useProjectVisibilityStore } from "./project-visibility";
 import { useProjectsStore } from "./projects";
 import { isWorkspaceRecording, useSessionWorkspaceStore } from "./session-workspace";
+import { restoreSessionWorkspace } from "./session-workspace-restore";
 import { useSessionsStore } from "./sessions";
 import { useUiPreferencesStore } from "./ui-preferences";
 
@@ -28,6 +29,8 @@ let readSucceeded = false;
 let pending: { state: EnvironmentUiState; version: number } | null = null;
 let flushing: Promise<{ version: number; error: unknown } | null> | null = null;
 let lastProjection = "";
+// Invalid edits cannot enter the write queue; an older acknowledgement cannot repair them.
+let projectionInvalid = false;
 let version = 0;
 let acknowledgedVersion = 0;
 let lastSaved: EnvironmentUiState | null = null;
@@ -70,20 +73,22 @@ export async function flushEnvironmentUiState(): Promise<EnvironmentUiState> {
 	let state: EnvironmentUiState;
 	try {
 		state = project();
+		projectionInvalid = false;
 	} catch (error) {
+		projectionInvalid = true;
 		useNavigationPersistenceStatus.setState({ saveError: true });
 		throw error;
 	}
-	// A valid retry may already match the acknowledged snapshot and need no further write.
-	// Clear the previous attempt's error; a new validation or write failure reports itself.
-	if (useNavigationPersistenceStatus.getState().saveError)
-		useNavigationPersistenceStatus.setState({ saveError: false });
 	const projection = JSON.stringify(state);
 	if (projection !== lastProjection) {
 		lastProjection = projection;
 		pending = { state, version: ++version };
 	}
 	const target = version;
+	// Returning to the acknowledged projection repairs a validation error without a write.
+	// Otherwise keep the failure visible until the pending save is actually acknowledged.
+	if (lastSaved && acknowledgedVersion === target && useNavigationPersistenceStatus.getState().saveError)
+		useNavigationPersistenceStatus.setState({ saveError: false });
 	while (acknowledgedVersion < target || !lastSaved) {
 		if (!flushing) {
 			flushing = (async () => {
@@ -99,7 +104,8 @@ export async function flushEnvironmentUiState(): Promise<EnvironmentUiState> {
 					}
 					lastSaved = next.state;
 					acknowledgedVersion = next.version;
-					useNavigationPersistenceStatus.setState({ saveError: false });
+					if (acknowledgedVersion === version && !projectionInvalid)
+						useNavigationPersistenceStatus.setState({ saveError: false });
 				}
 				return null;
 			})().then((failure) => {
@@ -177,6 +183,37 @@ export async function initEnvironmentUiState(): Promise<void> {
 		if (useSessionWorkspaceStore.getState().epoch === epoch) void verifyMixedWorkspace(saved);
 	}
 }
+/** A missing mixed snapshot can only be converted after legacy workspace restoration. */
+let workspaceRestore: Promise<void> | undefined;
+export async function finishNavigationRestore(): Promise<void> {
+	if (!readSucceeded || observing) return;
+	workspaceRestore ??= restoreSessionWorkspace()
+		.then(
+			() => {
+				useNavigationPersistenceStatus.setState({ read: "ready" });
+				startEnvironmentUiPersistence();
+			},
+			() => {
+				useNavigationPersistenceStatus.setState({ read: "error" });
+			},
+		)
+		.finally(() => {
+			workspaceRestore = undefined;
+		});
+	await workspaceRestore;
+}
+
+export async function retryNavigationPersistence(): Promise<void> {
+	const { read, saveError } = useNavigationPersistenceStatus.getState();
+	if (read === "error") {
+		useNavigationPersistenceStatus.setState({ read: "loading" });
+		await initEnvironmentUiState();
+		await finishNavigationRestore();
+	} else if (read === "ready" && saveError) {
+		await flushEnvironmentUiState();
+	}
+}
+
 async function verifyMixedWorkspace(saved: EnvironmentUiState): Promise<void> {
 	const epoch = useSessionWorkspaceStore.getState().epoch;
 	let pinnedAtStart = useUiPreferencesStore.getState().pinnedSessions;
@@ -236,7 +273,7 @@ async function verifyMixedWorkspace(saved: EnvironmentUiState): Promise<void> {
 	}
 }
 let observing = false;
-export function startEnvironmentUiPersistence(): void {
+function startEnvironmentUiPersistence(): void {
 	if (observing || !readSucceeded) return;
 	observing = true;
 	useProjectsStore.subscribe(persist);

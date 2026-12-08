@@ -11,33 +11,77 @@ import { getExecutionApi } from "../environment-api";
 import { createEventBoundary } from "./session-event-boundary";
 import { useTranscriptStore } from "./transcript";
 
+interface ProjectTrustTarget {
+	cwd: string;
+}
+
 interface InteractionState {
 	trustRequests: TrustRequest[];
 	selectedTrustId: string | null;
-	foregroundTrustCwd: string | null;
-	setTrustTarget(cwd: string | null): void;
+	foregroundTrustTarget: ProjectTrustTarget | null;
+	projectTrustRequestIds: ReadonlySet<string>;
+	setTrustTarget(target: ProjectTrustTarget | null): void;
 	ready: Record<string, boolean>;
 	selectTrust(id: string): void;
 	addTrust(request: TrustRequest): void;
 	removeTrust(id: string): void;
 }
+const EMPTY_TRUST_IDS: ReadonlySet<string> = new Set();
 export const useInteractionStore = create<InteractionState>((set) => ({
 	trustRequests: [],
 	selectedTrustId: null,
-	foregroundTrustCwd: null,
-	setTrustTarget: (foregroundTrustCwd) => set({ foregroundTrustCwd }),
+	foregroundTrustTarget: null,
+	projectTrustRequestIds: EMPTY_TRUST_IDS,
+	setTrustTarget: (foregroundTrustTarget) => set({ foregroundTrustTarget }),
 	ready: {},
 	selectTrust: (selectedTrustId) => set({ selectedTrustId }),
 	addTrust: (request) =>
 		set((state) => ({
 			trustRequests: [...state.trustRequests.filter((item) => item.id !== request.id), request],
+			projectTrustRequestIds: associateProjectTrustRequests(state.projectTrustRequestIds, [request]),
 		})),
 	removeTrust: (id) =>
 		set((state) => ({
 			trustRequests: state.trustRequests.filter((item) => item.id !== id),
 			selectedTrustId: state.selectedTrustId === id ? null : state.selectedTrustId,
+			projectTrustRequestIds: keepProjectTrustIds(
+				state.projectTrustRequestIds,
+				(requestId) => requestId !== id,
+			),
 		})),
 }));
+
+const pendingProjectTrust = new Map<ProjectTrustTarget, ReadonlySet<string>>();
+
+/** The runtime deduplicates trust by cwd; requests already present keep their original ownership. */
+export function trackProjectTrustRequest(target: ProjectTrustTarget): () => void {
+	const { trustRequests } = useInteractionStore.getState();
+	const existing = trustRequests.filter((request) => request.cwd === target.cwd).map((request) => request.id);
+	pendingProjectTrust.set(target, new Set(existing));
+	// Keep tracking after navigation until ensureProjectTrust settles: the request can arrive late.
+	return () => pendingProjectTrust.delete(target);
+}
+
+function associateProjectTrustRequests(
+	previous: ReadonlySet<string>,
+	requests: readonly TrustRequest[],
+): ReadonlySet<string> {
+	let next: Set<string> | undefined;
+	for (const [target, existing] of pendingProjectTrust) {
+		const request = requests.find((item) => item.cwd === target.cwd && !existing.has(item.id));
+		if (!request) continue;
+		pendingProjectTrust.delete(target);
+		if (previous.has(request.id)) continue;
+		next ??= new Set(previous);
+		next.add(request.id);
+	}
+	return next ?? previous;
+}
+
+function keepProjectTrustIds(ids: ReadonlySet<string>, keep: (id: string) => boolean): ReadonlySet<string> {
+	const retained = [...ids].filter(keep);
+	return retained.length === ids.size ? ids : retained.length ? new Set(retained) : EMPTY_TRUST_IDS;
+}
 const boundary = createEventBoundary();
 /** 本机重载恢复期间：本机交互事件也走修订号缓冲（平时直接应用） */
 let localRestoring = false;
@@ -110,6 +154,13 @@ function install(environment: EnvironmentRef, snapshot: PendingInteractions): vo
 		useTranscriptStore.getState().addExtensionDialog(request.sessionId, request);
 	useInteractionStore.setState((state) => ({
 		trustRequests: [...state.trustRequests.filter((request) => !belongs(request.id)), ...snapshot.trust],
+		projectTrustRequestIds: associateProjectTrustRequests(
+			keepProjectTrustIds(
+				state.projectTrustRequestIds,
+				(id) => !belongs(id) || snapshot.trust.some((request) => request.id === id),
+			),
+			snapshot.trust,
+		),
 		ready: { ...state.ready, [key]: true },
 	}));
 }

@@ -3,7 +3,7 @@ import { type ChannelHistoryPage, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mergeConfirmedChannelMessage } from "./channel-history-cache";
+import { mergeConfirmedChannelMessage } from "../../stores/channel-history-cache";
 
 const mocks = vi.hoisted(() => ({
 	api: { getChannelWatchConfig: vi.fn(), getChannelHistory: vi.fn(), onChannelDataChanged: vi.fn() },

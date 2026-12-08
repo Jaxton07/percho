@@ -13,7 +13,7 @@ import { useUiPreferencesStore } from "./ui-preferences";
  * 冷启动只恢复临时会话工作区成员，不装载或打开上次的活动会话。
  *
  * 为什么不放在 store 里：这条链要同时用到目录投影（projects）与导航（sessions），而这两者都已 import
- * 工作区 store —— 反着依赖会成模块环。本模块是**叶子**，只被 App 的启动链调用。
+ * 工作区 store —— 反着依赖会成模块环。本模块由导航恢复流程调用。
  *
  * 四条硬约束（都是踩过坑写下的）：
  * 1. 目录快照自己读、自己落库（`adoptCatalog`），不依赖组件的挂载顺序。
@@ -33,10 +33,8 @@ export async function restoreSessionWorkspace(): Promise<void> {
 	// 用户关掉开关（清空）后，迟到的恢复不得把成员复活。
 	const epoch = useSessionWorkspaceStore.getState().epoch;
 
-	// 偏好读失败（文件损坏/IO 错）：保持空工作区，下次启动自愈（不能把「读不到」当成「用户清空了」去写盘）
-	const saved = await getPi()
-		.loadUiState()
-		.catch(() => null);
+	// A failed legacy read must reach the navigation owner; only a successful read can authorize conversion.
+	const saved = await getPi().loadUiState();
 	if (!saved) return;
 	const snapshot = saved.sessionWorkspace;
 	if (!snapshot || snapshot.files.length === 0) return;

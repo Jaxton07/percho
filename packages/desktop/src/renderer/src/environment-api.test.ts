@@ -4,6 +4,7 @@ import {
 	emptyTranscript,
 	environmentEntityKey,
 	environmentEntityRef,
+	environmentKey,
 	LOCAL_ENVIRONMENT,
 	reduceEvent,
 } from "@percho/shared";
@@ -1113,6 +1114,7 @@ beforeEach(() => {
 		newSessionDraft: null,
 		cwd: null,
 		permissionModes: {},
+		modelPreferencesByEnvironment: {},
 		lastUsedModel: null,
 		lastUsedThinkingLevel: "medium",
 		lastUsedAt: {},
@@ -1506,7 +1508,9 @@ it("project switching inherits a model template only within its original environ
 		sessions: [local, foreign],
 		activeSessionId: foreign.sessionId,
 		newSessionDraft: null,
-		lastUsedModel: foreign.model,
+		modelPreferencesByEnvironment: {
+			[environmentKey(remote)]: { lastUsedModel: foreign.model, lastUsedThinkingLevel: "high" },
+		},
 	});
 	store.activateNewSessionDraftForCwd("/same");
 	expect(useSessionsStore.getState().newSessionDraft).toMatchObject({
@@ -1517,7 +1521,9 @@ it("project switching inherits a model template only within its original environ
 	useSessionsStore.setState({
 		activeSessionId: local.sessionId,
 		newSessionDraft: null,
-		lastUsedModel: local.model,
+		modelPreferencesByEnvironment: {
+			[environmentKey(LOCAL_ENVIRONMENT)]: { lastUsedModel: local.model, lastUsedThinkingLevel: "low" },
+		},
 	});
 	store.activateNewSessionDraftForCwd(environmentEntityKey(remote, "/same"));
 	expect(useSessionsStore.getState().newSessionDraft).toMatchObject({

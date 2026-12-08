@@ -1,14 +1,8 @@
-import {
-	type ComposerDocument,
-	composerDocumentFromText,
-	EMPTY_COMPOSER_DOCUMENT,
-	environmentKey,
-} from "@percho/shared";
+import { type ComposerDocument, composerDocumentFromText, EMPTY_COMPOSER_DOCUMENT } from "@percho/shared";
 import { create } from "zustand";
-import type { ChannelViewTarget } from "./channel-navigation";
+import { type ChannelViewTarget, channelTargetKey } from "./channel-target";
 
-export const channelDraftKey = (target: ChannelViewTarget) =>
-	`channel:${JSON.stringify([environmentKey(target.environment), target.databaseId, target.projectRoot, target.topic])}`;
+export const channelDraftKey = (target: ChannelViewTarget) => `channel:${channelTargetKey(target)}`;
 export interface ChannelDraft {
 	document: ComposerDocument;
 	version: number;

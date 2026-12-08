@@ -1,18 +1,25 @@
 import { environmentEntityRef, environmentKey, type SessionMeta } from "@percho/shared";
 import { useEffect } from "react";
 import { useT } from "../../i18n";
-import type { SidebarGroup as Group } from "../../lib/sidebar-groups";
-import { isPrimaryNavigationSession, mergeSidebarSessions } from "../../lib/sidebar-groups";
+import {
+	type SidebarGroup as Group,
+	hideSidebarCatalogGroup,
+	projectSidebarCatalogSessions,
+	sidebarCatalogQuery,
+} from "../../lib/sidebar-groups";
 import { hasMoreSessions, visibleSessions } from "../../lib/sidebar-visible-count";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import {
+	catalogConnection,
+	catalogConnectionKey,
+	catalogQueryFacts,
 	EMPTY_CATALOG_ENVIRONMENT,
-	sessionCatalogPageKey,
 	useSessionCatalogStore,
 } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { ProjectRow } from "./ProjectRow";
 import { useSessionMenu } from "./SessionMenu";
 import { SidebarSessionList, type SidebarSessionPaging } from "./SidebarSessionList";
@@ -53,7 +60,6 @@ export function SidebarGroup({
 		search: string;
 		verified: SessionMeta[];
 		pinnedSessions: readonly string[];
-		known: readonly SessionMeta[];
 	};
 }) {
 	const t = useT();
@@ -65,64 +71,43 @@ export function SidebarGroup({
 				!!state.status.environment &&
 				environmentKey(state.status.environment) === environmentKey(environment)),
 	);
+	const connection = useRemoteConnectionStore((s) =>
+		environment.kind === "ssh" ? catalogConnectionKey(s.status) : undefined,
+	);
 	const openSession = useProjectsStore((s) => s.openSession);
 	const activateNewSessionDraftForCwd = useSessionsStore((s) => s.activateNewSessionDraftForCwd);
 	const sessionMenu = useSessionMenu();
 	const expanded = batching.isExpanded(group.key, group.expanded);
 	const moreClicks = batching.moreClicks(group.key);
 	const search = paging?.search.trim() ?? "";
-	const query = { cwd: group.cwd, ...(search ? { search } : {}), archived: false, limit: 6 };
-	const pageKey = sessionCatalogPageKey(query);
+	const query = sidebarCatalogQuery(group.cwd, search);
 	const catalog = useSessionCatalogStore(
 		(s) => s.byEnvironment[environmentKey(environment)] ?? EMPTY_CATALOG_ENVIRONMENT,
 	);
-	const page = catalog.pages[pageKey];
+	const facts = catalogQueryFacts(catalog, query, online, connection);
+	const { page } = facts;
 	const memory = useSessionsStore((s) => s.sessions);
 	const pagingEnabled = paging !== undefined;
 	useEffect(() => {
 		if (pagingEnabled && expanded && online)
 			void useSessionCatalogStore.getState().loadPage(
 				environmentEntityRef(group.cwd).environment,
-				{
-					cwd: group.cwd,
-					...(search ? { search } : {}),
-					archived: false,
-					limit: 6,
-				},
+				sidebarCatalogQuery(group.cwd, search),
 				false,
 				true,
-			);
-	}, [pagingEnabled, expanded, online, group.cwd, search]);
-	const pins = new Set(paging?.pinnedSessions ?? []);
-	const extras = paging
-		? [
-				...paging.verified,
-				...paging.known.filter((s) => !s.sessionFile && !s.archivedAt),
-				...memory.filter((s) => !s.sessionFile && !s.archivedAt),
-			]
-		: [];
-	const selected = paging
-		? mergeSidebarSessions(
-				[
-					...(page?.sessions ?? []),
-					...extras.filter(
-						(s) =>
-							s.cwd === group.cwd &&
-							(!search ||
-								(s.name ?? "").toLowerCase().includes(search.toLowerCase()) ||
-								s.sessionId.toLowerCase().includes(search.toLowerCase())),
-					),
-				],
-				memory.filter(
-					(s) =>
-						s.cwd === group.cwd &&
-						((page?.sessions ?? []).some((item) => item.sessionId === s.sessionId) ||
-							extras.some((item) => item.sessionId === s.sessionId)),
+				catalogConnection(
+					environmentEntityRef(group.cwd).environment,
+					connection,
+					() => useRemoteConnectionStore.getState().status,
 				),
-			)
+			);
+	}, [pagingEnabled, expanded, online, group.cwd, search, connection]);
+	const selected = paging
+		? projectSidebarCatalogSessions(page?.sessions ?? [], paging.verified, memory, group.cwd, search)
 		: [];
+	if (paging && hideSidebarCatalogGroup(search, facts.exhausted, () => selected.length > 0)) return null;
+	const pins = new Set(paging?.pinnedSessions ?? []);
 	const pagedSessions = selected
-		.filter((session) => !session.archivedAt && isPrimaryNavigationSession(session))
 		.map((session) => ({ session, pinned: pins.has(session.sessionId) }))
 		.sort(
 			(a, b) =>
@@ -130,20 +115,6 @@ export function SidebarGroup({
 				(b.session.modifiedAt ?? b.session.createdAt) - (a.session.modifiedAt ?? a.session.createdAt),
 		)
 		.slice(0, 6 + 16 * moreClicks);
-	if (
-		paging &&
-		search &&
-		online &&
-		page &&
-		!page.loading &&
-		!page.error &&
-		page.complete &&
-		!page.scan &&
-		!catalog.projects?.scan &&
-		(page.diagnostics?.errors ?? 0) === 0 &&
-		pagedSessions.length === 0
-	)
-		return null;
 	const openNewSession = () => {
 		activateNewSessionDraftForCwd(group.cwd);
 		requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(COMPOSER_FOCUS_EVENT)));
@@ -151,24 +122,26 @@ export function SidebarGroup({
 	const directoryPaging: SidebarSessionPaging | undefined = paging
 		? {
 				offline: !online,
-				onConnect: () => useRemoteConnectionStore.getState().setOpen(true, environment),
-				loading: online && (environment.kind === "ssh" ? !!page?.loading : !page || page.loading),
+				onConnect: () => useLocalSettingsStore.getState().openRemoteManagement(environment),
+				loading: environment.kind === "local" || expanded ? facts.loading : !!page?.loading,
 				loadingStartedAt: page?.loadingStartedAt,
-				scan: page?.scan === undefined && environment.kind === "local" ? catalog.projects?.scan : page?.scan,
-				diagnostics: page?.diagnostics,
-				error: page?.error,
+				scan: environment.kind === "local" ? facts.scan : facts.current ? page?.scan : undefined,
+				diagnostics: facts.current ? facts.diagnostics : undefined,
+				error: facts.current ? page?.error : undefined,
 				hasContent: pagedSessions.length > 0,
-				hasSnapshot: !!page?.revision,
-				partial: !!page && !page.complete,
+				hasSnapshot: facts.current && !!page?.revision,
+				partial:
+					facts.current &&
+					!!page &&
+					(environment.kind === "local" ? facts.partial : !page.complete || !!page.scan),
 				onRetry: () =>
-					void useSessionCatalogStore
-						.getState()
-						.loadPage(
-							environment,
-							{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
-							false,
-							true,
-						),
+					void useSessionCatalogStore.getState().loadPage(
+						environment,
+						{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
+						false,
+						true,
+						catalogConnection(environment, connection, () => useRemoteConnectionStore.getState().status),
+					),
 			}
 		: undefined;
 	return (
@@ -202,13 +175,23 @@ export function SidebarGroup({
 						showMoreLabel={t("sidebar.showMore")}
 						hasMore={
 							paging
-								? !!page?.nextCursor || selected.length > pagedSessions.length
+								? facts.hasMore || selected.length > pagedSessions.length
 								: hasMoreSessions(group.sessions.length, moreClicks)
 						}
 						onShowMore={() => {
 							batching.showMore(group.key);
-							if (paging && page?.nextCursor)
-								void useSessionCatalogStore.getState().loadPage(environment, query, true);
+							if (paging && facts.hasMore)
+								void useSessionCatalogStore.getState().loadPage(
+									environment,
+									query,
+									true,
+									false,
+									catalogConnection(
+										environment,
+										connection,
+										() => useRemoteConnectionStore.getState().status,
+									),
+								);
 						}}
 						paging={directoryPaging}
 						hideStatus={environment.kind === "ssh"}

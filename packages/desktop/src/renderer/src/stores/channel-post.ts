@@ -6,10 +6,10 @@ import {
 	environmentKey,
 } from "@percho/shared";
 import { create } from "zustand";
-import { mergeConfirmedChannelMessage } from "../components/channels/channel-history-cache";
 import { getExecutionApi } from "../environment-api";
 import { channelDraftKey, EMPTY_CHANNEL_DRAFT, useChannelDrafts } from "./channel-drafts";
-import type { ChannelViewTarget } from "./channel-navigation";
+import { mergeConfirmedChannelMessage } from "./channel-history-cache";
+import type { ChannelViewTarget } from "./channel-target";
 import { useRemoteConnectionStore } from "./remote-connection";
 
 type Source = { epoch: string | undefined; generation: number | undefined; instanceId: string | undefined };
@@ -24,9 +24,9 @@ export interface ChannelPendingPost {
 }
 interface Posts {
 	pending: Record<string, ChannelPendingPost>;
-	send: (target: ChannelViewTarget, refresh: () => void) => Promise<void>;
-	confirm: (target: ChannelViewTarget, refresh: () => void) => Promise<void>;
-	retry: (target: ChannelViewTarget, refresh: () => void) => Promise<void>;
+	send: (target: ChannelViewTarget) => Promise<void>;
+	confirm: (target: ChannelViewTarget) => Promise<void>;
+	retry: (target: ChannelViewTarget) => Promise<void>;
 }
 function capture(target: ChannelViewTarget): Source | null | undefined {
 	if (target.environment.kind !== "ssh") return undefined;
@@ -62,7 +62,7 @@ function matches(result: ChannelHumanPostLookup, input: ChannelHumanPostRequest)
 	);
 }
 export const useChannelPosts = create<Posts>((set, get) => {
-	const run = async (target: ChannelViewTarget, refresh: () => void, operation: "post" | "confirm") => {
+	const run = async (target: ChannelViewTarget, operation: "post" | "confirm") => {
 		const key = channelDraftKey(target);
 		const previous = get().pending[key];
 		if (!previous || previous.inflight || previous.status === "committed") return;
@@ -113,18 +113,13 @@ export const useChannelPosts = create<Posts>((set, get) => {
 				delete pending[key];
 				return { pending };
 			});
-			try {
-				refresh();
-			} catch {
-				/* Already committed. */
-			}
 		} catch {
 			update({ status: "uncertain" });
 		}
 	};
 	return {
 		pending: {},
-		async send(target, refresh) {
+		async send(target) {
 			const key = channelDraftKey(target);
 			const previous = get().pending[key];
 			const source = capture(target);
@@ -136,7 +131,7 @@ export const useChannelPosts = create<Posts>((set, get) => {
 			if (previous) {
 				if (previous.status !== "rejected" || previous.inflight) return;
 				if (previous.input.body === body) {
-					await run(previous.target, refresh, "post");
+					await run(previous.target, "post");
 					return;
 				}
 			}
@@ -160,9 +155,9 @@ export const useChannelPosts = create<Posts>((set, get) => {
 					},
 				},
 			}));
-			await run(frozenTarget, refresh, "post");
+			await run(frozenTarget, "post");
 		},
-		confirm: (target, refresh) => run(target, refresh, "confirm"),
-		retry: (target, refresh) => run(target, refresh, "post"),
+		confirm: (target) => run(target, "confirm"),
+		retry: (target) => run(target, "post"),
 	};
 });

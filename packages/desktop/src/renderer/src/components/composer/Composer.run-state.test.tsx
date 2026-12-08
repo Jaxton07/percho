@@ -7,13 +7,16 @@ import {
 	emptyTranscript,
 	environmentEntityKey,
 } from "@percho/shared";
+import type { Window as HappyWindow } from "happy-dom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT, NEW_SESSION_DRAFT_KEY, useDraftStore } from "../../stores/drafts";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionsStore } from "../../stores/sessions";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { useTranscriptStore } from "../../stores/transcript";
+import { DockSlot } from "../session/DockSlot";
 import { Composer } from "./Composer";
 import { getComposerEditor, releaseComposerEditor } from "./editor-host";
 
@@ -21,6 +24,7 @@ const fixture = vi.hoisted(() => ({
 	prompt: vi.fn(),
 	createSession: vi.fn(),
 	setSessionName: vi.fn(),
+	respondPermission: vi.fn(),
 	render: vi.fn(),
 }));
 vi.mock("../../i18n", () => ({
@@ -30,7 +34,11 @@ vi.mock("../../i18n", () => ({
 	},
 }));
 vi.mock("../../api", () => ({
-	getPi: () => ({ showComposerEditMenu: async () => {}, cancelComposerEditMenu: async () => {} }),
+	getPi: () => ({
+		showComposerEditMenu: async () => {},
+		cancelComposerEditMenu: async () => {},
+		saveUiState: async () => {},
+	}),
 }));
 vi.mock("../../environment-api", () => ({
 	environmentSupports: () => true,
@@ -38,6 +46,9 @@ vi.mock("../../environment-api", () => ({
 		prompt: fixture.prompt,
 		createSession: fixture.createSession,
 		setSessionName: fixture.setSessionName,
+		respondPermission: fixture.respondPermission,
+		ensureProjectTrust: async () => {},
+		getPermissionConfig: async () => ({ enabled: true }),
 	}),
 }));
 vi.mock("../../hooks/use-session-state", () => ({
@@ -85,6 +96,7 @@ afterEach(async () => {
 	await act(() => root.unmount());
 	container.remove();
 	releaseComposerEditor("fixture");
+	releaseComposerEditor("fixture-b");
 	releaseComposerEditor(NEW_SESSION_DRAFT_KEY);
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
@@ -101,6 +113,170 @@ async function status(patch: Partial<ReturnType<typeof useTranscriptStore.getSta
 	);
 }
 const stop = () => container.querySelector('[aria-label="composer.stop"]');
+const editor = () => container.querySelector<HTMLElement>('[contenteditable="true"]');
+const sendButton = () => container.querySelector<HTMLButtonElement>('[aria-label="composer.send"]');
+const imagePayload = { data: "AQID", mimeType: "image/png" };
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<T>((done, fail) => {
+		resolve = done;
+		reject = fail;
+	});
+	return { promise, resolve, reject };
+}
+
+async function pastePendingImage() {
+	const bitmap = deferred<{ width: number; height: number }>();
+	vi.stubGlobal("createImageBitmap", () => bitmap.promise);
+	const clipboard = new DataTransfer();
+	clipboard.items.add(new File([new Uint8Array([1, 2, 3])], "synthetic.png", { type: "image/png" }));
+	const paste = new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true });
+	await act(() => editor()?.dispatchEvent(paste));
+	expect(paste.defaultPrevented).toBe(true);
+	return async () => {
+		await act(async () => {
+			bitmap.resolve({ width: 1, height: 1 });
+			await (window as unknown as HappyWindow).happyDOM.whenAsyncComplete();
+		});
+	};
+}
+
+async function editText(key: string, text: string) {
+	await act(() =>
+		useDraftStore
+			.getState()
+			.updateDraft(key, (draft) => ({ ...draft, document: composerDocumentFromText(text) })),
+	);
+	expect(editor()?.textContent).toBe(text);
+}
+
+it("审批卡换下输入框后，发送仍等待原草稿的图且只提交一次", async () => {
+	fixture.prompt.mockReset().mockResolvedValue(undefined);
+	fixture.respondPermission.mockReset().mockResolvedValue(undefined);
+	await act(() => root.render(<DockSlot sessionId="fixture" hideComposer={false} />));
+	const finishImage = await pastePendingImage();
+	await status({
+		pendingPermissions: [
+			{
+				id: "approval",
+				sessionId: "fixture",
+				title: "synthetic approval",
+				message: "fixture",
+				kind: "other",
+			},
+		],
+	});
+	expect(editor()).toBeNull();
+	const allow = [...container.querySelectorAll("button")].find(
+		(button) => button.textContent === "permission.allowOnce",
+	);
+	expect(allow).toBeDefined();
+	await act(async () => allow?.click());
+	expect(container.querySelector('[role="dialog"]')).toBeNull();
+	await editText("fixture", "include the image");
+	await act(async () => {
+		sendButton()?.click();
+		sendButton()?.click();
+	});
+	const callsBeforeImage = fixture.prompt.mock.calls.length;
+	await finishImage();
+
+	expect(callsBeforeImage).toBe(0);
+	expect(fixture.prompt).toHaveBeenCalledExactlyOnceWith({
+		sessionId: "fixture",
+		text: "include the image",
+		document: undefined,
+		images: [imagePayload],
+	});
+});
+it("另一会话可直接发送，不等原草稿的图片也不会收到它", async () => {
+	fixture.prompt.mockReset().mockResolvedValue(undefined);
+	useTranscriptStore.getState().loadHistory("fixture", []);
+	useTranscriptStore.getState().loadHistory("fixture-b", []);
+	await act(() => root.render(<Composer />));
+	const finishImage = await pastePendingImage();
+	await act(() => useSessionsStore.getState().switchSession("fixture-b"));
+	await editText("fixture-b", "only this text");
+	await act(async () => sendButton()?.click());
+	const firstSubmission = fixture.prompt.mock.calls[0]?.[0];
+	await finishImage();
+
+	expect(firstSubmission).toEqual({
+		sessionId: "fixture-b",
+		text: "only this text",
+		document: undefined,
+		images: undefined,
+	});
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).toBeNull();
+	await act(() => useSessionsStore.getState().switchSession("fixture"));
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).not.toBeNull();
+	await act(async () => sendButton()?.click());
+	expect(fixture.prompt).toHaveBeenCalledTimes(2);
+	expect(fixture.prompt).toHaveBeenLastCalledWith({
+		sessionId: "fixture",
+		text: "",
+		document: undefined,
+		images: [imagePayload],
+	});
+});
+
+it("新会话页换代后，旧图片不会混入新草稿或触发发送，只能显式取回", async () => {
+	fixture.prompt.mockReset();
+	fixture.createSession.mockReset().mockRejectedValue(new Error("unexpected creation"));
+	await act(async () => useSessionsStore.getState().activateNewSessionDraftForCwd("/synthetic/original"));
+	await act(() => root.render(<Composer />));
+	await editText(NEW_SESSION_DRAFT_KEY, "original text");
+	const finishImage = await pastePendingImage();
+	await act(async () => sendButton()?.click());
+	await act(async () => useSessionsStore.getState().activateNewSessionDraftForCwd("/synthetic/replacement"));
+	await editText(NEW_SESSION_DRAFT_KEY, "replacement text");
+	await finishImage();
+
+	expect(fixture.createSession).not.toHaveBeenCalled();
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(editor()?.textContent).toBe("replacement text");
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).toBeNull();
+	await restoreAttachmentDraft();
+	expect(editor()?.textContent).toBe("original text");
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).not.toBeNull();
+});
+
+async function restoreAttachmentDraft() {
+	const restore = [...container.querySelectorAll("button")].find(
+		(button) => button.textContent === "composer.restoreFailedDraft",
+	);
+	expect(restore).toBeDefined();
+	await act(() => restore?.click());
+}
+
+it("带图发送被拒后可显式恢复附件，继续编辑的文字也仍可找回", async () => {
+	const reply = deferred<void>();
+	fixture.prompt.mockReset().mockReturnValueOnce(reply.promise);
+	await act(() => root.render(<Composer />));
+	const finishImage = await pastePendingImage();
+	await editText("fixture", "original message");
+	await act(async () => sendButton()?.click());
+	await finishImage();
+	expect(fixture.prompt).toHaveBeenCalledExactlyOnceWith({
+		sessionId: "fixture",
+		text: "original message",
+		document: undefined,
+		images: [imagePayload],
+	});
+	await editText("fixture", "written while sending");
+	await act(async () => reply.reject(new Error("synthetic rejection")));
+	expect(editor()?.textContent).toBe("written while sending");
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).toBeNull();
+	await restoreAttachmentDraft();
+	expect(editor()?.textContent).toBe("original message");
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).not.toBeNull();
+	await restoreAttachmentDraft();
+	expect(editor()?.textContent).toBe("written while sending");
+	expect(container.querySelector('img[alt="composer.previewImage 1"]')).toBeNull();
+});
+
 it("实际输入框跨工具轮、压缩和重试保持运行按钮，最终结束才恢复；正文编辑宿主不重建", async () => {
 	await act(() => root.render(<Composer />));
 	const editor = getComposerEditor("fixture", EMPTY_DRAFT.document).editor;
@@ -159,13 +335,11 @@ it("发送失败保留草稿并将详情折叠，用户可再次发送", async (
 it("远端结果未知时检查原连接，不重复发送", async () => {
 	const environment = { kind: "ssh", connectionId: "fixture-remote", environmentId: "runtime" } as const;
 	const id = environmentEntityKey(environment, "fixture");
-	const previous = useRemoteConnectionStore.getState();
+	const { status } = useRemoteConnectionStore.getState();
+	const settings = useLocalSettingsStore.getState();
 	fixture.prompt.mockReset().mockRejectedValueOnce(new Error("[PERCHO_REMOTE_OUTCOME_UNKNOWN] uncertain"));
-	useRemoteConnectionStore.setState({
-		status: { state: "connected", revision: 1, environment },
-		open: false,
-		targetEnvironment: null,
-	});
+	useRemoteConnectionStore.setState({ status: { state: "connected", revision: 1, environment } });
+	useLocalSettingsStore.setState({ open: false, remoteManagement: null });
 	useSessionsStore.setState({ activeSessionId: id });
 	useTranscriptStore.setState({
 		bySession: { [id]: { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] } },
@@ -194,16 +368,17 @@ it("远端结果未知时检查原连接，不重复发送", async () => {
 			(button) => button.textContent === "remote.check",
 		) as HTMLButtonElement;
 		await act(() => check.click());
-		expect(useRemoteConnectionStore.getState()).toMatchObject({ open: true, targetEnvironment: environment });
+		expect(useLocalSettingsStore.getState()).toMatchObject({
+			open: true,
+			category: "remote",
+			remoteManagement: { target: environment },
+		});
 		expect(fixture.prompt).toHaveBeenCalledTimes(1);
 	} finally {
-		await act(() =>
-			useRemoteConnectionStore.setState({
-				status: previous.status,
-				open: previous.open,
-				targetEnvironment: previous.targetEnvironment,
-			}),
-		);
+		await act(() => {
+			useRemoteConnectionStore.setState({ status });
+			useLocalSettingsStore.setState(settings);
+		});
 		await act(() => releaseComposerEditor(id));
 	}
 });

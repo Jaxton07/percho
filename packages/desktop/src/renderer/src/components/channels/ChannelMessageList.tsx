@@ -1,7 +1,7 @@
 import { type ChannelObservedMessage, environmentKey } from "@percho/shared";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import type { ChannelViewTarget } from "../../stores/channel-navigation";
+import type { ChannelViewTarget } from "../../stores/channel-target";
 import { Markdown } from "../chat/Markdown";
 import { ChannelAvatar } from "./ChannelAvatar";
 
