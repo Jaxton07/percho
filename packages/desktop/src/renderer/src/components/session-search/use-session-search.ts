@@ -10,13 +10,16 @@ import { isPrimaryNavigationSession } from "../../lib/session-visibility";
 import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
+import {
+	catalogConnection,
+	catalogConnectionKey,
+	catalogQueryFacts,
+	isRejectedCatalogReference,
+	useSessionCatalogStore,
+} from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 
 export type SessionSearchItem = { session: SessionMeta; environment: EnvironmentRef; offline: boolean };
-const transportKey = (status: ReturnType<typeof useRemoteConnectionStore.getState>["status"]) =>
-	`${status.epoch ?? ""}:${status.instanceId ?? ""}:${status.generation ?? ""}`;
-
 export function useSessionSearch(search: string): {
 	items: SessionSearchItem[];
 	loading: boolean;
@@ -51,21 +54,32 @@ export function useSessionSearch(search: string): {
 			),
 		[environments, status.state, status.environment],
 	);
-	const connection = transportKey(status);
+	const connection = catalogConnectionKey(status);
 	useEffect(() => {
-		if (connection !== transportKey(useRemoteConnectionStore.getState().status)) return;
+		if (connection !== catalogConnectionKey(useRemoteConnectionStore.getState().status)) return;
 		const store = useSessionCatalogStore.getState();
-		const stops = online.map((environment) => store.watch(environment));
+		const stops = online.map((environment) =>
+			store.watch(
+				environment,
+				catalogConnection(environment, connection, () => useRemoteConnectionStore.getState().status),
+			),
+		);
 		for (const environment of online) void store.loadPage(environment, query);
 		return () => {
 			for (const environment of online) store.releasePage(environment, query);
 			for (const stop of stops) stop();
 		};
 	}, [online, query, connection]);
-	const key = sessionCatalogPageKey(query);
-	const pages = online.map((environment) => catalog[environmentKey(environment)]?.pages[key]);
-	const loading = pages.some((page) => !page || page.loading);
-	const onlineHasMore = pages.some((page) => !!page?.nextCursor);
+	const sources = online.map((environment) =>
+		catalogQueryFacts(
+			catalog[environmentKey(environment)],
+			query,
+			true,
+			environment.kind === "ssh" ? connection : undefined,
+		),
+	);
+	const loading = sources.some((source) => source.loading);
+	const onlineHasMore = sources.some((source) => source.hasMore);
 	const onlineKeys = new Set(online.map(environmentKey));
 	const partial =
 		records.some(
@@ -79,7 +93,7 @@ export function useSessionSearch(search: string): {
 					}),
 				),
 		) ||
-		pages.some((page) => !!page && !page.loading && (!!page.error || !page.complete || page.errors > 0)) ||
+		sources.some((source) => !source.loading && source.partial) ||
 		known.some(
 			(session) => !onlineKeys.has(environmentKey(environmentEntityRef(session.sessionId).environment)),
 		) ||
@@ -105,11 +119,17 @@ export function useSessionSearch(search: string): {
 		items.push({ session, environment, offline });
 	};
 	online.forEach((environment, index) => {
-		for (const session of pages[index]?.sessions ?? []) add(session, environment, false);
+		for (const session of sources[index]?.page?.sessions ?? []) add(session, environment, false);
 	});
 	for (const session of memory) {
 		const environment = environmentEntityRef(session.sessionId).environment;
-		if (onlineKeys.has(environmentKey(environment)) && session.active) add(session, environment, false);
+		const sourceKey = environmentKey(environment);
+		if (
+			onlineKeys.has(sourceKey) &&
+			session.active &&
+			!isRejectedCatalogReference(catalog[sourceKey], session.sessionId)
+		)
+			add(session, environment, false);
 	}
 	const cachedKeys = new Set<string>();
 	const cached = [...memory, ...known].sort(
@@ -117,9 +137,11 @@ export function useSessionSearch(search: string): {
 	);
 	for (const session of cached) {
 		const environment = environmentEntityRef(session.sessionId).environment;
-		const source = online.findIndex((entry) => environmentKey(entry) === environmentKey(environment));
-		const page = pages[source];
-		if (source >= 0 && page?.complete && !page.error && page.errors === 0) continue;
+		const sourceKey = environmentKey(environment);
+		const source = online.findIndex((entry) => environmentKey(entry) === sourceKey);
+		const facts = sources[source];
+		if ((facts?.page && !facts.partial) || isRejectedCatalogReference(catalog[sourceKey], session.sessionId))
+			continue;
 		const before = items.length;
 		add(session, environment, !onlineKeys.has(environmentKey(environment)));
 		if (items.length > before) cachedKeys.add(session.sessionId);
@@ -141,7 +163,7 @@ export function useSessionSearch(search: string): {
 	}, [online, query, cachedKeys.size, cachedLimit, term]);
 	const retry = useCallback(() => {
 		const store = useSessionCatalogStore.getState();
-		for (const environment of online) void store.loadPage(environment, query, false, true);
+		for (const environment of online) void store.loadPage(environment, query);
 	}, [online, query]);
 	return { items: visible, loading, partial, hasMore, loadMore, retry };
 }

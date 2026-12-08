@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ProjectRow } from "../sidebar/ProjectRow";
 import type { SidebarSessionPaging } from "../sidebar/SidebarSessionList";
@@ -34,9 +35,8 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	useChannelNavigation.setState({ sidebarMode: "sessions" });
 	useUiPreferencesStore.setState({ sidebarCollapsed: false });
+	useLocalSettingsStore.setState({ open: false, remoteManagement: null });
 	useRemoteConnectionStore.setState({
-		open: false,
-		targetEnvironment: null,
 		status: { state: "connected", revision: 1, connectionId: "server", environment: remote },
 		catalog: {
 			epoch: "test",
@@ -112,8 +112,7 @@ it("shows offline details without a settings action", async () => {
 	expect(cloud()).toBe("offline");
 	await click(button());
 	expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("remote.ux.details");
-	expect(useRemoteConnectionStore.getState().open).toBe(false);
-	expect(useRemoteConnectionStore.getState().targetEnvironment).toBeNull();
+	expect(useLocalSettingsStore.getState().open).toBe(false);
 	expect(retry).not.toHaveBeenCalled();
 });
 

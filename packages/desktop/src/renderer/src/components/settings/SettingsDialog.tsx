@@ -21,7 +21,7 @@ import { ChevronDownIcon, PuzzleIcon } from "../icons";
 import { SettingsIcon } from "../icons/SettingsIcon";
 import { CloseButton } from "../ui/CloseButton";
 import "./settings-dialog.css";
-import { RemoteConnectionPanel } from "../remote/RemoteConnectionDialog";
+import { RemoteConnectionPanel } from "../remote/RemoteConnectionPanel";
 import { SelectionMenu } from "../ui/SelectionMenu";
 import { AboutPanel } from "./AboutPanel";
 import { AppearancePanel } from "./AppearancePanel";

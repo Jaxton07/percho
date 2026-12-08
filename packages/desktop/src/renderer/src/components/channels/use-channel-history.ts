@@ -1,13 +1,13 @@
 import { environmentKey } from "@percho/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ChannelViewTarget } from "../../stores/channel-navigation";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import { channelApi } from "./channel-api";
 import {
 	getChannelHistorySnapshot,
 	mergeChannelHistoryPage,
 	subscribeChannelHistory,
-} from "./channel-history-cache";
+} from "../../stores/channel-history-cache";
+import { type ChannelViewTarget, channelTargetKey } from "../../stores/channel-target";
+import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { channelApi } from "./channel-api";
 
 type ViewState = { loading: boolean; enabled: boolean; error?: string };
 type Owner = {
@@ -30,6 +30,7 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 	let older = false;
 	let lastWasOlder = false;
 	let unsubscribe: (() => void) | undefined;
+	let unsubscribeHistory: (() => void) | undefined;
 	const update = (patch: Partial<ViewState>) => {
 		state = { ...state, ...patch };
 		for (const notify of subscribers) notify(state);
@@ -111,6 +112,9 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 			notify(state);
 			if (first) {
 				document.addEventListener("visibilitychange", visibility);
+				unsubscribeHistory = subscribeChannelHistory(target, (change) => {
+					if (change === "receipt") refresh();
+				});
 				try {
 					unsubscribe = api.onChannelDataChanged((change) => {
 						if (change.databaseId !== null && change.databaseId !== target.databaseId) return;
@@ -132,6 +136,8 @@ function createOwner(target: ChannelViewTarget, id: string, isSourceCurrent: () 
 					configDirty++;
 					unsubscribe?.();
 					unsubscribe = undefined;
+					unsubscribeHistory?.();
+					unsubscribeHistory = undefined;
 					document.removeEventListener("visibilitychange", visibility);
 					if (!busy && owners.get(id) === owner) owners.delete(id);
 				}
@@ -170,12 +176,7 @@ export function useChannelHistory(input: ChannelViewTarget) {
 	const status = useRemoteConnectionStore((state) =>
 		target.environment.kind === "local" ? undefined : state.status,
 	);
-	const id = JSON.stringify([
-		environmentKey(target.environment),
-		target.databaseId,
-		target.projectRoot,
-		target.topic,
-	]);
+	const id = channelTargetKey(target);
 	const subscribe = useCallback((notify: () => void) => subscribeChannelHistory(target, notify), [target]);
 	const getSnapshot = useCallback(() => getChannelHistorySnapshot(target), [target]);
 	const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

@@ -79,7 +79,7 @@ function deferred<T>() {
 async function boot() {
 	const navigation = await import("./environment-ui-restore");
 	await navigation.initEnvironmentUiState();
-	navigation.startEnvironmentUiPersistence();
+	await navigation.finishNavigationRestore();
 	await navigation.flushEnvironmentUiState();
 	return {
 		navigation,

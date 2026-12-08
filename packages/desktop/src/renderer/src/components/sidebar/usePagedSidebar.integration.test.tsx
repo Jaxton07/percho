@@ -1,10 +1,20 @@
 // @vitest-environment happy-dom
 
-import { type EnvironmentRef, environmentEntityKey, environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
+import {
+	type EnvironmentRef,
+	environmentEntityKey,
+	environmentKey,
+	LOCAL_ENVIRONMENT,
+	type SessionCatalogChange,
+	type SessionCatalogProjects,
+	type SessionCatalogVerification,
+	type SessionMeta,
+} from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { isExcludedDailyCwd } from "../../lib/daily";
+import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
@@ -15,7 +25,7 @@ import { usePagedSidebar } from "./usePagedSidebar";
 const api = vi.hoisted(() => ({
 	querySessionProjects: vi.fn(),
 	querySessionCatalog: vi.fn(),
-	onSessionCatalogChanged: vi.fn(() => () => {}),
+	onSessionCatalogChanged: vi.fn((_notify: (event: SessionCatalogChange) => void) => () => {}),
 	verifySessionCatalog: vi.fn(),
 }));
 vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
@@ -47,13 +57,18 @@ function Harness({
 }
 function deferred<T>() {
 	let resolve!: (value: T) => void;
-	const promise = new Promise<T>((r) => {
-		resolve = r;
+	let reject!: (reason: Error) => void;
+	const promise = new Promise<T>((yes, no) => {
+		resolve = yes;
+		reject = no;
 	});
-	return { promise, resolve };
+	return { promise, resolve, reject };
 }
 afterEach(() => {
 	useSessionCatalogStore.getState().clear();
+	useLocalSessionsStore.setState({ pending: {} });
+	api.verifySessionCatalog.mockReset();
+	api.onSessionCatalogChanged.mockClear();
 	useProjectsStore.setState({ allSessions: [], search: "" });
 	useProjectVisibilityStore.setState({ hiddenProjects: [] });
 	useSessionsStore.setState({ sessions: [] });
@@ -137,6 +152,183 @@ it("verifies more than 100 pinned sessions in bounded batches", async () => {
 	await act(() => root.unmount());
 });
 
+it("keeps a just-created session with a planned file visible when the index has not seen it", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const created: SessionMeta = {
+		sessionId: "planned",
+		cwd: "/planned",
+		sessionFile: "/simulated/planned.jsonl",
+		createdAt: 1,
+		messageCount: 0,
+		active: true,
+	};
+	api.querySessionProjects.mockResolvedValue({ projects: [], complete: true, revision: "plan", errors: 0 });
+	api.verifySessionCatalog.mockImplementation(async ({ references }) =>
+		references.map((reference: { sessionId: string }) => ({ reference, status: "missing" })),
+	);
+	useLocalSessionsStore.getState().record(created);
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness />));
+	expect(result.data.projects.map((project) => project.cwd)).toContain(created.cwd);
+	expect(result.verified.map((session) => session.sessionId)).toContain(created.sessionId);
+	await act(() => root.unmount());
+});
+
+it("removes a fork with existing history on authoritative absence before its pathname enters the index", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const fork: SessionMeta = {
+		sessionId: "RemovedFork",
+		cwd: "/fork",
+		sessionFile: "/simulation/fork.jsonl",
+		createdAt: 1,
+		messageCount: 3,
+		active: false,
+	};
+	const summary = { projects: [], complete: true, revision: "fork", errors: 0 };
+	api.querySessionProjects.mockResolvedValue(summary);
+	await useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT);
+	const check = deferred<SessionCatalogVerification[]>();
+	api.verifySessionCatalog.mockReturnValue(check.promise);
+	useLocalSessionsStore.getState().record(fork);
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness />));
+	expect(result.data.projects.map((project) => project.cwd)).toContain(fork.cwd);
+	await act(async () => check.resolve([{ reference: { sessionId: fork.sessionId }, status: "missing" }]));
+	expect(result.data.projects.map((project) => project.cwd)).not.toContain(fork.cwd);
+	expect(result.verified).toEqual([]);
+	await act(() => root.unmount());
+});
+
+it("retains a verified pin after read failure, then hides it on authoritative absence without changing preferences", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const pinned: SessionMeta = {
+		sessionId: "pin",
+		cwd: "/new",
+		sessionFile: "/simulated/pin.jsonl",
+		createdAt: 1,
+		messageCount: 1,
+		active: false,
+	};
+	const pins = [pinned.sessionId];
+	const root = createRoot(document.createElement("div"));
+	let revision = 0;
+	const projects = () => ({ projects: [], complete: true, revision: String(++revision), errors: 0 });
+	api.querySessionProjects.mockImplementation(async () => projects());
+	api.verifySessionCatalog.mockImplementation(async ({ references }) =>
+		references.map((reference: { sessionId: string }) => ({ reference, status: "present", meta: pinned })),
+	);
+	useProjectsStore.setState({ allSessions: [pinned] });
+	await act(async () => root.render(<Harness pins={pins} />));
+	expect(result.verified).toEqual([pinned]);
+	api.verifySessionCatalog.mockRejectedValue(new Error("cannot read"));
+	await act(() => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+	expect(result.verified).toEqual([pinned]);
+	api.verifySessionCatalog.mockImplementation(async ({ references }) =>
+		references.map((reference: { sessionId: string }) => ({ reference, status: "archived" })),
+	);
+	await act(() => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+	expect(result.verified).toEqual([]);
+	expect(pins).toEqual(["pin"]);
+	await act(() => root.unmount());
+});
+
+it("only verifies unresolved references, ignoring replies for identities not requested", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const indexed: SessionMeta = {
+		sessionId: "indexed",
+		cwd: "/new",
+		createdAt: 1,
+		messageCount: 1,
+		active: false,
+	};
+	const needed = { ...indexed, sessionId: "needed", name: "same title" };
+	const offline = environmentEntityKey(remote, needed.sessionId);
+	api.querySessionProjects.mockResolvedValue({
+		projects: [],
+		complete: true,
+		revision: "indexed",
+		errors: 0,
+	});
+	api.querySessionCatalog.mockResolvedValue({
+		sessions: [indexed],
+		complete: true,
+		revision: "indexed",
+		errors: 0,
+	});
+	const store = useSessionCatalogStore.getState();
+	await store.loadProjects(LOCAL_ENVIRONMENT);
+	await store.loadPage(LOCAL_ENVIRONMENT, { cwd: indexed.cwd, archived: false });
+	api.verifySessionCatalog.mockImplementation(async ({ references }) => [
+		{ reference: references[0], status: "present", meta: needed },
+		{ reference: { sessionId: indexed.sessionId }, status: "archived" },
+	]);
+	const pins = [indexed.sessionId, needed.sessionId, offline];
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness pins={pins} />));
+	expect(result.verified.map((session) => session.sessionId).sort()).toEqual(["indexed", "needed"]);
+	expect(api.verifySessionCatalog).toHaveBeenCalledExactlyOnceWith({
+		references: [{ sessionId: needed.sessionId }],
+	});
+	await act(() => root.unmount());
+});
+
+it("does not drop a replacement accepted while an older verification is in flight", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const original: SessionMeta = {
+		sessionId: "replacement",
+		cwd: "/new",
+		createdAt: 1,
+		messageCount: 1,
+		active: true,
+	};
+	const newer = { ...original, name: "newer", createdAt: 2 };
+	api.querySessionProjects.mockResolvedValue({
+		projects: [],
+		complete: true,
+		revision: "pending",
+		errors: 0,
+	});
+	await useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT);
+	const old = deferred<SessionCatalogVerification[]>();
+	api.verifySessionCatalog.mockReturnValueOnce(old.promise).mockResolvedValue([]);
+	useLocalSessionsStore.getState().record(original);
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness />));
+	await act(() => useLocalSessionsStore.getState().record(newer));
+	await act(async () => old.resolve([{ reference: { sessionId: original.sessionId }, status: "archived" }]));
+	expect(result.verified).toEqual([newer]);
+	await act(() => root.unmount());
+});
+
+it("ignores a remote negative verification delivered by a prior connection", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const id = environmentEntityKey(remote, "pin");
+	const pinned: SessionMeta = {
+		sessionId: id,
+		cwd: environmentEntityKey(remote, "/p"),
+		createdAt: 1,
+		messageCount: 1,
+		active: false,
+	};
+	const old = deferred<SessionCatalogVerification[]>();
+	api.querySessionProjects.mockResolvedValue({ projects: [], complete: true, revision: "same", errors: 0 });
+	api.verifySessionCatalog
+		.mockReturnValueOnce(old.promise)
+		.mockResolvedValue([{ reference: { sessionId: id }, status: "present", meta: pinned }]);
+	const connect = (generation: number) =>
+		useRemoteConnectionStore.setState({
+			status: { revision: generation, state: "connected", environment: remote, generation },
+		});
+	connect(1);
+	const root = createRoot(document.createElement("div"));
+	const pins = [id];
+	await act(async () => root.render(<Harness pins={pins} />));
+	await act(() => connect(2));
+	await act(async () => old.resolve([{ reference: { sessionId: id }, status: "missing" }]));
+	expect(result.verified).toEqual([pinned]);
+	await act(() => root.unmount());
+});
+
 it("keeps a memory-created project after write-through and GC until indexed", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	api.querySessionProjects.mockResolvedValue({ projects: [], complete: true, revision: "1", errors: 0 });
@@ -198,6 +390,39 @@ it("restores a cached empty remote search when the connection drops", async () =
 	await act(() => root.unmount());
 });
 
+it("keeps an empty SSH search visible on a scan-only event even before project summaries arrive", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const cwd = environmentEntityKey(remote, "/scan-project");
+	const summary = deferred<SessionCatalogProjects>();
+	const empty = { sessions: [], complete: true, revision: "scan-revision", errors: 0 };
+	api.querySessionProjects
+		.mockResolvedValueOnce({ projects: [], complete: true, revision: "local", errors: 0 })
+		.mockReturnValue(summary.promise);
+	api.querySessionCatalog.mockResolvedValue(empty);
+	useProjectsStore.setState({ search: "missing" });
+	useRemoteConnectionStore.setState({
+		status: { revision: 1, state: "connected", environment: remote, generation: 1 },
+	});
+	await useSessionCatalogStore.getState().loadPage(remote, { cwd, search: "missing", archived: false });
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness added={[cwd]} />));
+	expect(result.data.projects).toHaveLength(0);
+	const notify = api.onSessionCatalogChanged.mock.calls.at(-1)?.[0];
+	if (!notify) throw new Error("SSH catalog subscription missing");
+	await act(() =>
+		notify({
+			revision: empty.revision,
+			complete: true,
+			scan: { id: "progress-only", startedAt: 1 },
+		}),
+	);
+	expect(result.data.projects.map((project) => project.cwd)).toEqual([cwd]);
+	await act(async () =>
+		summary.resolve({ projects: [], complete: true, revision: empty.revision, errors: 0 }),
+	);
+	await act(() => root.unmount());
+});
+
 it("keeps an empty search project visible during a scan or project diagnostics", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	api.querySessionProjects.mockResolvedValue({
@@ -249,6 +474,64 @@ it("keeps an empty search project visible during a scan or project diagnostics",
 	await act(() => update(null, 1));
 	expect(result.data.projects).toHaveLength(1);
 	await act(() => update(null, 0));
+	expect(result.data.projects).toHaveLength(0);
+	await act(() => root.unmount());
+});
+
+it("keeps a complete but unexhausted empty search visible until the user reads its last page", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	api.querySessionProjects.mockResolvedValue({
+		projects: [{ cwd: "/p", sessionCount: 4, lastActive: 1 }],
+		complete: true,
+		revision: "1",
+		errors: 0,
+	});
+	const query = { cwd: "/p", search: "missing", archived: false };
+	api.querySessionCatalog.mockImplementation(async ({ query: { cursor } }) => ({
+		sessions: [],
+		complete: true,
+		revision: "1",
+		errors: 0,
+		nextCursor: cursor ? undefined : "next",
+	}));
+	useProjectsStore.setState({ search: "missing" });
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness />));
+	await act(() => useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, query));
+	expect(result.data.projects.map((project) => project.cwd)).toEqual(["/p"]);
+	await act(() => useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, query, true));
+	expect(result.data.projects).toHaveLength(0);
+	await act(() => root.unmount());
+});
+
+it("keeps a failed search visible without letting its late error change the new term", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	api.querySessionProjects.mockResolvedValue({
+		projects: [{ cwd: "/p", sessionCount: 4, lastActive: 1 }],
+		complete: true,
+		revision: "1",
+		errors: 0,
+	});
+	const late = deferred<never>();
+	api.querySessionCatalog
+		.mockRejectedValueOnce(new Error("read failed"))
+		.mockReturnValueOnce(late.promise)
+		.mockResolvedValueOnce({ sessions: [], complete: true, revision: "1", errors: 0 });
+	useProjectsStore.setState({ search: "missing" });
+	const root = createRoot(document.createElement("div"));
+	await act(async () => root.render(<Harness />));
+	const first = { cwd: "/p", search: "missing", archived: false };
+	await act(() => useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, first));
+	expect(result.data.projects.map((project) => project.cwd)).toEqual(["/p"]);
+	await act(() => {
+		void useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, first);
+	});
+	await act(() => useProjectsStore.setState({ search: "new term" }));
+	await act(() =>
+		useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, { ...first, search: "new term" }),
+	);
+	expect(result.data.projects).toHaveLength(0);
+	await act(async () => late.reject(new Error("old retry failed")));
 	expect(result.data.projects).toHaveLength(0);
 	await act(() => root.unmount());
 });

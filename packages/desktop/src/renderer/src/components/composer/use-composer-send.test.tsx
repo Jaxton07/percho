@@ -26,6 +26,7 @@ vi.mock("../../environment-api", () => ({
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../stores/session-event-boundary", () => ({ isSessionSynchronizing: () => false }));
 vi.mock("../../stores/sessions", () => ({
+	selectTargetModel: () => undefined,
 	useSessionsStore: { getState: () => ({ activeSessionId: "fixture", sessions }) },
 }));
 vi.mock("../../stores/settings", () => ({ useSettingsStore: { getState: () => ({}) } }));
@@ -53,7 +54,7 @@ afterEach(() => vi.unstubAllGlobals());
 function composer() {
 	let actions!: ReturnType<typeof useComposerSend>;
 	function Probe() {
-		actions = useComposerSend({ draftKey: "fixture", activeSessionId: "fixture", imagesSupported: true });
+		actions = useComposerSend({ draftKey: "fixture", activeSessionId: "fixture" });
 		return null;
 	}
 	renderToStaticMarkup(createElement(Probe));

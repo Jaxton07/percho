@@ -17,24 +17,33 @@ import { getExecutionApi } from "../environment-api";
 import { registerEnvironment } from "../environment-registry";
 import { flushDailyDirectories, rememberDailyDirectory } from "../lib/daily";
 import { errText } from "../lib/error-text";
-import { useInteractionStore } from "./interactions";
+import { trackProjectTrustRequest, useInteractionStore } from "./interactions";
 import { beginProjectAddition, canRestoreProject, restoreProject } from "./project-visibility";
 import { useProjectsStore } from "./projects";
-import { claimActivation, isLatestActivation, noteUserIntent } from "./session-navigation";
+import {
+	claimActivation,
+	currentUserIntentToken,
+	isLatestActivation,
+	isLatestUserIntent,
+	noteUserIntent,
+	subscribeNavigation,
+} from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions, useSessionsStore } from "./sessions";
 import { useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
+export interface RemoteProjectEntry {
+	submit: (path: string, onTrustHandoff?: () => void) => Promise<void>;
+	cancelValidation: () => void;
+}
+
 interface RemoteConnectionStore {
-	open: boolean;
 	status: RemoteConnectionStatus;
 	catalog: RemoteCatalogSnapshot;
 	lastChecks: Readonly<Record<string, SshPreflight>>;
 	getLastCheck: (connectionId: string) => SshPreflight | undefined;
 	acceptCatalog: (catalog: RemoteCatalogSnapshot) => void;
 	refreshCatalog: () => Promise<void>;
-	targetEnvironment: EnvironmentRef | null;
-	setOpen: (open: boolean, target?: EnvironmentRef) => void;
 	capture: (id?: string) => RemoteRecordCommand;
 	add: (alias: string, observation?: Omit<RemoteAddCommand, "alias">) => Promise<string>;
 	reconnect: (cmd: RemoteRecordCommand) => Promise<void>;
@@ -50,10 +59,11 @@ interface RemoteConnectionStore {
 	forget: (cmd: RemoteRemoveCommand) => Promise<void>;
 	disconnect: (cmd: RemoteRecordCommand) => Promise<void>;
 	stopService: (cmd: RemoteRecordCommand) => Promise<void>;
-	openProject: (path: string) => Promise<void>;
+	beginProjectEntry: (connectionId?: string) => RemoteProjectEntry;
 	accept: (status: RemoteConnectionStatus) => void;
 }
 let projectAttempt = 0;
+let releaseForegroundProject: (() => void) | undefined;
 let registered: string | undefined;
 let unregister: (() => void) | undefined;
 let synchronizationEpoch = 0;
@@ -99,8 +109,6 @@ function startSynchronization(
 const EMPTY_CHECKS: Readonly<Record<string, SshPreflight>> = Object.freeze({});
 
 export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get) => ({
-	open: false,
-	targetEnvironment: null,
 	lastChecks: EMPTY_CHECKS,
 	getLastCheck: (id) => get().lastChecks[id],
 	status: { revision: -1, state: "disconnected" },
@@ -132,10 +140,6 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 	},
 	refreshCatalog: async () => {
 		get().acceptCatalog(await getPi().remoteGetCatalog());
-	},
-	setOpen: (open, target) => {
-		if (!open) projectAttempt++;
-		set({ open, targetEnvironment: open ? (target ?? (get().open ? get().targetEnvironment : null)) : null });
 	},
 	capture: (id) => remoteCommand(get(), id),
 	accept: (status) => {
@@ -270,19 +274,27 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 	disconnect: async (cmd) => {
 		get().accept(await getPi().remoteDisconnect(cmd));
 	},
-	openProject: async (path) => {
+	beginProjectEntry: (connectionId) => {
 		const { environment, state, epoch, generation, instanceId } = get().status;
-		if (state !== "connected" || !environment) throw new Error("Connect the remote environment first");
-		if (!path.startsWith("/")) throw new Error("Enter an absolute remote project directory");
+		if (state !== "connected" || !environment || (connectionId && get().status.connectionId !== connectionId))
+			throw new Error("Connect the remote environment first");
+		const management = useSettingsStore.getState().remoteManagement;
 		const intent = beginProjectAddition();
 		noteUserIntent();
+		const userIntent = currentUserIntentToken();
 		const navigation = claimActivation();
 		const attempt = ++projectAttempt;
+		releaseForegroundProject?.();
+		let cancelled = false;
+		let handedOff = false;
 		const current = () => {
 			const status = get().status;
 			return (
+				!cancelled &&
 				attempt === projectAttempt &&
+				isLatestUserIntent(userIntent) &&
 				isLatestActivation(navigation) &&
+				useSettingsStore.getState().remoteManagement === management &&
 				status.state === "connected" &&
 				status.epoch === epoch &&
 				status.generation === generation &&
@@ -291,29 +303,57 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				environmentKey(status.environment) === environmentKey(environment)
 			);
 		};
-		const api = getExecutionApi(environment);
-		const canonical = await api.validateProjectDirectory({ path });
-		const trustCwd = environmentEntityKey(environment, canonical);
-		if (!current() || !canRestoreProject(trustCwd, intent)) return;
-		// Trust is the existing target-side decision, routed through the shared dialog bridge.
-		set({ open: false });
-		useInteractionStore.getState().setTrustTarget(trustCwd);
-		let trusted: boolean;
-		try {
-			trusted = await api.ensureProjectTrust({ cwd: canonical });
-		} finally {
-			if (useInteractionStore.getState().foregroundTrustCwd === trustCwd)
-				useInteractionStore.getState().setTrustTarget(null);
-		}
-		if (!trusted || !current() || !canRestoreProject(trustCwd, intent)) return;
-		// 此处目标已核验并受理恢复；保存期间的新导航只抑制激活，不撤销已受理的显示。
-		if (!(await restoreProject(trustCwd, intent))) return;
-		if (!current() || !canRestoreProject(trustCwd, intent)) return;
-		const cwd = trustCwd;
-		useProjectsStore.getState().addKnownProject(cwd);
-		useSettingsStore.getState().setOpen(false);
-		useProjectsStore.getState().select(cwd);
-		useSessionsStore.getState().activateNewSessionDraftForCwd(cwd, environment);
+		return {
+			cancelValidation: () => {
+				// After the handoff the trust response, not the panel, owns the decision.
+				if (!handedOff) cancelled = true;
+			},
+			submit: async (path, onTrustHandoff) => {
+				if (handedOff || !current()) return;
+				if (!path.startsWith("/")) throw new Error("Enter an absolute remote project directory");
+				const api = getExecutionApi(environment);
+				const canonical = await api.validateProjectDirectory({ path });
+				const cwd = environmentEntityKey(environment, canonical);
+				const valid = () => current() && canRestoreProject(cwd, intent);
+				if (!valid()) return;
+				handedOff = true;
+				const invalidate = () => {
+					if (!valid()) release();
+				};
+				const offSettings = useSettingsStore.subscribe(invalidate);
+				const offConnection = useRemoteConnectionStore.subscribe(invalidate);
+				const offNavigation = subscribeNavigation(invalidate);
+				const release = () => {
+					if (releaseForegroundProject !== release) return;
+					releaseForegroundProject = undefined;
+					offSettings();
+					offConnection();
+					offNavigation();
+					useInteractionStore.getState().setTrustTarget(null);
+				};
+				releaseForegroundProject = release;
+				let trusted: boolean;
+				let stopTracking: (() => void) | undefined;
+				try {
+					const target = { cwd };
+					useInteractionStore.getState().setTrustTarget(target);
+					onTrustHandoff?.();
+					if (!valid()) return;
+					stopTracking = trackProjectTrustRequest(target);
+					trusted = await api.ensureProjectTrust({ cwd: canonical });
+				} finally {
+					stopTracking?.();
+					release();
+				}
+				if (!trusted || !valid() || !(await restoreProject(cwd, intent))) return;
+				// Accepted restoration still lands if a newer navigation only superseded activation.
+				useProjectsStore.getState().addKnownProject(cwd);
+				if (!valid()) return;
+				useSettingsStore.getState().setOpen(false);
+				useProjectsStore.getState().select(cwd);
+				useSessionsStore.getState().activateNewSessionDraftForCwd(cwd, environment);
+			},
+		};
 	},
 }));
 

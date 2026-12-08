@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { getExecutionApi } from "../../../environment-api";
 import { useEnvironment } from "../../../environment-context";
 import { type MessageKey, useT } from "../../../i18n";
-import { useSessionsStore } from "../../../stores/sessions";
+import { selectEnvironmentModels, useSessionsStore } from "../../../stores/sessions";
 import { useSettingsStore } from "../../../stores/settings";
 import { Select } from "../../ui/Select";
 import { SettingsSwitchRow } from "../SettingsSwitchRow";
@@ -29,8 +29,8 @@ export function SubagentPanel() {
 	const setSubagentModel = useSettingsStore((s) => s.setSubagentModel);
 	const setSubagentThinking = useSettingsStore((s) => s.setSubagentThinking);
 	const setSubagentPreferBuiltin = useSettingsStore((s) => s.setSubagentPreferBuiltin);
-	const models = useSessionsStore((s) => s.models);
 	const environment = useEnvironment();
+	const models = useSessionsStore((state) => selectEnvironmentModels(state, environment));
 	const [conflicts, setConflicts] = useState<string[]>([]);
 
 	// 这里只生成用户级提示，不更改扩展页独立的项目选择或清单。

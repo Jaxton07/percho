@@ -112,7 +112,8 @@ try {
 	}
 	await renderer.eval(`(async()=>{
 		const [{useSessionsStore:sessions},{useTranscriptStore:transcripts},{useUiStore:ui},{useUiPreferencesStore:prefs},core,{getExecutionApi}]=await ${production ? `import(${JSON.stringify(pathToFileURL(moduleFile).href)}).then(m=>[{useSessionsStore:m.diagSessions},{useTranscriptStore:m.diagTranscripts},{useUiStore:m.diagUi},{useUiPreferencesStore:m.diagPrefs},{emptyTranscript:m.diagEmpty,reduceEvent:m.diagReduce,views:m.diagViews,i18n:m.diagI18n},{getExecutionApi:m.diagApi}])` : `Promise.all([import('/src/stores/sessions.ts'),import('/src/stores/transcript.ts'),import('/src/stores/ui.ts'),import('/src/stores/ui-preferences.ts'),import('/@fs${repo}/packages/shared/src/transcript/index.ts'),import('/src/environment-api.ts')])`};
-		window.__renderDiag={sessions,transcripts,ui,prefs,core,getExecutionApi};
+		const historyReady=${production ? ` (await import(${JSON.stringify(pathToFileURL(moduleFile).href)})).diagHistoryReady` : `(await import('/src/stores/session-history.ts')).isHistoryReady`};
+		window.__renderDiag={sessions,transcripts,ui,prefs,core,getExecutionApi,historyReady};
 		window.__renderDiag.received=0;
 		window.__renderDiag.off=window.pi.forEnvironment({kind:'local'}).onEvent(()=>{window.__renderDiag.received++});
 		prefs.setState({sidebarCollapsed:false});
@@ -188,7 +189,7 @@ try {
 			if (created) break;
 			if (process.env.PERCHO_PERF_RUN_DIR)
 				await renderer.eval(
-					"(()=>{const b=[...document.querySelectorAll('button')].find(b=>/不信任|Don't trust/.test(b.textContent??''));b?.click();return !!b})()",
+					"(()=>{const b=[...document.querySelectorAll('[role=dialog][aria-modal=true] button:enabled')].find(b=>['不信任','Do not trust'].includes(b.textContent?.trim()));b?.click();return !!b})()",
 				);
 			await pause(50);
 		}
@@ -236,7 +237,9 @@ try {
 							"window.__renderDiag.prefs.setState({sidebarCollapsed:!window.__renderDiag.prefs.getState().sidebarCollapsed})",
 						),
 					);
-				await renderer.eval("document.querySelector('[contenteditable=true]')?.focus()");
+				const initialText = await renderer.eval(
+					`(()=>{const page=document.querySelector('[data-session-page]');if(page?.dataset.sessionId!==__renderDiag.sid)throw Error('Wrong session page');const editor=page.querySelector('.composer-editor[contenteditable=true]');editor.focus();if(document.activeElement!==editor)throw Error('Composer did not receive focus');return editor.textContent})()`,
+				);
 				for (let input = 0; input < (after ? 10 : 1); input++) {
 					const start = performance.now();
 					await renderer.send("Input.insertText", { text: "probe" });
@@ -244,6 +247,13 @@ try {
 					await renderer.eval(`window.__renderDiag.inputs.push(${performance.now() - start})`);
 					if (after) await pause(100);
 				}
+				assert.equal(
+					await renderer.eval(
+						"document.querySelector('[data-session-page] .composer-editor[contenteditable=true]')?.textContent",
+					),
+					initialText + "probe".repeat(after ? 10 : 1),
+					"Input samples must edit the active session's composer",
+				);
 				await pause(Math.max(0, 3300 - (performance.now() - stageStart)));
 				await snapshot(`steady-50-${part}`, round);
 			}
@@ -277,7 +287,7 @@ try {
 		);
 		const start = performance.now();
 		await renderer.eval(
-			`(async()=>{const d=__renderDiag;const result=await d.sessions.getState().openFromHistory(${JSON.stringify(historyFile)});if(!result.ok)throw new Error('Synthetic history open failed');d.sid=result.meta.sessionId;return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))})()`,
+			`(async()=>{const d=__renderDiag;const result=await d.sessions.getState().openFromHistory(${JSON.stringify(historyFile)});if(!result.ok||!result.latest)throw new Error('Synthetic history open failed');d.sid=result.meta.sessionId;const until=performance.now()+15000;while(!d.historyReady(d.sid)||document.querySelector('[data-session-page]')?.dataset.sessionId!==d.sid||!document.querySelector('[data-session-page] [data-chat-row-key]')){if(performance.now()>until)throw Error('Active history did not render');await new Promise(r=>setTimeout(r,20))}return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))})()`,
 		);
 		await snapshot("backend-history-open", round, { openRoundTripMs: performance.now() - start });
 		if (resources) await installResourceProbe(renderer);

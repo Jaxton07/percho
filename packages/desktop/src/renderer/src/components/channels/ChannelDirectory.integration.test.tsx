@@ -17,6 +17,7 @@ import { registerEnvironment } from "../../environment-registry";
 import { useI18nStore } from "../../i18n";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ChannelDirectory } from "./ChannelDirectory";
 
@@ -665,7 +666,7 @@ it("offers no offline settings or retry action and allows explicit retry after r
 	if (!listener) throw new Error("Missing listener");
 	await act(async () => listener({ kind: "messages", databaseId: "database" }));
 	await act(() => useRemoteConnectionStore.setState({ status: { revision: 2, state: "disconnected" } }));
-	const setOpen = vi.spyOn(useRemoteConnectionStore.getState(), "setOpen");
+	const setOpen = vi.spyOn(useLocalSettingsStore.getState(), "openRemoteManagement");
 	const reads = fixture.remote.getChannelDirectory.mock.calls.length;
 	const configs = fixture.remote.getChannelWatchConfig.mock.calls.length;
 	await openStatus();

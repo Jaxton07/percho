@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { Button } from "../ui/Button";
 
 export function AddProjectDialog({
@@ -35,7 +35,7 @@ export function AddProjectDialog({
 					<Button
 						onClick={() => {
 							onClose();
-							useRemoteConnectionStore.getState().setOpen(true);
+							useLocalSettingsStore.getState().openRemoteManagement();
 						}}
 					>
 						{t("remote.remoteProject")}

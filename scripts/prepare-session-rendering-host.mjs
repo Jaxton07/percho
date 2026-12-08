@@ -51,7 +51,7 @@ try {
 	assert(bundle);
 	let text = await readFile(resolve(assets, bundle), "utf8");
 	text +=
-		"\nexport {useSessionsStore as diagSessions,useTranscriptStore as diagTranscripts,useUiStore as diagUi,useUiPreferencesStore as diagPrefs,getExecutionApi as diagApi,emptyTranscript as diagEmpty,reduceEvent as diagReduce};\n";
+		"\nexport {useSessionsStore as diagSessions,useTranscriptStore as diagTranscripts,useUiStore as diagUi,useUiPreferencesStore as diagPrefs,getExecutionApi as diagApi,emptyTranscript as diagEmpty,reduceEvent as diagReduce,isHistoryReady as diagHistoryReady};\n";
 	if (after) text += "\nexport {useSessionViewStore as diagViews};\n";
 	await transform(text, { loader: "js" });
 	await writeFile(resolve(assets, bundle), text, { mode: 0o600 });

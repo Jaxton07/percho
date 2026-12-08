@@ -9,6 +9,8 @@ import { validateRunOwner, validateWorkPath } from "./paths.mjs";
 const PROFILES = { quick: { warmup: 1, rounds: 3 }, full: { warmup: 2, rounds: 5 } };
 const BODY_SIZE = 4718592;
 const PATTERN = "Synthetic output. ";
+const SESSION_ID = "switch-diagnostic-large-turn";
+const TWO_FRAMES = "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function largeTextFixture(cwd) {
@@ -23,7 +25,7 @@ function largeTextFixture(cwd) {
 	};
 	const timestamp = "2026-01-01T00:00:00.000Z";
 	const entries = [
-		{ type: "session", version: 3, id: "switch-diagnostic-large-turn", timestamp, cwd },
+		{ type: "session", version: 3, id: SESSION_ID, timestamp, cwd },
 		{
 			type: "message",
 			id: "e0",
@@ -64,12 +66,12 @@ export async function runLargeText({ repo, runDir, profile, env = {}, signal, cl
 	const root = validateWorkPath(repo, join(runDir, "work/large-text"));
 	assert.equal(env.PERCHO_PERF_RUN_DIR, runDir, "Performance run directory mismatch");
 	validateRunOwner(repo, runDir, env.PERCHO_PERF_OWNER);
-	const file = join(root, "fixtures/original.jsonl");
-	const cwd = join(root, "project");
+	const directory = join(root, "host-run");
+	const cwd = validateWorkPath(repo, join(root, "project"));
 	await mkdir(cwd, { recursive: true, mode: 0o700 });
-	await mkdir(dirname(file), { mode: 0o700 });
 	const fixture = largeTextFixture(cwd);
-	await writeFile(file, fixture.jsonl, { flag: "wx", mode: 0o600 });
+	const renderedBody = fixture.body.trimEnd();
+	const renderedBodyHash = sha(renderedBody);
 	const rawFile = join(runDir, "raw/large-text.json");
 	const records = [];
 	let viewport,
@@ -85,6 +87,8 @@ export async function runLargeText({ repo, runDir, profile, env = {}, signal, cl
 			fixtureHash: fixture.fixtureHash,
 			bodyHash: fixture.bodyHash,
 			bodyCharacters: fixture.body.length,
+			renderedBodyHash,
+			renderedBodyCharacters: renderedBody.length,
 			samples: records,
 			...(error ? { error: safeErrorMessage(error) } : {}),
 		};
@@ -95,7 +99,7 @@ export async function runLargeText({ repo, runDir, profile, env = {}, signal, cl
 		await withDesktop(
 			{
 				repo,
-				directory: join(root, "host-run"),
+				directory,
 				kind: "large-text",
 				env: desktopOverrides(env),
 				signal,
@@ -104,19 +108,61 @@ export async function runLargeText({ repo, runDir, profile, env = {}, signal, cl
 			async (host) => {
 				if (!cleanupResults.includes(host.cleanupResult)) cleanupResults.push(host.cleanupResult);
 				const { renderer, main, moduleFile } = host;
-				await renderer.eval(
-					`(async()=>{window.__perfLargeText=await import(${JSON.stringify(moduleFile)});return true})()`,
+				const agentDir = join(directory, "agent");
+				assert.equal(host.agentDir, agentDir, "Unexpected large-text agent directory");
+				const storage = await renderer.eval("window.pi.storageStartupGet()");
+				assert.equal(storage.phase, "launching", "Private storage startup did not complete");
+				assert.equal(storage.target, agentDir, "Storage target is not the isolated agent directory");
+				assert.equal(storage.source, null, "Large-text must not import any existing storage");
+				assert.equal(await main.eval("process.env.PI_CODING_AGENT_DIR"), agentDir, "Unexpected SDK root");
+				// Seed a managed session after storage startup, not an external history file.
+				const file = validateWorkPath(repo, join(agentDir, "sessions", `${SESSION_ID}.jsonl`));
+				await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+				await writeFile(file, fixture.jsonl, { flag: "wx", mode: 0o600 });
+				const fileArg = JSON.stringify(file);
+				const idArg = JSON.stringify(SESSION_ID);
+				const loadedSessions = "globalThis.__perfBackend().getLoadedSessions()";
+				assert.equal(
+					await main.eval(`${loadedSessions}.length`),
+					0,
+					"Private host already has loaded sessions",
 				);
-				await renderer.eval(
-					"window.__perfLargeText.diagPrefs.setState({sessionRailEnabled:true,autoEvaporateToolResults:false});window.__perfLargeText.diagUi.setState({activeTab:'chat',settingsTab:null});window.resizeTo(1440,960);true",
-				);
-				await renderer.eval("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
+				assert.equal((await host.backendStats()).views, 0, "Private host already has source views");
+				await renderer.eval(`(async()=>{
+					window.__perfLargeText=await import(${JSON.stringify(moduleFile)});
+					window.resizeTo(1440,960);
+					return true;
+				})()`);
+				await renderer.eval(TWO_FRAMES);
 				viewport = await renderer.eval("({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})");
 				for (let index = 0; index < config.warmup + config.rounds; index++) {
 					signal?.throwIfAborted();
-					await renderer.eval(
-						`(()=>{window.__perfLargeOpen=null;(async()=>{const m=window.__perfLargeText,s=m.diagSessions.getState();s.activateNewSessionDraft();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const t=performance.now(),opened=await m.diagSessions.getState().openFromHistory(${JSON.stringify(file)});if(!opened?.latest)throw new Error('openFromHistory superseded');const navigation=performance.now()-t,id=opened.meta.sessionId;while(!m.diagHistoryReady(id)||document.querySelector('[data-session-page]')?.dataset.sessionId!==id||!document.querySelector('[contenteditable=true]')){if(performance.now()-t>15000)throw new Error('History and editable composer not ready');await new Promise(r=>setTimeout(r,20));}const ready=performance.now()-t;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return {id,navigation,ready,firstPaint:performance.now()-t,elements:document.querySelectorAll('*').length}})().then(value=>window.__perfLargeOpen={value},error=>window.__perfLargeOpen={error:String(error)});return true})()`,
-					);
+					await renderer.eval(`(()=>{
+						window.__perfLargeOpen=null;
+						(async()=>{
+							const m=window.__perfLargeText;
+							m.diagSessions.getState().activateNewSessionDraft();
+							await ${TWO_FRAMES};
+							const t=performance.now();
+							const opened=await m.diagSessions.getState().openFromHistory(${fileArg});
+							const navigation=performance.now()-t;
+							if(!opened?.ok)throw new Error('History open failed');
+							if(!opened.latest)throw new Error('openFromHistory superseded');
+							const {sessionId:id,sessionFile}=opened.meta;
+							while(true){
+								if(performance.now()-t>15000)throw new Error('History and editable composer not ready');
+								const page=document.querySelector('[data-session-page]');
+								const editor=page?.querySelector('.composer-editor[contenteditable="true"]');
+								if(m.diagHistoryReady(id)&&page?.dataset.sessionId===id&&
+									page.querySelector('[data-chat-column]')&&editor?.isContentEditable)break;
+								await new Promise(r=>setTimeout(r,20));
+							}
+							const ready=performance.now()-t;
+							await ${TWO_FRAMES};
+							return {id,sessionFile,navigation,ready,firstPaint:performance.now()-t,elements:document.querySelectorAll('*').length};
+						})().then(value=>window.__perfLargeOpen={value},error=>window.__perfLargeOpen={error:error?.message||String(error)});
+						return true;
+					})()`);
 					let opened;
 					const openingDeadline = Date.now() + 20000;
 					while (Date.now() < openingDeadline) {
@@ -125,51 +171,92 @@ export async function runLargeText({ repo, runDir, profile, env = {}, signal, cl
 						if (opened) break;
 						// Only this empty, owned project is in the fixture. Decline its trust request.
 						await renderer.eval(
-							"(()=>{const b=[...document.querySelectorAll('button')].find(b=>/不信任|Don't trust/.test(b.textContent??''));b?.click();return !!b})()",
+							"(()=>{const b=[...document.querySelectorAll('[role=dialog][aria-modal=true] button:enabled')].find(b=>/^(不信任|Do not trust)$/.test(b.textContent?.trim()??''));b?.click();return !!b})()",
 						);
 						await pause(50);
 					}
 					assert(opened, "Opening the isolated history timed out");
 					assert(!opened.error, opened.error);
-					const row = opened.value;
+					const { sessionFile, ...row } = opened.value;
 					signal?.throwIfAborted();
 					if (stopped) throw new Error("Collection stopped");
 					current = { ...row, warmup: index < config.warmup, status: "validating" };
 					records.push(current);
 					await save("running");
+					assert.equal(row.id, SESSION_ID, "Unexpected session opened");
+					assert.equal(sessionFile, file, "History did not open the managed fixture");
 					const persisted = await main.eval(
-						`globalThis.__perfBackend().getSessionMessages(${JSON.stringify(row.id)},{imageMode:'references'})`,
+						`globalThis.__perfBackend().getSessionMessages(${idArg},{imageMode:'references'})`,
 					);
 					const text = persisted.find((message) => message.role === "assistant")?.text;
 					assert.equal(text?.length, fixture.body.length, "Full stored text must remain available");
-					assert.equal(sha(text), fixture.bodyHash, "Stored text changed while rendering");
-					const visual = await renderer.eval(
-						"(()=>{const e=[...document.querySelectorAll('[data-session-page] .markdown-body')].find(e=>(e.textContent?.length??0)>1000000);if(!e)return null;const s=getComputedStyle(e),r=e.getBoundingClientRect();return {text:e.textContent,visible:s.display!=='none'&&s.visibility!=='hidden'&&r.width>0&&r.height>0,unclipped:e.scrollHeight<=e.clientHeight+2}})()",
-					);
+					current.storedBodyHash = sha(text);
+					assert.equal(current.storedBodyHash, fixture.bodyHash, "Stored text changed while rendering");
+					const visual = await renderer.eval(`(()=>{
+						const page=document.querySelector('[data-session-page]');
+						if(page?.dataset.sessionId!==${idArg})return null;
+						const bodies=page.querySelectorAll('[data-chat-column] [data-chat-row-key] .markdown-body');
+						if(bodies.length!==1)return null;
+						const e=bodies[0],s=getComputedStyle(e),r=e.getBoundingClientRect();
+						return {text:e.textContent,visible:s.display!=='none'&&s.visibility==='visible'&&r.width>0&&r.height>0,
+							unclipped:e.scrollHeight<=e.clientHeight+2&&e.scrollWidth<=e.clientWidth+2};
+					})()`);
 					assert(
 						visual?.visible && visual.unclipped,
 						"Full visible body must not be replaced by a clipped preview",
 					);
+					// The Markdown paragraph drops the fixture's final space; no other normalization is allowed.
+					current.renderedBodyCharacters = visual.text.length;
+					current.renderedBodyHash = sha(visual.text);
 					assert.equal(
-						sha(visual.text.trim()),
-						sha(fixture.body.trim()),
+						current.renderedBodyCharacters,
+						renderedBody.length,
 						"Rendered body must retain the full original text",
 					);
-					await renderer.eval(
-						`(async()=>{const m=window.__perfLargeText;m.diagSessions.getState().activateNewSessionDraft();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const closed=await m.diagSessions.getState().closeSession(${JSON.stringify(row.id)},'gc');if(!closed.closed)throw new Error('GC refused');return true})()`,
+					assert.equal(
+						current.renderedBodyHash,
+						renderedBodyHash,
+						"Rendered body must retain the full original text",
 					);
-					let stats;
+					current.viewsBeforeGc = (await host.backendStats()).views;
+					assert.equal(current.viewsBeforeGc, 1, "Expected the fixture to hold a source view before GC");
+					current.rendererReleased = await renderer.eval(`(async()=>{
+						const m=window.__perfLargeText;
+						m.diagSessions.getState().activateNewSessionDraft();
+						await ${TWO_FRAMES};
+						const id=${idArg},state=m.diagSessions.getState();
+						if(state.activeSessionId!==null||!(await state.unloadSession(id)).closed)throw new Error('GC refused');
+						return !m.diagHistoryReady(id)&&!m.diagSessions.getState().sessions.some(s=>s.sessionId===id)&&
+							!(id in m.diagTranscripts.getState().bySession);
+					})()`);
+					assert(current.rendererReleased, "GC retained renderer session");
 					const until = Date.now() + 15000;
 					do {
-						stats = await host.backendStats();
-						if (stats.views === 0) break;
+						signal?.throwIfAborted();
+						current.views = (await host.backendStats()).views;
+						if (current.views === 0) break;
 						assert(Date.now() < until, "GC retained views");
 						await pause(20);
 					} while (Date.now() < until);
-					assert.equal(stats?.views, 0, "GC retained views");
+					assert.equal(current.views, 0, "GC retained views");
+					current.loadedAfterGc = await main.eval(`${loadedSessions}.length`);
+					assert.equal(current.loadedAfterGc, 0, "GC retained the backend session");
+					// SDK may append configuration entries; the fixture's stored assistant content must be exact.
+					const jsonl = await readFile(file, "utf8");
+					const assistant = jsonl
+						.trimEnd()
+						.split("\n")
+						.map(JSON.parse)
+						.find(
+							(entry) => entry.type === "message" && entry.id === "e1" && entry.message.role === "assistant",
+						);
+					const diskBody = assistant?.message.content[0]?.text;
+					assert.equal(diskBody?.length, fixture.body.length, "Full stored text must remain available");
+					current.diskBodyHash = sha(diskBody);
+					assert.equal(current.diskBodyHash, fixture.bodyHash, "Stored text changed while rendering");
 					signal?.throwIfAborted();
 					if (stopped) throw new Error("Collection stopped");
-					Object.assign(current, { views: stats.views, status: "passed" });
+					current.status = "passed";
 					current = undefined;
 					await save("running");
 				}
@@ -220,7 +307,7 @@ export async function runLargeText({ repo, runDir, profile, env = {}, signal, cl
 		metrics,
 		rawFiles: [relative(runDir, rawFile)],
 		notes: [
-			"Unprofiled timings after authoritative history, mounted page, editable composer and two rAFs; not OS presentation. All warmups retained. Small-sample p95 is the maximum, not a tail-latency guarantee. Full source text/hash are verified, not truncated.",
+			"Unprofiled timings through authoritative history, mounted page, editable composer and two rAFs; not OS presentation. All warmups retained. Small-sample p95 is the maximum, not a tail-latency guarantee. Full managed JSONL, backend history and rendered paragraph hashes are verified outside timing; each sample releases the renderer session, backend session and source view.",
 		],
 	};
 }

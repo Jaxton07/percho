@@ -34,7 +34,8 @@ export function RemoteAttentionBanner() {
 				environment &&
 				sameEnvironment(environmentEntityRef(request.id).environment, environment) &&
 				request.id !== selectedTrust &&
-				request.cwd !== cwd,
+				request.cwd !== state.foregroundTrustTarget?.cwd &&
+				(request.cwd !== cwd || state.projectTrustRequestIds.has(request.id)),
 		),
 	);
 	const pending = useTranscriptStore((state) => {

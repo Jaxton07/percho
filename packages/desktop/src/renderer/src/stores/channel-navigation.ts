@@ -1,13 +1,6 @@
-import type { EnvironmentRef } from "@percho/shared";
 import { create } from "zustand";
+import type { ChannelViewTarget } from "./channel-target";
 import { claimActivation, noteUserIntent } from "./session-navigation";
-
-export interface ChannelViewTarget {
-	environment: EnvironmentRef;
-	databaseId: string;
-	projectRoot: string;
-	topic: string;
-}
 
 interface ChannelNavigation {
 	sidebarMode: "sessions" | "channels";

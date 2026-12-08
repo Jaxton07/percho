@@ -23,7 +23,7 @@ import {
 	useDraftStore,
 } from "../../stores/drafts";
 import { isSessionSynchronizing } from "../../stores/session-event-boundary";
-import { useSessionsStore } from "../../stores/sessions";
+import { selectTargetModel, useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
 import { useTranscriptStore } from "../../stores/transcript";
@@ -49,8 +49,6 @@ function localSlashCommand(input: { content: string; hasDocument: boolean; hasIm
 export interface UseComposerSendOptions {
 	draftKey: string;
 	activeSessionId: string | null;
-	/** 当前模型是否支持图片输入（fail-open：未知按支持）；false 且草稿有图时拦截发送 */
-	imagesSupported: boolean;
 }
 
 /**
@@ -262,7 +260,10 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			return;
 		}
 		// 图片门控：草稿残留图 + 当前模型不支持（如多模态切纯文本后）→ toast 提醒不发送，保住草稿
-		if (images.length > 0 && !options.imagesSupported) {
+		if (
+			images.length > 0 &&
+			selectTargetModel(useSessionsStore.getState(), options.activeSessionId)?.imageInput === false
+		) {
 			pushToast("warning", "composer.imageUnsupported");
 			return;
 		}

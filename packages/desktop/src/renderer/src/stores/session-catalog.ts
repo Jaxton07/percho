@@ -1,25 +1,66 @@
 import {
 	type EnvironmentRef,
+	environmentEntityRef,
 	environmentKey,
+	type RemoteConnectionStatus,
 	type SessionCatalogChange,
 	type SessionCatalogPage,
 	type SessionCatalogProjects,
 	type SessionCatalogQuery,
+	type SessionCatalogVerification,
+	type SessionMeta,
 } from "@percho/shared";
 import { create } from "zustand";
 import { getExecutionApi } from "../environment-api";
+import { useLocalSessionsStore } from "./local-sessions";
 
 export interface CatalogPageState extends SessionCatalogPage {
 	query: SessionCatalogQuery;
 	loading: boolean;
 	loadingStartedAt?: number;
 	error?: string;
+	invalidated?: boolean;
+	connection?: string;
 }
 export interface CatalogEnvironmentState {
 	projects: SessionCatalogProjects | undefined;
 	loading: boolean;
 	error?: string;
 	pages: Record<string, CatalogPageState>;
+	references?: Record<string, CatalogReferenceState>;
+	referenceRevision?: number;
+	observedScan?: SessionCatalogChange["scan"];
+}
+type CatalogReferenceState =
+	| { status: "present"; meta: SessionMeta; pending?: SessionMeta }
+	| { status: "archived" | "missing"; pending: SessionMeta | undefined; token: number };
+
+export function isRejectedCatalogReference(
+	catalog: CatalogEnvironmentState | undefined,
+	id: string,
+	pending?: SessionMeta,
+) {
+	const reference = catalog?.references?.[id];
+	return reference && reference.status !== "present" && (!pending || pending === reference.pending);
+}
+
+function isSidebarIndexQuery(query: SessionCatalogQuery): boolean {
+	return !!query.cwd && !query.search && query.archived === false && query.sort === undefined;
+}
+
+export function indexedSidebarSessions(
+	catalog: CatalogEnvironmentState | undefined,
+	currentOnly = false,
+): SessionMeta[] {
+	return Object.values(catalog?.pages ?? {}).flatMap((page) =>
+		isSidebarIndexQuery(page.query) &&
+		(!currentOnly ||
+			(!page.invalidated &&
+				!page.error &&
+				(!catalog?.projects || catalog.projects.revision === page.revision)))
+			? page.sessions
+			: [],
+	);
 }
 interface CatalogStore {
 	byEnvironment: Record<string, CatalogEnvironmentState>;
@@ -29,10 +70,16 @@ interface CatalogStore {
 		query: SessionCatalogQuery,
 		append?: boolean,
 		preserve?: boolean,
+		source?: CatalogConnection,
 	) => Promise<void>;
 	/** Release a transient query owned by the caller. The single search dialog owns global unarchived keys. */
 	releasePage: (environment: EnvironmentRef, query: SessionCatalogQuery) => void;
-	watch: (environment: EnvironmentRef) => () => void;
+	verifyReferences: (
+		environment: EnvironmentRef,
+		pinnedIds: readonly string[],
+		source?: CatalogConnection,
+	) => () => void;
+	watch: (environment: EnvironmentRef, source?: CatalogConnection) => () => void;
 	invalidate: (environment: EnvironmentRef) => void;
 	retainSidebarSearch: (search: string) => void;
 	clear: (environment?: EnvironmentRef) => void;
@@ -51,6 +98,58 @@ export function sessionCatalogPageKey(query: SessionCatalogQuery): string {
 		query.sort ?? null,
 	]);
 }
+export const catalogConnectionKey = (status: RemoteConnectionStatus) =>
+	JSON.stringify([status.epoch, status.generation, status.instanceId]);
+
+type CatalogConnection = { key: string; current: () => boolean };
+export function catalogConnection(
+	environment: EnvironmentRef,
+	key: string | undefined,
+	getStatus: () => RemoteConnectionStatus,
+): CatalogConnection | undefined {
+	if (environment.kind !== "ssh" || key === undefined) return undefined;
+	return {
+		key,
+		current: () => {
+			const status = getStatus();
+			return (
+				status.state === "connected" &&
+				!!status.environment &&
+				environmentKey(status.environment) === environmentKey(environment) &&
+				catalogConnectionKey(status) === key
+			);
+		},
+	};
+}
+
+/** A complete index can still have unread pages; an offline snapshot is never negative evidence. */
+export function catalogQueryFacts(
+	catalog: CatalogEnvironmentState | undefined,
+	query: SessionCatalogQuery,
+	online: boolean,
+	connection?: string,
+) {
+	const page = catalog?.pages[sessionCatalogPageKey(query)];
+	const current = online && (connection === undefined || page?.connection === connection);
+	const scan = page?.scan ?? catalog?.projects?.scan ?? catalog?.observedScan;
+	const diagnostics = page?.diagnostics;
+	const errors =
+		(diagnostics?.errors ?? page?.errors ?? 0) + (catalog?.projects?.environmentDiagnostics?.errors ?? 0);
+	const loading = online && (!page || !current || page.loading);
+	const partial = !online || !!(page && (!page.complete || page.error || errors || scan || page.invalidated));
+	const hasMore = !!page?.nextCursor;
+	return {
+		page,
+		current,
+		scan,
+		diagnostics,
+		loading,
+		partial,
+		hasMore,
+		exhausted: current && !loading && !partial && !hasMore,
+	};
+}
+
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 // The IPC table is being extended separately. Validate each capability at runtime until it lands.
 function projectsApi(
@@ -86,6 +185,7 @@ function watchApi(
 
 type Watch = {
 	refs: number;
+	source?: CatalogConnection;
 	off: () => void;
 	last?: string;
 	lastData?: string;
@@ -95,10 +195,12 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 	let sequence = 0;
 	const requests = new Map<string, number>();
 	const watches = new Map<string, Watch>();
-	const observationsByEnvironment = new Map<
+	// Track positive page evidence only for identities in the active reference read.
+	const referenceReads = new Map<
 		string,
-		{ sequence: number; scan: SessionCatalogChange["scan"] }
+		{ token: number; wanted: Set<string>; seenOnNewerPage: Set<string> }
 	>();
+	const observationsByEnvironment = new Map<string, SessionCatalogChange & { sequence: number }>();
 	const request = (key: string) => {
 		const id = ++sequence;
 		requests.set(key, id);
@@ -124,14 +226,16 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 	};
 	const cancelRequests = (key: string) => {
 		observationsByEnvironment.delete(key);
+		referenceReads.delete(key);
 		for (const tokenKey of requests.keys()) if (JSON.parse(tokenKey)[0] === key) requests.delete(tokenKey);
 		update(key, (state) => ({
 			...state,
 			loading: false,
+			observedScan: undefined,
 			pages: Object.fromEntries(
 				Object.entries(state.pages).map(([pageKey, page]) => [
 					pageKey,
-					{ ...page, loading: false, loadingStartedAt: undefined },
+					{ ...page, loading: false, loadingStartedAt: undefined, invalidated: true },
 				]),
 			),
 		}));
@@ -140,14 +244,17 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 		const key = environmentKey(environment);
 		const pages = Object.values(get().byEnvironment[key]?.pages ?? {});
 		void get().loadProjects(environment);
-		for (const page of pages) void get().loadPage(environment, page.query, false, true);
+		for (const page of pages) void get().loadPage(environment, page.query, false, !!page.query.cwd);
 	};
 	return {
 		byEnvironment: {},
 		loadProjects: async (environment, refresh = false) => {
 			const key = environmentKey(environment);
 			const tokenKey = JSON.stringify([key, "projects"]);
+			const source = watches.get(key)?.source;
+			if (source && !source.current()) return;
 			const token = request(tokenKey);
+			const active = () => requests.get(tokenKey) === token && (source?.current() ?? true);
 			const observations = observationsByEnvironment.get(key)?.sequence ?? 0;
 			update(key, (state) => ({ ...state, loading: true }));
 			try {
@@ -156,11 +263,11 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				const previous = get().byEnvironment[key]?.projects;
 				if (refresh && (!previous || previous.scan !== undefined) && pageApi(api)) {
 					await api.querySessionCatalog({ query: { limit: 1, refresh: true } });
-					if (requests.get(tokenKey) !== token) return;
+					if (!active()) return;
 				}
 				const result = await api.querySessionProjects();
 				const projects = { ...result, scan: localScan(key, result.scan) };
-				if (requests.get(tokenKey) === token)
+				if (active())
 					update(key, (state) => ({
 						...state,
 						projects: {
@@ -196,18 +303,21 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 						error: !projects.complete || projects.scan ? state.error : undefined,
 					}));
 			} catch (error) {
-				if (requests.get(tokenKey) === token)
-					update(key, (state) => ({ ...state, loading: false, error: errorMessage(error) }));
+				if (active()) update(key, (state) => ({ ...state, loading: false, error: errorMessage(error) }));
 			}
 		},
-		loadPage: async (environment, query, append = false, preserve = false) => {
+		loadPage: async (environment, query, append = false, preserve = false, callerSource) => {
 			const key = environmentKey(environment);
 			const pageKey = sessionCatalogPageKey(query);
 			const tokenKey = JSON.stringify([key, "page", pageKey]);
 			const old = get().byEnvironment[key]?.pages[pageKey];
-			if (append && (!old?.nextCursor || old.loading)) return;
+			const source = callerSource ?? watches.get(key)?.source;
+			const connection = source?.key;
+			if (source && !source.current()) return;
+			if (append && (!old?.nextCursor || old.loading || old.connection !== connection)) return;
 			const { cursor: _cursor, limit, refresh: forceRefresh, ...base } = query;
 			const normalized = { ...base, limit: limit ?? 6 };
+			const pending = useLocalSessionsStore.getState().pending;
 			const token = request(tokenKey);
 			const observations = observationsByEnvironment.get(key)?.sequence ?? 0;
 			// Retain the unfiltered page and only the latest search for each project and sort.
@@ -244,13 +354,14 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 					[pageKey]: {
 						...initial,
 						query: normalized,
+						connection,
 						loading: true,
 						loadingStartedAt: initial.loading ? (initial.loadingStartedAt ?? Date.now()) : Date.now(),
-						error: initial.error,
+						error: initial.connection === connection ? initial.error : undefined,
 					},
 				},
 			}));
-			const active = () => requests.get(tokenKey) === token;
+			const active = () => requests.get(tokenKey) === token && (source?.current() ?? true);
 			try {
 				const api = getExecutionApi(environment);
 				if (!pageApi(api)) throw new Error("Execution environment does not support querySessionCatalog");
@@ -270,8 +381,8 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 					result = await api.querySessionCatalog({ query: normalized });
 				}
 				if (!active()) return;
-				if (!shouldAppend && preserve && old) {
-					const target = Math.max(normalized.limit, old.sessions.length);
+				if (!shouldAppend && preserve && old && query.cwd) {
+					const target = old.sessions.length;
 					while (result.nextCursor && result.sessions.length < target) {
 						const next = await api.querySessionCatalog({
 							query: {
@@ -283,6 +394,7 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 						if (!active()) return;
 						if (next.revision !== result.revision) throw new Error("CATALOG_STALE_CURSOR");
 						result = { ...next, sessions: [...result.sessions, ...next.sessions] };
+						if (!next.sessions.length) break;
 					}
 				}
 				if (shouldAppend && result.revision !== old?.revision) {
@@ -290,22 +402,75 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 					result = await api.querySessionCatalog({ query: normalized });
 					if (!active()) return;
 				}
-				update(key, (state) => ({
-					...state,
-					pages: {
-						...state.pages,
-						[pageKey]: {
-							...result,
-							scan: localScan(key, result.scan),
-							...((observationsByEnvironment.get(key)?.sequence ?? 0) !== observations
-								? { scan: observationsByEnvironment.get(key)?.scan }
-								: {}),
-							sessions: shouldAppend ? [...initial.sessions, ...result.sessions] : result.sessions,
-							query: normalized,
-							loading: false,
+				const indexed = result.sessions.filter(
+					(meta) =>
+						environmentKey(environmentEntityRef(meta.sessionId).environment) === key && !meta.archivedAt,
+				);
+				const observation = observationsByEnvironment.get(key);
+				const newer = observation && observation.sequence !== observations ? observation : undefined;
+				const invalidated =
+					!!newer &&
+					(newer.revision !== result.revision ||
+						newer.complete !== result.complete ||
+						newer.diagnostics?.revision !== result.diagnostics?.revision);
+				const positive = !invalidated && query.archived !== true ? indexed : [];
+				const read = referenceReads.get(key);
+				if (read && token > read.token) {
+					for (const meta of positive)
+						if (read.wanted.has(meta.sessionId)) read.seenOnNewerPage.add(meta.sessionId);
+				}
+				update(key, (state) => {
+					let references = state.references;
+					for (const meta of positive) {
+						const reference = references?.[meta.sessionId];
+						if (reference && reference.status !== "present" && token > reference.token) {
+							references = { ...references };
+							delete references[meta.sessionId];
+						}
+					}
+					const sessions = shouldAppend ? [...initial.sessions, ...result.sessions] : result.sessions;
+					return {
+						...state,
+						references,
+						pages: {
+							...state.pages,
+							[pageKey]: {
+								...result,
+								scan: localScan(key, result.scan),
+								...(newer
+									? {
+											...(environment.kind === "local" ? { scan: newer.scan } : {}),
+											invalidated,
+										}
+									: {}),
+								sessions:
+									query.archived === false && references
+										? sessions.filter(
+												(meta) => (references[meta.sessionId]?.status ?? "present") === "present",
+											)
+										: sessions,
+								query: normalized,
+								connection,
+								loading: false,
+							},
 						},
-					},
-				}));
+					};
+				});
+				// Only the unfiltered sidebar page can take over the original navigation row.
+				const landed = get().byEnvironment[key]?.pages[pageKey];
+				if (isSidebarIndexQuery(query) && !landed?.invalidated && active()) {
+					const refs = get().byEnvironment[key]?.references;
+					for (const meta of indexed) {
+						const expected = pending[meta.sessionId];
+						if (
+							expected &&
+							expected.cwd === query.cwd &&
+							meta.cwd === query.cwd &&
+							(refs?.[meta.sessionId]?.status ?? "present") === "present"
+						)
+							useLocalSessionsStore.getState().forget(meta.sessionId, expected);
+					}
+				}
 			} catch (error) {
 				if (active())
 					update(key, (state) => ({
@@ -334,15 +499,129 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				return { ...state, pages };
 			});
 		},
-		watch: (environment) => {
+		verifyReferences: (environment, pinnedIds, callerSource) => {
+			const key = environmentKey(environment);
+			const tokenKey = JSON.stringify([key, "references"]);
+			const token = request(tokenKey);
+			const snapshot = get().byEnvironment[key];
+			const source = callerSource ?? watches.get(key)?.source;
+			if (source && !source.current()) return () => {};
+			const pending = useLocalSessionsStore.getState().pending;
+			const indexed = new Set(
+				indexedSidebarSessions(snapshot, true)
+					.filter(
+						(meta) =>
+							!meta.archivedAt && environmentKey(environmentEntityRef(meta.sessionId).environment) === key,
+					)
+					.map((meta) => meta.sessionId),
+			);
+			const references = [...new Set([...pinnedIds, ...Object.keys(pending)])]
+				.filter((id) => environmentKey(environmentEntityRef(id).environment) === key && !indexed.has(id))
+				.map((sessionId) => ({
+					sessionId,
+					...(pending[sessionId]?.sessionFile ? { sessionFile: pending[sessionId].sessionFile } : {}),
+				}));
+			const wanted = new Set(references.map((ref) => ref.sessionId));
+			const read = { token, wanted, seenOnNewerPage: new Set<string>() };
+			referenceReads.set(key, read);
+			const active = () => {
+				const catalog = get().byEnvironment[key];
+				return (
+					requests.get(tokenKey) === token &&
+					(source?.current() ?? true) &&
+					catalog?.referenceRevision === snapshot?.referenceRevision &&
+					catalog?.projects?.revision === snapshot?.projects?.revision
+				);
+			};
+			for (let offset = 0; offset < references.length; offset += 100) {
+				const batch = references.slice(offset, offset + 100);
+				const ids = new Set(batch.map((ref) => ref.sessionId));
+				void (async () => {
+					let results: SessionCatalogVerification[];
+					try {
+						results = await getExecutionApi(environment).verifySessionCatalog({ references: batch });
+					} catch {
+						return; // A failed read cannot invalidate the last known candidate.
+					}
+					if (!active()) return;
+					const currentPending = useLocalSessionsStore.getState().pending;
+					const prior = get().byEnvironment[key]?.references;
+					const changes: Record<string, CatalogReferenceState> = {};
+					const rejected = new Set<string>();
+					for (const { reference, status, meta } of results) {
+						const id = reference.sessionId;
+						if (!id || !ids.has(id) || (meta && meta.sessionId !== id) || currentPending[id] !== pending[id])
+							continue;
+						const expected = pending[id];
+						if (status === "present" && meta && !meta.archivedAt) {
+							changes[id] = { status, meta, pending: expected };
+						} else if (status === "archived" || status === "missing") {
+							if (read.seenOnNewerPage.has(id)) continue;
+							// An empty creation can have a planned pathname but no conversation file yet.
+							// A fork with history is already materialized; authoritative absence applies to it.
+							const last = prior?.[id];
+							if (
+								status === "missing" &&
+								expected?.messageCount === 0 &&
+								!meta &&
+								!(last?.status === "present" && last.pending === expected)
+							)
+								continue;
+							changes[id] = { status, pending: expected, token };
+							rejected.add(id);
+						}
+					}
+					if (!Object.keys(changes).length) return;
+					update(key, (state) => ({
+						...state,
+						references: { ...state.references, ...changes },
+						pages: rejected.size
+							? Object.fromEntries(
+									Object.entries(state.pages).map(([pageKey, page]) => [
+										pageKey,
+										page.query.archived === false &&
+										page.sessions.some((meta) => rejected.has(meta.sessionId))
+											? { ...page, sessions: page.sessions.filter((meta) => !rejected.has(meta.sessionId)) }
+											: page,
+									]),
+								)
+							: state.pages,
+					}));
+					for (const id of rejected) {
+						if (pending[id]) useLocalSessionsStore.getState().forget(id, pending[id]);
+					}
+				})();
+			}
+			// Preserve pinned candidates already on an indexed page and any definitive rejection.
+			if (snapshot?.references) {
+				const retained = Object.entries(snapshot.references).filter(
+					([id, value]) => wanted.has(id) || pinnedIds.includes(id) || value.status !== "present",
+				);
+				if (retained.length !== Object.keys(snapshot.references).length)
+					update(key, (state) => ({ ...state, references: Object.fromEntries(retained) }));
+			}
+			return () => {
+				if (requests.get(tokenKey) === token) requests.delete(tokenKey);
+				if (referenceReads.get(key) === read) referenceReads.delete(key);
+			};
+		},
+		watch: (environment, source) => {
 			const key = environmentKey(environment);
 			let watch = watches.get(key);
+			if (watch && watch.source?.key !== source?.key) {
+				watches.delete(key);
+				clearTimeout(watch.timer);
+				watch.off();
+				cancelRequests(key);
+				watch = undefined;
+			}
 			if (watch) watch.refs++;
 			else {
 				const existing = get().byEnvironment[key];
 				const baseline = existing?.projects ?? Object.values(existing?.pages ?? {})[0];
 				watch = {
 					refs: 1,
+					source,
 					off: () => {},
 					lastData: baseline
 						? JSON.stringify([baseline.revision, baseline.complete, baseline.diagnostics?.revision])
@@ -355,7 +634,7 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 					if (!watchApi(api))
 						throw new Error("Execution environment does not support onSessionCatalogChanged");
 					entry.off = api.onSessionCatalogChanged((change) => {
-						if (watches.get(key) !== entry) return;
+						if (watches.get(key) !== entry || (source && !source.current())) return;
 						const signature = JSON.stringify({
 							revision: change.revision,
 							complete: change.complete,
@@ -365,9 +644,17 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 						if (entry.last === signature) return;
 						entry.last = signature;
 						const scan = localScan(key, change.scan);
-						observationsByEnvironment.set(key, { sequence: ++sequence, scan });
+						const dataSignature = JSON.stringify([
+							change.revision,
+							change.complete,
+							change.diagnostics?.revision,
+						]);
+						const changed = entry.lastData !== dataSignature;
+						observationsByEnvironment.set(key, { ...change, sequence: ++sequence, scan });
 						update(key, (state) => ({
 							...state,
+							referenceRevision: changed ? sequence : state.referenceRevision,
+							observedScan: scan,
 							projects: state.projects
 								? {
 										...state.projects,
@@ -378,15 +665,17 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 									}
 								: undefined,
 							pages: Object.fromEntries(
-								Object.entries(state.pages).map(([pageKey, page]) => [pageKey, { ...page, scan }]),
+								Object.entries(state.pages).map(([pageKey, page]) => [
+									pageKey,
+									{
+										...page,
+										...(environment.kind === "local" ? { scan } : {}),
+										invalidated: page.invalidated || changed,
+									},
+								]),
 							),
 						}));
-						const dataSignature = JSON.stringify([
-							change.revision,
-							change.complete,
-							change.diagnostics?.revision,
-						]);
-						if (entry.lastData === dataSignature) return;
+						if (!changed) return;
 						entry.lastData = dataSignature;
 						if (entry.timer) return;
 						entry.timer = setTimeout(() => {
@@ -418,7 +707,10 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				}
 			};
 		},
-		invalidate: (environment) => refresh(environment),
+		invalidate: (environment) => {
+			update(environmentKey(environment), (state) => ({ ...state, referenceRevision: ++sequence }));
+			refresh(environment);
+		},
 		retainSidebarSearch: (search) => {
 			for (const [key, state] of Object.entries(get().byEnvironment)) {
 				const stale = Object.entries(state.pages).filter(
@@ -445,6 +737,7 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				const watch = watches.get(key);
 				watches.delete(key);
 				observationsByEnvironment.delete(key);
+				referenceReads.delete(key);
 				clearTimeout(watch?.timer);
 				watch?.off();
 				for (const tokenKey of requests.keys())

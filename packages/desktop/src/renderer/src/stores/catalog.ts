@@ -29,7 +29,7 @@ import {
 	packageUpdateKey,
 } from "../lib/package-updates";
 import { useRemoteConnectionStore } from "./remote-connection";
-import { getSettingsStore } from "./settings";
+import { getSettingsStore, useLocalSettingsStore } from "./settings";
 
 type UnknownWrite = { error: string; operationId?: string };
 interface CatalogStore {
@@ -178,7 +178,7 @@ function createCatalogStore(environment: EnvironmentRef) {
 					!["succeeded", "failed", "rejected"].includes(receipt.state)
 				) {
 					setUpdate(old);
-					if (environment.kind === "ssh") useRemoteConnectionStore.getState().setOpen(true, environment);
+					if (environment.kind === "ssh") useLocalSettingsStore.getState().openRemoteManagement(environment);
 					return undefined;
 				}
 				try {

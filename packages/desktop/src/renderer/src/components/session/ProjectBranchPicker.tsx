@@ -17,10 +17,10 @@ import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 import { CoffeeIcon } from "../icons";
+import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator";
 import { AddProjectDialog } from "../sidebar/AddProjectDialog";
 import { Dropdown } from "../ui/Dropdown";
-import { NavigationPersistenceNotice } from "../ui/NavigationPersistenceNotice";
 
 /** 空态 Composer 下方：项目目录选择 + git 分支选择（对标 opencode） */
 export function ProjectBranchPicker() {

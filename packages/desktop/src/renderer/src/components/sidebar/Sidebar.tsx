@@ -10,7 +10,7 @@ import { useSessionsStore } from "../../stores/sessions";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ChannelBell } from "../channels/ChannelBell";
 import { ChannelDirectory } from "../channels/ChannelDirectory";
-import { NavigationPersistenceNotice } from "../ui/NavigationPersistenceNotice";
+import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { ProjectDiscoveryError } from "./ProjectDiscoveryError";
 import { ProjectSection } from "./ProjectSection";
 import { SidebarFooter } from "./SidebarFooter";
@@ -52,7 +52,6 @@ export function Sidebar() {
 	const pinnedSessions = useUiPreferencesStore((s) => s.pinnedSessions);
 	const toggleProjectPin = useUiPreferencesStore((s) => s.toggleProjectPin);
 	const search = useProjectsStore((s) => s.search);
-	const allSessions = useProjectsStore((s) => s.allSessions);
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
 	const removeProject = useProjectsStore((s) => s.removeProject);
 	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
@@ -68,7 +67,7 @@ export function Sidebar() {
 		expandedGroups,
 		expandedGroupsTouched,
 	});
-	const paging = { search, verified, pinnedSessions, known: allSessions };
+	const paging = { search, verified, pinnedSessions };
 
 	// 分批显示（每组 6 条 + 显示更多）与搜索临时展开：纯内存态，只在渲染时叠加到派生结果上。
 	// 首次开合的起点由派生层给（当前会话所在组），组件不自己再算一遍。

@@ -36,7 +36,6 @@ export function ProjectSection({
 		search: string;
 		verified: SessionMeta[];
 		pinnedSessions: readonly string[];
-		known: readonly SessionMeta[];
 	};
 }) {
 	const t = useT();
