@@ -6,12 +6,16 @@ import {
 	messagesToUIMessages,
 	REMOTE_DAILY_UNAVAILABLE,
 	reduceEvent,
+	type SessionBaseline,
 	type SessionEvent,
 	type UIMessage,
 } from "@percho/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberDailyDirectory } from "../lib/daily";
 import { canRetryError } from "../lib/error-retry";
+import { installSessionBaseline } from "./session-baseline-install";
+import { beginSessionBaseline, forgetSessionBoundary } from "./session-event-boundary";
+import { installOlderHistory } from "./session-history-paging";
 import { retryFailedTurn } from "./session-retry";
 import { useTranscriptStore } from "./transcript";
 
@@ -41,6 +45,15 @@ function errorCard(id = "failure", timestamp = 100): UIMessage {
 }
 function seed(messages = [errorCard()]) {
 	useTranscriptStore.getState().loadHistory("s", messages);
+}
+function deferRetryRejection(): (error: Error) => void {
+	let reject!: (error: Error) => void;
+	retry.mockReturnValue(
+		new Promise<void>((_resolve, r) => {
+			reject = r;
+		}),
+	);
+	return reject;
 }
 beforeEach(() => {
 	useTranscriptStore.setState({ bySession: {} });
@@ -93,7 +106,9 @@ describe("failed turn retry", () => {
 			ref: { timestamp: 100, entryId: "entry-failure" },
 		});
 		expect(prompt).not.toHaveBeenCalled();
-		expect(useTranscriptStore.getState().bySession.s?.messages).toHaveLength(2);
+		expect(useTranscriptStore.getState().bySession.s?.messages.map((message) => message.id)).toEqual([
+			"user",
+		]);
 	});
 
 	it("reserves synchronously, so repeated clicks or a second card instance cannot send twice", async () => {
@@ -107,9 +122,43 @@ describe("failed turn retry", () => {
 		const first = retryFailedTurn("s", "failure");
 		await retryFailedTurn("s", "failure");
 		expect(retry).toHaveBeenCalledOnce();
+		expect(useTranscriptStore.getState().bySession.s?.messages).toHaveLength(0);
+		expect(useTranscriptStore.getState().bySession.s?.agentActive).toBe(true);
 		expect(canRetryError(useTranscriptStore.getState().bySession.s, "failure")).toBe(false);
 		resolve();
 		await first;
+	});
+
+	it("replaces the hidden failure with a new failure after the retry starts", async () => {
+		seed();
+		let resolve!: () => void;
+		retry.mockReturnValue(
+			new Promise<void>((r) => {
+				resolve = r;
+			}),
+		);
+		const request = retryFailedTurn("s", "failure");
+		expect(useTranscriptStore.getState().bySession.s?.messages).toHaveLength(0);
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s", { type: "agent_start" });
+		store.applyEvent("s", {
+			type: "turn_end",
+			message: { role: "assistant", timestamp: 456, stopReason: "error", errorMessage: "fetch failed again" },
+			toolResults: [],
+			retryEntryId: "entry-new",
+		} as unknown as SessionEvent);
+		store.applyEvent("s", { type: "agent_end", messages: [], willRetry: false });
+		resolve();
+		await request;
+		const cards = useTranscriptStore
+			.getState()
+			.bySession.s?.messages.filter((message) => message.kind === "error");
+		expect(cards).toHaveLength(1);
+		expect(cards?.[0]?.id).not.toBe("failure");
+		expect(cards?.[0]?.kind === "error" && cards[0].error.retryTarget).toEqual({
+			timestamp: 456,
+			entryId: "entry-new",
+		});
 	});
 
 	it("preflight rejection reports error, releases local reservation and allows retry", async () => {
@@ -137,6 +186,31 @@ describe("failed turn retry", () => {
 		expect(useTranscriptStore.getState().bySession.s?.agentActive).toBe(true);
 	});
 
+	it("late rejection after another run fails does not restore the old card", async () => {
+		seed();
+		let reject!: (error: Error) => void;
+		retry.mockReturnValue(
+			new Promise<void>((_resolve, r) => {
+				reject = r;
+			}),
+		);
+		const request = retryFailedTurn("s", "failure");
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s", { type: "agent_start" });
+		store.applyEvent("s", {
+			type: "turn_end",
+			message: { role: "assistant", timestamp: 456, stopReason: "error", errorMessage: "new failure" },
+			toolResults: [],
+			retryEntryId: "new-entry",
+		} as unknown as SessionEvent);
+		store.applyEvent("s", { type: "agent_end", messages: [], willRetry: false });
+		const before = useTranscriptStore.getState().bySession.s?.messages;
+		reject(new Error("late"));
+		await request;
+		expect(useTranscriptStore.getState().bySession.s?.messages).toBe(before);
+		expect(before?.some((message) => message.id === "failure")).toBe(false);
+	});
+
 	it("unrelated events during rejection do not leave optimistic active stuck", async () => {
 		seed();
 		let reject!: (error: Error) => void;
@@ -150,6 +224,112 @@ describe("failed turn retry", () => {
 		reject(new Error("not accepted"));
 		await pending;
 		expect(useTranscriptStore.getState().bySession.s?.agentActive).toBe(false);
+	});
+
+	it("restores the card before an unrelated appended notice on rejection", async () => {
+		seed();
+		const reject = deferRetryRejection();
+		const request = retryFailedTurn("s", "failure");
+		useTranscriptStore
+			.getState()
+			.applyEvent("s", { type: "subagent_mutex", extensionPath: "ext", tools: ["tool"] });
+		reject(new Error("not accepted"));
+		await request;
+		const entry = useTranscriptStore.getState().bySession.s;
+		expect(entry?.messages.map((message) => message.kind)).toEqual(["error", "system"]);
+		expect(canRetryError(entry, "failure")).toBe(true);
+	});
+
+	it("restores the card after a history page is prepended while retry is pending", async () => {
+		forgetSessionBoundary("s");
+		seed();
+		const history = {
+			generation: "g",
+			sourceVersion: "v",
+			hydrationToken: "t",
+			hasOlder: true,
+			cursor: "cursor",
+			pageEntries: 1,
+			pageTurns: 1,
+		};
+		useTranscriptStore.setState((state) => {
+			const entry = state.bySession.s;
+			if (!entry) throw new Error("missing session");
+			return { bySession: { ...state.bySession, s: { ...entry, history } } };
+		});
+		const reject = deferRetryRejection();
+		const request = retryFailedTurn("s", "failure");
+		useTranscriptStore
+			.getState()
+			.applyEvent("s", { type: "subagent_mutex", extensionPath: "ext", tools: [] });
+		expect(
+			installOlderHistory("s", "g", "cursor", {
+				messages: [{ kind: "user", id: "older", text: "older", images: [], timestamp: 1 }],
+				history: { ...history, hasOlder: false, cursor: undefined },
+			}),
+		).toBe(true);
+		reject(new Error("not accepted"));
+		await request;
+		expect(useTranscriptStore.getState().bySession.s?.messages.map((message) => message.kind)).toEqual([
+			"user",
+			"error",
+			"system",
+		]);
+	});
+
+	it("restores the card and clears optimistic active while preserving an unrelated permission", async () => {
+		seed();
+		const reject = deferRetryRejection();
+		const request = retryFailedTurn("s", "failure");
+		useTranscriptStore
+			.getState()
+			.addPermission("s", { id: "p", sessionId: "s", title: "t", message: "m", kind: "other" });
+		reject(new Error("not accepted"));
+		await request;
+		const entry = useTranscriptStore.getState().bySession.s;
+		expect(entry?.messages[0]?.id).toBe("failure");
+		expect(entry?.agentActive).toBe(false);
+		expect(entry?.phase).toBe("awaiting_permission");
+		expect(entry?.pendingPermissions).toHaveLength(1);
+	});
+
+	it("keeps a retry reserved across a historical baseline and restores it if rejected", async () => {
+		seed();
+		const reject = deferRetryRejection();
+		const request = retryFailedTurn("s", "failure");
+		const replay = errorCard("failure");
+		replay.id = "replayed-id";
+		const token = beginSessionBaseline("s");
+		expect(
+			installSessionBaseline("s", token, {
+				sequence: 0,
+				transcript: { ...emptyTranscript(), messages: [replay] },
+			} as SessionBaseline),
+		).toBe(true);
+		expect(useTranscriptStore.getState().bySession.s?.messages).toHaveLength(0);
+		expect(useTranscriptStore.getState().bySession.s?.agentActive).toBe(true);
+		await retryFailedTurn("s", "replayed-id");
+		expect(retry).toHaveBeenCalledOnce();
+		reject(new Error("not accepted"));
+		await request;
+		const entry = useTranscriptStore.getState().bySession.s;
+		expect(entry?.messages[0]?.id).toBe("failure");
+		expect(canRetryError(entry, "failure")).toBe(true);
+	});
+
+	it("does not roll back over a baseline showing a real active run", async () => {
+		seed();
+		const reject = deferRetryRejection();
+		const request = retryFailedTurn("s", "failure");
+		const token = beginSessionBaseline("s");
+		const active = reduceEvent(emptyTranscript(), { type: "agent_start" });
+		installSessionBaseline("s", token, { sequence: 1, transcript: active } as SessionBaseline);
+		reject(new Error("late"));
+		await request;
+		const entry = useTranscriptStore.getState().bySession.s;
+		expect(entry?.agentActive).toBe(true);
+		expect(entry?.phase).toBe("streaming");
+		expect(entry?.messages).toHaveLength(0);
 	});
 
 	it("late rejection cannot clear a reopened instance", async () => {
