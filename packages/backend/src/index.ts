@@ -88,6 +88,16 @@ export {
 	stopSshRuntime,
 	validateSshAlias,
 } from "./runtime/ssh";
+export { stageSshManagedNode } from "./runtime/ssh-managed-node";
+export {
+	assertSshBootstrapTarget,
+	type ManagedNodeArtifact,
+	probeSshBootstrapHost,
+	resolveSshNode,
+	type SshBootstrapHost,
+	sshBootstrapIdentityGuard,
+	sshManagedNodeVerification,
+} from "./runtime/ssh-node-host";
 export {
 	checkSshRequirements,
 	preflightSsh,

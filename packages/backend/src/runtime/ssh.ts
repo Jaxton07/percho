@@ -116,7 +116,7 @@ async function stopSshRuntimeOnce(
 		!probe.environmentId
 	)
 		throw new Error("Cannot safely identify running runtime for maintenance");
-	const fresh = await preflightSsh(probe.alias, signal);
+	const fresh = await preflightSsh(probe.alias, signal, probe.node);
 	checkSshRequirements(fresh);
 	if (
 		JSON.stringify([fresh.target, fresh.uid, fresh.home, fresh.node, fresh.agentDir, fresh.environmentId]) !==
@@ -148,7 +148,7 @@ async function stopSshRuntimeOnce(
 				break;
 			} catch (error) {
 				if ((error as { code?: string }).code !== "BUSY") throw error;
-				const current = await preflightSsh(probe.alias, signal);
+				const current = await preflightSsh(probe.alias, signal, probe.node);
 				if (
 					JSON.stringify([
 						current.target,
@@ -248,7 +248,7 @@ export class SshRuntimeConnection {
 		},
 	): Promise<SshRuntimeConnection> {
 		validateSshAlias(alias);
-		const probe = await preflightSsh(alias, options.signal);
+		const probe = await preflightSsh(alias, options.signal, options.preflight?.node);
 		checkSshRequirements(probe);
 		if (
 			options.preflight &&

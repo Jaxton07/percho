@@ -47,26 +47,44 @@ function detailsSnapshot(
 	cached?: SshPreflight,
 ) {
 	const active = status.connectionId === record.connectionId;
-	const probe = active ? (status.preflight ?? cached) : cached;
-	const target = probe?.target ?? record.binding?.target;
+	const partial = active && status.nodePreparationNeeded;
+	const probe = partial ? undefined : active ? (status.preflight ?? cached) : cached;
+	const target = (partial ? status.detectedTarget : probe?.target) ?? record.binding?.target;
+	const platform = partial ? status.detectedPlatform : probe;
 	return {
 		alias: record.alias,
 		state: active ? status.state : "disconnected",
 		errorKind: active ? status.errorKind : undefined,
 		target: target ? { hostname: target.hostname, user: target.user, port: target.port } : undefined,
-		service:
-			(active && status.state === "connected" ? record.binding?.releaseId : undefined) ??
-			probe?.service?.releaseId ??
-			probe?.installedReleaseId ??
-			record.binding?.releaseId,
-		platform: probe?.platform,
-		arch: probe?.arch,
-		glibc: probe?.glibc,
+		service: partial
+			? undefined
+			: ((active && status.state === "connected" ? record.binding?.releaseId : undefined) ??
+				probe?.service?.releaseId ??
+				probe?.installedReleaseId ??
+				record.binding?.releaseId),
+		platform: platform?.platform,
+		arch: platform?.arch,
+		glibc: platform?.glibc,
 		nodeVersion: probe?.nodeVersion,
-		node: probe?.node ?? record.binding?.node,
+		node: partial ? undefined : (probe?.node ?? record.binding?.node),
 		uid: probe?.uid ?? record.binding?.uid,
 		agentDir: probe?.agentDir ?? record.binding?.canonicalAgentDir,
 	};
+}
+
+function nodeFailureAdvice(phase?: RemoteConnectionStatus["failedPhase"]) {
+	switch (phase) {
+		case "preparingNode":
+			return "remote.ux.nodeFailure.prepare";
+		case "downloadingNode":
+			return "remote.ux.nodeFailure.download";
+		case "uploadingNode":
+			return "remote.ux.nodeFailure.transfer";
+		case "installingNode":
+			return "remote.ux.nodeFailure.install";
+		default:
+			return undefined;
+	}
 }
 
 function focusListEntry() {
@@ -268,6 +286,7 @@ function ManagementVisit({
 			? (status.failures?.[dialog.record.connectionId] ??
 				(status.connectionId === dialog.record.connectionId && status.state === "error" ? status : undefined))
 			: undefined;
+	const detailAdvice = nodeFailureAdvice(detailFailure?.failedPhase);
 	const detailUpdate =
 		detailFailure?.runtimeUpdate ??
 		(dialog?.type === "details" && status.connectionId === dialog.record.connectionId
@@ -342,6 +361,7 @@ function ManagementVisit({
 							status.failures?.[record.connectionId] ??
 							(active && (status.state === "error" || status.stopUnconfirmed) ? status : undefined);
 						const failed = !!failure;
+						const advice = nodeFailureAdvice(failure?.failedPhase);
 						const projectKnown = connected && hasProjects;
 						const label =
 							pending && status.phase
@@ -418,11 +438,14 @@ function ManagementVisit({
 											{failure?.stopUnconfirmed
 												? t("remote.ux.stopUnconfirmed")
 												: t(`remote.ux.failure.${failure?.errorKind ?? "other"}`)}{" "}
-											{failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)}{" "}
+											{failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)} {advice && t(advice)}{" "}
 											<button type="button" onClick={() => setDialog({ type: "details", record })}>
 												{t("remote.ux.details")}
 											</button>
 										</p>
+									)}
+									{active && status.nodePreparationNeeded && (
+										<p className="remote-note">{t("remote.ux.nodePreparationNeeded")}</p>
 									)}
 									{active && status.cancelledUncertain && (
 										<p className="remote-note">{t("remote.ux.checkRemoteState")}</p>
@@ -665,13 +688,19 @@ function ManagementVisit({
 								<span>{t("remote.ux.status")}</span>
 								<b>
 									{status.connectionId === dialog.record.connectionId
-										? t(`remote.${status.state}`)
+										? status.phase
+											? t(`remote.phase.${status.phase}`)
+											: t(`remote.${status.state}`)
 										: t("remote.disconnected")}
 								</b>
 								<span className="fade-rule remote-rule" aria-hidden="true" />
 							</p>
+							{status.connectionId === dialog.record.connectionId && status.nodePreparationNeeded && (
+								<p className="remote-note">{t("remote.ux.nodePreparationNeeded")}</p>
+							)}
 							<p className="remote-note">
-								{status.connectionId === dialog.record.connectionId && status.state === "connected"
+								{status.connectionId === dialog.record.connectionId &&
+								(status.state === "connected" || status.nodePreparationNeeded)
 									? t("remote.ux.currentInfo")
 									: t("remote.ux.lastChecked")}
 							</p>
@@ -703,6 +732,7 @@ function ManagementVisit({
 										</p>
 									)}
 									<p>{t(`remote.ux.failure.${detailFailure.errorKind ?? "other"}`)}</p>
+									{detailAdvice && <p>{t(detailAdvice)}</p>}
 									<details>
 										<summary>{t("remote.errorDetails")}</summary>
 										<pre className="remote-code">{detailFailure.error}</pre>
@@ -726,6 +756,21 @@ function ManagementVisit({
 									</details>
 								)}
 							<div className="mt-4 flex flex-wrap gap-2">
+								{(detailFailure ||
+									(status.connectionId === dialog.record.connectionId && status.nodePreparationNeeded)) &&
+									detailFailure?.errorKind !== "newerRuntime" && (
+										<button
+											type="button"
+											className="remote-button"
+											disabled={busy || working}
+											onClick={() => {
+												setDialog(null);
+												connect(dialog.record);
+											}}
+										>
+											{t(detailFailure ? "remote.ux.retry" : "remote.connect")}
+										</button>
+									)}
 								<button
 									type="button"
 									className="remote-button"

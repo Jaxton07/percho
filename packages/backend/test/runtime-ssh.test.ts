@@ -52,7 +52,7 @@ beforeEach(() => {
 				child.stdout.write("hostname server\nuser developer\nport 22\n");
 				child.emit("close", 0);
 			});
-		else if (args.at(-1)?.includes("command -v node"))
+		else if (args.at(-1)?.includes("process.report.getReport()"))
 			queueMicrotask(() => {
 				child.stdout.write(
 					JSON.stringify({

@@ -143,6 +143,10 @@ export interface RemoteEventBoundary {
 	generation: number;
 }
 export type RemoteConnectionPhase =
+	| "preparingNode"
+	| "downloadingNode"
+	| "uploadingNode"
+	| "installingNode"
 	| "checkingVersion"
 	| "preparing"
 	| "downloading"
@@ -176,6 +180,10 @@ export interface RemoteConnectionStatus {
 	operationsTruncated?: boolean;
 	state: "disconnected" | "checking" | "connecting" | "stopping" | "reconnecting" | "connected" | "error";
 	preflight?: SshPreflight;
+	/** Read-only detection confirmed the target but found no usable Node. */
+	nodePreparationNeeded?: boolean;
+	detectedTarget?: SshPreflight["target"];
+	detectedPlatform?: Pick<SshPreflight, "platform" | "arch" | "glibc">;
 	installation?: { token: string; releaseId: string; bytes: number; directory: string };
 	errorKind?:
 		| "network"

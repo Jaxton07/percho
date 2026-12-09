@@ -105,12 +105,23 @@ export async function resolveSshTarget(alias: string, signal: AbortSignal): Prom
 	return target;
 }
 
-export async function preflightSsh(alias: string, signal: AbortSignal): Promise<SshPreflight> {
+export async function preflightSsh(alias: string, signal: AbortSignal, node?: string): Promise<SshPreflight> {
+	if (node !== undefined && !node.startsWith("/")) throw new Error("Remote Node path must be absolute");
 	const target = await resolveSshTarget(alias, signal);
+	const unavailable = `echo 'NODE_REQUIRED: No usable Node ${RUNTIME_NODE_RANGE} in non-interactive SSH' >&2; exit 64;`;
+	// A missing system library is not repaired by changing which Node we launch.
+	const findNode = `if ! version=$(LC_ALL=C node --version 2>&1); then
+case "$version" in *'error while loading shared libraries:'*) printf 'REQUIREMENTS: %s\\n' "$version" >&2; exit 65 ;; esac
+${unavailable}
+fi
+# These legacy executables cannot parse the actual probe or resolve its node: imports.
+case "$version" in v[0-9].*|v1[0-5].*) ${unavailable} ;; esac`;
 	const output = await runSsh(
 		sshArguments(
 			alias,
-			`command -v node >/dev/null 2>&1 || { echo 'NODE_REQUIRED: Install Node ${RUNTIME_NODE_RANGE}, visible to non-interactive SSH; see https://nodejs.org/en/download' >&2; exit 64; }; exec node -e ${shellQuote(probe)}`,
+			node === undefined
+				? `${findNode}\nexec node -e ${shellQuote(probe)}`
+				: `exec ${shellQuote(node)} -e ${shellQuote(probe)}`,
 		),
 		signal,
 	);
@@ -145,6 +156,8 @@ export function checkSshRequirements(probe: SshPreflight): void {
 export function sshFailureKind(error: unknown): NonNullable<RemoteConnectionStatus["errorKind"]> {
 	const text = error instanceof Error ? error.message : String(error);
 	if (/host key verification|REMOTE HOST IDENTIFICATION|host key has changed/i.test(text)) return "hostKey";
+	if (/^REQUIREMENTS:/.test(text)) return "requirements";
+	if (/^Percho-managed Node:/m.test(text)) return "other";
 	if (/permission denied|authentication failed|no supported authentication/i.test(text))
 		return "authentication";
 	if (/NEWER_RUNTIME/.test(text)) return "newerRuntime";

@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { REMOTE_PROTOCOL_VERSION, RUNTIME_NODE_RANGE } from "@percho/shared";
+import managedNodePin from "./managed-node-pin.json";
 
 const MAX_ARCHIVE = 256 * 1024 * 1024;
 export interface RuntimeArtifact {
@@ -11,6 +12,25 @@ export interface RuntimeArtifact {
 	sha256: string;
 	bytes: number;
 }
+export interface ManagedNodeArtifact extends RuntimeArtifact {
+	arch: "x64" | "arm64";
+	version: string;
+	executableSha256: string;
+}
+
+export function managedNodeArtifact(arch: "x64" | "arm64"): ManagedNodeArtifact {
+	if (arch !== "x64" && arch !== "arm64") throw new Error("Unsupported managed Node architecture");
+	const version = managedNodePin.version;
+	const asset = `node-v${version}-linux-${arch}.tar.gz`;
+	return {
+		arch,
+		version,
+		asset,
+		url: `https://nodejs.org/dist/v${version}/${asset}`,
+		...managedNodePin.artifacts[arch],
+	};
+}
+
 export interface RuntimeManifest {
 	version: 1;
 	releaseId: string;

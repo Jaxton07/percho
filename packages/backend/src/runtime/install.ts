@@ -34,7 +34,7 @@ async function maintain(
 	signal: AbortSignal,
 	select: boolean,
 ): Promise<boolean> {
-	const fresh = await preflightSsh(probe.alias, signal);
+	const fresh = await preflightSsh(probe.alias, signal, probe.node);
 	checkSshRequirements(fresh);
 	if (identity(probe) !== identity(fresh)) throw new Error("Remote identity changed before maintenance");
 	const input = {
@@ -81,7 +81,7 @@ export async function installSshRuntime(
 	signal: AbortSignal,
 	onPhase?: (phase: "uploading" | "installing") => void,
 ): Promise<void> {
-	const fresh = await preflightSsh(probe.alias, signal);
+	const fresh = await preflightSsh(probe.alias, signal, probe.node);
 	checkSshRequirements(fresh);
 	if (identity(probe) !== identity(fresh)) throw new Error("Remote identity changed before installation");
 	if (!isRemoteServiceStopped(fresh))

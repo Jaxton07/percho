@@ -95,6 +95,32 @@ afterEach(() => {
 	if (vi.isFakeTimers()) vi.useRealTimers();
 });
 
+it("treats a confirmed read-only missing Node result as actionable, not an error", async () => {
+	useRemoteConnectionStore.setState({
+		catalog: {
+			epoch: "run",
+			revision: 1,
+			records: [{ connectionId: "company", alias: "company", revision: 1 }],
+			lastSuccessfulConnectionId: null,
+		},
+		status: { epoch: "run", generation: 1, revision: 1, state: "checking", connectionId: "company" },
+	});
+	fixture.preflight.mockResolvedValueOnce(null);
+	fixture.getStatus.mockResolvedValueOnce({
+		epoch: "run",
+		generation: 2,
+		revision: 2,
+		state: "disconnected",
+		connectionId: "company",
+		nodePreparationNeeded: true,
+	});
+	await expect(
+		useRemoteConnectionStore.getState().preflight({ epoch: "run", generation: 1, connectionId: "company" }),
+	).resolves.toBeUndefined();
+	expect(useRemoteConnectionStore.getState().status.nodePreparationNeeded).toBe(true);
+	expect(pushToast).not.toHaveBeenCalled();
+});
+
 it("does not announce a restart when an automatic update connects", () => {
 	useRemoteConnectionStore.setState({
 		catalog: { epoch: "", revision: -1, records: [], lastSuccessfulConnectionId: null },

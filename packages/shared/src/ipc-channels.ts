@@ -1111,7 +1111,10 @@ export const REMOTE_CHANNELS = {
 		"remote:stopService",
 		"desktop",
 	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
-	remotePreflight: ch("remote:preflight", "desktop")<RemoteRecordCommand, SshPreflight>(remoteRecordRules),
+	remotePreflight: ch(
+		"remote:preflight",
+		"desktop",
+	)<RemoteRecordCommand, SshPreflight | null>(remoteRecordRules),
 	remoteForget: ch(
 		"remote:forget",
 		"desktop",
