@@ -345,11 +345,13 @@ describe("SSH runtime boundary", () => {
 		).rejects.toThrow("concrete SSH Host alias");
 		expect(fixture.spawn).not.toHaveBeenCalled();
 	});
-	it("accepts a remote runtime that omits optional navigation methods", async () => {
+	it("accepts a remote runtime that omits optional navigation and directory methods", async () => {
 		const info = fixture.info as RuntimeInfo;
 		fixture.info = {
 			...info,
-			methods: info.methods.filter((method) => method !== "getSessionNavigation"),
+			methods: info.methods.filter(
+				(method) => !["getSessionNavigation", "listProjectDirectories"].includes(method),
+			),
 		};
 		const connection = await SshRuntimeConnection.connect("company", {
 			signal: new AbortController().signal,

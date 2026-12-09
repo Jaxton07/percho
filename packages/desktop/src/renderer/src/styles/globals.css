@@ -30,6 +30,7 @@
 	--color-err: var(--color-err);
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
+	--color-link: var(--color-link);
 	--color-ok: var(--color-ok);
 	--color-remote-loading: var(--color-remote-loading);
 	--color-switch-off: var(--color-switch-off);
@@ -72,6 +73,7 @@
 	--color-err: #d6352c;
 	--color-warn: #c2740a;
 	--color-info: #a1a1aa;
+	--color-link: #176ac4;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
 	--color-remote-loading: #708ca5;
@@ -140,6 +142,7 @@
 	--color-err: #f87171;
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
+	--color-link: #8bc4ff;
 	--color-ok: #34d399;
 	--color-remote-loading: #9abbd2;
 	--color-subagent-avatar: #ffffff;

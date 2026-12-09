@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { type PiBackend, validateProjectDirectory } from "@percho/backend";
+import { listProjectDirectories, type PiBackend, validateProjectDirectory } from "@percho/backend";
 import { APP_CHANNELS, environmentEntityRef } from "@percho/shared";
 import { app, BrowserWindow, dialog, nativeTheme, shell } from "electron";
 import { releaseChannel } from "../app-identity";
@@ -66,6 +66,7 @@ export function registerAppIpc(backend: PiBackend): void {
 		loadEnvironmentUiState,
 		saveEnvironmentUiState: ({ state }) => saveEnvironmentUiState(state),
 		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
+		listProjectDirectories: ({ path }) => listProjectDirectories(path),
 		saveFileDialog: async ({ defaultName, content }) => {
 			const window = BrowserWindow.getAllWindows()[0];
 			const options: Electron.SaveDialogOptions = {

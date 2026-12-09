@@ -1,21 +1,39 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
 import { SettingsIcon } from "../icons/SettingsIcon";
+import "./remote.css";
 
-/** A child of Settings: capture Escape before the parent and restore its focus on exit. */
+function canRestoreFocus(element: Element | null | undefined): element is HTMLElement {
+	return (
+		element instanceof HTMLElement &&
+		element.isConnected &&
+		element !== document.body &&
+		element !== document.documentElement &&
+		!element.matches(":disabled") &&
+		!element.closest("[inert], [hidden]")
+	);
+}
+
+/** Capture Escape before any parent dialog and restore the opening control's focus on exit. */
 export function RemoteModal({
 	title,
 	children,
 	footer,
 	onClose,
 	locked = false,
+	className = "",
+	closeLabel,
+	returnFocusRef,
 }: {
 	title: string;
 	children: ReactNode;
 	footer: ReactNode;
 	onClose: () => void;
 	locked?: boolean;
+	className?: string;
+	closeLabel?: string;
+	returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
 	const ref = useRef<HTMLElement>(null);
 	const close = useRef(onClose);
@@ -23,13 +41,16 @@ export function RemoteModal({
 	close.current = onClose;
 	lockedRef.current = locked;
 	useEffect(() => {
-		const previous = document.activeElement as HTMLElement | null;
-		const parent = (previous?.closest('[role="dialog"]') ??
-			document.querySelector('[role="dialog"]')) as HTMLElement | null;
+		const modal = ref.current;
+		const previous = returnFocusRef?.current ?? document.activeElement;
+		const parent =
+			previous?.closest<HTMLElement>('[role="dialog"]') ??
+			[...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(
+				(dialog) => dialog !== modal && !dialog.inert,
+			);
 		const wasInert = parent?.inert;
 		if (parent) parent.inert = true;
 		const frame = requestAnimationFrame(() => {
-			const modal = ref.current;
 			(
 				modal?.querySelector<HTMLElement>("[data-initial-focus]") ??
 				modal?.querySelector<HTMLElement>("input:not(:disabled)") ??
@@ -70,17 +91,23 @@ export function RemoteModal({
 			cancelAnimationFrame(frame);
 			document.removeEventListener("keydown", key, true);
 			if (parent) parent.inert = !!wasInert;
-			if (
-				previous?.isConnected &&
-				previous !== document.body &&
-				previous !== document.documentElement &&
-				!previous.matches(":disabled") &&
-				!previous.closest("[inert]")
-			) {
+			const focused = document.activeElement;
+			if (canRestoreFocus(focused) && focused !== previous && !modal?.contains(focused)) return;
+			if (canRestoreFocus(previous)) {
 				previous.focus();
-			} else document.querySelector<HTMLElement>(".remote-list-header button:not(:disabled)")?.focus();
+				return;
+			}
+			if (canRestoreFocus(returnFocusRef?.current)) {
+				returnFocusRef.current.focus();
+				return;
+			}
+			const fallback = returnFocusRef
+				? ([...document.querySelectorAll("[data-sidebar-primary-actions] button")].find(canRestoreFocus) ??
+					document.querySelector("[data-sidebar-toggle]"))
+				: document.querySelector(".remote-list-header button:not(:disabled)");
+			if (canRestoreFocus(fallback)) fallback.focus();
 		};
-	}, []);
+	}, [returnFocusRef]);
 	const t = useT();
 	return createPortal(
 		// biome-ignore lint/a11y/noStaticElementInteractions: The backdrop offers the same optional dismissal as Escape.
@@ -90,15 +117,21 @@ export function RemoteModal({
 				if (event.target === event.currentTarget && !locked) onClose();
 			}}
 		>
-			<section ref={ref} role="dialog" aria-modal="true" aria-label={title} className="remote-modal">
+			<section
+				ref={ref}
+				role="dialog"
+				aria-modal="true"
+				aria-label={title}
+				className={`remote-modal ${className}`}
+			>
 				<header className="remote-modal-head">
 					<h2 className="text-ui-18 font-semibold">{title}</h2>
 					<button
 						type="button"
 						disabled={locked}
-						aria-label={t("common.cancel")}
+						aria-label={closeLabel ?? t("common.cancel")}
 						onClick={onClose}
-						className="remote-icon"
+						className="remote-icon focus-visible:outline-2 focus-visible:outline-ink-faint"
 					>
 						<SettingsIcon name="close" />
 					</button>

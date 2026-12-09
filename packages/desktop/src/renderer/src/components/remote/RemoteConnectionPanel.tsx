@@ -23,12 +23,14 @@ import { Tooltip } from "../ui/Tooltip";
 import { RemoteActionError } from "./RemoteActionError";
 import { RemoteAddDialog } from "./RemoteAddDialog";
 import { RemoteModal } from "./RemoteModal";
+import { RemoteModelReminder } from "./RemoteModelReminder";
+import { RemoteProjectPicker } from "./RemoteProjectPicker";
 import "./remote.css";
 
 type Dialog =
 	| { type: "add"; observation: Omit<RemoteAddCommand, "alias"> }
 	| { type: "details"; record: RemoteConnectionRecord }
-	| { type: "project"; record: RemoteConnectionRecord; entry: RemoteProjectEntry }
+	| { type: "project"; entry: RemoteProjectEntry }
 	| {
 			type: "switch" | "stop" | "remove";
 			record: RemoteConnectionRecord;
@@ -74,12 +76,22 @@ function focusListEntry() {
 // A confirmation shown in a previous visit must not reopen on return.
 const shownTokens = new Set<string>();
 
-export function RemoteConnectionPanel() {
+export function RemoteConnectionPanel({
+	onModelSetup,
+}: {
+	onModelSetup?: (environment: EnvironmentRef) => void;
+} = {}) {
 	const intent = useLocalSettingsStore((state) => state.remoteManagement);
-	return <ManagementVisit key={intent?.visit} target={intent?.target} />;
+	return <ManagementVisit key={intent?.visit} target={intent?.target} onModelSetup={onModelSetup} />;
 }
 
-function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
+function ManagementVisit({
+	target,
+	onModelSetup,
+}: {
+	target?: EnvironmentRef | null;
+	onModelSetup?: (environment: EnvironmentRef) => void;
+}) {
 	const t = useT();
 	const store = useRemoteConnectionStore();
 	const { status, catalog } = store;
@@ -89,7 +101,6 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [working, setWorking] = useState(false);
-	const [path, setPath] = useState("");
 	const dialogRef = useRef(dialog);
 	dialogRef.current = dialog;
 	const workRef = useRef<symbol | null>(null);
@@ -108,16 +119,9 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 		);
 		row?.scrollIntoView?.({ block: "nearest" });
 	}, [visibleTarget]);
-	const recent = [
-		...new Set(
-			addedProjects
-				.filter(
-					(item) =>
-						status.environment && sameEnvironment(environmentEntityRef(item).environment, status.environment),
-				)
-				.map((item) => environmentEntityRef(item).id),
-		),
-	];
+	const hasProjects = addedProjects.some(
+		(cwd) => status.environment && sameEnvironment(environmentEntityRef(cwd).environment, status.environment),
+	);
 	useEffect(() => {
 		return () => {
 			const child = dialogRef.current;
@@ -149,7 +153,7 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 			/* state changed before capture */
 		}
 	}, [status.targetConfirmation, status.epoch, status.generation, current, store.capture]);
-	const run = async (action: (handoff: () => void) => Promise<void>, close = false) => {
+	const run = async (action: () => Promise<void>, close = false) => {
 		if (working) return;
 		const originalDialog = dialog;
 		const work = Symbol();
@@ -159,10 +163,7 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 		setWorking(true);
 		setError("");
 		try {
-			await action(() => {
-				closeOriginal();
-				setWorking(false);
-			});
+			await action();
 			if (close && workRef.current === work) closeOriginal();
 		} catch (e) {
 			if (workRef.current === work) setError(e instanceof Error ? e.message : String(e));
@@ -187,17 +188,12 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 			});
 	};
 	const closeDialog = () => {
-		if (working && dialog?.type !== "project") return;
+		if (working) return;
 		if (dialog?.type === "target") {
 			const command = dialog.command;
 			setDialog(null);
 			start(() => store.disconnect(command));
 			return;
-		}
-		if (dialog?.type === "project") {
-			dialog.entry.cancelValidation();
-			workRef.current = null;
-			setWorking(false);
 		}
 		setDialog(null);
 		setError("");
@@ -346,7 +342,7 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 							status.failures?.[record.connectionId] ??
 							(active && (status.state === "error" || status.stopUnconfirmed) ? status : undefined);
 						const failed = !!failure;
-						const projectKnown = connected && recent.length > 0;
+						const projectKnown = connected && hasProjects;
 						const label =
 							pending && status.phase
 								? t(`remote.phase.${status.phase}`)
@@ -394,6 +390,28 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 											}
 										/>
 										{label}
+										{connected &&
+											status.epoch !== undefined &&
+											status.generation !== undefined &&
+											status.environment?.kind === "ssh" &&
+											status.environment.connectionId === record.connectionId &&
+											record.binding?.environmentId === status.environment.environmentId &&
+											onModelSetup && (
+												<RemoteModelReminder
+													key={JSON.stringify([
+														status.epoch,
+														status.generation,
+														status.instanceId,
+														status.environment.environmentId,
+													])}
+													environment={status.environment}
+													epoch={status.epoch}
+													generation={status.generation}
+													instanceId={status.instanceId}
+													onOpen={onModelSetup}
+													onUnavailable={() => setError(t("notifications.targetUnavailable"))}
+												/>
+											)}
 									</div>
 									{failed && (
 										<p className="remote-error-line">
@@ -416,12 +434,13 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 											<button
 												type="button"
 												className="remote-button"
-												onClick={() => {
+												aria-label={t(projectKnown ? "remote.openProject" : "remote.ux.addProject")}
+												onClick={(event) => {
+													event.currentTarget.focus();
 													try {
 														const entry = store.beginProjectEntry(record.connectionId);
-														setPath("");
 														setError("");
-														setDialog({ type: "project", record, entry });
+														setDialog({ type: "project", entry });
 													} catch (e) {
 														setError(String(e));
 													}
@@ -547,27 +566,31 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 					onSave={add}
 				/>
 			)}
-			{dialog && dialog.type !== "add" && (
+			{dialog?.type === "project" && (
+				<RemoteProjectPicker
+					entry={dialog.entry}
+					onClose={() => setDialog((currentDialog) => (currentDialog === dialog ? null : currentDialog))}
+				/>
+			)}
+			{dialog && dialog.type !== "add" && dialog.type !== "project" && (
 				<RemoteModal
 					title={t(
 						dialog.type === "details"
 							? "remote.ux.details"
-							: dialog.type === "project"
-								? "remote.ux.addProject"
-								: dialog.type === "switch"
-									? "remote.ux.switchTitle"
-									: dialog.type === "stop"
-										? "remote.stopService"
-										: dialog.type === "remove"
-											? "remote.forget"
-											: dialog.type === "target"
-												? "remote.ux.targetTitle"
-												: dialog.type === "reset"
-													? "remote.ux.reset"
-													: "remote.ux.operations",
+							: dialog.type === "switch"
+								? "remote.ux.switchTitle"
+								: dialog.type === "stop"
+									? "remote.stopService"
+									: dialog.type === "remove"
+										? "remote.forget"
+										: dialog.type === "target"
+											? "remote.ux.targetTitle"
+											: dialog.type === "reset"
+												? "remote.ux.reset"
+												: "remote.ux.operations",
 					)}
 					onClose={closeDialog}
-					locked={working && dialog.type !== "project"}
+					locked={working}
 					footer={
 						<>
 							<button
@@ -588,7 +611,7 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 								<button
 									type="button"
 									className="remote-primary"
-									disabled={working || (dialog.type === "project" && !path.trim())}
+									disabled={working}
 									onClick={() => {
 										if (dialog.type === "switch" && dialog.currentConnectionId) {
 											setDialog(null);
@@ -611,8 +634,6 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 											start(() => store.confirmTarget(dialog.command));
 										} else if (dialog.type === "reset")
 											void run(() => store.resetCatalog(dialog.token), true);
-										else if (dialog.type === "project")
-											void run((handoff) => dialog.entry.submit(path, handoff), true);
 									}}
 								>
 									{working
@@ -626,9 +647,7 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 															? "remote.confirmForget"
 															: dialog.type === "target"
 																? "remote.ux.confirmTarget"
-																: dialog.type === "reset"
-																	? "remote.ux.reset"
-																	: "remote.ux.addProject",
+																: "remote.ux.reset",
 											)}
 								</button>
 							)}
@@ -760,28 +779,6 @@ function ManagementVisit({ target }: { target?: EnvironmentRef | null }) {
 								{status.targetConfirmation &&
 									`${status.targetConfirmation.target.user}@${status.targetConfirmation.target.hostname}:${status.targetConfirmation.target.port}`}
 							</p>
-						</>
-					)}
-					{dialog.type === "project" && (
-						<>
-							<p className="remote-intro">{dialog.record.alias}</p>
-							<label htmlFor="remote-project-path" className="text-ui-12">
-								{t("remote.projectPath")}
-							</label>
-							<input
-								data-initial-focus
-								id="remote-project-path"
-								className="remote-input"
-								value={path}
-								onChange={(e) => setPath(e.target.value)}
-								placeholder="/home/user/project"
-							/>
-							<p className="remote-note">{t("remote.ux.absolutePath")}</p>
-							{recent.map((item) => (
-								<button className="remote-recent" type="button" key={item} onClick={() => setPath(item)}>
-									{item}
-								</button>
-							))}
 						</>
 					)}
 					{dialog.type === "operations" && (

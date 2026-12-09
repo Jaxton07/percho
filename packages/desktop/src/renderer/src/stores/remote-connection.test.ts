@@ -56,6 +56,7 @@ vi.mock("./interactions", () => ({
 
 vi.mock("./toasts", () => ({ pushToast: vi.fn() }));
 vi.mock("./settings", () => ({
+	invalidateRemoteModelCatalog: vi.fn(),
 	useSettingsStore: { getState: () => ({ setOpen: fixture.closeSettings }), subscribe: () => () => {} },
 }));
 

@@ -257,12 +257,8 @@
 	text-align: right;
 	font-weight: 400;
 }
-.remote-recent {
-	display: block;
-	text-align: left;
-	color: var(--color-ink-dim);
-	overflow-wrap: anywhere;
-	padding: 6px 0;
+.remote-project-picker {
+	width: min(560px, 100%);
 }
 @media (max-width: 650px) {
 	.remote-row {
