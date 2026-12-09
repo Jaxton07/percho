@@ -12,7 +12,7 @@ export interface ModelRow {
 	maxTokens: string;
 	reasoning?: boolean;
 	imageInput: boolean;
-	/** 已有的 SDK 映射原样保留，只有主动选择思考上限时才替换 */
+	/** 逐档映射原样保留（目录带出的非连续映射也不丢），用户增删档位时在原映射上叠加 */
 	thinkingLevelMap?: ModelThinkingLevelMap;
 }
 
@@ -25,36 +25,93 @@ export const EMPTY_MODEL_ROW: ModelRow = {
 
 const isExtendedLevel = (level: ThinkingLevel) => level === "xhigh" || level === "max";
 
-/** 按 SDK 的缺省规则识别连续档位；跳档、禁用 off 或自定义上游值不能当作普通上限。 */
-export function rowThinkingLimit(row: ModelRow): ThinkingLevel | "custom" {
-	if (!row.reasoning) return "off";
-	let limit: ThinkingLevel = "off";
-	let hasGap = false;
-	for (const level of THINKING_LEVELS) {
-		const mapped = row.thinkingLevelMap?.[level];
-		if (mapped === null || (mapped === undefined && isExtendedLevel(level))) {
-			hasGap = true;
-			continue;
-		}
-		if (hasGap || (mapped !== undefined && mapped !== level)) return "custom";
-		limit = level;
-	}
-	// reasoning:true 但只有 off（或无档位）也不是普通的 off 设定。
-	return limit === "off" ? "custom" : limit;
+/** 剔除值为 undefined 的键；空映射落回 undefined（提交时不写、跟随 SDK 默认） */
+function withThinkingMap(row: ModelRow, map: ModelThinkingLevelMap): ModelRow {
+	const entries = Object.entries(map).filter(([, value]) => value !== undefined);
+	return {
+		...row,
+		thinkingLevelMap: entries.length > 0 ? (Object.fromEntries(entries) as ModelThinkingLevelMap) : undefined,
+	};
 }
 
-/** 上限描述的是聊天可选档位，不是默认档；限制以上的档位，显式启用扩展档。 */
-export function modelThinkingLimitPatch(
-	limit: ThinkingLevel,
-): Pick<ModelRow, "reasoning" | "thinkingLevelMap"> {
-	if (limit === "off") return { reasoning: false, thinkingLevelMap: undefined };
-	const end = THINKING_LEVELS.indexOf(limit);
-	const thinkingLevelMap: ModelThinkingLevelMap = {};
-	for (const [index, level] of THINKING_LEVELS.entries()) {
-		if (index > end) thinkingLevelMap[level] = null;
-		else if (isExtendedLevel(level)) thinkingLevelMap[level] = level;
-	}
-	return { reasoning: true, thinkingLevelMap };
+/** 提交用映射：去掉空串（行内清空 = 回落 SDK 默认），null 原样保留 */
+function serializeThinkingMap(map: ModelThinkingLevelMap | undefined): ModelThinkingLevelMap | undefined {
+	if (!map) return undefined;
+	const entries = Object.entries(map)
+		.map(([level, value]) => [level, typeof value === "string" ? value.trim() : value] as const)
+		.filter(([, value]) => value !== undefined && value !== "");
+	return entries.length > 0 ? (Object.fromEntries(entries) as ModelThinkingLevelMap) : undefined;
+}
+
+/**
+ * 模型在聊天中实际可选的档位（与 SDK `getSupportedThinkingLevels` 同规则）：
+ * reasoning 关闭只有 off；显式 null 的档不可用；xhigh/max 只有在映射里有值时才可用。
+ * 编辑器据此决定展示哪些行（行 = 支持，删除 = 不支持）。
+ */
+export function supportedThinkingLevels(
+	row: Pick<ModelRow, "reasoning" | "thinkingLevelMap">,
+): ThinkingLevel[] {
+	if (!row.reasoning) return ["off"];
+	return THINKING_LEVELS.filter((level) => {
+		const mapped = row.thinkingLevelMap?.[level];
+		if (mapped === null) return false;
+		if (isExtendedLevel(level)) return mapped !== undefined;
+		return true;
+	});
+}
+
+/**
+ * 某档当前的上游参数值：未自定义时直接回显档位名（如 low / high），用户改值需先删掉默认文本。
+ * off 不展示参数值（输入框置灰，仅提示「关闭思考」）。
+ */
+export function thinkingLevelValue(row: ModelRow, level: ThinkingLevel): string {
+	const mapped = row.thinkingLevelMap?.[level];
+	if (typeof mapped === "string") return mapped;
+	return level === "off" ? "" : level;
+}
+
+/**
+ * 启用一档（重新添加或从禁用恢复）。
+ * off~high 删掉覆盖键即回到 SDK 默认支持；xhigh/max 必须显式写同名值，SDK 才认。
+ */
+export function enableThinkingLevel(row: ModelRow, level: ThinkingLevel): ModelRow {
+	const map = { ...row.thinkingLevelMap };
+	if (isExtendedLevel(level)) map[level] = level;
+	else delete map[level];
+	return withThinkingMap(row, map);
+}
+
+/** 禁用一档：off~high 必须显式写 null，否则 SDK 仍按「缺省支持」处理；扩展档删键即可 */
+export function disableThinkingLevel(row: ModelRow, level: ThinkingLevel): ModelRow {
+	const map = { ...row.thinkingLevelMap };
+	if (isExtendedLevel(level)) delete map[level];
+	else map[level] = null;
+	return withThinkingMap(row, map);
+}
+
+/**
+ * 修改某档的上游参数值。清空后行内保持空白（便于重新输入），提交时回落默认；
+ * 扩展档清空仍保持同名直传，否则 SDK 会当成不支持。
+ */
+export function setThinkingLevelValue(row: ModelRow, level: ThinkingLevel, value: string): ModelRow {
+	const map = { ...row.thinkingLevelMap };
+	if (isExtendedLevel(level) && !value.trim()) map[level] = level;
+	else map[level] = value;
+	return withThinkingMap(row, map);
+}
+
+/** 行内切换档位：旧档按禁用处理，新档按启用处理；只有显式自定义过的值才跟着走 */
+export function moveThinkingLevel(row: ModelRow, from: ThinkingLevel, to: ThinkingLevel): ModelRow {
+	if (from === to) return row;
+	const map = { ...row.thinkingLevelMap };
+	const stored = map[from];
+	const carry = typeof stored === "string" && stored.trim() ? stored : undefined;
+	if (isExtendedLevel(from)) delete map[from];
+	else map[from] = null;
+	if (isExtendedLevel(to)) map[to] = carry ?? to;
+	else if (carry) map[to] = carry;
+	else delete map[to];
+	return withThinkingMap(row, map);
 }
 
 /**
@@ -106,14 +163,17 @@ export function modelsToRows(
 export function rowsToModelInputs(rows: ModelRow[]): CustomProviderModelInput[] {
 	return rows
 		.filter((row) => row.id.trim())
-		.map((row) => ({
-			id: row.id.trim(),
-			reasoning: row.reasoning,
-			...(row.thinkingLevelMap ? { thinkingLevelMap: row.thinkingLevelMap } : {}),
-			contextWindow: (row.contextWindow.trim() && parseTokenCount(row.contextWindow)) || undefined,
-			maxTokens: (row.maxTokens.trim() && parseTokenCount(row.maxTokens)) || undefined,
-			imageInput: row.imageInput || undefined,
-		}));
+		.map((row) => {
+			const thinkingLevelMap = serializeThinkingMap(row.thinkingLevelMap);
+			return {
+				id: row.id.trim(),
+				reasoning: row.reasoning,
+				...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+				contextWindow: (row.contextWindow.trim() && parseTokenCount(row.contextWindow)) || undefined,
+				maxTokens: (row.maxTokens.trim() && parseTokenCount(row.maxTokens)) || undefined,
+				imageInput: row.imageInput || undefined,
+			};
+		});
 }
 
 /**
