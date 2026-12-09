@@ -156,6 +156,10 @@ export const zh = {
 	},
 	remote: {
 		phase: {
+			preparingNode: "正在准备 Percho 远端 Node.js…",
+			downloadingNode: "正在下载 Percho 专用 Node.js…",
+			uploadingNode: "正在上传 Percho 专用 Node.js…",
+			installingNode: "正在校验并安装 Percho 专用 Node.js…",
 			checkingVersion: "正在检查远端版本…",
 			preparing: "正在准备更新包…",
 			downloading: "正在下载更新包…",
@@ -171,6 +175,13 @@ export const zh = {
 		ux: {
 			modelSetupReminder: "尚未配置模型 · 前往配置 ›",
 			modelSetupShort: "配置模型 ›",
+			nodePreparationNeeded: "SSH 检查已通过，但未找到可用的 Node.js。连接时将自动准备 Percho 专用 Node.js。",
+			nodeFailure: {
+				prepare: "无法准备 Percho 专用 Node.js，请查看详情后重试。",
+				download: "无法准备 Node.js 下载，请检查本机网络后重试。",
+				transfer: "无法将 Node.js 传输到服务器，请检查 SSH 连接后重试。",
+				install: "无法在服务器验证或安装 Node.js，请检查磁盘空间、权限和系统库后重试。",
+			},
 			listTitle: "来自此电脑的 SSH 连接",
 			add: "添加",
 			addTitle: "添加 SSH 连接",
@@ -202,7 +213,7 @@ export const zh = {
 			switchAction: "切换并连接",
 			removeHint: "不会停止远端任务。",
 			installTitle: "安装远端服务",
-			installHint: "确认后将安装并启动，不会安装 Node 或项目依赖。",
+			installHint: "确认后将安装并启动远端服务，不会安装项目依赖。",
 			installDirectory: "安装位置",
 			targetTitle: "确认远端目标",
 			targetHint: "请核对实际 SSH 目标。此确认不授权安装。",

@@ -226,7 +226,80 @@ it("retains version failure details on the original connection after switching",
 	expect(button("remote.prepareUpdate")).toBeNull();
 });
 
+it("shows the read-only detection result without claiming a known service state and permits connection", async () => {
+	const { connect } = await mount();
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "disconnected",
+				connectionId: "a",
+				nodePreparationNeeded: true,
+				detectedTarget: { hostname: "host.example", user: "dev", port: "22" },
+				detectedPlatform: { platform: "linux", arch: "arm64", glibc: "2.35" },
+			},
+		}),
+	);
+	const row = document.querySelector('[data-connection-id="a"]');
+	expect(row?.textContent).toContain("remote.ux.nodePreparationNeeded");
+	await click(row?.querySelector('[aria-label="remote.ux.more first"]') ?? null);
+	await click(button("remote.ux.details"));
+	expect(document.body.textContent).toContain("remote.ux.nodePreparationNeeded");
+	expect(document.body.textContent).toContain("dev@host.example:22");
+	expect(document.body.textContent).toContain("linux arm64 · glibc 2.35 · Node remote.ux.unknown");
+	const service = [...document.querySelectorAll(".remote-detail")].find((item) =>
+		item.textContent?.includes("remote.ux.service"),
+	);
+	expect(service?.textContent).toContain("remote.ux.unknown");
+	await click(button("remote.connect"));
+	expect(connect).toHaveBeenCalledWith("a");
+});
+
 it.each([
+	["preparingNode", "prepare"],
+	["downloadingNode", "download"],
+	["uploadingNode", "transfer"],
+	["installingNode", "install"],
+] as const)(
+	"shows localized %s failure advice with collapsed diagnostics and retry",
+	async (phase, advice) => {
+		const { connect } = await mount();
+		await act(async () =>
+			useRemoteConnectionStore.setState({
+				status: {
+					epoch: "run",
+					generation: 2,
+					revision: 2,
+					state: "error",
+					connectionId: "a",
+					error: "specific raw diagnostic",
+					errorKind: "other",
+					failedPhase: phase,
+				},
+			}),
+		);
+		const row = document.querySelector('[data-connection-id="a"]');
+		expect(row?.textContent).toContain(`remote.ux.nodeFailure.${advice}`);
+		expect(row?.textContent).not.toContain("specific raw diagnostic");
+		await click(row?.querySelector(".remote-error-line button") ?? null);
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.textContent).toContain(`remote.ux.nodeFailure.${advice}`);
+		const details = [...(dialog?.querySelectorAll("details") ?? [])].find((item) =>
+			item.textContent?.includes("specific raw diagnostic"),
+		);
+		expect(details?.open).toBe(false);
+		await click(button("remote.ux.retry"));
+		expect(connect).toHaveBeenCalledWith("a");
+	},
+);
+
+it.each([
+	"preparingNode",
+	"downloadingNode",
+	"uploadingNode",
+	"installingNode",
 	"checkingVersion",
 	"preparing",
 	"downloading",

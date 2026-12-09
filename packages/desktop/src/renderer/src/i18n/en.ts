@@ -165,6 +165,10 @@ export const en: Messages = {
 	},
 	remote: {
 		phase: {
+			preparingNode: "Preparing Percho remote Node.js…",
+			downloadingNode: "Downloading Percho Node.js…",
+			uploadingNode: "Uploading Percho Node.js…",
+			installingNode: "Verifying and installing Percho Node.js…",
 			checkingVersion: "Checking remote version…",
 			preparing: "Preparing update package…",
 			downloading: "Downloading update package…",
@@ -180,6 +184,15 @@ export const en: Messages = {
 		ux: {
 			modelSetupReminder: "No model configured · Configure ›",
 			modelSetupShort: "Configure model ›",
+			nodePreparationNeeded:
+				"SSH checks passed, but no usable Node.js was found. Connect to prepare Percho’s private Node.js automatically.",
+			nodeFailure: {
+				prepare: "Could not prepare Percho’s Node.js. Check the details and retry.",
+				download: "Could not prepare the Node.js download. Check this computer’s network and retry.",
+				transfer: "Could not transfer Node.js to the server. Check the SSH connection and retry.",
+				install:
+					"Could not verify or install Node.js on the server. Check its disk space, permissions and system libraries, then retry.",
+			},
 			listTitle: "SSH connections from this computer",
 			add: "Add",
 			addTitle: "Add SSH connection",
@@ -211,8 +224,7 @@ export const en: Messages = {
 			switchAction: "Switch and connect",
 			removeHint: "Remote tasks will not be stopped.",
 			installTitle: "Install remote service",
-			installHint:
-				"The service will be installed and started. Node and project dependencies are not installed.",
+			installHint: "The service will be installed and started. Project dependencies are not installed.",
 			installDirectory: "Installation directory",
 			targetTitle: "Confirm remote target",
 			targetHint: "Check the actual SSH target. This does not authorize installation.",

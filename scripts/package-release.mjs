@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import channels from "../packages/desktop/build/app-channels.json" with { type: "json" };
 import { retireMacApplication } from "./macos-app-cleanup.mjs";
+import { verifyManagedNodeDistribution } from "./release/managed-node.mjs";
 import {
 	appExecutable,
 	artifactNames,
@@ -47,6 +48,7 @@ if (args.help) {
 		throw new Error("Include the native CPU architecture for startup verification");
 	if (!process.env.npm_execpath)
 		throw new Error("Run this command through npm run package:release or package:beta");
+	await verifyManagedNodeDistribution();
 	const manifest = await prepareRuntimeManifest(
 		resolve(root, args["runtime-dir"]),
 		resolve(root, "packages/desktop/resources/remote-runtime/manifest.json"),
