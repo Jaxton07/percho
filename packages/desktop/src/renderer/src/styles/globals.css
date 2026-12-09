@@ -78,7 +78,7 @@
 	--color-ok: #059669;
 	--color-remote-loading: #708ca5;
 	/* 子代理头像随主题反转；身份差异只体现在眼睛动画，不再使用彩色。 */
-	--color-subagent-avatar: #18181b;
+	--color-subagent-avatar: #4b4b53;
 	--color-subagent-eyes: #ffffff;
 	/* 子代理状态圆点：只给子代理用，不改通用 ok/severity 和 UI 插件状态点。 */
 	--color-subagent-ok: #34c759;
@@ -145,7 +145,7 @@
 	--color-link: #8bc4ff;
 	--color-ok: #34d399;
 	--color-remote-loading: #9abbd2;
-	--color-subagent-avatar: #ffffff;
+	--color-subagent-avatar: #d4d4d8;
 	--color-subagent-eyes: #18181b;
 	--color-subagent-ok: #30d158;
 	--color-subagent-err: #ff453a;
