@@ -182,7 +182,19 @@ it("is bound before ready, emits the complete callback once, closes the port and
 	const callback = `${request.redirect}?code=secret-code`;
 	const response = await get(callback);
 	expect(response.status).toBe(200);
+	expect(response.body).toContain('<html lang="en">');
 	expect(response.body).toContain("Return to Percho");
+	expect(response.body).toContain("Check Percho for the sign-in result");
+	expect(response.body).toContain('<svg viewBox="0 0 1024 1024"');
+	expect(response.body).toContain("background: #18181b");
+	const style = response.body.match(/<style>([\s\S]*?)<\/style>/)?.[1];
+	expect(style).toBeDefined();
+	const hash = createHash("sha256")
+		.update(style ?? "")
+		.digest("base64");
+	expect(response.headers["content-security-policy"]).toBe(
+		`default-src 'none'; style-src 'sha256-${hash}'; frame-ancestors 'none'`,
+	);
 	expect(response.body).not.toContain("secret-code");
 	expect(response.body).not.toMatch(/signed in|authentication completed/i);
 	expect(response.headers["cache-control"]).toBe("no-store");
@@ -224,7 +236,12 @@ it("checks Anthropic state before accepting errors, works over both localhost ad
 	}
 	expect(delivered).not.toHaveBeenCalled();
 	const callback = `${request.redirect}?error=access_denied&state=${verifier}`;
-	expect((await get(callback)).body).toContain("已返回 Percho");
+	const response = await get(callback);
+	expect(response.body).toContain('<html lang="zh-CN">');
+	expect(response.body).toContain("已返回 Percho");
+	expect(response.body).toContain("请在 Percho 中查看登录结果");
+	expect(response.body).not.toMatch(/登录成功|认证成功|access_denied/);
+	expect(response.body).not.toContain(verifier);
 	expect(delivered).toHaveBeenCalledExactlyOnceWith({ loginId: request.loginId, url: callback });
 });
 
