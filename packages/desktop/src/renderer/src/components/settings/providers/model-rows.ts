@@ -1,13 +1,18 @@
-import type { CustomProviderModelInput, ModelThinkingLevelMap } from "@percho/shared";
+import {
+	type CustomProviderModelInput,
+	type ModelThinkingLevelMap,
+	THINKING_LEVELS,
+	type ThinkingLevel,
+} from "@percho/shared";
 
 /** 模型行编辑器的一行：数字字段保留原文（支持 k 后缀），提交时才解析 */
 export interface ModelRow {
 	id: string;
 	contextWindow: string;
 	maxTokens: string;
-	reasoning: boolean;
+	reasoning?: boolean;
 	imageInput: boolean;
-	/** 从 SDK 内置目录带出的思考档位映射；行内不可编辑，原样回传落盘 */
+	/** 已有的 SDK 映射原样保留，只有主动选择思考上限时才替换 */
 	thinkingLevelMap?: ModelThinkingLevelMap;
 }
 
@@ -15,9 +20,42 @@ export const EMPTY_MODEL_ROW: ModelRow = {
 	id: "",
 	contextWindow: "",
 	maxTokens: "",
-	reasoning: false,
 	imageInput: false,
 };
+
+const isExtendedLevel = (level: ThinkingLevel) => level === "xhigh" || level === "max";
+
+/** 按 SDK 的缺省规则识别连续档位；跳档、禁用 off 或自定义上游值不能当作普通上限。 */
+export function rowThinkingLimit(row: ModelRow): ThinkingLevel | "custom" {
+	if (!row.reasoning) return "off";
+	let limit: ThinkingLevel = "off";
+	let hasGap = false;
+	for (const level of THINKING_LEVELS) {
+		const mapped = row.thinkingLevelMap?.[level];
+		if (mapped === null || (mapped === undefined && isExtendedLevel(level))) {
+			hasGap = true;
+			continue;
+		}
+		if (hasGap || (mapped !== undefined && mapped !== level)) return "custom";
+		limit = level;
+	}
+	// reasoning:true 但只有 off（或无档位）也不是普通的 off 设定。
+	return limit === "off" ? "custom" : limit;
+}
+
+/** 上限描述的是聊天可选档位，不是默认档；限制以上的档位，显式启用扩展档。 */
+export function modelThinkingLimitPatch(
+	limit: ThinkingLevel,
+): Pick<ModelRow, "reasoning" | "thinkingLevelMap"> {
+	if (limit === "off") return { reasoning: false, thinkingLevelMap: undefined };
+	const end = THINKING_LEVELS.indexOf(limit);
+	const thinkingLevelMap: ModelThinkingLevelMap = {};
+	for (const [index, level] of THINKING_LEVELS.entries()) {
+		if (index > end) thinkingLevelMap[level] = null;
+		else if (isExtendedLevel(level)) thinkingLevelMap[level] = level;
+	}
+	return { reasoning: true, thinkingLevelMap };
+}
 
 /**
  * 解析 token 数：支持裸数字与 k/K 后缀（256k = 256000，与 SDK 128000 约定同基）。
@@ -57,7 +95,7 @@ export function modelsToRows(
 		id: m.id,
 		contextWindow: m.contextWindow !== undefined ? formatTokenCount(m.contextWindow) : "",
 		maxTokens: m.maxTokens !== undefined ? formatTokenCount(m.maxTokens) : "",
-		reasoning: m.reasoning === true,
+		reasoning: m.reasoning,
 		imageInput: m.imageInput === true,
 		...(m.thinkingLevelMap ? { thinkingLevelMap: { ...m.thinkingLevelMap } } : {}),
 	}));
@@ -70,7 +108,7 @@ export function rowsToModelInputs(rows: ModelRow[]): CustomProviderModelInput[] 
 		.filter((row) => row.id.trim())
 		.map((row) => ({
 			id: row.id.trim(),
-			reasoning: row.reasoning || undefined,
+			reasoning: row.reasoning,
 			...(row.thinkingLevelMap ? { thinkingLevelMap: row.thinkingLevelMap } : {}),
 			contextWindow: (row.contextWindow.trim() && parseTokenCount(row.contextWindow)) || undefined,
 			maxTokens: (row.maxTokens.trim() && parseTokenCount(row.maxTokens)) || undefined,
@@ -117,7 +155,7 @@ export function rowFromUpstreamModel(model: {
 		id: model.id,
 		contextWindow: model.contextWindow === undefined ? "" : formatTokenCount(model.contextWindow),
 		maxTokens: model.maxTokens === undefined ? "" : formatTokenCount(model.maxTokens),
-		reasoning: model.reasoning === true,
+		reasoning: model.reasoning,
 		imageInput: model.imageInput === true,
 		...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
 	};

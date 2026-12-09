@@ -1,11 +1,15 @@
+import type { ModelThinkingLevelMap, ThinkingLevel } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 import {
+	EMPTY_MODEL_ROW,
 	formatTokenCount,
 	modelsToRows,
+	modelThinkingLimitPatch,
 	parseTokenCount,
 	rowFromUpstreamModel,
 	rowsToModelInputs,
 	rowsValid,
+	rowThinkingLimit,
 	splitPastedModelIds,
 } from "./model-rows";
 
@@ -69,7 +73,7 @@ describe("rowsValid / rowsToModelInputs", () => {
 		const inputs = rowsToModelInputs([
 			{ id: " gpt-5.6-terra ", contextWindow: "256k", maxTokens: "", reasoning: true, imageInput: true },
 			{ id: "", contextWindow: "", maxTokens: "", reasoning: false, imageInput: false },
-			{ id: "gpt-5-mini", contextWindow: "", maxTokens: "16k", reasoning: false, imageInput: false },
+			{ id: "gpt-5-mini", contextWindow: "", maxTokens: "16k", imageInput: false },
 		]);
 		expect(inputs).toEqual([
 			{ id: "gpt-5.6-terra", reasoning: true, contextWindow: 256000, maxTokens: undefined, imageInput: true },
@@ -93,14 +97,12 @@ describe("modelsToRows", () => {
 			]),
 		).toEqual([
 			{ id: "a", contextWindow: "256k", maxTokens: "", reasoning: true, imageInput: false },
-			{ id: "b", contextWindow: "", maxTokens: "", reasoning: false, imageInput: false },
+			{ id: "b", contextWindow: "", maxTokens: "", imageInput: false },
 		]);
 	});
 
 	it("空列表兜底一个空行", () => {
-		expect(modelsToRows([])).toEqual([
-			{ id: "", contextWindow: "", maxTokens: "", reasoning: false, imageInput: false },
-		]);
+		expect(modelsToRows([])).toEqual([{ id: "", contextWindow: "", maxTokens: "", imageInput: false }]);
 	});
 });
 
@@ -113,6 +115,53 @@ describe("splitPastedModelIds", () => {
 		]);
 		expect(splitPastedModelIds("gpt-5")).toBeNull();
 		expect(splitPastedModelIds(",,\n")).toBeNull();
+	});
+});
+
+describe("模型思考上限", () => {
+	it.each<[ThinkingLevel, ModelThinkingLevelMap | undefined]>([
+		["off", undefined],
+		["minimal", { low: null, medium: null, high: null, xhigh: null, max: null }],
+		["low", { medium: null, high: null, xhigh: null, max: null }],
+		["medium", { high: null, xhigh: null, max: null }],
+		["high", { xhigh: null, max: null }],
+		["xhigh", { xhigh: "xhigh", max: null }],
+		["max", { xhigh: "xhigh", max: "max" }],
+	])("%s 保存为连续档位并正确回填", (limit, thinkingLevelMap) => {
+		const original = rowFromUpstreamModel({
+			id: "m",
+			reasoning: true,
+			thinkingLevelMap: { off: null, max: "max" },
+		});
+		const inputs = rowsToModelInputs([{ ...original, ...modelThinkingLimitPatch(limit) }]);
+		expect(inputs).toEqual([{ id: "m", reasoning: limit !== "off", thinkingLevelMap }]);
+		expect(modelsToRows(inputs).map(rowThinkingLimit)).toEqual([limit]);
+	});
+
+	it("旧的 reasoning:false 与无映射 reasoning:true 原样提交", () => {
+		const original = [
+			{ id: "off", reasoning: false, thinkingLevelMap: { max: "max" } },
+			{ id: "default", reasoning: true },
+			{ id: "unset" },
+		];
+		const rows = modelsToRows(original);
+		expect(rows.map(rowThinkingLimit)).toEqual(["off", "high", "off"]);
+		expect(rowsToModelInputs(rows)).toEqual(original);
+		expect(rowThinkingLimit(EMPTY_MODEL_ROW)).toBe("off");
+	});
+
+	it.each<ModelThinkingLevelMap>([
+		{ medium: null, high: "high" },
+		{ minimal: "low" },
+		{ off: null },
+		{ max: "max" },
+		{ minimal: null, low: null, medium: null, high: null },
+	])("既有自定义映射 %j 不能误显示为连续上限", (thinkingLevelMap) => {
+		const row = rowFromUpstreamModel({ id: "m", reasoning: true, thinkingLevelMap });
+		expect(rowThinkingLimit(row)).toBe("custom");
+		expect(rowsToModelInputs([{ ...row, imageInput: true }])).toEqual([
+			{ id: "m", reasoning: true, thinkingLevelMap, imageInput: true },
+		]);
 	});
 });
 
@@ -134,7 +183,6 @@ describe("rowFromUpstreamModel", () => {
 			id: "m",
 			contextWindow: "",
 			maxTokens: "",
-			reasoning: false,
 			imageInput: false,
 		});
 	});
