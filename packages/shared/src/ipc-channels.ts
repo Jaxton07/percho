@@ -968,6 +968,13 @@ export const APP_CHANNELS = {
 	>(),
 	showComposerEditMenu: ch("composer:editMenu", "desktop")<{ token: string; x: number; y: number }, void>(),
 	cancelComposerEditMenu: ch("composer:cancelEditMenu", "desktop")<{ token: string }, void>(),
+	listProjectDirectories: ch(
+		"project:listDirectories",
+		"environment",
+		"read",
+	)<{ path?: string }, { path: string; directories: { name: string; path: string }[]; truncated: boolean }>({
+		path: input.optional(input.text),
+	}),
 	validateProjectDirectory: ch(
 		"project:validateDirectory",
 		"environment",

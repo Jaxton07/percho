@@ -58,6 +58,10 @@ interface SettingsStore {
 	category: SettingsCategory;
 	providers: ProviderInfo[];
 	modelDiagnostic: string | null;
+	/** 目录写入后的刷新世代，供只读提醒丢弃写入前的结果。 */
+	catalogMutationVersion: number;
+	invalidateModelCatalogConnection: () => void;
+	checkModelCatalog: () => Promise<{ providers: ProviderInfo[]; diagnostic: string | null } | null>;
 	/** 用户级模型可见性与子代理模型覆盖（null = 未加载） */
 	modelPrefs: ModelPrefs | null;
 	subagents: SubagentInfo[];
@@ -156,13 +160,14 @@ function createCatalogCoordinator(deps: {
 }) {
 	type Kind = "local" | "network";
 	/** `token` = 该次请求的全局号：多个入口 await 同一个在途请求时，调用方靠它去重「每个有效发布只做一次副作用」 */
-	type Result = { published: boolean; token: number };
+	type Result = { published: boolean; token: number; connection: number };
 	let seq = 0;
 	let publishedSeq = 0;
 	const kindSeq: Record<Kind, number> = { local: 0, network: 0 };
 	let mutationEpoch = 0;
 	let localInFlight: { epoch: number; promise: Promise<Result> } | null = null;
 	let networkInFlight: Promise<Result> | null = null;
+	let connectionEpoch = 0;
 
 	const setSpinner = (kind: Kind, on: boolean) =>
 		deps.setFlags(kind === "network" ? { refreshing: on } : { loading: on });
@@ -171,21 +176,22 @@ function createCatalogCoordinator(deps: {
 		const token = ++seq;
 		const kindToken = ++kindSeq[kind];
 		const epochAtStart = mutationEpoch;
+		const connectionAtStart = connectionEpoch;
 		setSpinner(kind, true);
 		deps.setFlags({ error: null }); // 新请求开始即清旧错误（结论由最新请求负责）
 		try {
 			const payload = await deps.load(kind);
-			if (token > publishedSeq && epochAtStart === mutationEpoch) {
+			if (token > publishedSeq && epochAtStart === mutationEpoch && connectionAtStart === connectionEpoch) {
 				publishedSeq = token;
 				deps.publish({ ...payload, source });
-				return { published: true, token };
+				return { published: true, token, connection: connectionAtStart };
 			}
 			// 否则丢弃：要么已有更晚发出的结果落地，要么本快照可能早于某次写盘（不能复活旧数据）
-			return { published: false, token };
+			return { published: false, token, connection: connectionAtStart };
 		} catch (error) {
 			// 失败不发布：保留最后一次成功发布的快照（可能已过期），由 error 提示用户重试
 			if (token === seq) deps.setFlags({ error: errorMessage(error) });
-			return { published: false, token };
+			return { published: false, token, connection: connectionAtStart };
 		} finally {
 			if (kindToken === kindSeq[kind]) setSpinner(kind, false);
 		}
@@ -200,6 +206,17 @@ function createCatalogCoordinator(deps: {
 	};
 
 	return {
+		connectionVersion: () => connectionEpoch,
+		/** 连接变化使所有旧读取及其错误、加载状态和后续副作用失效。 */
+		invalidateConnection(): void {
+			connectionEpoch++;
+			seq++;
+			kindSeq.local++;
+			kindSeq.network++;
+			localInFlight = null;
+			networkInFlight = null;
+			deps.setFlags({ loading: false, refreshing: false });
+		},
 		/** 面板加载 / 分类切换：同一写盘世代下的在途读取可复用（single-flight） */
 		refreshLocal(): Promise<Result> {
 			const current = localInFlight;
@@ -472,6 +489,14 @@ function createSettingsStore(environment: EnvironmentRef) {
 			providers: [],
 			modelPrefs: null,
 			modelDiagnostic: null,
+			catalogMutationVersion: 0,
+			invalidateModelCatalogConnection: coordinator.invalidateConnection,
+			checkModelCatalog: async () => {
+				const result = await coordinator.refreshLocal();
+				if (!result.published) return null;
+				const { providers, modelDiagnostic } = get();
+				return { providers, diagnostic: modelDiagnostic };
+			},
 			subagents: [],
 			loading: false,
 			refreshing: false,
@@ -506,8 +531,13 @@ function createSettingsStore(environment: EnvironmentRef) {
 			},
 			loadPermissionGate,
 			refreshAfterMutation: async (domain, sessionId) => {
-				await loadModelsData("mutation");
+				const connection = coordinator.connectionVersion();
+				const work = loadModelsData("mutation");
+				set((state) => ({ catalogMutationVersion: state.catalogMutationVersion + 1 }));
+				await work;
+				if (connection !== coordinator.connectionVersion()) return;
 				if (domain === "packages") await loadLoadedResources(sessionId);
+				if (connection !== coordinator.connectionVersion()) return;
 				await useSessionsStore.getState().loadModels(environment);
 			},
 
@@ -517,11 +547,12 @@ function createSettingsStore(environment: EnvironmentRef) {
 			},
 
 			refreshProvidersFromNetwork: async () => {
-				const { published, token } = await coordinator.refreshNetwork();
+				const { published, token, connection } = await coordinator.refreshNetwork();
 				// runtime 已持有最新目录，本地刷新模型选择器数据即可；
 				// 只有**真的发布了新目录**才刷新 Composer 的模型选择器（被拒的旧结果不触发副作用，见 spec D3）；
 				// 同一在途请求被多个入口 await（进入分类自动 + 手动点击）时按请求号去重，只刷一次。
-				if (!published || token === selectorRefreshToken) return;
+				if (!published || token === selectorRefreshToken || connection !== coordinator.connectionVersion())
+					return;
 				selectorRefreshToken = token;
 				await useSessionsStore.getState().loadModels(environment);
 			},
@@ -727,6 +758,13 @@ function createSettingsStore(environment: EnvironmentRef) {
 }
 
 const stores = new Map<string, ReturnType<typeof createSettingsStore>>();
+
+/** Connection changes only invalidate existing settings, without creating a store. */
+export function invalidateRemoteModelCatalog(environment: EnvironmentRef): void {
+	if (environment.kind === "ssh")
+		stores.get(environmentKey(environment))?.getState().invalidateModelCatalogConnection();
+}
+
 export function getSettingsStore(reference: EnvironmentRef = LOCAL_ENVIRONMENT) {
 	const environment = environmentRef(reference);
 	const key = environmentKey(environment);

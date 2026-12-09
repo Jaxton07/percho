@@ -1,0 +1,32 @@
+.remote-host {
+	container-type: inline-size;
+}
+.remote-status {
+	min-width: 0;
+	white-space: nowrap;
+}
+.remote-model-reminder {
+	color: var(--color-link);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+.remote-model-reminder:focus-visible {
+	outline: 2px solid var(--color-link);
+	outline-offset: 2px;
+}
+.remote-model-reminder-short {
+	display: none;
+}
+@container (max-width: 300px) {
+	.remote-model-reminder-full {
+		display: none;
+	}
+	.remote-model-reminder-short {
+		display: inline;
+	}
+}

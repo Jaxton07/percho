@@ -86,7 +86,7 @@ describe("globals.css", () => {
 		}
 	});
 
-	it("绝对行高只在三处，且都跟着字号一起缩（否则大档会裁切）", () => {
+	it("绝对行高必须随字号缩放，重试标题行还需容纳图标", () => {
 		// 只看绝对量（px / rem）：无单位倍数（如 leading-x）天然随字号缩，不用管
 		const lineHeights = [...globals.matchAll(/^\s*line-height:\s*([^;]+);/gm)]
 			.map((m) => (m[1] ?? "").trim())
@@ -95,6 +95,7 @@ describe("globals.css", () => {
 			"calc(20px * var(--fs-ui-scale, 1))",
 			"calc(20px * var(--fs-code-scale, 1))",
 			"calc(18px * var(--fs-code-scale, 1))",
+			"max(14px, calc(20px * var(--fs-ui-scale, 1)))",
 		]);
 	});
 });

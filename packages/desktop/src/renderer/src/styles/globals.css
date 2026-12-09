@@ -30,6 +30,7 @@
 	--color-err: var(--color-err);
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
+	--color-link: var(--color-link);
 	--color-ok: var(--color-ok);
 	--color-remote-loading: var(--color-remote-loading);
 	--color-switch-off: var(--color-switch-off);
@@ -72,11 +73,12 @@
 	--color-err: #d6352c;
 	--color-warn: #c2740a;
 	--color-info: #a1a1aa;
+	--color-link: #176ac4;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
 	--color-remote-loading: #708ca5;
 	/* 子代理头像随主题反转；身份差异只体现在眼睛动画，不再使用彩色。 */
-	--color-subagent-avatar: #18181b;
+	--color-subagent-avatar: #4b4b53;
 	--color-subagent-eyes: #ffffff;
 	/* 子代理状态圆点：只给子代理用，不改通用 ok/severity 和 UI 插件状态点。 */
 	--color-subagent-ok: #34c759;
@@ -140,9 +142,10 @@
 	--color-err: #f87171;
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
+	--color-link: #8bc4ff;
 	--color-ok: #34d399;
 	--color-remote-loading: #9abbd2;
-	--color-subagent-avatar: #ffffff;
+	--color-subagent-avatar: #d4d4d8;
 	--color-subagent-eyes: #18181b;
 	--color-subagent-ok: #30d158;
 	--color-subagent-err: #ff453a;
@@ -2050,6 +2053,19 @@ code {
 	list-style: none;
 	transition: background 0.15s ease;
 }
+.error-note-wrapper {
+	position: relative;
+}
+.error-note-with-action summary {
+	padding-right: 44px;
+	line-height: max(14px, calc(20px * var(--fs-ui-scale, 1)));
+}
+.error-note-retry {
+	position: absolute;
+	top: calc(9px + max(14px, 20px * var(--fs-ui-scale, 1)) / 2);
+	right: 6px;
+	transform: translateY(-50%);
+}
 .error-note summary::-webkit-details-marker {
 	display: none;
 }
@@ -2092,6 +2108,9 @@ code {
 	align-self: center;
 	transition: transform 0.18s ease;
 	opacity: 0.7;
+}
+:where(.error-note-with-action) .error-note-chev {
+	margin-left: 0;
 }
 .error-note[open] .error-note-chev {
 	transform: rotate(90deg);
@@ -2157,6 +2176,9 @@ code {
 .error-note-act:hover:not(:disabled) {
 	color: var(--color-ink-2);
 	background: var(--color-hover);
+}
+.error-note-retry:hover:not(:disabled) {
+	background: transparent;
 }
 .error-note-act.strong {
 	color: var(--color-ink);

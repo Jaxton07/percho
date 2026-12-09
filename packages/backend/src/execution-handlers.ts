@@ -3,7 +3,7 @@ import { checkoutBranch, getGitBranch, listGitBranches } from "./git";
 import { resolveExistingPath } from "./path-target";
 import type { PiBackend } from "./pi-backend";
 import { builtinCapabilities } from "./project/builtin-extensions";
-import { validateProjectDirectory } from "./project/directory";
+import { listProjectDirectories, validateProjectDirectory } from "./project/directory";
 
 /** Explicit implementations share the existing IPC method identities; there is no backend reflection. */
 export function createExecutionHandlers(
@@ -12,6 +12,7 @@ export function createExecutionHandlers(
 ): EnvironmentHandlers {
 	return {
 		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
+		listProjectDirectories: ({ path }) => listProjectDirectories(path),
 		createSession: ({ options }) => backend.createSession(options),
 		listSessions: ({ cwd }) => backend.listSessions(cwd),
 		listAllSessions: () => backend.listAllSessions(),

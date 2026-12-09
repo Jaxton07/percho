@@ -8,6 +8,11 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 const discover = vi.fn(async () => ({ aliases: ["new-host"], incomplete: false }));
 const execution = {
 	getPermissionConfig: async () => ({ enabled: true }),
+	listProjectDirectories: vi.fn(async (_request: { path?: string }) => ({
+		path: "/home/remote",
+		directories: [] as { name: string; path: string }[],
+		truncated: false,
+	})),
 	validateProjectDirectory: vi.fn(),
 	ensureProjectTrust: vi.fn(),
 	respondTrust: vi.fn(),
@@ -30,7 +35,10 @@ import { finishSessionHistory } from "../../stores/session-history";
 import { useSessionsStore } from "../../stores/sessions";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { useTranscriptStore } from "../../stores/transcript";
+import { ProjectBranchPicker } from "../session/ProjectBranchPicker";
 import { TrustDialog } from "../session/TrustDialog";
+import { ProjectSection } from "../sidebar/ProjectSection";
+import { useSidebarBatching } from "../sidebar/useSidebarBatching";
 import { RemoteAttentionBanner } from "./RemoteAttentionBanner";
 import { RemoteConnectionPanel } from "./RemoteConnectionPanel";
 import { RemoteEnvironmentIndicator } from "./RemoteEnvironmentIndicator";
@@ -736,14 +744,190 @@ it("captures the add observation and locks all discovery controls while saving",
 	}
 });
 
-async function submitProject() {
+it("browses the connected server and loads the selected directory without another path confirmation", async () => {
+	await mount(true);
+	const project = "/home/remote/例子 %2F ";
+	execution.listProjectDirectories
+		.mockResolvedValueOnce({
+			path: "/home/remote",
+			directories: [{ name: "例子 %2F ", path: project }],
+			truncated: false,
+		})
+		.mockResolvedValueOnce({ path: project, directories: [], truncated: false });
+	execution.validateProjectDirectory.mockResolvedValueOnce(project);
+	execution.ensureProjectTrust.mockResolvedValueOnce(true);
+	configureProjectVisibilityPersistence({
+		save: async () => ({ hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects }),
+		confirmed: () => [],
+	});
 	await click(button("remote.ux.addProject"));
+	expect(document.querySelector('[aria-label="remote.directory.title"]')?.textContent).toContain("first");
+	await click(button("例子 %2F"));
+	expect(button("remote.directory.select")).not.toBeNull();
+	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+	await click(button("remote.directory.select"));
+	const cwd = environmentEntityKey(connectedEnvironment, project);
+	expect(useProjectsStore.getState().addedProjects).toContain(cwd);
+	expect(useSessionsStore.getState().newSessionDraft?.cwd).toBe(cwd);
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(forEnvironment).toHaveBeenCalledWith(connectedEnvironment);
+});
+
+it("does not offer a stale directory list after navigating back or changing connections", async () => {
+	await mount(true);
+	const home = {
+		path: "/home/remote",
+		directories: [{ name: "projects", path: "/home/remote/projects" }],
+		truncated: false,
+	};
+	let finish!: (listing: typeof home) => void;
+	execution.listProjectDirectories
+		.mockResolvedValueOnce(home)
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(home);
+	await click(button("remote.ux.addProject"));
+	await click(button("projects"));
+	expect((button("remote.directory.select") as HTMLButtonElement).disabled).toBe(true);
+	await click(document.querySelector('[aria-label="remote.directory.parent"]'));
+	await act(async () =>
+		finish({
+			path: "/home/remote/projects",
+			directories: [{ name: "late", path: "/home/remote/projects/late" }],
+			truncated: false,
+		}),
+	);
+	expect(button("late")).toBeNull();
+	expect(button("projects")).not.toBeNull();
+	await act(async () => {
+		const status = useRemoteConnectionStore.getState().status;
+		useRemoteConnectionStore.setState({ status: { ...status, generation: 2 } });
+	});
+	expect(document.querySelector('[role="alert"]')?.textContent).toBe("remote.directory.disconnected");
+	await click(button("remote.directory.select"));
+	expect(execution.validateProjectDirectory).not.toHaveBeenCalled();
+});
+
+it("keeps literal path entry available on a runtime that cannot list directories", async () => {
+	await mount(true);
+	const path = "/path/.hidden %2F ";
+	const cwd = environmentEntityKey(connectedEnvironment, path);
+	execution.listProjectDirectories.mockRejectedValueOnce(new Error("Unknown or desktop-only method"));
+	execution.validateProjectDirectory.mockResolvedValueOnce(path);
+	execution.ensureProjectTrust.mockResolvedValueOnce(true);
+	configureProjectVisibilityPersistence({
+		save: async () => ({ hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects }),
+		confirmed: () => [],
+	});
+	await click(button("remote.ux.addProject"));
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("remote.directory.readFailed");
+	expect(document.body.textContent).not.toContain("remote.directory.empty");
+	await click(button("remote.directory.enterPath"));
+	await enterProjectPath(path);
+	await click(button("remote.directory.select"));
+	expect(execution.validateProjectDirectory).toHaveBeenCalledWith({ path });
+	expect(useSessionsStore.getState().newSessionDraft?.cwd).toBe(cwd);
+});
+
+it("requires a new selection when validation resolves the browsed directory to another location", async () => {
+	await mount(true);
+	execution.validateProjectDirectory.mockResolvedValueOnce("/different");
+	await click(button("remote.ux.addProject"));
+	await click(button("remote.directory.select"));
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("remote.directory.changed");
+	expect((button("remote.directory.select") as HTMLButtonElement).disabled).toBe(true);
+	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+	expect(useProjectsStore.getState().addedProjects).toEqual([]);
+});
+
+function ProjectSidebarEntry() {
+	const batching = useSidebarBatching({ search: "", defaults: [] });
+	return (
+		<ProjectSection
+			projects={[]}
+			activeSessionId={null}
+			batching={batching}
+			onTogglePin={() => {}}
+			onRemoveProject={async () => {}}
+		/>
+	);
+}
+
+it.each(["sidebar", "new session"])(
+	"opens the remote picker from %s without opening SSH settings",
+	async (surface) => {
+		const { root } = await mount(true);
+		await act(async () => {
+			useLocalSettingsStore.getState().setOpen(false);
+			root.render(surface === "sidebar" ? <ProjectSidebarEntry /> : <ProjectBranchPicker />);
+		});
+		const trigger = document.querySelector(
+			surface === "sidebar" ? '[aria-label="sidebar.addProject"]' : "button:has([data-project-picker])",
+		);
+		await click(trigger);
+		if (surface === "new session") await click(button("projects.selectProject…"));
+		await click(button("remote.remoteProject"));
+		const dialog = document.querySelector<HTMLElement>('[aria-label="remote.directory.title"]');
+		expect(dialog).not.toBeNull();
+		expect(dialog?.inert).toBe(false);
+		expect(useLocalSettingsStore.getState().open).toBe(false);
+		await click(dialog?.querySelector('[aria-label="common.close"]') ?? null);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(document.activeElement).toBe(trigger);
+	},
+);
+
+it("returns focus to a workbench control if the draft project trigger is removed", async () => {
+	const { root } = await mount(true);
+	await act(async () => {
+		useLocalSettingsStore.getState().setOpen(false);
+		root.render(
+			<>
+				<button type="button" data-sidebar-toggle="">
+					Toggle projects
+				</button>
+				<ProjectBranchPicker />
+			</>,
+		);
+	});
+	await click(document.querySelector("button:has([data-project-picker])"));
+	await click(button("projects.selectProject…"));
+	await click(button("remote.remoteProject"));
+	await act(async () => useSessionsStore.setState({ activeSessionId: "opened-session" }));
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(document.activeElement).toBe(button("Toggle projects"));
+});
+
+it("opens SSH management instead of browsing when the workbench has no online remote", async () => {
+	const { root, connect } = await mount();
+	await act(async () => {
+		useLocalSettingsStore.getState().setOpen(false);
+		root.render(<ProjectSidebarEntry />);
+	});
+	await click(document.querySelector('[aria-label="sidebar.addProject"]'));
+	await click(button("remote.remoteProject"));
+	expect(useLocalSettingsStore.getState()).toMatchObject({ open: true, category: "remote" });
+	expect(execution.listProjectDirectories).not.toHaveBeenCalled();
+	expect(connect).not.toHaveBeenCalled();
+});
+
+async function enterProjectPath(path: string) {
 	const input = document.querySelector<HTMLInputElement>("#remote-project-path");
 	assert(input);
 	await act(async () => {
-		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "/remote/project");
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, path);
 		input.dispatchEvent(new Event("input", { bubbles: true }));
 	});
+}
+
+async function submitProject() {
+	await click(button("remote.ux.addProject"));
+	await click(button("remote.directory.enterPath"));
+	await enterProjectPath("/remote/project");
 	await click(document.querySelector(".remote-modal-footer .remote-primary"));
 }
 
@@ -952,7 +1136,7 @@ it("cancels only pending project validation and restores the opening button's fo
 	const trigger = button("remote.ux.addProject") as HTMLElement;
 	trigger.focus();
 	await submitProject();
-	await click(document.querySelector('.remote-modal [aria-label="common.cancel"]'));
+	await click(document.querySelector('.remote-modal [aria-label="common.close"]'));
 	expect(document.activeElement).toBe(trigger);
 	await act(async () => validate("/canonical/project"));
 	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();

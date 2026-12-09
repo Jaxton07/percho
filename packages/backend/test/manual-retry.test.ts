@@ -302,6 +302,62 @@ describe("manual retry SDK patch (real offline lifecycle)", () => {
 		expect(f.requests).toHaveLength(1);
 	});
 
+	it.each(["success", "failure"])(
+		"manual retry hides the old error in active baselines and replays %s",
+		async (outcome) => {
+			const f = await fixture();
+			if (outcome === "failure") f.setOutcomes(["another failure"]);
+			let release!: () => void;
+			f.block(
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+			);
+			const backend = backendFor(f.session);
+			const registry = (backend as unknown as { registry: SessionRegistry }).registry;
+			Object.assign(registry.get(f.session.sessionId) ?? {}, { modeRef: { current: "default" } });
+			const emit = (backend as unknown as { emitEvent: (id: string, event: unknown) => void }).emitEvent.bind(
+				backend,
+			);
+			const unsubscribe = f.session.subscribe((event) => emit(f.session.sessionId, event));
+			const errors = () =>
+				backend
+					.getSessionBaseline(f.session.sessionId)
+					.transcript.messages.filter((message) => message.kind === "error");
+			try {
+				expect(errors()).toHaveLength(1);
+				await expect(
+					backend.retryLastFailedTurn(f.session.sessionId, { ...f.ref, entryId: "stale" }),
+				).rejects.toThrow();
+				expect(errors()).toHaveLength(1);
+				await backend.retryLastFailedTurn(f.session.sessionId, f.ref);
+				expect(f.session.isStreaming).toBe(true);
+				expect(errors()).toHaveLength(0);
+			} finally {
+				release();
+				await f.session.waitForIdle();
+				unsubscribe();
+			}
+			const final = errors();
+			expect(final).toHaveLength(outcome === "failure" ? 1 : 0);
+			if (outcome === "failure")
+				expect(final[0]?.kind === "error" && final[0].error.detail).toContain("another failure");
+			const reopened = SessionManager.open(f.file);
+			const { LiveTranscript } = await import("../src/session/live-transcript");
+			const replay = new LiveTranscript().snapshot(reopened.getBranch(), {
+				streaming: false,
+				compacting: false,
+			});
+			const replayErrors = replay.messages.filter((message) => message.kind === "error");
+			expect(replayErrors).toHaveLength(final.length);
+			if (outcome === "failure") {
+				expect(replayErrors[0]?.error.detail).toContain("another failure");
+				expect(replayErrors[0]?.error.retryTarget?.entryId).not.toBe(f.ref.entryId);
+			}
+			expect(reopened.getBranch().some((entry) => entry.id === f.ref.entryId)).toBe(true);
+		},
+	);
+
 	it.each([
 		"user",
 		"success",

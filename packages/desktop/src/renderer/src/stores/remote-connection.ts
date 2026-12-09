@@ -1,4 +1,5 @@
 import {
+	type EnvironmentApi,
 	type EnvironmentRef,
 	environmentEntityKey,
 	environmentKey,
@@ -29,11 +30,17 @@ import {
 	subscribeNavigation,
 } from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions, useSessionsStore } from "./sessions";
-import { useSettingsStore } from "./settings";
+import { invalidateRemoteModelCatalog, useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
 export interface RemoteProjectEntry {
-	submit: (path: string, onTrustHandoff?: () => void) => Promise<void>;
+	alias: string | undefined;
+	isConnected: (status: RemoteConnectionStatus) => boolean;
+	listDirectories: (path?: string) => ReturnType<EnvironmentApi["listProjectDirectories"]>;
+	submit: (
+		path: string,
+		options?: { selectedDirectory?: boolean; onTrustHandoff?: () => void },
+	) => Promise<"directory-changed" | undefined>;
 	cancelValidation: () => void;
 }
 
@@ -158,6 +165,9 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				changedEnvironment ||
 				previous.instanceId !== status.instanceId ||
 				previous.generation !== status.generation);
+		if (previous.state === "connected" && (status.state !== "connected" || needsSynchronization)) {
+			if (previous.environment) invalidateRemoteModelCatalog(previous.environment);
+		}
 		if (status.state !== "connected" || needsSynchronization) cancelSynchronization();
 		if (!environment && registered) {
 			unregister?.();
@@ -275,8 +285,13 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		get().accept(await getPi().remoteDisconnect(cmd));
 	},
 	beginProjectEntry: (connectionId) => {
-		const { environment, state, epoch, generation, instanceId } = get().status;
-		if (state !== "connected" || !environment || (connectionId && get().status.connectionId !== connectionId))
+		const { status, catalog } = get();
+		const { environment, epoch, generation, instanceId } = status;
+		if (
+			status.state !== "connected" ||
+			!environment ||
+			(connectionId && status.connectionId !== connectionId)
+		)
 			throw new Error("Connect the remote environment first");
 		const management = useSettingsStore.getState().remoteManagement;
 		const intent = beginProjectAddition();
@@ -287,28 +302,34 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		releaseForegroundProject?.();
 		let cancelled = false;
 		let handedOff = false;
-		const current = () => {
-			const status = get().status;
-			return (
-				!cancelled &&
-				attempt === projectAttempt &&
-				isLatestUserIntent(userIntent) &&
-				isLatestActivation(navigation) &&
-				useSettingsStore.getState().remoteManagement === management &&
-				status.state === "connected" &&
-				status.epoch === epoch &&
-				status.generation === generation &&
-				status.instanceId === instanceId &&
-				!!status.environment &&
-				environmentKey(status.environment) === environmentKey(environment)
-			);
-		};
+		const isConnected = (latest: RemoteConnectionStatus) =>
+			latest.state === "connected" &&
+			latest.epoch === epoch &&
+			latest.generation === generation &&
+			latest.instanceId === instanceId &&
+			!!latest.environment &&
+			environmentKey(latest.environment) === environmentKey(environment);
+		const current = () =>
+			!cancelled &&
+			attempt === projectAttempt &&
+			isLatestUserIntent(userIntent) &&
+			isLatestActivation(navigation) &&
+			useSettingsStore.getState().remoteManagement === management &&
+			isConnected(get().status);
 		return {
+			alias:
+				status.alias ??
+				catalog.records.find((record) => record.connectionId === environment.connectionId)?.alias,
+			isConnected,
+			listDirectories: async (path) => {
+				if (!isConnected(get().status)) throw new Error("Connect the remote environment first");
+				return getExecutionApi(environment).listProjectDirectories(path === undefined ? {} : { path });
+			},
 			cancelValidation: () => {
-				// After the handoff the trust response, not the panel, owns the decision.
+				// After the handoff the trust response, not the picker, owns the decision.
 				if (!handedOff) cancelled = true;
 			},
-			submit: async (path, onTrustHandoff) => {
+			submit: async (path, options) => {
 				if (handedOff || !current()) return;
 				if (!path.startsWith("/")) throw new Error("Enter an absolute remote project directory");
 				const api = getExecutionApi(environment);
@@ -316,6 +337,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				const cwd = environmentEntityKey(environment, canonical);
 				const valid = () => current() && canRestoreProject(cwd, intent);
 				if (!valid()) return;
+				if (options?.selectedDirectory && canonical !== path) return "directory-changed";
 				handedOff = true;
 				const invalidate = () => {
 					if (!valid()) release();
@@ -337,7 +359,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				try {
 					const target = { cwd };
 					useInteractionStore.getState().setTrustTarget(target);
-					onTrustHandoff?.();
+					options?.onTrustHandoff?.();
 					if (!valid()) return;
 					stopTracking = trackProjectTrustRequest(target);
 					trusted = await api.ensureProjectTrust({ cwd: canonical });

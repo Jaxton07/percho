@@ -1,5 +1,5 @@
 import { environmentEntityRef, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
@@ -48,6 +48,7 @@ export function ProjectBranchPicker() {
 
 function ProjectPicker() {
 	const [adding, setAdding] = useState(false);
+	const projectButton = useRef<HTMLButtonElement>(null);
 	const t = useT();
 	const cwd = useSessionsStore(selectActiveCwd);
 	const pickDirectory = useSessionsStore((s) => s.pickDirectory);
@@ -69,8 +70,15 @@ function ProjectPicker() {
 
 	return (
 		<>
-			{adding && <AddProjectDialog onClose={() => setAdding(false)} onLocalProject={pickDirectory} />}
+			{adding && (
+				<AddProjectDialog
+					onClose={() => setAdding(false)}
+					onLocalProject={pickDirectory}
+					returnFocusRef={projectButton}
+				/>
+			)}
 			<Dropdown
+				triggerRef={projectButton}
 				trigger={
 					<span className="flex items-center gap-1.5" data-project-picker>
 						{daily ? t("projects.daily") : (name ?? t("projects.selectProject"))}

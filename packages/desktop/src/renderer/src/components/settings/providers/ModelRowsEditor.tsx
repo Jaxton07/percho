@@ -1,14 +1,19 @@
-import type { UpstreamModelInfo } from "@percho/shared";
+import { isThinkingLevel, THINKING_LEVELS, type UpstreamModelInfo } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../../i18n";
+import { thinkingLevelKey } from "../../../lib/thinking";
 import { ChevronDownIcon, CloseIcon, DownloadIcon, PlusIcon } from "../../icons";
+import { Select } from "../../ui/Select";
 import { SelectionMenu } from "../../ui/SelectionMenu";
+import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";
 import {
 	EMPTY_MODEL_ROW,
 	type ModelRow,
+	modelThinkingLimitPatch,
 	parseTokenCount,
 	rowFromUpstreamModel,
+	rowThinkingLimit,
 	splitPastedModelIds,
 } from "./model-rows";
 
@@ -132,8 +137,16 @@ export function ModelRowsEditor({
 }) {
 	const t = useT();
 
+	const reasoningLabel = t("settings.providers.customModelReasoning");
+	const thinkingOptions = THINKING_LEVELS.map((value) => ({ value, label: t(thinkingLevelKey(value)) }));
+	const customThinkingOptions = [
+		{ value: "custom", label: t("settings.providers.customModelReasoningCustom") },
+		...thinkingOptions,
+	];
+	const updateRow = (index: number, update: (row: ModelRow) => ModelRow) =>
+		onChange(rows.map((row, i) => (i === index ? update(row) : row)));
 	const setRow = (index: number, patch: Partial<ModelRow>) =>
-		onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+		updateRow(index, (row) => ({ ...row, ...patch }));
 
 	const removeRow = (index: number) => {
 		const next = rows.filter((_, i) => i !== index);
@@ -171,62 +184,81 @@ export function ModelRowsEditor({
 		);
 	};
 
-	const toggle = (active: boolean, label: string, onToggle: () => void) => (
-		<button
-			type="button"
-			aria-pressed={active}
-			className={`shrink-0 rounded-full border px-2 py-1 text-ui-10 transition-colors ${
-				active ? "border-ink-faint bg-hover text-ink" : "border-border text-ink-faint hover:text-ink-dim"
-			}`}
-			onClick={onToggle}
-		>
-			{label}
-		</button>
-	);
-
 	return (
 		<div className="mt-1.5">
-			{rows.map((row, i) => (
-				// 行随增删变化，无稳定 id，用序号做 key（局部编辑器，重排场景不存在）
-				// biome-ignore lint/suspicious/noArrayIndexKey: 行编辑器无稳定标识
-				<div key={i} className="mb-1.5 flex items-center gap-1.5">
-					<ModelIdField
-						value={row.id}
-						options={upstream}
-						onChange={(id) => setRow(i, { id })}
-						onPaste={onIdPaste(i)}
-						onPick={(model) => setRow(i, rowFromUpstreamModel(model))}
-					/>
-					{numberField(
-						row.contextWindow,
-						"ctx 128k",
-						(v) => setRow(i, { contextWindow: v }),
-						t("settings.providers.customModelCtx"),
-					)}
-					{numberField(
-						row.maxTokens,
-						"out 16k",
-						(v) => setRow(i, { maxTokens: v }),
-						t("settings.providers.customModelOut"),
-					)}
-					{toggle(row.reasoning, t("settings.providers.customModelReasoning"), () =>
-						setRow(i, { reasoning: !row.reasoning }),
-					)}
-					{toggle(row.imageInput, t("settings.providers.customModelImage"), () =>
-						setRow(i, { imageInput: !row.imageInput }),
-					)}
-					{(rows.length > 1 || row.id.trim()) && (
-						<button
-							type="button"
-							aria-label={t("settings.providers.removeModelRow")}
-							className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hover hover:text-ink-dim"
-							onClick={() => removeRow(i)}
-						>
-							<CloseIcon size={9} />
-						</button>
-					)}
-				</div>
-			))}
+			{rows.map((row, i) => {
+				const limit = rowThinkingLimit(row);
+				const customThinking = limit === "custom";
+				return (
+					// 行随增删变化，无稳定 id，用序号做 key（局部编辑器，重排场景不存在）
+					// biome-ignore lint/suspicious/noArrayIndexKey: 行编辑器无稳定标识
+					<div key={i} className="mb-2 space-y-1.5 rounded-lg border border-border p-2">
+						<div className="flex items-center gap-1.5">
+							<ModelIdField
+								value={row.id}
+								options={upstream}
+								onChange={(id) => setRow(i, { id })}
+								onPaste={onIdPaste(i)}
+								onPick={(model) => updateRow(i, () => rowFromUpstreamModel(model))}
+							/>
+							{(rows.length > 1 || row.id.trim()) && (
+								<button
+									type="button"
+									aria-label={t("settings.providers.removeModelRow")}
+									className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hover hover:text-ink-dim"
+									onClick={() => removeRow(i)}
+								>
+									<CloseIcon size={9} />
+								</button>
+							)}
+						</div>
+						<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+							{numberField(
+								row.contextWindow,
+								"ctx 128k",
+								(v) => setRow(i, { contextWindow: v }),
+								t("settings.providers.customModelCtx"),
+							)}
+							{numberField(
+								row.maxTokens,
+								"out 16k",
+								(v) => setRow(i, { maxTokens: v }),
+								t("settings.providers.customModelOut"),
+							)}
+							<div className="ml-auto flex items-center gap-6">
+								<div className="flex items-center gap-1.5">
+									<span className="whitespace-nowrap text-ui-11 text-ink-dim">
+										{t("settings.providers.customModelImage")}
+									</span>
+									<Switch
+										aria-label={t("settings.providers.customModelImage")}
+										checked={row.imageInput}
+										onCheckedChange={(imageInput) => setRow(i, { imageInput })}
+									/>
+								</div>
+								<div className="flex items-center gap-1.5">
+									<span className="whitespace-nowrap text-ui-11 text-ink-dim">{reasoningLabel}</span>
+									<Select
+										className="min-w-20"
+										ariaLabel={reasoningLabel}
+										value={limit}
+										options={customThinking ? customThinkingOptions : thinkingOptions}
+										onChange={(value) => {
+											if (value !== limit && isThinkingLevel(value))
+												setRow(i, modelThinkingLimitPatch(value));
+										}}
+									/>
+								</div>
+							</div>
+							{customThinking && (
+								<p className="w-full text-ui-10 leading-relaxed text-ink-faint">
+									{t("settings.providers.customModelReasoningCustomHint")}
+								</p>
+							)}
+						</div>
+					</div>
+				);
+			})}
 			<div className="mt-1 flex items-center gap-1.5">
 				<button
 					type="button"
@@ -271,6 +303,9 @@ export function ModelRowsEditor({
 				{rows.every((row) => !row.id.trim())
 					? t("settings.providers.customModelsHintAll")
 					: t("settings.providers.customModelsHint")}
+			</p>
+			<p className="mt-1 text-ui-10 leading-relaxed text-ink-faint">
+				{t("settings.providers.customModelReasoningHint")}
 			</p>
 		</div>
 	);

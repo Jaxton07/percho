@@ -1,6 +1,7 @@
 import { type EnvironmentRef, environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
 import type { ComponentType, CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { EnvironmentContext } from "../../environment-context";
 import { getEnvironments } from "../../environment-registry";
 import { useT } from "../../i18n";
@@ -68,7 +69,6 @@ const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
 	skills: SkillsPanel,
 	mcp: McpPanel,
 	extensions: ExtensionsPanel,
-	remote: RemoteConnectionPanel,
 	lan: LanObserverPanel,
 	about: AboutPanel,
 };
@@ -281,7 +281,11 @@ function SettingsDialogBody({
 											? "bg-hover font-medium text-ink"
 											: "text-ink-dim hover:bg-hover hover:text-ink"
 									}`}
-									onClick={() => setCategory(id)}
+									onClick={() => {
+										if (id === "models" && environment.kind !== "local")
+											useSettingsStore.setState({ category: id, remoteManagement: null });
+										else setCategory(id);
+									}}
 								>
 									<span className="flex w-3.5 shrink-0 items-center justify-center">
 										<SettingsIcon name={CATEGORY_ICONS[id]} />
@@ -339,7 +343,16 @@ function SettingsDialogBody({
 									: (activePluginContribution?.title ?? activePluginContribution?.pluginName)}
 							</h1>
 							<div className="settings-dialog-panel">
-								{Panel ? (
+								{category === "remote" ? (
+									<RemoteConnectionPanel
+										onModelSetup={(target) => {
+											flushSync(() => {
+												onEnvironmentChange(target);
+												useSettingsStore.setState({ category: "models", remoteManagement: null });
+											});
+										}}
+									/>
+								) : Panel ? (
 									<Panel />
 								) : activePluginContribution ? (
 									// 插件设置页：包 PluginBoundary（崩溃 → null，与其他贡献同一套隔离语义）
