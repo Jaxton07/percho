@@ -59,6 +59,9 @@ for (const path of [
 	"packages/desktop/src/renderer/src/components/new-area/view.tsx",
 	"package-lock.json",
 	"packages/desktop/resources/ui-plugins/SPEC.md",
+	"packages/desktop/src/renderer/src/components/session/UpdateButton.tsx",
+	"packages/desktop/src/renderer/src/styles/startup.css",
+	"services/usage-worker/wrangler.toml",
 	"packages/shared/src/remote-runtime.ts",
 	"LICENSE",
 	"packages/backend/src/tools/channels/worker.ts",
@@ -78,6 +81,50 @@ for (const path of [
 			const result = route(f);
 			assert.equal(result.status, 0, result.stderr);
 			assert.match(result.output, /^route=full$/m);
+		}));
+}
+
+test("session interaction layout changes use standard with desktop build", () =>
+	fixture((f) => {
+		for (const path of [
+			"packages/desktop/src/renderer/src/components/session/AskUserCard.test.tsx",
+			"packages/desktop/src/renderer/src/components/session/AskUserCard.tsx",
+			"packages/desktop/src/renderer/src/components/session/InteractionDock.tsx",
+		])
+			f.put(path);
+		f.git("add", ".");
+		f.git("commit", "-qm", "session UI");
+		const result = route(f);
+		assert.match(result.output, /^route=standard$/m);
+		assert.match(result.output, /^desktop_build=true$/m);
+	}));
+
+for (const path of [
+	"packages/desktop/src/renderer/src/components/channels/ChannelView.tsx",
+	"packages/desktop/src/renderer/src/components/session-search/SessionSearchDialog.tsx",
+	"packages/desktop/src/renderer/src/styles/globals.css",
+	"packages/desktop/src/renderer/src/styles/typography.css",
+]) {
+	test(`ordinary UI ${path} builds desktop`, () =>
+		fixture((f) => {
+			f.put(path);
+			f.git("add", ".");
+			f.git("commit", "-qm", "UI");
+			const result = route(f);
+			assert.match(result.output, /^route=standard$/m);
+			assert.match(result.output, /^desktop_build=true$/m);
+		}));
+}
+
+for (const path of ["services/usage-worker/src/index.js", "services/usage-worker/index.test.mjs"]) {
+	test(`independent usage worker ${path} does not build desktop`, () =>
+		fixture((f) => {
+			f.put(path);
+			f.git("add", ".");
+			f.git("commit", "-qm", "worker");
+			const result = route(f);
+			assert.match(result.output, /^route=standard$/m);
+			assert.match(result.output, /^desktop_build=false$/m);
 		}));
 }
 

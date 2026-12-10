@@ -33,6 +33,8 @@ const docs = new Set([
 	"docs/assets/img/percho-wechat-group.jpg",
 ]);
 const standardDirs = new Set([
+	"packages/desktop/src/renderer/src/components/channels",
+	"packages/desktop/src/renderer/src/components/session-search",
 	"packages/desktop/src/renderer/src/components/chat",
 	"packages/desktop/src/renderer/src/components/chat/chart",
 	"packages/desktop/src/renderer/src/components/chat/subagent-avatar",
@@ -42,11 +44,21 @@ const standardDirs = new Set([
 	"packages/desktop/src/renderer/src/components/ui",
 	"packages/desktop/src/renderer/src/i18n",
 ]);
+const standardFiles = new Set([
+	"packages/desktop/src/renderer/src/components/session/AskUserCard.tsx",
+	"packages/desktop/src/renderer/src/components/session/AskUserCard.test.tsx",
+	"packages/desktop/src/renderer/src/components/session/InteractionDock.tsx",
+	"packages/desktop/src/renderer/src/styles/globals.css",
+	"packages/desktop/src/renderer/src/styles/typography.css",
+	"packages/desktop/src/renderer/src/styles/typography.test.ts",
+	"services/usage-worker/src/index.js",
+	"services/usage-worker/index.test.mjs",
+]);
 function isStandard(path) {
 	const slash = path.lastIndexOf("/");
 	const dir = path.slice(0, slash),
 		name = path.slice(slash + 1);
-	return standardDirs.has(dir) && /\.(?:ts|tsx|css)$/.test(name);
+	return standardFiles.has(path) || (standardDirs.has(dir) && /\.(?:ts|tsx|css)$/.test(name));
 }
 let route = "full",
 	desktopBuild = true,
@@ -84,10 +96,7 @@ try {
 		} else if (paths.every((path) => docs.has(path) || isStandard(path))) {
 			route = "standard";
 			desktopBuild = paths.some(
-				(path) =>
-					path.startsWith("packages/") &&
-					!path.startsWith("packages/backend/test/") &&
-					!/\.(?:test|spec)\.[^.]+$/.test(path),
+				(path) => path.startsWith("packages/desktop/") && !/\.(?:test|spec)\.[^.]+$/.test(path),
 			);
 			reason = "All changed paths are verified documentation or ordinary source/tests.";
 		} else
