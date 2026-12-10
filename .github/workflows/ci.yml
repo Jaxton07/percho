@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, edited]
   push:
     branches: [main]
 
@@ -9,11 +10,40 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && github.run_id || 'commit' }}
   cancel-in-progress: true
 
 jobs:
+  route:
+    if: ${{ github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) }}
+    runs-on: ubuntu-latest
+    outputs:
+      route: ${{ steps.classify.outputs.route }}
+      desktop_build: ${{ steps.classify.outputs.desktop_build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Test workflow contract
+        run: node --test scripts/ci/workflow.test.mjs
+      - id: classify
+        run: node scripts/ci/pr-route.mjs
+      - name: Validate routing outputs
+        env:
+          ROUTE: ${{ steps.classify.outputs.route }}
+          DESKTOP_BUILD: ${{ steps.classify.outputs.desktop_build }}
+        run: |
+          case "$ROUTE" in docs|standard|full) ;; *) exit 1 ;; esac
+          case "$DESKTOP_BUILD" in true|false) ;; *) exit 1 ;; esac
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$ROUTE" != full ]; then exit 1; fi
+
   download-server:
+    needs: [route]
+    if: ${{ needs.route.outputs.route != 'docs' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +60,8 @@ jobs:
           done
 
   prepare:
+    needs: [route]
+    if: ${{ needs.route.outputs.route == 'full' }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
@@ -43,12 +75,47 @@ jobs:
         run: node scripts/release-info.mjs --ci-beta
 
   runtime:
-    needs: prepare
+    needs: [route, prepare]
+    if: ${{ needs.route.outputs.route == 'full' }}
     uses: ./.github/workflows/remote-runtime.yml
     with:
       release_tag: ${{ needs.prepare.outputs.tag }}
 
   check:
+    name: ${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && 'ignored event' || 'check' }}
+    needs: route
+    if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a successful classification
+        if: ${{ needs.route.result != 'success' }}
+        run: exit 1
+      - uses: actions/checkout@v7
+        if: ${{ needs.route.outputs.route != 'docs' }}
+      - uses: actions/setup-node@v7
+        if: ${{ needs.route.outputs.route != 'docs' }}
+        with:
+          node-version: 22
+          cache: npm
+      # SDK find/grep tests must not depend on downloading tools during execution.
+      - name: Install SDK search tools
+        if: ${{ needs.route.outputs.route != 'docs' }}
+        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep
+      - if: ${{ needs.route.outputs.route != 'docs' }}
+        run: npm ci
+      - if: ${{ needs.route.outputs.route != 'docs' }}
+        run: npm run lint
+      - if: ${{ needs.route.outputs.route != 'docs' }}
+        run: npm run typecheck
+      - if: ${{ needs.route.outputs.route != 'docs' }}
+        run: npm run test
+      - name: Verify performance records and owned-process cleanup
+        if: ${{ needs.route.outputs.route != 'docs' }}
+        run: npm run test:perf
+
+  desktop-build:
+    needs: [route]
+    if: ${{ needs.route.outputs.route == 'standard' && needs.route.outputs.desktop_build == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -56,24 +123,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # SDK find/grep tests must not depend on downloading tools during execution.
-      - name: Install SDK search tools
-        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep
       - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run test
-      - name: Verify performance records and owned-process cleanup
-        run: npm run test:perf
+      - run: npm run build
 
   desktop:
-    needs: [prepare, runtime, check]
+    needs: [route, prepare, runtime, check]
+    if: ${{ needs.route.outputs.route == 'full' }}
     uses: ./.github/workflows/desktop-package.yml
     with:
       release_tag: ${{ needs.prepare.outputs.tag }}
 
   release-bundle:
-    needs: [prepare, desktop]
+    needs: [route, prepare, desktop]
+    if: ${{ needs.route.outputs.route == 'full' }}
     runs-on: ubuntu-latest
     env:
       PERCHO_BUILD_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -97,7 +159,44 @@ jobs:
       - name: Verify complete Beta release without publishing
         run: node scripts/publish-release.mjs .local/release-bundle
 
+  ci-summary:
+    needs: [route, check, download-server, local-storage, desktop-build, prepare, runtime, desktop, release-bundle]
+    if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report actual validation and artifact status
+        env:
+          ROUTE: ${{ needs.route.outputs.route }}
+          ROUTE_RESULT: ${{ needs.route.result }}
+          CHECK_RESULT: ${{ needs.check.result }}
+          DOWNLOAD_RESULT: ${{ needs.download-server.result }}
+          STORAGE_RESULT: ${{ needs.local-storage.result }}
+          BUILD_RESULT: ${{ needs.desktop-build.result }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          RUNTIME_RESULT: ${{ needs.runtime.result }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+          BUNDLE_RESULT: ${{ needs.release-bundle.result }}
+        run: |
+          {
+            echo '## CI results'
+            echo "- Classification: $ROUTE_RESULT ($ROUTE)"
+            echo "- Check: $CHECK_RESULT; download server: $DOWNLOAD_RESULT; native storage: $STORAGE_RESULT"
+            echo "- Desktop production build: $BUILD_RESULT"
+            echo "- Full validation: prepare=$PREPARE_RESULT, runtime=$RUNTIME_RESULT, desktop=$DESKTOP_RESULT, bundle=$BUNDLE_RESULT"
+            if [ "$ROUTE_RESULT" != success ]; then
+              echo '- Installers: not verified (classification failed or was cancelled).'
+            elif [ "$ROUTE" != full ]; then
+              echo '- Installers: not requested; no Beta bundle expected.'
+            elif [ "$BUNDLE_RESULT" = success ]; then
+              echo '- Installers: verified as a complete Beta bundle; download the desktop artifacts from this run.'
+            else
+              echo '- Installers: requested, but complete Beta bundle not verified; individual artifacts may be incomplete.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   local-storage:
+    needs: [route]
+    if: ${{ needs.route.outputs.route != 'docs' }}
     strategy:
       fail-fast: false
       matrix:
