@@ -47,7 +47,7 @@ npx asar extract "packages/desktop/dist/releases/0.6.8-beta.1/darwin/build.noind
 - preload 输出 CJS `index.cjs`；sandbox 下不能随意改成 ESM。
 - Windows 托盘位图必须显式作为 `desktop-icons` 运行时资源随包携带；安装包从 `process.resourcesPath` 读取，不能把生成安装器图标的 `build/` 当作已包含的应用资源。开发态和安装态路径分别回归。
 - main 的 workspace backend/shared 需按现有 Vite 配置打入 bundle，避免被 externalize 当普通外部包；SDK 保持既有 external 边界。
-- electron-builder 从 desktop 依赖树收包，需要的生产依赖不能只放根 devDependencies。Electron 使用精确版本。
+- electron-builder 从 desktop 依赖树收包，需要的生产依赖不能只放根 devDependencies；只在渲染进程使用、由 Vite 打包的库放在 devDependencies。Electron 使用精确版本。
 - `PI_PACKAGE_DIR` 指向随包 `pi-package`，相关 docs/examples、主题和导出资源需一起带入；不要只复制文档漏掉运行时资源。
 - esbuild 等需要 spawn 的二进制不能在 asar 内执行；保留 `asarUnpack` 和 `ESBUILD_BINARY_PATH` 处理。
 - 项目要求 Node >=22.19；Electron 二进制缺失时先核对安装脚本授权与依赖安装日志，不要改应用代码绕过。
