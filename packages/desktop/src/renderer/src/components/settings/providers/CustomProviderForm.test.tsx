@@ -72,7 +72,8 @@ const image = () => {
 	if (!toggle) throw new Error("Missing multimodal switch");
 	return toggle;
 };
-const save = () => act(async () => byText(host, "button", "common.save").click());
+const saveButton = () => byText(host, "button", "common.save");
+const save = () => act(async () => saveButton().click());
 
 const customModel = {
 	id: "m",
@@ -120,8 +121,8 @@ describe("自定义模型行", () => {
 		await render({ id: "m", reasoning: true });
 		const values = thinkingValues();
 		expect(values).toHaveLength(5);
-		// off 置灰只提示「关闭思考」，其余档位默认填好档位名
-		expect(values[0]?.disabled).toBe(true);
+		// off 可以编辑，只显示缺省提示；其余档位默认填好档位名
+		expect(values[0]?.disabled).toBe(false);
 		expect(values[0]?.value).toBe("");
 		expect(values[0]?.placeholder).toBe("settings.providers.customModelThinkingOffDefault");
 		expect(values.slice(1).map((input) => input.value)).toEqual(["minimal", "low", "medium", "high"]);
@@ -132,6 +133,47 @@ describe("自定义模型行", () => {
 			expect.objectContaining({
 				models: [{ id: "m", reasoning: true, thinkingLevelMap: { xhigh: "xhigh" } }],
 			}),
+		);
+	});
+
+	it("重新添加 off 后仍可以填写关闭思考所需的 API 值", async () => {
+		await render(customModel);
+		await act(async () => byText(host, "button", "settings.providers.customModelThinkingAdd").click());
+		const off = thinkingValues().find((input) =>
+			input.getAttribute("aria-label")?.endsWith("thinkingLevels.off"),
+		);
+		if (!off) throw new Error("Missing off value input");
+		expect(off.disabled).toBe(false);
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(off, "none");
+			off.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		await save();
+		expect(settings.updateCustom).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				models: [{ ...customModel, thinkingLevelMap: { ...customModel.thinkingLevelMap, off: "none" } }],
+			}),
+		);
+	});
+
+	it("删除全部档位后阻止保存，关闭思考后即可保存", async () => {
+		await render({ id: "m", reasoning: true });
+		const removeButtons = host.querySelectorAll<HTMLButtonElement>(
+			'[aria-label="settings.providers.customModelThinkingRemove"]',
+		);
+		for (const button of removeButtons) await act(async () => button.click());
+		expect(thinkingValues()).toHaveLength(0);
+		expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+			"settings.providers.customModelThinkingEmpty",
+		);
+		expect(saveButton().disabled).toBe(true);
+		await save();
+		expect(settings.updateCustom).not.toHaveBeenCalled();
+		await act(async () => thinking().click());
+		expect(saveButton().disabled).toBe(false);
+		await save();
+		expect(settings.updateCustom).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ models: [expect.objectContaining({ id: "m", reasoning: false })] }),
 		);
 	});
 

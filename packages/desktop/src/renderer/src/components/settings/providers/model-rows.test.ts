@@ -175,10 +175,13 @@ describe("思考档位映射", () => {
 		expect(cleared.thinkingLevelMap).toEqual({ high: "" });
 		expect(rowsToModelInputs([cleared])).toEqual([{ id: "m", reasoning: true }]);
 
-		// 扩展档清空仍写同名值，否则 SDK 视为不支持
-		expect(
-			setThinkingLevelValue({ ...base, thinkingLevelMap: { max: "high" } }, "max", "").thinkingLevelMap,
-		).toEqual({ max: "max" });
+		// 编辑时必须能清空输入；只有保存时才回填同名值，确保扩展档仍然可用。
+		const clearedMax = setThinkingLevelValue({ ...base, thinkingLevelMap: { max: "high" } }, "max", "");
+		expect(thinkingLevelValue(clearedMax, "max")).toBe("");
+		expect(supportedThinkingLevels(clearedMax)).toContain("max");
+		expect(rowsToModelInputs([clearedMax])).toEqual([
+			{ id: "m", reasoning: true, thinkingLevelMap: { max: "max" } },
+		]);
 	});
 
 	it("切换档位：旧档禁用，新档只带显式自定义过的值", () => {
@@ -195,9 +198,25 @@ describe("思考档位映射", () => {
 		// 未自定义的档位切换后，目标档按新档位名走默认
 		const plain = { ...EMPTY_MODEL_ROW, id: "plain", reasoning: true };
 		expect(moveThinkingLevel(plain, "low", "high").thinkingLevelMap).toEqual({ low: null });
+		expect(moveThinkingLevel(enableThinkingLevel(plain, "xhigh"), "xhigh", "max").thinkingLevelMap).toEqual({
+			max: "max",
+		});
+	});
+
+	it("切换到或离开 off 时不把关闭思考参数与开启思考参数混用", () => {
+		const row = { ...EMPTY_MODEL_ROW, id: "m", reasoning: true };
 		expect(
-			moveThinkingLevel({ ...row, thinkingLevelMap: { xhigh: "xhigh" } }, "xhigh", "max").thinkingLevelMap,
-		).toEqual({ max: "xhigh" });
+			moveThinkingLevel({ ...row, thinkingLevelMap: { off: "none" } }, "off", "max").thinkingLevelMap,
+		).toEqual({
+			off: null,
+			max: "max",
+		});
+		expect(
+			moveThinkingLevel({ ...row, thinkingLevelMap: { off: null, high: "max" } }, "high", "off")
+				.thinkingLevelMap,
+		).toEqual({
+			high: null,
+		});
 	});
 
 	it("旧上限数据按新规则回显并原样提交", () => {
