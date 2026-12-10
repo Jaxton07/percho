@@ -12,7 +12,7 @@ export interface ModelRow {
 	maxTokens: string;
 	reasoning?: boolean;
 	imageInput: boolean;
-	/** 已有的 SDK 映射原样保留，只有主动选择思考上限时才替换 */
+	/** 逐档映射原样保留（目录带出的非连续映射也不丢），用户增删档位时在原映射上叠加 */
 	thinkingLevelMap?: ModelThinkingLevelMap;
 }
 
@@ -25,36 +25,81 @@ export const EMPTY_MODEL_ROW: ModelRow = {
 
 const isExtendedLevel = (level: ThinkingLevel) => level === "xhigh" || level === "max";
 
-/** 按 SDK 的缺省规则识别连续档位；跳档、禁用 off 或自定义上游值不能当作普通上限。 */
-export function rowThinkingLimit(row: ModelRow): ThinkingLevel | "custom" {
-	if (!row.reasoning) return "off";
-	let limit: ThinkingLevel = "off";
-	let hasGap = false;
-	for (const level of THINKING_LEVELS) {
-		const mapped = row.thinkingLevelMap?.[level];
-		if (mapped === null || (mapped === undefined && isExtendedLevel(level))) {
-			hasGap = true;
-			continue;
-		}
-		if (hasGap || (mapped !== undefined && mapped !== level)) return "custom";
-		limit = level;
-	}
-	// reasoning:true 但只有 off（或无档位）也不是普通的 off 设定。
-	return limit === "off" ? "custom" : limit;
+function withThinkingMap(row: ModelRow, map: ModelThinkingLevelMap): ModelRow {
+	return { ...row, thinkingLevelMap: Object.keys(map).length > 0 ? map : undefined };
 }
 
-/** 上限描述的是聊天可选档位，不是默认档；限制以上的档位，显式启用扩展档。 */
-export function modelThinkingLimitPatch(
-	limit: ThinkingLevel,
-): Pick<ModelRow, "reasoning" | "thinkingLevelMap"> {
-	if (limit === "off") return { reasoning: false, thinkingLevelMap: undefined };
-	const end = THINKING_LEVELS.indexOf(limit);
-	const thinkingLevelMap: ModelThinkingLevelMap = {};
-	for (const [index, level] of THINKING_LEVELS.entries()) {
-		if (index > end) thinkingLevelMap[level] = null;
-		else if (isExtendedLevel(level)) thinkingLevelMap[level] = level;
+/** 编辑时保留空白；提交时使用缺省值（普通档不写，opt-in 档写同名），null 原样保留。 */
+function serializeThinkingMap(map: ModelThinkingLevelMap | undefined): ModelThinkingLevelMap | undefined {
+	if (!map) return undefined;
+	const serialized: ModelThinkingLevelMap = {};
+	for (const level of THINKING_LEVELS) {
+		const value = map[level];
+		if (value === null) serialized[level] = null;
+		else if (value !== undefined) {
+			const trimmed = value.trim();
+			if (trimmed) serialized[level] = trimmed;
+			else if (isExtendedLevel(level)) serialized[level] = level;
+		}
 	}
-	return { reasoning: true, thinkingLevelMap };
+	return Object.keys(serialized).length > 0 ? serialized : undefined;
+}
+
+/**
+ * 模型在聊天中实际可选的档位（与 SDK `getSupportedThinkingLevels` 同规则）：
+ * reasoning 关闭只有 off；显式 null 的档不可用；xhigh/max 只有在映射里有值时才可用。
+ * 编辑器据此决定展示哪些行（行 = 支持，删除 = 不支持）。
+ */
+export function supportedThinkingLevels(
+	row: Pick<ModelRow, "reasoning" | "thinkingLevelMap">,
+): ThinkingLevel[] {
+	if (!row.reasoning) return ["off"];
+	return THINKING_LEVELS.filter((level) => {
+		const mapped = row.thinkingLevelMap?.[level];
+		if (mapped === null) return false;
+		if (isExtendedLevel(level)) return mapped !== undefined;
+		return true;
+	});
+}
+
+/** 未自定义时显示档位名；off 的缺省值由 SDK 按 API 决定，留空显示提示。 */
+export function thinkingLevelValue(row: ModelRow, level: ThinkingLevel): string {
+	const mapped = row.thinkingLevelMap?.[level];
+	if (typeof mapped === "string") return mapped;
+	return level === "off" ? "" : level;
+}
+
+/**
+ * 启用一档（重新添加或从禁用恢复）。
+ * off~high 删掉覆盖键即回到 SDK 默认支持；xhigh/max 必须显式写同名值，SDK 才认。
+ */
+export function enableThinkingLevel(row: ModelRow, level: ThinkingLevel): ModelRow {
+	const map = { ...row.thinkingLevelMap };
+	if (isExtendedLevel(level)) map[level] = level;
+	else delete map[level];
+	return withThinkingMap(row, map);
+}
+
+/** 禁用一档：off~high 必须显式写 null，否则 SDK 仍按「缺省支持」处理；扩展档删键即可 */
+export function disableThinkingLevel(row: ModelRow, level: ThinkingLevel): ModelRow {
+	const map = { ...row.thinkingLevelMap };
+	if (isExtendedLevel(level)) delete map[level];
+	else map[level] = null;
+	return withThinkingMap(row, map);
+}
+
+export function setThinkingLevelValue(row: ModelRow, level: ThinkingLevel, value: string): ModelRow {
+	return withThinkingMap(row, { ...row.thinkingLevelMap, [level]: value });
+}
+
+/** 只沿用非同名的别名。off 的关闭参数与其他档的强度参数不互通。 */
+export function moveThinkingLevel(row: ModelRow, from: ThinkingLevel, to: ThinkingLevel): ModelRow {
+	if (from === to) return row;
+	const moved = enableThinkingLevel(disableThinkingLevel(row, from), to);
+	const previous = row.thinkingLevelMap?.[from]?.trim();
+	return from !== "off" && to !== "off" && previous && previous !== from
+		? setThinkingLevelValue(moved, to, previous)
+		: moved;
 }
 
 /**
@@ -106,25 +151,29 @@ export function modelsToRows(
 export function rowsToModelInputs(rows: ModelRow[]): CustomProviderModelInput[] {
 	return rows
 		.filter((row) => row.id.trim())
-		.map((row) => ({
-			id: row.id.trim(),
-			reasoning: row.reasoning,
-			...(row.thinkingLevelMap ? { thinkingLevelMap: row.thinkingLevelMap } : {}),
-			contextWindow: (row.contextWindow.trim() && parseTokenCount(row.contextWindow)) || undefined,
-			maxTokens: (row.maxTokens.trim() && parseTokenCount(row.maxTokens)) || undefined,
-			imageInput: row.imageInput || undefined,
-		}));
+		.map((row) => {
+			const thinkingLevelMap = serializeThinkingMap(row.thinkingLevelMap);
+			return {
+				id: row.id.trim(),
+				reasoning: row.reasoning,
+				...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+				contextWindow: (row.contextWindow.trim() && parseTokenCount(row.contextWindow)) || undefined,
+				maxTokens: (row.maxTokens.trim() && parseTokenCount(row.maxTokens)) || undefined,
+				imageInput: row.imageInput || undefined,
+			};
+		});
 }
 
 /**
- * 所有 ctx/out 输入要么留空要么合法。
+ * 数字输入须为空或合法；要保存的模型开启思考时，必须至少支持一个档位。
  * 不要求至少一行有 id：全空 = 共享该 provider 的内置模型列表（仅覆写 baseUrl，pi 官方语义）。
  */
 export function rowsValid(rows: ModelRow[]): boolean {
 	return rows.every(
 		(row) =>
 			(!row.contextWindow.trim() || parseTokenCount(row.contextWindow) !== null) &&
-			(!row.maxTokens.trim() || parseTokenCount(row.maxTokens) !== null),
+			(!row.maxTokens.trim() || parseTokenCount(row.maxTokens) !== null) &&
+			(!row.id.trim() || supportedThinkingLevels(row).length > 0),
 	);
 }
 
