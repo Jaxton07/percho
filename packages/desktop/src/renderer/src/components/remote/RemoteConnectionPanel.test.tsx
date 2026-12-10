@@ -1,23 +1,65 @@
 // @vitest-environment happy-dom
+import { type EnvironmentRef, environmentEntityKey, environmentKey } from "@percho/shared";
 import * as React from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
 
 const discover = vi.fn(async () => ({ aliases: ["new-host"], incomplete: false }));
+const execution = {
+	getPermissionConfig: async () => ({ enabled: true }),
+	listProjectDirectories: vi.fn(async (_request: { path?: string }) => ({
+		path: "/home/remote",
+		directories: [] as { name: string; path: string }[],
+		truncated: false,
+	})),
+	validateProjectDirectory: vi.fn(),
+	ensureProjectTrust: vi.fn(),
+	respondTrust: vi.fn(),
+	getPendingInteractions: vi.fn(),
+};
+const forEnvironment = vi.fn((_environment: EnvironmentRef) => execution);
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
-vi.mock("../../api", () => ({ getPi: () => ({ remoteListSshAliases: discover }) }));
+vi.mock("../../api", () => ({
+	getPi: () => ({ remoteListSshAliases: discover, forEnvironment, saveUiState: async () => {} }),
+}));
 
+import { synchronizeInteractions, useInteractionStore } from "../../stores/interactions";
+import {
+	configureProjectVisibilityPersistence,
+	useProjectVisibilityStore,
+} from "../../stores/project-visibility";
+import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import { RemoteConnectionPanel } from "./RemoteConnectionDialog";
+import { finishSessionHistory } from "../../stores/session-history";
+import { useSessionsStore } from "../../stores/sessions";
+import { useLocalSettingsStore } from "../../stores/settings";
+import { useTranscriptStore } from "../../stores/transcript";
+import { ProjectBranchPicker } from "../session/ProjectBranchPicker";
+import { TrustDialog } from "../session/TrustDialog";
+import { ProjectSection } from "../sidebar/ProjectSection";
+import { useSidebarBatching } from "../sidebar/useSidebarBatching";
+import { RemoteAttentionBanner } from "./RemoteAttentionBanner";
+import { RemoteConnectionPanel } from "./RemoteConnectionPanel";
 import { RemoteEnvironmentIndicator } from "./RemoteEnvironmentIndicator";
 
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 let cleanup: (() => Promise<void>) | undefined;
+const connectedEnvironment = { kind: "ssh", connectionId: "a", environmentId: "env-a" } as const;
 afterEach(async () => {
 	await cleanup?.();
 	cleanup = undefined;
+	useLocalSettingsStore.getState().setOpen(false);
+	useInteractionStore.setState({
+		trustRequests: [],
+		selectedTrustId: null,
+		foregroundTrustTarget: null,
+		projectTrustRequestIds: new Set(),
+		ready: {},
+	});
+	useProjectsStore.setState({ addedProjects: [], selectedCwd: null });
+	useSessionsStore.setState({ sessions: [], activeSessionId: null, newSessionDraft: null });
 	vi.clearAllMocks();
 });
 
@@ -26,9 +68,8 @@ async function mount(connected = false) {
 	const switchConnection = vi.fn(async () => {});
 	const forget = vi.fn(async () => {});
 	const connect = vi.fn(async () => {});
+	useLocalSettingsStore.setState({ open: true, category: "remote", remoteManagement: null });
 	useRemoteConnectionStore.setState({
-		open: false,
-		targetEnvironment: null,
 		lastChecks: {},
 		status: {
 			epoch: "run",
@@ -36,6 +77,8 @@ async function mount(connected = false) {
 			revision: 1,
 			state: connected ? "connected" : "disconnected",
 			connectionId: connected ? "a" : undefined,
+			environment: connected ? connectedEnvironment : undefined,
+			instanceId: connected ? "instance-1" : undefined,
 		},
 		catalog: {
 			epoch: "run",
@@ -72,7 +115,7 @@ function button(text: string) {
 }
 
 it("preserves the requested environment when StrictMode mounts the real panel", async () => {
-	const { root, connect } = await mount();
+	const { root, connect, switchConnection } = await mount();
 	await act(async () => root.render(null));
 	const environment = { kind: "ssh" as const, connectionId: "b", environmentId: "env-b" };
 	await act(async () => {
@@ -87,18 +130,20 @@ it("preserves the requested environment when StrictMode mounts the real panel", 
 				),
 			},
 		});
-		useRemoteConnectionStore.getState().setOpen(true, environment);
+		useLocalSettingsStore.getState().openRemoteManagement(environment);
 		root.render(
 			<React.StrictMode>
 				<RemoteConnectionPanel />
 			</React.StrictMode>,
 		);
 	});
-	expect(useRemoteConnectionStore.getState().open).toBe(true);
-	expect(useRemoteConnectionStore.getState().targetEnvironment).toEqual(environment);
+	await act(async () => root.render(null));
+	await act(async () => root.render(<RemoteConnectionPanel />));
 	expect(document.querySelector('[data-connection-id="b"]')?.getAttribute("aria-current")).toBe("location");
 	expect(document.querySelector('[data-connection-id="a"]')?.hasAttribute("aria-current")).toBe(false);
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
 	expect(connect).not.toHaveBeenCalled();
+	expect(switchConnection).not.toHaveBeenCalled();
 });
 
 it("shows actual update progress and retained failures without installation confirmation", async () => {
@@ -181,7 +226,80 @@ it("retains version failure details on the original connection after switching",
 	expect(button("remote.prepareUpdate")).toBeNull();
 });
 
+it("shows the read-only detection result without claiming a known service state and permits connection", async () => {
+	const { connect } = await mount();
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: {
+				epoch: "run",
+				generation: 2,
+				revision: 2,
+				state: "disconnected",
+				connectionId: "a",
+				nodePreparationNeeded: true,
+				detectedTarget: { hostname: "host.example", user: "dev", port: "22" },
+				detectedPlatform: { platform: "linux", arch: "arm64", glibc: "2.35" },
+			},
+		}),
+	);
+	const row = document.querySelector('[data-connection-id="a"]');
+	expect(row?.textContent).toContain("remote.ux.nodePreparationNeeded");
+	await click(row?.querySelector('[aria-label="remote.ux.more first"]') ?? null);
+	await click(button("remote.ux.details"));
+	expect(document.body.textContent).toContain("remote.ux.nodePreparationNeeded");
+	expect(document.body.textContent).toContain("dev@host.example:22");
+	expect(document.body.textContent).toContain("linux arm64 · glibc 2.35 · Node remote.ux.unknown");
+	const service = [...document.querySelectorAll(".remote-detail")].find((item) =>
+		item.textContent?.includes("remote.ux.service"),
+	);
+	expect(service?.textContent).toContain("remote.ux.unknown");
+	await click(button("remote.connect"));
+	expect(connect).toHaveBeenCalledWith("a");
+});
+
 it.each([
+	["preparingNode", "prepare"],
+	["downloadingNode", "download"],
+	["uploadingNode", "transfer"],
+	["installingNode", "install"],
+] as const)(
+	"shows localized %s failure advice with collapsed diagnostics and retry",
+	async (phase, advice) => {
+		const { connect } = await mount();
+		await act(async () =>
+			useRemoteConnectionStore.setState({
+				status: {
+					epoch: "run",
+					generation: 2,
+					revision: 2,
+					state: "error",
+					connectionId: "a",
+					error: "specific raw diagnostic",
+					errorKind: "other",
+					failedPhase: phase,
+				},
+			}),
+		);
+		const row = document.querySelector('[data-connection-id="a"]');
+		expect(row?.textContent).toContain(`remote.ux.nodeFailure.${advice}`);
+		expect(row?.textContent).not.toContain("specific raw diagnostic");
+		await click(row?.querySelector(".remote-error-line button") ?? null);
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.textContent).toContain(`remote.ux.nodeFailure.${advice}`);
+		const details = [...(dialog?.querySelectorAll("details") ?? [])].find((item) =>
+			item.textContent?.includes("specific raw diagnostic"),
+		);
+		expect(details?.open).toBe(false);
+		await click(button("remote.ux.retry"));
+		expect(connect).toHaveBeenCalledWith("a");
+	},
+);
+
+it.each([
+	"preparingNode",
+	"downloadingNode",
+	"uploadingNode",
+	"installingNode",
 	"checkingVersion",
 	"preparing",
 	"downloading",
@@ -228,8 +346,10 @@ it("keeps updating with settings closed and shows the current phase immediately 
 			phase: "downloading",
 		}),
 	);
-	await act(async () => root.render(null));
-	expect(useRemoteConnectionStore.getState().open).toBe(false);
+	await act(async () => {
+		useLocalSettingsStore.getState().setOpen(false);
+		root.render(null);
+	});
 	await act(async () =>
 		useRemoteConnectionStore.getState().accept({
 			epoch: "run",
@@ -697,30 +817,401 @@ it("captures the add observation and locks all discovery controls while saving",
 	}
 });
 
-it("removes the project child when validation hands over to the real trust layer", async () => {
+it("browses the connected server and loads the selected directory without another path confirmation", async () => {
 	await mount(true);
-	let release!: () => void;
-	const openProject = vi.fn(() => {
-		useRemoteConnectionStore.setState({ open: false });
-		return new Promise<void>((resolve) => {
-			release = resolve;
-		});
+	const project = "/home/remote/例子 %2F ";
+	execution.listProjectDirectories
+		.mockResolvedValueOnce({
+			path: "/home/remote",
+			directories: [{ name: "例子 %2F ", path: project }],
+			truncated: false,
+		})
+		.mockResolvedValueOnce({ path: project, directories: [], truncated: false });
+	execution.validateProjectDirectory.mockResolvedValueOnce(project);
+	execution.ensureProjectTrust.mockResolvedValueOnce(true);
+	configureProjectVisibilityPersistence({
+		save: async () => ({ hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects }),
+		confirmed: () => [],
 	});
-	await act(async () => useRemoteConnectionStore.setState({ openProject }));
-	await click(
-		document.querySelector('[aria-label="remote.ux.addProject first"]') ?? button("remote.ux.addProject"),
+	await click(button("remote.ux.addProject"));
+	expect(document.querySelector('[aria-label="remote.directory.title"]')?.textContent).toContain("first");
+	await click(button("例子 %2F"));
+	expect(button("remote.directory.select")).not.toBeNull();
+	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+	await click(button("remote.directory.select"));
+	const cwd = environmentEntityKey(connectedEnvironment, project);
+	expect(useProjectsStore.getState().addedProjects).toContain(cwd);
+	expect(useSessionsStore.getState().newSessionDraft?.cwd).toBe(cwd);
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(forEnvironment).toHaveBeenCalledWith(connectedEnvironment);
+});
+
+it("does not offer a stale directory list after navigating back or changing connections", async () => {
+	await mount(true);
+	const home = {
+		path: "/home/remote",
+		directories: [{ name: "projects", path: "/home/remote/projects" }],
+		truncated: false,
+	};
+	let finish!: (listing: typeof home) => void;
+	execution.listProjectDirectories
+		.mockResolvedValueOnce(home)
+		.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+		)
+		.mockResolvedValueOnce(home);
+	await click(button("remote.ux.addProject"));
+	await click(button("projects"));
+	expect((button("remote.directory.select") as HTMLButtonElement).disabled).toBe(true);
+	await click(document.querySelector('[aria-label="remote.directory.parent"]'));
+	await act(async () =>
+		finish({
+			path: "/home/remote/projects",
+			directories: [{ name: "late", path: "/home/remote/projects/late" }],
+			truncated: false,
+		}),
 	);
-	// Submit the actual form through its controlled input.
-	const input = document.querySelector<HTMLInputElement>("#remote-project-path");
-	expect(input).not.toBeNull();
+	expect(button("late")).toBeNull();
+	expect(button("projects")).not.toBeNull();
 	await act(async () => {
-		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "/remote/project");
-		input?.dispatchEvent(new Event("input", { bubbles: true }));
+		const status = useRemoteConnectionStore.getState().status;
+		useRemoteConnectionStore.setState({ status: { ...status, generation: 2 } });
 	});
+	expect(document.querySelector('[role="alert"]')?.textContent).toBe("remote.directory.disconnected");
+	await click(button("remote.directory.select"));
+	expect(execution.validateProjectDirectory).not.toHaveBeenCalled();
+});
+
+it("keeps literal path entry available on a runtime that cannot list directories", async () => {
+	await mount(true);
+	const path = "/path/.hidden %2F ";
+	const cwd = environmentEntityKey(connectedEnvironment, path);
+	execution.listProjectDirectories.mockRejectedValueOnce(new Error("Unknown or desktop-only method"));
+	execution.validateProjectDirectory.mockResolvedValueOnce(path);
+	execution.ensureProjectTrust.mockResolvedValueOnce(true);
+	configureProjectVisibilityPersistence({
+		save: async () => ({ hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects }),
+		confirmed: () => [],
+	});
+	await click(button("remote.ux.addProject"));
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("remote.directory.readFailed");
+	expect(document.body.textContent).not.toContain("remote.directory.empty");
+	await click(button("remote.directory.enterPath"));
+	await enterProjectPath(path);
+	await click(button("remote.directory.select"));
+	expect(execution.validateProjectDirectory).toHaveBeenCalledWith({ path });
+	expect(useSessionsStore.getState().newSessionDraft?.cwd).toBe(cwd);
+});
+
+it("requires a new selection when validation resolves the browsed directory to another location", async () => {
+	await mount(true);
+	execution.validateProjectDirectory.mockResolvedValueOnce("/different");
+	await click(button("remote.ux.addProject"));
+	await click(button("remote.directory.select"));
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("remote.directory.changed");
+	expect((button("remote.directory.select") as HTMLButtonElement).disabled).toBe(true);
+	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+	expect(useProjectsStore.getState().addedProjects).toEqual([]);
+});
+
+function ProjectSidebarEntry() {
+	const batching = useSidebarBatching({ search: "", defaults: [] });
+	return (
+		<ProjectSection
+			projects={[]}
+			activeSessionId={null}
+			batching={batching}
+			onTogglePin={() => {}}
+			onRemoveProject={async () => {}}
+		/>
+	);
+}
+
+it.each(["sidebar", "new session"])(
+	"opens the remote picker from %s without opening SSH settings",
+	async (surface) => {
+		const { root } = await mount(true);
+		await act(async () => {
+			useLocalSettingsStore.getState().setOpen(false);
+			root.render(surface === "sidebar" ? <ProjectSidebarEntry /> : <ProjectBranchPicker />);
+		});
+		const trigger = document.querySelector(
+			surface === "sidebar" ? '[aria-label="sidebar.addProject"]' : "button:has([data-project-picker])",
+		);
+		await click(trigger);
+		if (surface === "new session") await click(button("projects.selectProject…"));
+		await click(button("remote.remoteProject"));
+		const dialog = document.querySelector<HTMLElement>('[aria-label="remote.directory.title"]');
+		expect(dialog).not.toBeNull();
+		expect(dialog?.inert).toBe(false);
+		expect(useLocalSettingsStore.getState().open).toBe(false);
+		await click(dialog?.querySelector('[aria-label="common.close"]') ?? null);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(document.activeElement).toBe(trigger);
+	},
+);
+
+it("returns focus to a workbench control if the draft project trigger is removed", async () => {
+	const { root } = await mount(true);
+	await act(async () => {
+		useLocalSettingsStore.getState().setOpen(false);
+		root.render(
+			<>
+				<button type="button" data-sidebar-toggle="">
+					Toggle projects
+				</button>
+				<ProjectBranchPicker />
+			</>,
+		);
+	});
+	await click(document.querySelector("button:has([data-project-picker])"));
+	await click(button("projects.selectProject…"));
+	await click(button("remote.remoteProject"));
+	await act(async () => useSessionsStore.setState({ activeSessionId: "opened-session" }));
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(document.activeElement).toBe(button("Toggle projects"));
+});
+
+it("opens SSH management instead of browsing when the workbench has no online remote", async () => {
+	const { root, connect } = await mount();
+	await act(async () => {
+		useLocalSettingsStore.getState().setOpen(false);
+		root.render(<ProjectSidebarEntry />);
+	});
+	await click(document.querySelector('[aria-label="sidebar.addProject"]'));
+	await click(button("remote.remoteProject"));
+	expect(useLocalSettingsStore.getState()).toMatchObject({ open: true, category: "remote" });
+	expect(execution.listProjectDirectories).not.toHaveBeenCalled();
+	expect(connect).not.toHaveBeenCalled();
+});
+
+async function enterProjectPath(path: string) {
+	const input = document.querySelector<HTMLInputElement>("#remote-project-path");
+	assert(input);
+	await act(async () => {
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, path);
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
+
+async function submitProject() {
+	await click(button("remote.ux.addProject"));
+	await click(button("remote.directory.enterPath"));
+	await enterProjectPath("/remote/project");
 	await click(document.querySelector(".remote-modal-footer .remote-primary"));
-	try {
+}
+
+function switchToTestSession(sessionId: string, cwd: string) {
+	useSessionsStore.setState((state) => ({
+		sessions: [...state.sessions, { sessionId, cwd, active: true, messageCount: 0, createdAt: 0 }],
+	}));
+	useTranscriptStore.getState().loadHistory(sessionId, []);
+	finishSessionHistory(sessionId);
+	useSessionsStore.getState().switchSession(sessionId);
+	expect(useSessionsStore.getState().activeSessionId).toBe(sessionId);
+}
+
+it.each([
+	"accept",
+	"deny",
+	"replace instance",
+	"change target",
+	"switch session",
+	"switch within cwd",
+	"late within cwd",
+	"snapshot within cwd",
+] as const)(
+	"hands the validated directory to trust; %s only acts on a still-current project",
+	async (decision) => {
+		const { root } = await mount(true);
+		const cwd = environmentEntityKey(connectedEnvironment, "/canonical/project");
+		const id = environmentEntityKey(connectedEnvironment, "trust-1");
+		let validate!: (path: string) => void;
+		let finish!: (accepted: boolean) => void;
+		const publish = () =>
+			useInteractionStore.getState().addTrust({ id, cwd, options: [{ key: "trust" }, { key: "deny" }] });
+		const late = decision === "late within cwd" || decision === "snapshot within cwd";
+		const sameCwd = decision === "switch within cwd" || late;
+		execution.validateProjectDirectory.mockImplementationOnce(
+			() =>
+				new Promise<string>((resolve) => {
+					validate = resolve;
+				}),
+		);
+		execution.ensureProjectTrust
+			.mockImplementationOnce(() => {
+				if (!late) publish();
+				return new Promise<boolean>((resolve) => {
+					finish = resolve;
+				});
+			})
+			.mockResolvedValue(true);
+		execution.respondTrust.mockImplementation(async ({ answer }) => finish(answer === 0));
+		configureProjectVisibilityPersistence({
+			save: async () => ({ hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects }),
+			confirmed: () => [],
+		});
+		await act(async () => {
+			useLocalSettingsStore.getState().openRemoteManagement(connectedEnvironment);
+			useInteractionStore.setState({ ready: { [environmentKey(connectedEnvironment)]: true } });
+			if (sameCwd) switchToTestSession(environmentEntityKey(connectedEnvironment, "initial-session"), cwd);
+			root.render(
+				<>
+					<RemoteConnectionPanel />
+					<TrustDialog />
+					<RemoteAttentionBanner />
+				</>,
+			);
+		});
+		await submitProject();
+		expect(execution.validateProjectDirectory).toHaveBeenCalledWith({ path: "/remote/project" });
+		expect(document.querySelector(".remote-modal")).not.toBeNull();
+		expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+		await act(async () => validate("/canonical/project"));
 		expect(document.querySelector(".remote-modal")).toBeNull();
-	} finally {
-		if (release) await act(async () => release());
-	}
+		expect(execution.ensureProjectTrust).toHaveBeenCalledWith({ cwd: "/canonical/project" });
+		await act(async () => {
+			const { status, accept } = useRemoteConnectionStore.getState();
+			accept({ ...status, revision: status.revision + 1 });
+		});
+		if (late) expect(document.querySelector('[role="dialog"]')).toBeNull();
+		else expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/canonical/project");
+		if (decision !== "accept" && decision !== "deny") {
+			await act(async () => {
+				if (decision === "switch session" || sameCwd) {
+					if (!late) {
+						const accept = button("trust.trust");
+						assert(accept);
+						// The dialog defers its response to a microtask. Navigation wins before IPC dispatch.
+						accept.click();
+					}
+					switchToTestSession(
+						sameCwd ? environmentEntityKey(connectedEnvironment, "another-session") : "another-session",
+						sameCwd ? cwd : "/another-project",
+					);
+				} else if (decision === "replace instance") {
+					const { status } = useRemoteConnectionStore.getState();
+					useRemoteConnectionStore.setState({ status: { ...status, instanceId: "instance-2" } });
+				} else
+					useLocalSettingsStore
+						.getState()
+						.openRemoteManagement({ ...connectedEnvironment, connectionId: "b" });
+			});
+			if (decision === "snapshot within cwd") {
+				execution.getPendingInteractions.mockResolvedValueOnce({
+					revision: 1,
+					permissions: [],
+					dialogs: [],
+					trust: [{ id: "trust-1", cwd: "/canonical/project", options: [{ key: "trust" }] }],
+				});
+				await act(async () => synchronizeInteractions(connectedEnvironment));
+			} else if (late) await act(async () => publish());
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+			expect(execution.respondTrust).not.toHaveBeenCalled();
+			if (sameCwd) {
+				await click(button("remote.review"));
+				expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/canonical/project");
+				await click(button("trust.trust"));
+				expect(execution.respondTrust).toHaveBeenCalledExactlyOnceWith({ requestId: "trust-1", answer: 0 });
+			} else {
+				// An already-accepted response may still arrive, but it cannot restore or focus the project.
+				await act(async () => finish(true));
+			}
+		} else {
+			await click(button(decision === "accept" ? "trust.trust" : "trust.deny"));
+			expect(execution.respondTrust).toHaveBeenCalledWith({
+				requestId: "trust-1",
+				answer: decision === "accept" ? 0 : 1,
+			});
+		}
+		if (decision === "accept") {
+			expect(useProjectsStore.getState().addedProjects).toContain(cwd);
+			expect(useSessionsStore.getState().newSessionDraft?.cwd).toBe(cwd);
+		} else {
+			expect(useProjectsStore.getState().addedProjects).not.toContain(cwd);
+			expect(useSessionsStore.getState().newSessionDraft).toBeNull();
+		}
+	},
+);
+
+it("keeps a pre-existing session trust request actionable when a project handoff shares it", async () => {
+	const { root } = await mount(true);
+	const canonical = "/canonical/project";
+	const cwd = environmentEntityKey(connectedEnvironment, canonical);
+	const id = environmentEntityKey(connectedEnvironment, "session-trust");
+	let finish!: (accepted: boolean) => void;
+	execution.validateProjectDirectory.mockResolvedValueOnce(canonical);
+	execution.ensureProjectTrust.mockImplementationOnce(
+		() =>
+			new Promise<boolean>((resolve) => {
+				finish = resolve;
+			}),
+	);
+	execution.respondTrust.mockImplementationOnce(async () => finish(true));
+	await act(async () => {
+		const interaction = useInteractionStore.getState();
+		useInteractionStore.setState({ ready: { [environmentKey(connectedEnvironment)]: true } });
+		interaction.addTrust({ id, cwd, options: [{ key: "trust" }] });
+		root.render(
+			<>
+				<RemoteConnectionPanel />
+				<TrustDialog />
+			</>,
+		);
+	});
+	await submitProject();
+	expect(execution.ensureProjectTrust).toHaveBeenCalledOnce();
+	await act(async () => switchToTestSession(environmentEntityKey(connectedEnvironment, "session"), cwd));
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain(canonical);
+	await click(button("trust.trust"));
+	expect(execution.respondTrust).toHaveBeenCalledExactlyOnceWith({ requestId: "session-trust", answer: 0 });
+	expect(useProjectsStore.getState().addedProjects).not.toContain(cwd);
+});
+
+it("keeps ordinary local trust and explicitly reviewed remote trust independently actionable", async () => {
+	const { root } = await mount(true);
+	const remoteId = environmentEntityKey(connectedEnvironment, "ordinary-remote");
+	const options = [{ key: "trust" }] as const;
+	execution.respondTrust.mockResolvedValue(undefined);
+	await act(async () => {
+		useInteractionStore.setState({ ready: { [environmentKey(connectedEnvironment)]: true } });
+		const { addTrust } = useInteractionStore.getState();
+		addTrust({
+			id: remoteId,
+			cwd: environmentEntityKey(connectedEnvironment, "/background"),
+			options: [...options],
+		});
+		addTrust({ id: "ordinary-local", cwd: "/local", options: [...options] });
+		root.render(<TrustDialog />);
+	});
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/local");
+	await click(button("trust.trust"));
+	expect(execution.respondTrust).toHaveBeenLastCalledWith({ requestId: "ordinary-local", answer: 0 });
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	await act(async () => useInteractionStore.getState().selectTrust(remoteId));
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("/background");
+	await click(button("trust.trust"));
+	expect(execution.respondTrust).toHaveBeenLastCalledWith({ requestId: "ordinary-remote", answer: 0 });
+});
+
+it("cancels only pending project validation and restores the opening button's focus", async () => {
+	await mount(true);
+	let validate!: (path: string) => void;
+	execution.validateProjectDirectory.mockImplementationOnce(
+		() =>
+			new Promise<string>((resolve) => {
+				validate = resolve;
+			}),
+	);
+	const trigger = button("remote.ux.addProject") as HTMLElement;
+	trigger.focus();
+	await submitProject();
+	await click(document.querySelector('.remote-modal [aria-label="common.close"]'));
+	expect(document.activeElement).toBe(trigger);
+	await act(async () => validate("/canonical/project"));
+	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

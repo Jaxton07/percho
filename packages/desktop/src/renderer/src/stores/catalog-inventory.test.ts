@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
 	searchCatalog: vi.fn(),
 }));
 vi.mock("./settings", () => ({
+	useLocalSettingsStore: { getState: () => ({ openRemoteManagement: vi.fn() }) },
 	getSettingsStore: () => ({ getState: () => ({ refreshAfterMutation: vi.fn() }) }),
 }));
 vi.mock("../environment-api", () => ({ getExecutionApi: () => api }));

@@ -397,14 +397,16 @@ it("finishes a failed deletion after recovery and clears the stale cleanup error
 		},
 	});
 	try {
-		await traces.start("deleted", root);
-		traces.record("deleted", { type: "agent_start" });
-		await traces.stop("deleted");
+		// Test deletion recovery, not whether a queued write beats the short close deadline.
+		const file = join(root, "traces/trace-deleted.jsonl");
+		await mkdir(join(root, "traces"));
+		await writeFile(file, `${JSON.stringify({ ts: now, type: "agent_start" })}\n`);
 		await traces.remove("deleted", join(root, "session.jsonl"));
-		expect(traces.snapshot()).toMatchObject({ pendingDeletions: 1, inventory: "blocked" });
+		await expect.poll(() => traces.snapshot()).toMatchObject({ pendingDeletions: 1, inventory: "blocked" });
 		blocked = false;
 		now += 6000;
 		await expect.poll(() => traces.snapshot().pendingDeletions).toBe(0);
+		await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
 		expect(traces.snapshot()).toMatchObject({ diskBytes: 0, inventory: "ready", lastError: undefined });
 	} finally {
 		await traces.disposeAll();

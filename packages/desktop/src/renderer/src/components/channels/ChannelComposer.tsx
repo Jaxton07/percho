@@ -2,8 +2,8 @@ import { type ChannelHumanPostRejectionCode, composerDocumentText, environmentKe
 import { useEffect, useRef } from "react";
 import { type MessageKey, useT } from "../../i18n";
 import { channelDraftKey, EMPTY_CHANNEL_DRAFT, useChannelDrafts } from "../../stores/channel-drafts";
-import type { ChannelViewTarget } from "../../stores/channel-navigation";
 import { useChannelPosts } from "../../stores/channel-post";
+import type { ChannelViewTarget } from "../../stores/channel-target";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { ComposerEditor, type ComposerEditorHandle } from "../composer/ComposerEditor";
 import { ComposerSendButton, ComposerSurface } from "../composer/ComposerSurface";
@@ -22,15 +22,7 @@ const rejectionKeys: Record<ChannelHumanPostRejectionCode, MessageKey> = {
 	invalid_message: "channels.postInvalidMessage",
 };
 
-export function ChannelComposer({
-	target,
-	disabled,
-	refresh,
-}: {
-	target: ChannelViewTarget;
-	disabled: boolean;
-	refresh: () => void;
-}) {
+export function ChannelComposer({ target, disabled }: { target: ChannelViewTarget; disabled: boolean }) {
 	const t = useT();
 	const key = channelDraftKey(target);
 	const draft = useChannelDrafts((state) => state.drafts[key] ?? EMPTY_CHANNEL_DRAFT);
@@ -47,13 +39,9 @@ export function ChannelComposer({
 			remote.generation !== undefined &&
 			!!remote.instanceId);
 	const editor = useRef<ComposerEditorHandle>(null);
-	const active = useRef(key);
-	active.current = key;
 	useEffect(() => {
-		active.current = key;
 		editorOwners.set(key, (editorOwners.get(key) ?? 0) + 1);
 		return () => {
-			if (active.current === key) active.current = "";
 			editorOwners.set(key, (editorOwners.get(key) ?? 1) - 1);
 			queueMicrotask(() => {
 				if (editorOwners.get(key) === 0) {
@@ -71,9 +59,7 @@ export function ChannelComposer({
 		[...text].length <= 1000;
 	const send = () => {
 		if (!canSend) return;
-		void useChannelPosts.getState().send(target, () => {
-			if (active.current === key) refresh();
-		});
+		void useChannelPosts.getState().send(target);
 	};
 	const recipient = `#${target.topic} · ${target.projectRoot} · ${environmentKey(target.environment)}`;
 	const label = `${t("channels.composePlaceholder")} ${recipient}`;
@@ -122,11 +108,7 @@ export function ChannelComposer({
 							<button
 								type="button"
 								disabled={!canRead || pending.inflight}
-								onClick={() =>
-									void useChannelPosts.getState().confirm(target, () => {
-										if (active.current === key) refresh();
-									})
-								}
+								onClick={() => void useChannelPosts.getState().confirm(target)}
 								className="rounded-full px-3 py-1 hover:bg-hover disabled:opacity-40"
 							>
 								{t("channels.postConfirm")}
@@ -136,11 +118,7 @@ export function ChannelComposer({
 							<button
 								type="button"
 								disabled={disabled || pending.inflight}
-								onClick={() =>
-									void useChannelPosts.getState().retry(target, () => {
-										if (active.current === key) refresh();
-									})
-								}
+								onClick={() => void useChannelPosts.getState().retry(target)}
 								className="rounded-full px-3 py-1 hover:bg-hover disabled:opacity-40"
 							>
 								{t("channels.postRetry")}

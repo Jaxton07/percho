@@ -59,7 +59,7 @@ export function SidebarSessionList({
 	hideStatus?: boolean;
 }) {
 	const t = useT();
-	const listRef = useListShift({ collapse: true });
+	const listRef = useListShift({ collapse: true, skip: sessions.length === 0 });
 	const status = !expanded
 		? undefined
 		: paging?.offline
@@ -83,7 +83,7 @@ export function SidebarSessionList({
 				? paging?.loadingStartedAt
 				: undefined;
 	const showProgress = useDelayedCatalogActivity(progressStart);
-	if (expanded && sessions.length === 0 && !status && !paging?.partial) {
+	if (expanded && sessions.length === 0 && !hasMore && !status && !paging?.partial) {
 		return <p className="py-1 pl-[30px] text-ui-12 text-ink-faint">{emptyLabel}</p>;
 	}
 	return (

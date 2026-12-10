@@ -36,11 +36,11 @@ export function ProjectSection({
 		search: string;
 		verified: SessionMeta[];
 		pinnedSessions: readonly string[];
-		known: readonly SessionMeta[];
 	};
 }) {
 	const t = useT();
 	const [adding, setAdding] = useState(false);
+	const addButton = useRef<HTMLButtonElement>(null);
 	const [preview, setPreview] = useState<{ cwd: string; label: string } | null>(null);
 	const [error, setError] = useState<{ cwd: string; label: string } | null>(null);
 	const generation = useRef(0);
@@ -53,9 +53,9 @@ export function ProjectSection({
 		generation.current++;
 		context.current = { activeSessionId, activeCwd, visible };
 	}
-	// Context changes invalidate the confirmation even when the new values are not otherwise used here.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset confirmation on navigation or visibility changes
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset dialogs on navigation or visibility changes
 	useEffect(() => {
+		setAdding(false);
 		setPreview(null);
 		setError(null);
 	}, [activeSessionId, activeCwd, visible]);
@@ -72,7 +72,7 @@ export function ProjectSection({
 	};
 	return (
 		<div>
-			{adding && <AddProjectDialog onClose={() => setAdding(false)} />}
+			{visible && adding && <AddProjectDialog onClose={() => setAdding(false)} returnFocusRef={addButton} />}
 			{visible && preview && (
 				<ConfirmDialog
 					danger
@@ -102,6 +102,7 @@ export function ProjectSection({
 			<div className="group/sect mt-2 flex h-8 items-center gap-[5px] rounded-[7px] px-[6px] text-ui-15 font-medium text-ink-dim">
 				<span className="min-w-0 flex-1 truncate">{t("sidebar.projectsSection")}</span>
 				<button
+					ref={addButton}
 					type="button"
 					aria-label={t("sidebar.addProject")}
 					className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-dim transition-colors hover:bg-hover hover:text-ink"

@@ -27,7 +27,7 @@ vi.mock("./api", () => ({ getPi: () => fixture.local }));
 import { getExecutionApi } from "./environment-api";
 import { getCatalogStore } from "./stores/catalog";
 import { getMcpStore } from "./stores/mcp";
-import { useSessionsStore } from "./stores/sessions";
+import { selectEnvironmentModels, useSessionsStore } from "./stores/sessions";
 import { getSettingsStore } from "./stores/settings";
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "data" };
@@ -81,7 +81,7 @@ it("a late remote model catalog is cached for its owner without replacing the lo
 		label: "Local",
 		authed: true,
 	};
-	useSessionsStore.setState({ activeSessionId: key("remote-session"), models: [] });
+	useSessionsStore.setState({ activeSessionId: key("remote-session") });
 	let complete!: (models: AvailableModel[]) => void;
 	fixture.remote.listModels.mockImplementationOnce(
 		() =>
@@ -90,10 +90,14 @@ it("a late remote model catalog is cached for its owner without replacing the lo
 			}),
 	);
 	const pending = useSessionsStore.getState().loadModels(remote);
-	useSessionsStore.setState({ activeSessionId: null, newSessionDraft: null, models: [model] });
+	useSessionsStore.setState({
+		activeSessionId: null,
+		newSessionDraft: null,
+		modelsByEnvironment: { [environmentKey(LOCAL_ENVIRONMENT)]: [model] },
+	});
 	complete([]);
 	await pending;
-	expect(useSessionsStore.getState().models).toEqual([model]);
-	expect(useSessionsStore.getState().modelsByEnvironment[environmentKey(remote)]).toEqual([]);
+	expect(selectEnvironmentModels(useSessionsStore.getState())).toEqual([model]);
+	expect(selectEnvironmentModels(useSessionsStore.getState(), remote)).toEqual([]);
 	expect(fixture.local.listModels).not.toHaveBeenCalled();
 });

@@ -6,6 +6,7 @@ const fixture = vi.hoisted(() => ({
 	cleanup: [] as (() => void)[],
 	reset: [] as (() => void)[],
 	read: vi.fn(),
+	readLegacy: vi.fn(),
 	save: vi.fn(),
 	loaded: vi.fn(),
 	open: vi.fn(),
@@ -24,10 +25,18 @@ function trackStore<T>(store: StoreApi<T>): StoreApi<T> {
 	return store;
 }
 vi.mock("../api", () => ({
-	getPi: () => ({ loadEnvironmentUiState: fixture.read, saveEnvironmentUiState: fixture.save }),
+	getPi: () => ({
+		loadEnvironmentUiState: fixture.read,
+		loadUiState: fixture.readLegacy,
+		saveEnvironmentUiState: fixture.save,
+	}),
 }));
 vi.mock("../environment-api", () => ({
-	getExecutionApi: () => ({ getLoadedSessions: fixture.loaded, verifySessionCatalog: fixture.verify }),
+	getExecutionApi: () => ({
+		getLoadedSessions: fixture.loaded,
+		verifySessionCatalog: fixture.verify,
+		getDailyDir: async () => null,
+	}),
 }));
 vi.mock("./projects", async () => {
 	const { create } = await import("zustand");
@@ -70,6 +79,7 @@ vi.mock("./session-workspace", async () => {
 				activeFile: null,
 				recentFile: null,
 				epoch: 0,
+				hydrateFromSnapshot: (members: { file: string; sessionId: string }[]) => set({ members }),
 				removeMember: (file: string) =>
 					set((state: { members: { file: string; sessionId: string }[] }) => ({
 						members: state.members.filter((item) => item.file !== file),
@@ -153,11 +163,32 @@ describe("mixed navigation cold start", () => {
 		fixture.read.mockRejectedValueOnce(new Error("read failed"));
 		const api = await import("./environment-ui-restore");
 		await api.initEnvironmentUiState();
-		api.startEnvironmentUiPersistence();
+		await api.finishNavigationRestore();
 		(await stores()).prefs.setState({ lastCwd: "/changed" });
 		expect(fixture.save).not.toHaveBeenCalled();
-		await api.initEnvironmentUiState();
+		fixture.read.mockRejectedValueOnce(new Error("still unreadable"));
+		await api.retryNavigationPersistence();
+		expect(fixture.save).not.toHaveBeenCalled();
+		await api.retryNavigationPersistence();
 		expect((await stores()).projects.getState().addedProjects).toEqual(snapshot().projects);
+		expect(fixture.save.mock.calls.at(-1)?.[0].state.projects).toEqual(snapshot().projects);
+	});
+
+	it("does not convert an unreadable legacy workspace into an empty mixed snapshot on retry", async () => {
+		fixture.read.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(null);
+		fixture.readLegacy.mockRejectedValueOnce(new Error("legacy read failed"));
+		const api = await import("./environment-ui-restore");
+		const { useNavigationPersistenceStatus: status } = await import("./navigation-persistence-status");
+		await api.initEnvironmentUiState();
+		await api.retryNavigationPersistence();
+		expect(fixture.save).not.toHaveBeenCalled();
+		expect(status.getState().read).toBe("error");
+
+		const file = "/legacy/preserved.jsonl";
+		fixture.readLegacy.mockResolvedValueOnce({ sessionWorkspace: { files: [file] } });
+		await api.retryNavigationPersistence();
+		expect(fixture.save.mock.calls[0]?.[0].state.workspace.members).toEqual([{ file, sessionId: file }]);
+		expect(status.getState().read).toBe("ready");
 	});
 
 	it("waits for the actual projection acknowledgement and retains pending after failure", async () => {
@@ -241,6 +272,30 @@ describe("mixed navigation cold start", () => {
 		expect((await api.flushEnvironmentUiState()).lastCwd).toBe("/second");
 	});
 
+	it("keeps a failed save visible during retry and never reloads navigation on write retry", async () => {
+		const api = await import("./environment-ui-restore");
+		const { useNavigationPersistenceStatus: status } = await import("./navigation-persistence-status");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		fixture.save.mockRejectedValueOnce(new Error("not saved"));
+		(await stores()).prefs.setState({ lastCwd: "/edited" });
+		await expect(api.flushEnvironmentUiState()).rejects.toThrow("not saved");
+		let acknowledge!: () => void;
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					acknowledge = resolve;
+				}),
+		);
+		const retry = api.retryNavigationPersistence();
+		expect(status.getState().saveError).toBe(true);
+		acknowledge();
+		await retry;
+		expect(status.getState().saveError).toBe(false);
+		expect(fixture.read).toHaveBeenCalledOnce();
+		expect(api.getLastSavedEnvironmentUiState()?.lastCwd).toBe("/edited");
+	});
+
 	it("can retry after the native save throws synchronously", async () => {
 		const api = await import("./environment-ui-restore");
 		await api.initEnvironmentUiState();
@@ -321,6 +376,30 @@ describe("mixed navigation cold start", () => {
 		await expect((await import("../lib/daily")).flushDailyDirectories()).rejects.toThrow(
 			"Invalid navigation preferences",
 		);
+	});
+
+	it("does not clear a newer invalid navigation warning when an older write is acknowledged", async () => {
+		const api = await import("./environment-ui-restore");
+		const { useNavigationPersistenceStatus: status } = await import("./navigation-persistence-status");
+		await api.initEnvironmentUiState();
+		await api.flushEnvironmentUiState();
+		let acknowledge!: () => void;
+		fixture.save.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve) => {
+					acknowledge = resolve;
+				}),
+		);
+		const { projects } = await stores();
+		projects.setState({ addedProjects: ["/valid"] });
+		const valid = api.flushEnvironmentUiState();
+		projects.setState({ addedProjects: [""] });
+		acknowledge();
+		await valid;
+		expect(status.getState().saveError).toBe(true);
+		projects.setState({ addedProjects: ["/valid"] });
+		await api.flushEnvironmentUiState();
+		expect(status.getState().saveError).toBe(false);
 	});
 
 	it("flushes learned classification through the existing writer before restart without a binding", async () => {
@@ -457,7 +536,7 @@ describe("mixed navigation cold start", () => {
 			members: [{ file: "/legacy/a.jsonl", sessionId: "a" }],
 			activeFile: "/legacy/a.jsonl",
 		});
-		api.startEnvironmentUiPersistence();
+		await api.finishNavigationRestore();
 		expect(fixture.save.mock.calls[0]?.[0].state.workspace.members[0].file).toBe("/legacy/a.jsonl");
 	});
 	it("serializes mixed order writes and keeps the last reorder while a save is pending", async () => {
@@ -503,7 +582,7 @@ describe("mixed navigation cold start", () => {
 it("explicit retry clears an invalid-projection error after returning to the already saved state", async () => {
 	const api = await import("./environment-ui-restore");
 	await api.initEnvironmentUiState();
-	api.startEnvironmentUiPersistence();
+	await api.finishNavigationRestore();
 	await api.flushEnvironmentUiState();
 	const s = await stores(),
 		before = [...s.projects.getState().addedProjects];

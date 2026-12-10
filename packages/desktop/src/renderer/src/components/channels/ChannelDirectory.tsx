@@ -5,6 +5,7 @@ import { environmentLabel } from "../../lib/environment-label";
 import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ChevronRightIcon, InfoIcon, WarningIcon } from "../icons";
 import { RemoteCloudIcon } from "../remote/RemoteCloudIcon";
@@ -32,7 +33,7 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 	const [environment, setEnvironment] = useState<EnvironmentRef>(LOCAL_ENVIRONMENT);
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const status = useRemoteConnectionStore((state) => state.status);
-	const connectionPanelOpen = useRemoteConnectionStore((state) => state.open);
+	const connectionPanelOpen = useLocalSettingsStore((state) => state.open && state.category === "remote");
 	const label = (ref: EnvironmentRef) =>
 		environmentLabel(ref, records, t("channels.local"), t("remote.unavailableEnvironment"));
 	const online = (ref: EnvironmentRef) =>

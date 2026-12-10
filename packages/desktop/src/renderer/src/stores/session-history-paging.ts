@@ -73,6 +73,10 @@ export function installOlderHistory(
 				[sessionId]: {
 					...current,
 					messages: [...older, ...current.messages],
+					retryReservation: current.retryReservation && {
+						...current.retryReservation,
+						index: current.retryReservation.index + older.length,
+					},
 					history: page.history,
 					historyFetch: undefined,
 				},

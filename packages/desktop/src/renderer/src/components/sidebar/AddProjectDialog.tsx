@@ -1,17 +1,27 @@
+import { type RefObject, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { type RemoteProjectEntry, useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
+import { RemoteProjectPicker } from "../remote/RemoteProjectPicker";
 import { Button } from "../ui/Button";
 
 export function AddProjectDialog({
 	onClose,
 	onLocalProject,
+	returnFocusRef,
 }: {
 	onClose: () => void;
 	onLocalProject?: () => Promise<void>;
+	returnFocusRef: RefObject<HTMLElement | null>;
 }) {
 	const t = useT();
+	const [remoteEntry, setRemoteEntry] = useState<RemoteProjectEntry>();
+	useEffect(() => () => remoteEntry?.cancelValidation(), [remoteEntry]);
+
+	if (remoteEntry)
+		return <RemoteProjectPicker entry={remoteEntry} onClose={onClose} returnFocusRef={returnFocusRef} />;
 	return createPortal(
 		<div
 			role="dialog"
@@ -34,8 +44,13 @@ export function AddProjectDialog({
 					</Button>
 					<Button
 						onClick={() => {
-							onClose();
-							useRemoteConnectionStore.getState().setOpen(true);
+							const remote = useRemoteConnectionStore.getState();
+							if (remote.status.state === "connected" && remote.status.environment) {
+								setRemoteEntry(remote.beginProjectEntry());
+							} else {
+								onClose();
+								useLocalSettingsStore.getState().openRemoteManagement();
+							}
 						}}
 					>
 						{t("remote.remoteProject")}

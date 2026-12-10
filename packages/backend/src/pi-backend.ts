@@ -3235,6 +3235,12 @@ export class PiBackend {
 			entry.session
 				.retryLastFailedTurn(ref, {
 					preflightResult: () => {
+						let live = this.liveTranscripts.get(sessionId);
+						if (!live) {
+							live = new LiveTranscript();
+							this.liveTranscripts.set(sessionId, live);
+						}
+						live.startManualRecovery();
 						accepted = true;
 						void this.resumeAutomaticDelivery(entry).then(resolve, reject);
 					},

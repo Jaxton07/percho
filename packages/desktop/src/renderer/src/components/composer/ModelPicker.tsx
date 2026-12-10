@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useActiveModelInfo, useThinkingLevelState } from "../../hooks/use-session-state";
 import { useT } from "../../i18n";
 import { thinkingLevelKey } from "../../lib/thinking";
-import { useSessionsStore } from "../../stores/sessions";
+import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions";
 import { CheckIcon, ChevronDownIcon, CloseIcon, SearchIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { filterModelGroups, type ModelGroup } from "./model-filter";
@@ -25,8 +25,7 @@ function modelKey(m: AvailableModel): string {
 /** 输入框模型快速切换：chip 按钮 + 向上弹出分组列表（带搜索过滤 + ↑↓/Enter 键盘导航） */
 export function ModelPicker() {
 	const t = useT();
-	const models = useSessionsStore((s) => s.models);
-	// 每个会话独立持有模型：当前会话覆写 ?? 全局默认 → models 表解析（useActiveModelInfo 收拢点）
+	const models = useSessionsStore(selectEnvironmentModels);
 	const current = useActiveModelInfo() ?? null;
 	const setCurrentModel = useSessionsStore((s) => s.setCurrentModel);
 	// chip 上的档位后缀 + 底部横条共用同一份状态（clamp 只作用于显示，不回写）

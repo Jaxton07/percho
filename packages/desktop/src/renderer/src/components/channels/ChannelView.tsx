@@ -1,7 +1,6 @@
-import { environmentKey } from "@percho/shared";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import type { ChannelViewTarget } from "../../stores/channel-navigation";
+import { type ChannelViewTarget, channelTargetKey } from "../../stores/channel-target";
 import { ChannelComposer } from "./ChannelComposer";
 import { ChannelMessageList } from "./ChannelMessageList";
 import { useChannelHistory } from "./use-channel-history";
@@ -55,16 +54,12 @@ function makeAnchor(
 	};
 }
 
-export function channelTargetKey(target: ChannelViewTarget) {
-	return JSON.stringify([
-		environmentKey(target.environment),
-		target.databaseId,
-		target.projectRoot,
-		target.topic,
-	]);
+export function ChannelView({ target }: { target: ChannelViewTarget }) {
+	const targetKey = channelTargetKey(target);
+	return <ChannelPage key={targetKey} target={target} targetKey={targetKey} />;
 }
 
-export function ChannelView({ target }: { target: ChannelViewTarget }) {
+function ChannelPage({ target, targetKey: key }: { target: ChannelViewTarget; targetKey: string }) {
 	const t = useT();
 	const history = useChannelHistory(target);
 	const scroll = useRef<HTMLElement | null>(null);
@@ -79,7 +74,6 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 	const anchor = useRef<ScrollAnchor | null>(null);
 	const frame = useRef<number | null>(null);
 	const snapshotFrame = useRef<number | null>(null);
-	const key = channelTargetKey(target);
 	const saved = useRef(scrollPositions.get(key));
 	const follow = useRef(saved.current?.follow ?? true);
 	const restored = useRef(false);
@@ -348,7 +342,6 @@ export function ChannelView({ target }: { target: ChannelViewTarget }) {
 						history.page.archived ||
 						!!history.error
 					}
-					refresh={history.refresh}
 				/>
 			</div>
 		</div>

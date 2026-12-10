@@ -52,7 +52,7 @@ beforeEach(() => {
 				child.stdout.write("hostname server\nuser developer\nport 22\n");
 				child.emit("close", 0);
 			});
-		else if (args.at(-1)?.includes("command -v node"))
+		else if (args.at(-1)?.includes("process.report.getReport()"))
 			queueMicrotask(() => {
 				child.stdout.write(
 					JSON.stringify({
@@ -345,11 +345,13 @@ describe("SSH runtime boundary", () => {
 		).rejects.toThrow("concrete SSH Host alias");
 		expect(fixture.spawn).not.toHaveBeenCalled();
 	});
-	it("accepts a remote runtime that omits optional navigation methods", async () => {
+	it("accepts a remote runtime that omits optional navigation and directory methods", async () => {
 		const info = fixture.info as RuntimeInfo;
 		fixture.info = {
 			...info,
-			methods: info.methods.filter((method) => method !== "getSessionNavigation"),
+			methods: info.methods.filter(
+				(method) => !["getSessionNavigation", "listProjectDirectories"].includes(method),
+			),
 		};
 		const connection = await SshRuntimeConnection.connect("company", {
 			signal: new AbortController().signal,

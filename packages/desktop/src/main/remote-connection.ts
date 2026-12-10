@@ -5,12 +5,16 @@ import {
 	inspectSshRuntimeRelease,
 	installSshRuntime,
 	preflightSsh,
+	probeSshBootstrapHost,
 	RemoteMutationUnknownError,
 	remoteAuthGuide,
+	resolveSshNode,
 	resolveSshTarget,
+	type SshBootstrapHost,
 	SshRuntimeConnection,
 	selectSshRuntime,
 	sshFailureKind,
+	stageSshManagedNode,
 	stopSshRuntime,
 } from "@percho/backend";
 import {
@@ -43,6 +47,7 @@ import { sendToRenderer } from "./ipc/send";
 import { RemoteCatalog } from "./remote-catalog";
 import {
 	downloadRuntimeArtifact,
+	managedNodeArtifact,
 	type RuntimeManifest,
 	readRuntimeManifest,
 } from "./remote-runtime-download";
@@ -52,6 +57,12 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const identityError = (error: unknown) => /identity|saved SSH|catalog|target changed/i.test(message(error));
 const targetEquals = (a: SshPreflight["target"], b: SshPreflight["target"]) =>
 	a.hostname === b.hostname && a.user === b.user && a.port === b.port;
+
+type SshIdentity = Pick<
+	SshPreflight,
+	"target" | "uid" | "agentDir" | "agentDataExists" | "environmentId" | "serviceState" | "service"
+>;
+type NodePreparation = { host: SshBootstrapHost; artifact: ReturnType<typeof managedNodeArtifact> };
 const environmentFor = (
 	record: RemoteConnectionRecord,
 ): Extract<EnvironmentRef, { kind: "ssh" }> | undefined =>
@@ -343,7 +354,9 @@ export class RemoteConnectionManager {
 				jobs.length > 0 &&
 				this.status.state !== "connected" &&
 				this.status.state !== "checking" &&
-				!["checkingVersion", "preparing", "downloading"].includes(this.status.phase ?? "");
+				!["checkingVersion", "preparing", "downloading", "preparingNode", "downloadingNode"].includes(
+					this.status.phase ?? "",
+				);
 			this.autoConnect = false;
 			this.clearTransport();
 			this.update({
@@ -372,10 +385,10 @@ export class RemoteConnectionManager {
 		});
 		await Promise.allSettled([...cleanup.jobs, cleanup.closing]);
 	}
-	preflight(command: RemoteRecordCommand): Promise<SshPreflight> {
+	preflight(command: RemoteRecordCommand): Promise<SshPreflight | null> {
 		return this.trackWork(command.generation + 1, this.check(command));
 	}
-	private async check(command: RemoteRecordCommand): Promise<SshPreflight> {
+	private async check(command: RemoteRecordCommand): Promise<SshPreflight | null> {
 		await this.ensure();
 		const { record, generation, signal } = await this.serial(() => {
 			const record = this.assert(command);
@@ -387,11 +400,20 @@ export class RemoteConnectionManager {
 			await this.closing;
 			await this.authorizeIntent(signal);
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
-			const probe = await preflightSsh(record.alias, signal);
-			if (!this.current(generation)) throw new Error("SSH check cancelled");
-			await this.checkIdentity(record, probe, signal);
+			const result = await this.probeRemote(record, signal);
 			if (!this.current(generation)) throw new Error("SSH check cancelled");
 			this.controller = undefined;
+			if ("host" in result) {
+				this.update({
+					...this.status,
+					state: "disconnected",
+					nodePreparationNeeded: true,
+					detectedTarget: result.host.target,
+					detectedPlatform: { platform: "linux", arch: result.host.arch, glibc: result.host.glibc },
+				});
+				return null;
+			}
+			const probe = result;
 			const maintenanceKey = maintenanceIdentityKey(probe);
 			if (probe.ownerReleased === true) this.unconfirmedStops.delete(maintenanceKey);
 			this.update({
@@ -402,6 +424,7 @@ export class RemoteConnectionManager {
 			});
 			return probe;
 		} catch (error) {
+			if (signal.aborted) throw new Error("SSH check cancelled");
 			this.fail(error, generation);
 			throw error;
 		}
@@ -467,7 +490,7 @@ export class RemoteConnectionManager {
 	}
 	private async checkIdentity(
 		record: RemoteConnectionRecord,
-		probe: SshPreflight,
+		probe: SshIdentity,
 		signal: AbortSignal,
 	): Promise<void> {
 		if (probe.agentDataExists && !probe.environmentId)
@@ -513,6 +536,91 @@ export class RemoteConnectionManager {
 				!targetEquals(this.approvedTarget.target, probe.target))
 		)
 			throw new Error("Remote target changed after confirmation");
+	}
+	private async probeRemote(
+		record: RemoteConnectionRecord,
+		signal: AbortSignal,
+	): Promise<SshPreflight | NodePreparation> {
+		let probe: SshPreflight | undefined;
+		try {
+			const current = await preflightSsh(record.alias, signal);
+			checkSshRequirements(current);
+			probe = current;
+		} catch (error) {
+			if (!message(error).startsWith("NODE_REQUIRED:")) throw error;
+		}
+		signal.throwIfAborted();
+		if (probe) {
+			await this.checkIdentity(record, probe, signal);
+			return probe;
+		}
+		const host = await probeSshBootstrapHost(record.alias, signal);
+		await this.checkIdentity(record, host, signal);
+		const artifact = managedNodeArtifact(host.arch);
+		const node = await resolveSshNode(host, signal, artifact);
+		return node ? this.probePreparedNode(record, host, node, signal) : { host, artifact };
+	}
+	private async probePreparedNode(
+		record: RemoteConnectionRecord,
+		host: SshBootstrapHost,
+		node: string,
+		signal: AbortSignal,
+	): Promise<SshPreflight> {
+		const probe = await preflightSsh(record.alias, signal, node);
+		checkSshRequirements(probe);
+		if (
+			maintenanceIdentityKey(probe) !== maintenanceIdentityKey(host) ||
+			probe.home !== host.home ||
+			probe.arch !== host.arch ||
+			Boolean(probe.agentDataExists) !== host.agentDataExists
+		)
+			throw new Error("Remote identity changed during Node preparation");
+		await this.checkIdentity(record, probe, signal);
+		return probe;
+	}
+	private async prepareNode(
+		record: RemoteConnectionRecord,
+		{ host, artifact }: NodePreparation,
+		manifest: RuntimeManifest,
+		generation: number,
+		signal: AbortSignal,
+	): Promise<SshPreflight> {
+		this.phase(generation, "preparingNode");
+		const archive = await this.distribution.download(artifact, signal, () => {
+			if (this.current(generation)) this.phase(generation, "downloadingNode");
+		});
+		await this.authorizeIntent(signal);
+		this.phase(generation, "preparingNode");
+		const stage = await stageSshManagedNode(host, artifact, archive, signal, (phase) => {
+			if (this.current(generation))
+				this.phase(generation, phase === "uploading" ? "uploadingNode" : "installingNode");
+		});
+		try {
+			this.phase(generation, "installingNode");
+			const probe = await this.probePreparedNode(record, host, stage.node, signal);
+			if (!this.current(generation)) throw new Error("SSH connection cancelled");
+			this.update({
+				...this.status,
+				runtimeUpdate: {
+					fromReleaseId: probe.service?.releaseId ?? probe.installedReleaseId,
+					toReleaseId: manifest.releaseId,
+				},
+			});
+			this.checkVersion(probe, manifest);
+			const owner = probe.service?.controller;
+			if (owner && owner.clientTag !== this.clientTag)
+				throw new Error("BUSY: Remote runtime is controlled by another desktop");
+			const key = maintenanceIdentityKey(probe);
+			if (probe.ownerReleased !== true && this.unconfirmedStops.has(key))
+				throw new Error("Remote service stop is unconfirmed; verify ownership release before installation");
+			if (probe.serviceState !== "running" && !isRemoteServiceStopped(probe))
+				throw new Error("Runtime owner may be active but unreachable; verify ownership before installation");
+			await this.authorizeIntent(signal);
+			const node = await stage.publish(signal);
+			return await this.probePreparedNode(record, host, node, signal);
+		} finally {
+			await stage.dispose();
+		}
 	}
 	async confirmTarget(command: RemoteTokenCommand): Promise<RemoteConnectionStatus> {
 		await this.ensure();
@@ -581,7 +689,7 @@ export class RemoteConnectionManager {
 			arch: initial.arch,
 		};
 		const fresh = async () => {
-			const probe = await preflightSsh(record.alias, signal);
+			const probe = await preflightSsh(record.alias, signal, initial.node);
 			if (!this.current(generation)) throw new Error("SSH connection cancelled");
 			checkSshRequirements(probe);
 			await this.checkIdentity(record, probe, signal);
@@ -663,31 +771,32 @@ export class RemoteConnectionManager {
 			await this.closing;
 			await this.authorizeIntent(signal);
 			this.phase(generation, "checkingVersion");
-			let probe = await preflightSsh(record.alias, signal);
+			const result = await this.probeRemote(record, signal);
 			if (!this.current(generation)) return this.status;
-			checkSshRequirements(probe);
-			await this.checkIdentity(record, probe, signal);
-			if (!this.current(generation)) return this.status;
-			const maintenanceKey = maintenanceIdentityKey(probe);
-			if (probe.ownerReleased === true) this.unconfirmedStops.delete(maintenanceKey);
-			this.update({
-				...this.status,
-				preflight: probe,
-				stopUnconfirmed: this.unconfirmedStops.has(maintenanceKey),
-			});
 			if (record.binding && !record.binding.target && !this.approvedTarget) {
 				if (automatic) throw new Error("Saved SSH target requires manual identity confirmation");
 				return this.update({
 					...this.status,
 					state: "disconnected",
 					phase: undefined,
-					targetConfirmation: { token: randomUUID(), target: probe.target },
+					targetConfirmation: {
+						token: randomUUID(),
+						target: "host" in result ? result.host.target : result.target,
+					},
 				});
 			}
 			const manifest = await this.distribution.manifest();
 			if (!this.current(generation)) return this.status;
+			let probe =
+				"host" in result ? await this.prepareNode(record, result, manifest, generation, signal) : result;
+			if (!this.current(generation)) return this.status;
+			const maintenanceKey = maintenanceIdentityKey(probe);
+			if (probe.ownerReleased === true) this.unconfirmedStops.delete(maintenanceKey);
 			this.update({
 				...this.status,
+				phase: "checkingVersion",
+				preflight: probe,
+				stopUnconfirmed: this.unconfirmedStops.has(maintenanceKey),
 				runtimeUpdate: {
 					fromReleaseId: probe.service?.releaseId ?? probe.installedReleaseId,
 					toReleaseId: manifest.releaseId,

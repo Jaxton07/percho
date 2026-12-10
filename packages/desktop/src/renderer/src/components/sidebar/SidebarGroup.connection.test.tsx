@@ -13,6 +13,7 @@ import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SidebarGroup } from "./SidebarGroup";
 import type { SidebarBatching } from "./useSidebarBatching";
@@ -76,7 +77,7 @@ async function render(expanded = true) {
 				group={group}
 				activeSessionId={null}
 				batching={{ ...batching, isExpanded: () => expanded }}
-				paging={{ search: "", verified: [], pinnedSessions: [], known: [] }}
+				paging={{ search: "", verified: [], pinnedSessions: [] }}
 			/>,
 		),
 	);
@@ -118,9 +119,8 @@ beforeEach(() => {
 	useSessionsStore.setState({ sessions: [] });
 	useChannelNavigation.setState({ sidebarMode: "sessions" });
 	useUiPreferencesStore.setState({ sidebarCollapsed: false });
+	useLocalSettingsStore.setState({ open: false, remoteManagement: null });
 	useRemoteConnectionStore.setState({
-		open: false,
-		targetEnvironment: null,
 		catalog: {
 			epoch: "test",
 			revision: 1,
@@ -158,13 +158,40 @@ it("keeps a cached empty search visible after disconnecting", async () => {
 				group={group}
 				activeSessionId={null}
 				batching={batching}
-				paging={{ search: "missing", verified: [], pinnedSessions: [], known: [] }}
+				paging={{ search: "missing", verified: [], pinnedSessions: [] }}
 			/>,
 		),
 	);
 	expectOnlyOffline();
 	await openStatus();
 	expect(dialogButton("remote.ux.details")).toBeUndefined();
+});
+
+it.each([true, false])("allows continuation of an empty page (has a later match: %s)", async (match) => {
+	status("connected");
+	api.querySessionCatalog
+		.mockResolvedValueOnce({ sessions: [], revision: "1", complete: true, errors: 0, nextCursor: "next" })
+		.mockResolvedValueOnce({
+			...result("needle"),
+			sessions: match ? [session("needle")] : [],
+			complete: true,
+		});
+	await act(async () =>
+		root.render(
+			<SidebarGroup
+				group={group}
+				activeSessionId={null}
+				batching={batching}
+				paging={{ search: "needle", verified: [], pinnedSessions: [] }}
+			/>,
+		),
+	);
+	expect(container.textContent).not.toContain("sidebar.noSessions");
+	const more = container.querySelector<HTMLButtonElement>("[data-sidebar-show-more]");
+	expect(more?.disabled).toBe(false);
+	await act(async () => more?.click());
+	if (match) expect(container.textContent).toContain("needle");
+	else expect(container.querySelector("[data-sidebar-group-key]")).toBeNull();
 });
 
 it("offline initially does not query or show partial, retry or loading", async () => {
@@ -186,8 +213,7 @@ it("retains cached rows and cursor, disables more and has no offline settings ac
 	expect(container.querySelector<HTMLButtonElement>("[data-sidebar-show-more]")?.disabled).toBe(true);
 	await openStatus();
 	expect(dialogButton("remote.ux.details")).toBeUndefined();
-	expect(useRemoteConnectionStore.getState().open).toBe(false);
-	expect(useRemoteConnectionStore.getState().targetEnvironment).toBeNull();
+	expect(useLocalSettingsStore.getState().open).toBe(false);
 	expect(api.remoteConnect).not.toHaveBeenCalled();
 	expect(api.querySessionCatalog).not.toHaveBeenCalled();
 });

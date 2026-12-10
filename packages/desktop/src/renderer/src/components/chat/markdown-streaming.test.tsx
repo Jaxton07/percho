@@ -149,6 +149,21 @@ describe("切换会话后的流式正文", () => {
 		expect(container.textContent).toContain(existing);
 	});
 
+	it("只让单空格的大段历史纯文本使用普通换行，保留正文和连续空格", async () => {
+		const prose = "Synthetic output. ".repeat(4096);
+		await renderMessage(prose, false);
+		expect(container.querySelector("[data-single-spaced-prose] .text-node")?.textContent).toBe(
+			prose.trimEnd(),
+		);
+		await renderMessage(`${prose}two  spaces`, false);
+		expect(container.querySelector("[data-single-spaced-prose]")).toBeNull();
+		expect(container.textContent).toContain("two  spaces");
+		await renderMessage("short text", false);
+		expect(container.querySelector("[data-single-spaced-prose]")).toBeNull();
+		await renderMessage(prose, true, "stream");
+		expect(container.querySelector("[data-single-spaced-prose]")).toBeNull();
+	});
+
 	it("已完成的历史正文直接显示，调整代码字号也不重播", async () => {
 		await renderMessage(existing, false);
 		expect(container.textContent).toContain(existing);

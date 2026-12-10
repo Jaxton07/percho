@@ -9,6 +9,27 @@ type Target = { redirect: URL; state: string | null };
 const PKCE = /^[A-Za-z0-9_-]{43}$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 
+const CALLBACK_STYLE = `
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #18181b; color: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: center; }
+main { max-width: 440px; }
+svg { width: 88px; height: 88px; }
+h1 { margin: 24px 0 12px; font-size: 24px; font-weight: 600; }
+p { margin: 0; color: #a1a1aa; font-size: 15px; line-height: 1.6; }
+`;
+const CALLBACK_STYLE_HASH = createHash("sha256").update(CALLBACK_STYLE).digest("base64");
+
+export function callbackPage(language: "zh" | "en"): string {
+	const title = language === "zh" ? "已返回 Percho" : "Return to Percho";
+	const description =
+		language === "zh"
+			? "请在 Percho 中查看登录结果。现在可以关闭此页面。"
+			: "Check Percho for the sign-in result. You can close this page now.";
+	return `<!doctype html><html lang="${language === "zh" ? "zh-CN" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Percho</title><style>${CALLBACK_STYLE}</style></head><body><main>
+<svg viewBox="0 0 1024 1024" aria-label="Percho" role="img"><rect x="64" y="64" width="896" height="896" rx="220" fill="#fff"/><g fill="none" stroke="#b9bac1" stroke-width="5" stroke-dasharray="10 12" stroke-linecap="round" stroke-linejoin="round"><path d="M512 503.835L285.726 634.474M512 503.835L738.274 634.474M512 258.886L512 503.835"/></g><g fill="none" stroke="#73737b" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M512 258.886L285.726 634.474L512 765.114M512 258.886L738.274 634.474L512 765.114"/><path d="M512 258.886L512 765.114"/></g></svg>
+<h1>${title}</h1><p>${description}</p></main></body></html>`;
+}
+
 function uniqueParams(params: URLSearchParams): boolean {
 	return new Set(params.keys()).size === [...params.keys()].length;
 }
@@ -182,17 +203,11 @@ export class LoginCallbackReceiver {
 						"content-type": "text/html; charset=utf-8",
 						"cache-control": "no-store",
 						"referrer-policy": "no-referrer",
-						"content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+						"content-security-policy": `default-src 'none'; style-src 'sha256-${CALLBACK_STYLE_HASH}'; frame-ancestors 'none'`,
 						"x-content-type-options": "nosniff",
 						connection: "close",
 					});
-					response.end(
-						accepted
-							? this.language() === "zh"
-								? "<!doctype html><meta charset=utf-8><title>Percho</title><p>已返回 Percho，可关闭此页。请在 Percho 中查看登录结果。</p>"
-								: "<!doctype html><meta charset=utf-8><title>Percho</title><p>Return to Percho. You can close this page. Check Percho for the sign-in result.</p>"
-							: "Not found",
-					);
+					response.end(accepted ? callbackPage(this.language()) : "Not found");
 					if (accepted) {
 						void this.stop(flow, request.socket);
 						this.deliver({ loginId: flow.request.loginId, url });

@@ -6,7 +6,7 @@ import { CHANNEL_TABLE, SUBSCRIPTION_TABLE } from "./ipc-channels";
 export const REMOTE_PROTOCOL_VERSION = 3;
 export const REMOTE_OUTCOME_UNKNOWN = "[PERCHO_REMOTE_OUTCOME_UNKNOWN]";
 export const EXECUTION_EVENT_CONTRACT_VERSION = 9;
-export const OPTIONAL_EXECUTION_METHODS = ["getSessionNavigation"] as const;
+export const OPTIONAL_EXECUTION_METHODS = ["getSessionNavigation", "listProjectDirectories"] as const;
 export function executionContract() {
 	return {
 		eventContract: EXECUTION_EVENT_CONTRACT_VERSION,
@@ -143,6 +143,10 @@ export interface RemoteEventBoundary {
 	generation: number;
 }
 export type RemoteConnectionPhase =
+	| "preparingNode"
+	| "downloadingNode"
+	| "uploadingNode"
+	| "installingNode"
 	| "checkingVersion"
 	| "preparing"
 	| "downloading"
@@ -176,6 +180,10 @@ export interface RemoteConnectionStatus {
 	operationsTruncated?: boolean;
 	state: "disconnected" | "checking" | "connecting" | "stopping" | "reconnecting" | "connected" | "error";
 	preflight?: SshPreflight;
+	/** Read-only detection confirmed the target but found no usable Node. */
+	nodePreparationNeeded?: boolean;
+	detectedTarget?: SshPreflight["target"];
+	detectedPlatform?: Pick<SshPreflight, "platform" | "arch" | "glibc">;
 	installation?: { token: string; releaseId: string; bytes: number; directory: string };
 	errorKind?:
 		| "network"

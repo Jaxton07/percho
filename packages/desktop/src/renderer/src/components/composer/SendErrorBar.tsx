@@ -1,6 +1,6 @@
 import type { EnvironmentRef, UiError } from "@percho/shared";
 import { type MessageKey, useT } from "../../i18n";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { ErrorCard } from "../chat/ErrorCard";
 import { RefreshIcon } from "../icons";
 
@@ -29,7 +29,7 @@ export function SendErrorBar({
 				<button
 					type="button"
 					className="error-note-act"
-					onClick={() => useRemoteConnectionStore.getState().setOpen(true, environment)}
+					onClick={() => useLocalSettingsStore.getState().openRemoteManagement(environment)}
 				>
 					{t("remote.check")}
 				</button>

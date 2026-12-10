@@ -4,6 +4,7 @@ import { useT } from "../../i18n";
 import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import type { SidebarSessionPaging } from "../sidebar/SidebarSessionList";
 import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
@@ -22,7 +23,7 @@ export function RemoteEnvironmentIndicator({
 }) {
 	const t = useT();
 	const status = useRemoteConnectionStore((state) => state.status);
-	const connectionPanelOpen = useRemoteConnectionStore((state) => state.open);
+	const connectionPanelOpen = useLocalSettingsStore((state) => state.open && state.category === "remote");
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const sidebarMode = useChannelNavigation((state) => state.sidebarMode);
 	const collapsed = useUiPreferencesStore((state) => state.sidebarCollapsed);

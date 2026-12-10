@@ -4,7 +4,7 @@ import {
 	getChannelHistorySnapshot,
 	mergeChannelHistoryPage,
 	mergeConfirmedChannelMessage,
-} from "./channel-history-cache";
+} from "../../stores/channel-history-cache";
 
 it("keeps acknowledged IDs separate from the queried frontier and sorts large IDs exactly", () => {
 	const target = {

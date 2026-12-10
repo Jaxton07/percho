@@ -1,4 +1,5 @@
 import {
+	type EnvironmentRef,
 	environmentEntityRef,
 	isRemoteConnectionBusy,
 	type RemoteAddCommand,
@@ -12,7 +13,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { type RemoteProjectEntry, useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { SettingsIcon } from "../icons/SettingsIcon";
 import { ContextMenu } from "../ui/ContextMenu";
@@ -22,19 +23,14 @@ import { Tooltip } from "../ui/Tooltip";
 import { RemoteActionError } from "./RemoteActionError";
 import { RemoteAddDialog } from "./RemoteAddDialog";
 import { RemoteModal } from "./RemoteModal";
+import { RemoteModelReminder } from "./RemoteModelReminder";
+import { RemoteProjectPicker } from "./RemoteProjectPicker";
 import "./remote.css";
-
-export function RemoteConnectionDialog() {
-	const open = useRemoteConnectionStore((state) => state.open);
-	useEffect(() => {
-		if (open) useLocalSettingsStore.getState().openWith("remote");
-	}, [open]);
-	return null;
-}
 
 type Dialog =
 	| { type: "add"; observation: Omit<RemoteAddCommand, "alias"> }
-	| { type: "details" | "project"; record: RemoteConnectionRecord }
+	| { type: "details"; record: RemoteConnectionRecord }
+	| { type: "project"; entry: RemoteProjectEntry }
 	| {
 			type: "switch" | "stop" | "remove";
 			record: RemoteConnectionRecord;
@@ -51,26 +47,44 @@ function detailsSnapshot(
 	cached?: SshPreflight,
 ) {
 	const active = status.connectionId === record.connectionId;
-	const probe = active ? (status.preflight ?? cached) : cached;
-	const target = probe?.target ?? record.binding?.target;
+	const partial = active && status.nodePreparationNeeded;
+	const probe = partial ? undefined : active ? (status.preflight ?? cached) : cached;
+	const target = (partial ? status.detectedTarget : probe?.target) ?? record.binding?.target;
+	const platform = partial ? status.detectedPlatform : probe;
 	return {
 		alias: record.alias,
 		state: active ? status.state : "disconnected",
 		errorKind: active ? status.errorKind : undefined,
 		target: target ? { hostname: target.hostname, user: target.user, port: target.port } : undefined,
-		service:
-			(active && status.state === "connected" ? record.binding?.releaseId : undefined) ??
-			probe?.service?.releaseId ??
-			probe?.installedReleaseId ??
-			record.binding?.releaseId,
-		platform: probe?.platform,
-		arch: probe?.arch,
-		glibc: probe?.glibc,
+		service: partial
+			? undefined
+			: ((active && status.state === "connected" ? record.binding?.releaseId : undefined) ??
+				probe?.service?.releaseId ??
+				probe?.installedReleaseId ??
+				record.binding?.releaseId),
+		platform: platform?.platform,
+		arch: platform?.arch,
+		glibc: platform?.glibc,
 		nodeVersion: probe?.nodeVersion,
-		node: probe?.node ?? record.binding?.node,
+		node: partial ? undefined : (probe?.node ?? record.binding?.node),
 		uid: probe?.uid ?? record.binding?.uid,
 		agentDir: probe?.agentDir ?? record.binding?.canonicalAgentDir,
 	};
+}
+
+function nodeFailureAdvice(phase?: RemoteConnectionStatus["failedPhase"]) {
+	switch (phase) {
+		case "preparingNode":
+			return "remote.ux.nodeFailure.prepare";
+		case "downloadingNode":
+			return "remote.ux.nodeFailure.download";
+		case "uploadingNode":
+			return "remote.ux.nodeFailure.transfer";
+		case "installingNode":
+			return "remote.ux.nodeFailure.install";
+		default:
+			return undefined;
+	}
 }
 
 function focusListEntry() {
@@ -80,7 +94,22 @@ function focusListEntry() {
 // A confirmation shown in a previous visit must not reopen on return.
 const shownTokens = new Set<string>();
 
-export function RemoteConnectionPanel() {
+export function RemoteConnectionPanel({
+	onModelSetup,
+}: {
+	onModelSetup?: (environment: EnvironmentRef) => void;
+} = {}) {
+	const intent = useLocalSettingsStore((state) => state.remoteManagement);
+	return <ManagementVisit key={intent?.visit} target={intent?.target} onModelSetup={onModelSetup} />;
+}
+
+function ManagementVisit({
+	target,
+	onModelSetup,
+}: {
+	target?: EnvironmentRef | null;
+	onModelSetup?: (environment: EnvironmentRef) => void;
+}) {
 	const t = useT();
 	const store = useRemoteConnectionStore();
 	const { status, catalog } = store;
@@ -90,13 +119,11 @@ export function RemoteConnectionPanel() {
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [working, setWorking] = useState(false);
-	const [path, setPath] = useState("");
 	const dialogRef = useRef(dialog);
 	dialogRef.current = dialog;
+	const workRef = useRef<symbol | null>(null);
 	const initialToken = useRef(status.targetConfirmation?.token);
-	const initialTarget = useRef(store.targetEnvironment);
 	const listRef = useRef<HTMLUListElement>(null);
-	const target = store.targetEnvironment;
 	const busy = isRemoteConnectionBusy(status);
 	const current = catalog.records.find((r) => r.connectionId === status.connectionId);
 	const visibleTarget =
@@ -110,25 +137,19 @@ export function RemoteConnectionPanel() {
 		);
 		row?.scrollIntoView?.({ block: "nearest" });
 	}, [visibleTarget]);
-	const recent = [
-		...new Set(
-			addedProjects
-				.filter(
-					(item) =>
-						status.environment && sameEnvironment(environmentEntityRef(item).environment, status.environment),
-				)
-				.map((item) => environmentEntityRef(item).id),
-		),
-	];
+	const hasProjects = addedProjects.some(
+		(cwd) => status.environment && sameEnvironment(environmentEntityRef(cwd).environment, status.environment),
+	);
 	useEffect(() => {
-		useRemoteConnectionStore.getState().setOpen(true, initialTarget.current ?? undefined);
 		return () => {
-			useRemoteConnectionStore.getState().setOpen(false);
+			const child = dialogRef.current;
+			if (child?.type === "project") child.entry.cancelValidation();
+			workRef.current = null;
 		};
 	}, []);
 	useEffect(() => {
 		const pending = status.targetConfirmation;
-		if (!pending || !current || !store.open) return;
+		if (!pending || !current) return;
 		const key = `${status.epoch}:${status.generation}:${pending.token}`;
 		if (shownTokens.has(key)) return;
 		shownTokens.add(key);
@@ -149,22 +170,26 @@ export function RemoteConnectionPanel() {
 		} catch {
 			/* state changed before capture */
 		}
-	}, [status.targetConfirmation, status.epoch, status.generation, current, store.open, store.capture]);
-	useEffect(() => {
-		if (!store.open && dialogRef.current?.type === "project") setDialog(null);
-	}, [store.open]);
+	}, [status.targetConfirmation, status.epoch, status.generation, current, store.capture]);
 	const run = async (action: () => Promise<void>, close = false) => {
 		if (working) return;
 		const originalDialog = dialog;
+		const work = Symbol();
+		workRef.current = work;
+		const closeOriginal = () =>
+			setDialog((currentDialog) => (currentDialog === originalDialog ? null : currentDialog));
 		setWorking(true);
 		setError("");
 		try {
 			await action();
-			if (close) setDialog((currentDialog) => (currentDialog === originalDialog ? null : currentDialog));
+			if (close && workRef.current === work) closeOriginal();
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (workRef.current === work) setError(e instanceof Error ? e.message : String(e));
 		} finally {
-			setWorking(false);
+			if (workRef.current === work) {
+				workRef.current = null;
+				setWorking(false);
+			}
 		}
 	};
 	const start = (action: () => Promise<void>) => {
@@ -181,16 +206,12 @@ export function RemoteConnectionPanel() {
 			});
 	};
 	const closeDialog = () => {
-		if (working && dialog?.type !== "project") return;
+		if (working) return;
 		if (dialog?.type === "target") {
 			const command = dialog.command;
 			setDialog(null);
 			start(() => store.disconnect(command));
 			return;
-		}
-		if (dialog?.type === "project") {
-			store.setOpen(false);
-			store.setOpen(true);
 		}
 		setDialog(null);
 		setError("");
@@ -265,6 +286,7 @@ export function RemoteConnectionPanel() {
 			? (status.failures?.[dialog.record.connectionId] ??
 				(status.connectionId === dialog.record.connectionId && status.state === "error" ? status : undefined))
 			: undefined;
+	const detailAdvice = nodeFailureAdvice(detailFailure?.failedPhase);
 	const detailUpdate =
 		detailFailure?.runtimeUpdate ??
 		(dialog?.type === "details" && status.connectionId === dialog.record.connectionId
@@ -339,7 +361,8 @@ export function RemoteConnectionPanel() {
 							status.failures?.[record.connectionId] ??
 							(active && (status.state === "error" || status.stopUnconfirmed) ? status : undefined);
 						const failed = !!failure;
-						const projectKnown = connected && recent.length > 0;
+						const advice = nodeFailureAdvice(failure?.failedPhase);
+						const projectKnown = connected && hasProjects;
 						const label =
 							pending && status.phase
 								? t(`remote.phase.${status.phase}`)
@@ -387,17 +410,42 @@ export function RemoteConnectionPanel() {
 											}
 										/>
 										{label}
+										{connected &&
+											status.epoch !== undefined &&
+											status.generation !== undefined &&
+											status.environment?.kind === "ssh" &&
+											status.environment.connectionId === record.connectionId &&
+											record.binding?.environmentId === status.environment.environmentId &&
+											onModelSetup && (
+												<RemoteModelReminder
+													key={JSON.stringify([
+														status.epoch,
+														status.generation,
+														status.instanceId,
+														status.environment.environmentId,
+													])}
+													environment={status.environment}
+													epoch={status.epoch}
+													generation={status.generation}
+													instanceId={status.instanceId}
+													onOpen={onModelSetup}
+													onUnavailable={() => setError(t("notifications.targetUnavailable"))}
+												/>
+											)}
 									</div>
 									{failed && (
 										<p className="remote-error-line">
 											{failure?.stopUnconfirmed
 												? t("remote.ux.stopUnconfirmed")
 												: t(`remote.ux.failure.${failure?.errorKind ?? "other"}`)}{" "}
-											{failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)}{" "}
+											{failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)} {advice && t(advice)}{" "}
 											<button type="button" onClick={() => setDialog({ type: "details", record })}>
 												{t("remote.ux.details")}
 											</button>
 										</p>
+									)}
+									{active && status.nodePreparationNeeded && (
+										<p className="remote-note">{t("remote.ux.nodePreparationNeeded")}</p>
 									)}
 									{active && status.cancelledUncertain && (
 										<p className="remote-note">{t("remote.ux.checkRemoteState")}</p>
@@ -409,9 +457,16 @@ export function RemoteConnectionPanel() {
 											<button
 												type="button"
 												className="remote-button"
-												onClick={() => {
-													setPath("");
-													setDialog({ type: "project", record });
+												aria-label={t(projectKnown ? "remote.openProject" : "remote.ux.addProject")}
+												onClick={(event) => {
+													event.currentTarget.focus();
+													try {
+														const entry = store.beginProjectEntry(record.connectionId);
+														setError("");
+														setDialog({ type: "project", entry });
+													} catch (e) {
+														setError(String(e));
+													}
 												}}
 											>
 												<SettingsIcon name="folder" size={16} />
@@ -534,27 +589,31 @@ export function RemoteConnectionPanel() {
 					onSave={add}
 				/>
 			)}
-			{dialog && dialog.type !== "add" && (
+			{dialog?.type === "project" && (
+				<RemoteProjectPicker
+					entry={dialog.entry}
+					onClose={() => setDialog((currentDialog) => (currentDialog === dialog ? null : currentDialog))}
+				/>
+			)}
+			{dialog && dialog.type !== "add" && dialog.type !== "project" && (
 				<RemoteModal
 					title={t(
 						dialog.type === "details"
 							? "remote.ux.details"
-							: dialog.type === "project"
-								? "remote.ux.addProject"
-								: dialog.type === "switch"
-									? "remote.ux.switchTitle"
-									: dialog.type === "stop"
-										? "remote.stopService"
-										: dialog.type === "remove"
-											? "remote.forget"
-											: dialog.type === "target"
-												? "remote.ux.targetTitle"
-												: dialog.type === "reset"
-													? "remote.ux.reset"
-													: "remote.ux.operations",
+							: dialog.type === "switch"
+								? "remote.ux.switchTitle"
+								: dialog.type === "stop"
+									? "remote.stopService"
+									: dialog.type === "remove"
+										? "remote.forget"
+										: dialog.type === "target"
+											? "remote.ux.targetTitle"
+											: dialog.type === "reset"
+												? "remote.ux.reset"
+												: "remote.ux.operations",
 					)}
 					onClose={closeDialog}
-					locked={working && dialog.type !== "project"}
+					locked={working}
 					footer={
 						<>
 							<button
@@ -575,7 +634,7 @@ export function RemoteConnectionPanel() {
 								<button
 									type="button"
 									className="remote-primary"
-									disabled={working || (dialog.type === "project" && !path.trim())}
+									disabled={working}
 									onClick={() => {
 										if (dialog.type === "switch" && dialog.currentConnectionId) {
 											setDialog(null);
@@ -598,7 +657,6 @@ export function RemoteConnectionPanel() {
 											start(() => store.confirmTarget(dialog.command));
 										} else if (dialog.type === "reset")
 											void run(() => store.resetCatalog(dialog.token), true);
-										else if (dialog.type === "project") void run(() => store.openProject(path), true);
 									}}
 								>
 									{working
@@ -612,9 +670,7 @@ export function RemoteConnectionPanel() {
 															? "remote.confirmForget"
 															: dialog.type === "target"
 																? "remote.ux.confirmTarget"
-																: dialog.type === "reset"
-																	? "remote.ux.reset"
-																	: "remote.ux.addProject",
+																: "remote.ux.reset",
 											)}
 								</button>
 							)}
@@ -632,13 +688,19 @@ export function RemoteConnectionPanel() {
 								<span>{t("remote.ux.status")}</span>
 								<b>
 									{status.connectionId === dialog.record.connectionId
-										? t(`remote.${status.state}`)
+										? status.phase
+											? t(`remote.phase.${status.phase}`)
+											: t(`remote.${status.state}`)
 										: t("remote.disconnected")}
 								</b>
 								<span className="fade-rule remote-rule" aria-hidden="true" />
 							</p>
+							{status.connectionId === dialog.record.connectionId && status.nodePreparationNeeded && (
+								<p className="remote-note">{t("remote.ux.nodePreparationNeeded")}</p>
+							)}
 							<p className="remote-note">
-								{status.connectionId === dialog.record.connectionId && status.state === "connected"
+								{status.connectionId === dialog.record.connectionId &&
+								(status.state === "connected" || status.nodePreparationNeeded)
 									? t("remote.ux.currentInfo")
 									: t("remote.ux.lastChecked")}
 							</p>
@@ -670,6 +732,7 @@ export function RemoteConnectionPanel() {
 										</p>
 									)}
 									<p>{t(`remote.ux.failure.${detailFailure.errorKind ?? "other"}`)}</p>
+									{detailAdvice && <p>{t(detailAdvice)}</p>}
 									<details>
 										<summary>{t("remote.errorDetails")}</summary>
 										<pre className="remote-code">{detailFailure.error}</pre>
@@ -693,6 +756,21 @@ export function RemoteConnectionPanel() {
 									</details>
 								)}
 							<div className="mt-4 flex flex-wrap gap-2">
+								{(detailFailure ||
+									(status.connectionId === dialog.record.connectionId && status.nodePreparationNeeded)) &&
+									detailFailure?.errorKind !== "newerRuntime" && (
+										<button
+											type="button"
+											className="remote-button"
+											disabled={busy || working}
+											onClick={() => {
+												setDialog(null);
+												connect(dialog.record);
+											}}
+										>
+											{t(detailFailure ? "remote.ux.retry" : "remote.connect")}
+										</button>
+									)}
 								<button
 									type="button"
 									className="remote-button"
@@ -746,28 +824,6 @@ export function RemoteConnectionPanel() {
 								{status.targetConfirmation &&
 									`${status.targetConfirmation.target.user}@${status.targetConfirmation.target.hostname}:${status.targetConfirmation.target.port}`}
 							</p>
-						</>
-					)}
-					{dialog.type === "project" && (
-						<>
-							<p className="remote-intro">{dialog.record.alias}</p>
-							<label htmlFor="remote-project-path" className="text-ui-12">
-								{t("remote.projectPath")}
-							</label>
-							<input
-								data-initial-focus
-								id="remote-project-path"
-								className="remote-input"
-								value={path}
-								onChange={(e) => setPath(e.target.value)}
-								placeholder="/home/user/project"
-							/>
-							<p className="remote-note">{t("remote.ux.absolutePath")}</p>
-							{recent.map((item) => (
-								<button className="remote-recent" type="button" key={item} onClick={() => setPath(item)}>
-									{item}
-								</button>
-							))}
 						</>
 					)}
 					{dialog.type === "operations" && (

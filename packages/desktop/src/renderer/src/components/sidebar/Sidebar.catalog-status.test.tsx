@@ -4,11 +4,13 @@ import {
 	environmentKey,
 	LOCAL_ENVIRONMENT,
 	type SessionCatalogPage,
+	type SessionMeta,
 } from "@percho/shared";
 import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerEnvironment } from "../../environment-registry";
+import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
@@ -20,6 +22,7 @@ vi.hoisted(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem: (
 const api = vi.hoisted(() => ({
 	querySessionCatalog: vi.fn(),
 	querySessionProjects: vi.fn(),
+	verifySessionCatalog: vi.fn(),
 	onSessionCatalogChanged: vi.fn(() => () => {}),
 	saveUiState: vi.fn(async () => {}),
 }));
@@ -71,6 +74,8 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	vi.clearAllMocks();
 	channels.available = false;
+	useLocalSessionsStore.setState({ pending: {} });
+	api.verifySessionCatalog.mockResolvedValue([]);
 	useSessionCatalogStore.getState().clear();
 	useRemoteConnectionStore.setState({ status: { revision: 1, state: "disconnected" } });
 	useSessionsStore.setState({ sessions: [], activeSessionId: null, newSessionDraft: null });
@@ -121,6 +126,125 @@ it.each([true, false])(
 		expect(!!bell).toBe(available);
 		if (available) expect(bell?.className).toContain("h-[34px]");
 		expect(host.querySelector("[data-sidebar-scroll-root]")?.className).toContain("pt-1");
+	},
+);
+
+it("shows accepted create/fork rows until the original project page takes over without duplicates", async () => {
+	const create: SessionMeta = {
+		sessionId: "create-pending",
+		sessionFile: "/simulation/create.jsonl",
+		cwd,
+		name: "Created",
+		messageCount: 0,
+		createdAt: 1,
+		active: true,
+	};
+	const fork: SessionMeta = {
+		...create,
+		sessionId: "fork-pending",
+		sessionFile: "/simulation/fork.jsonl",
+		name: "Forked",
+		messageCount: 2,
+	};
+	const count = (id: string) => host.querySelectorAll(`[data-session-id="${id}"]`).length;
+	api.querySessionCatalog.mockResolvedValue(result({ complete: true, errors: 0, diagnostics: undefined }));
+	api.verifySessionCatalog.mockImplementation(async ({ references }) =>
+		references.map((reference: { sessionId: string }) =>
+			reference.sessionId === fork.sessionId
+				? { reference, status: "present", meta: fork }
+				: { reference, status: "missing" },
+		),
+	);
+	await render(true);
+	await act(() => {
+		useLocalSessionsStore.getState().record(create);
+		useLocalSessionsStore.getState().record(fork);
+	});
+	expect(count(create.sessionId)).toBe(1);
+	expect(count(fork.sessionId)).toBe(1);
+	const store = useSessionCatalogStore.getState();
+	const global = { archived: false, limit: 20, sort: "modified" as const };
+	api.querySessionCatalog.mockResolvedValueOnce(result({ sessions: [create], complete: true, errors: 0 }));
+	await act(async () => {
+		await store.loadPage(LOCAL_ENVIRONMENT, global);
+		store.releasePage(LOCAL_ENVIRONMENT, global);
+	});
+	expect(count(create.sessionId)).toBe(1);
+	const project = { cwd, archived: false };
+	api.querySessionCatalog.mockResolvedValueOnce(
+		result({ sessions: [create, fork], complete: true, errors: 0 }),
+	);
+	await act(() => store.loadPage(LOCAL_ENVIRONMENT, project));
+	expect(count(create.sessionId)).toBe(1);
+	expect(count(fork.sessionId)).toBe(1);
+	// Once indexed, ordinary page changes apply; neither accepted row stays as a permanent extra.
+	await act(() => store.loadPage(LOCAL_ENVIRONMENT, project));
+	expect(count(create.sessionId)).toBe(0);
+	expect(count(fork.sessionId)).toBe(0);
+});
+
+it.each([true, false])(
+	"a newer page beats an older archived reference regardless of response order (page first: %s)",
+	async (pageFirst) => {
+		const item: SessionMeta = {
+			sessionId: "pinned-race",
+			name: "Pinned",
+			cwd,
+			sessionFile: "/simulation/pinned.jsonl",
+			createdAt: 1,
+			messageCount: 1,
+			active: false,
+		};
+		const row = () => host.querySelector('[data-session-id="pinned-race"]');
+		let finishVerification!: (value: unknown) => void;
+		let finishPage!: (value: SessionCatalogPage) => void;
+		useUiPreferencesStore.setState({ pinnedSessions: [item.sessionId] });
+		const summary = { projects: [], revision: "race", complete: true, errors: 0 };
+		api.querySessionProjects.mockResolvedValue(summary);
+		await useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT);
+		api.querySessionCatalog.mockResolvedValue(
+			result({ revision: "race", diagnostics: undefined, complete: true, errors: 0 }),
+		);
+		api.verifySessionCatalog.mockReturnValue(
+			new Promise((resolve) => {
+				finishVerification = resolve;
+			}),
+		);
+		await render(true);
+		api.querySessionCatalog.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finishPage = resolve;
+			}),
+		);
+		await act(() => {
+			void useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, { cwd, archived: false });
+		});
+		const positive = async () =>
+			act(async () =>
+				finishPage(
+					result({ revision: "race", sessions: [item], complete: true, errors: 0, diagnostics: undefined }),
+				),
+			);
+		const archived = async () =>
+			act(async () => finishVerification([{ reference: { sessionId: item.sessionId }, status: "archived" }]));
+		if (pageFirst) {
+			await positive();
+			expect(row()).not.toBeNull();
+			await archived();
+		} else {
+			await archived();
+			await positive();
+		}
+		expect(row()).not.toBeNull();
+
+		// A later catalog revision can invalidate the page and authorize a fresh negative observation.
+		api.verifySessionCatalog.mockResolvedValue([
+			{ reference: { sessionId: item.sessionId }, status: "missing" },
+		]);
+		api.querySessionProjects.mockResolvedValue({ ...summary, revision: "later" });
+		await act(() => useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT));
+		expect(row()).toBeNull();
+		expect(useUiPreferencesStore.getState().pinnedSessions).toContain(item.sessionId);
 	},
 );
 

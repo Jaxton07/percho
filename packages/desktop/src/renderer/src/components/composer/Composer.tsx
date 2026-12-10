@@ -1,11 +1,9 @@
 import type { ComposerDocument, ImageInput } from "@percho/shared";
 import {
 	environmentEntityRef,
-	environmentKey,
 	isActiveSubagent,
 	LOCAL_ENVIRONMENT,
 	normalizeComposerDocument,
-	sameEnvironment,
 } from "@percho/shared";
 import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
@@ -14,9 +12,9 @@ import { EnvironmentContext } from "../../environment-context";
 import { useActiveModelInfo, useSessionReadOnly } from "../../hooks/use-session-state";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
-import { prepareImageAttachment } from "../../lib/image-attachment";
 import { RegionHost } from "../../plugins/RegionHost";
 import { UI_REGIONS } from "../../plugins/slots";
+import { prepareDraftImages, sendAfterDraftAttachments } from "../../stores/draft-attachments";
 import {
 	COMPOSER_FOCUS_EVENT,
 	draftText,
@@ -26,7 +24,6 @@ import {
 	useDraftStore,
 	withDraftText,
 } from "../../stores/drafts";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
@@ -80,7 +77,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		(s) =>
 			selectTranscript(s, activeSessionId).subagents?.some((run) => isActiveSubagent(run.status)) ?? false,
 	);
-	/** 图片门控数据源：当前生效模型（会话覆写 ?? 全局默认 → models 表解析，useActiveModelInfo 收拢点） */
+	/** 图片门控数据源：执行目标环境目录中的生效模型。 */
 	const activeModelInfo = useActiveModelInfo();
 	/** 当前模型是否支持图片输入；fail-open：模型未知/字段缺省一律按支持，只拦 imageInput === false */
 	const imagesSupported = activeModelInfo?.imageInput !== false;
@@ -90,23 +87,6 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const environment = activeSessionId
 		? environmentEntityRef(activeSessionId).environment
 		: (draftConfig?.environment ?? LOCAL_ENVIRONMENT);
-	const modelEnvironmentKey = environmentKey(environment);
-	const online = useRemoteConnectionStore(
-		(state) =>
-			environment.kind === "local" ||
-			(state.status.state === "connected" &&
-				!!state.status.environment &&
-				sameEnvironment(environment, state.status.environment)),
-	);
-	// Selection only changes which catalog is displayed; each async load retains its original owner.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: identity key captures the immutable environment
-	useEffect(() => {
-		const store = useSessionsStore.getState();
-		const cached = store.modelsByEnvironment[modelEnvironmentKey];
-		if (cached) useSessionsStore.setState({ models: cached });
-		else useSessionsStore.setState({ models: [] });
-		if (online) void store.loadModels(environment);
-	}, [modelEnvironmentKey, online]);
 
 	const draft = useDraftStore((s) => s.bySession[draftKey] ?? EMPTY_DRAFT);
 	const failedDraft = useDraftStore((s) => s.failedBySession[draftKey]);
@@ -176,24 +156,17 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const send = useComposerSend({
 		draftKey,
 		activeSessionId,
-		imagesSupported,
 	});
 	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
 		send;
-	// 附件预处理（缩图）在途的 promise：发送前要等它们落地，否则「粘图立刻回车」会把图丢了
-	// （预处理要几百 ms，以前 FileReader 只需几 ms，这个窗口可忽略；现在不能）
-	const preparingRef = useRef<{ key: string; generation: number | undefined; promise: Promise<unknown> }[]>(
-		[],
-	);
+	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
 	const sendWhenReady = async () => {
 		if (readOnly) return;
-		const generation =
-			activeSessionId === null ? useSessionsStore.getState().newSessionDraft?.generation : undefined;
-		const inFlight = preparingRef.current.filter((p) => p.key === draftKey && p.generation === generation);
-		await Promise.all(inFlight.map((p) => p.promise));
-		if (activeSessionId === null && generation !== useSessionsStore.getState().newSessionDraft?.generation)
-			return;
-		await handleSend();
+		await sendAfterDraftAttachments(
+			{ key: draftKey, generation: attachmentGeneration },
+			handleSend,
+			setError,
+		);
 	};
 	const focusEditor = () => editorRef.current?.focus();
 
@@ -319,43 +292,10 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
 	const handleFiles = useCallback(
 		(files: FileList | File[] | null) => {
-			if (!files || files.length === 0) return;
-			// 图片门控入口防御：+ 按钮/粘贴之外的路径不再存在，仍早退兜底
-			if (!imagesSupported) return;
-			for (const file of Array.from(files)) {
-				if (!file.type.startsWith("image/")) continue;
-				// 在粘贴/选择时就先把图缩到模型规格（见 lib/image-attachment.ts）：
-				// 发送路径上的 SDK 归一化于是只需解码量尺寸（~20-40ms）而不是真缩一遍（~0.8–1.1s）。
-				// 失败一律退回原图，不丢附件；在途 promise 交给 preparingRef，回车会等它。
-				const generation =
-					activeSessionId === null ? useSessionsStore.getState().newSessionDraft?.generation : undefined;
-				const original = useDraftStore.getState().bySession[draftKey] ?? EMPTY_DRAFT;
-				const prepared = prepareImageAttachment(file).then((image) => {
-					if (
-						activeSessionId === null &&
-						generation !== useSessionsStore.getState().newSessionDraft?.generation
-					) {
-						// 新会话页已换代：保留为显式可恢复草稿，不能注入后来新建的输入。
-						useDraftStore.setState((state) => ({
-							failedBySession: {
-								...state.failedBySession,
-								[draftKey]: {
-									...(state.failedBySession[draftKey] ?? original),
-									images: [...(state.failedBySession[draftKey]?.images ?? original.images), image],
-								},
-							},
-						}));
-						return;
-					}
-					updateDraft(draftKey, (d) => ({ ...d, images: [...d.images, image] }));
-				});
-				preparingRef.current.push({ key: draftKey, generation, promise: prepared });
-				void prepared.finally(() => {
-					preparingRef.current = preparingRef.current.filter((p) => p.promise !== prepared);
-				});
-			}
+			if (readOnly || !imagesSupported) return;
+			prepareDraftImages({ key: draftKey, generation: attachmentGeneration }, files);
 		},
-		[imagesSupported, activeSessionId, draftKey, updateDraft],
+		[readOnly, imagesSupported, draftKey, attachmentGeneration],
 	);
 
 	// Electron sandbox 中 File.path 已移除；preload 通过 webUtils 恢复原生路径并送入现有附件管线。

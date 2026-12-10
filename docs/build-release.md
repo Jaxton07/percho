@@ -6,6 +6,16 @@
 
 根目录：`npm run typecheck`、`npm run test`、`npm run lint`、`npm run build`。测试遵循仓库的[数据隔离规则](local-agent-storage.md#自定义路径与隔离测试)，以命令真实退出码判定结果。
 
+## PR CI 路径与内测包
+
+PR 根据完整差异选择 docs、standard 或 full；运行摘要给出受测提交、原因和计划。docs 不生成安装包；standard 保留源码、下载服务及 macOS/Windows 原生存储检查，必要时另做桌面生产构建，但不生成安装包；full 执行完整运行包、桌面打包及 Beta 整包验收。原名 `check` 只代表该路径的代码检查，不代表其他作业或安装包通过；请同时查看整条工作流和结果摘要。
+
+需要当前 PR 提交的安装包时，维护者添加 `ci:full` 标签，无需空提交；若仓库尚无此标签，须先由维护者在仓库创建。标签保留时后续提交也走 full。添加 `ci:full`、新提交和修改 base 共用 PR 并发组并重新分类，新的有效运行取消旧运行；无关标签和标题等编辑不取消有效运行，也不产生名为 `check` 的检查。移除标签不会触发新运行。分类或验包失败时不要把部分下载产物当作通过；只有摘要显示完整 Beta 整包 verified，才能认为本次同提交验包完成。main 仍全量，正式 Release 与手动内测入口不变。
+
+文档快路径只列出核对过不进入产品的仓库文档和 README 社区图片；桌面包的 Pi 文档来自依赖而非仓库 `docs/`。根 `LICENSE` 被 SSH 运行包复制，必须走 full。运行包入口及共享协议、原生持久化均可能不含风险关键词，因此 backend/shared 生产源码保守走 full；standard 仅放行明确的 renderer UI 目录、混合目录中的已核对文件和独立 usage-worker 源码/测试（不需桌面构建），未知路径一律 full。新增范围前应核对真实构建与运行输入，而非按文件名猜测。
+
+上线后连续记录 10 个可比的 standard PR：每个取最新受测提交，从 CI 创建到整个工作流结束（含排队），只用首次成功且未重跑样本计算中位数；记录失败、取消、重跑，成功样本不足则继续取样。与历史 18:48 比较，目标 ≤10:00；docs 和 full 单独报告。同期回看 main 全量失败，若 standard 漏掉本可在 PR 发现的发行风险，记录提交、补路由用例并调整边界。
+
 ## 本地 macOS 内测包
 
 先取[同版本、不公开的 Actions 构建](release.md#只要内测包时)中两种架构的 `remote-runtime-*` 产物，解到 `.local/runtime-release/`；本地须检出同一提交。示例版本换成产物对应的版本，不改源码中的开发基线。在仓库根目录执行（默认使用本机架构）：
@@ -37,7 +47,7 @@ npx asar extract "packages/desktop/dist/releases/0.6.8-beta.1/darwin/build.noind
 - preload 输出 CJS `index.cjs`；sandbox 下不能随意改成 ESM。
 - Windows 托盘位图必须显式作为 `desktop-icons` 运行时资源随包携带；安装包从 `process.resourcesPath` 读取，不能把生成安装器图标的 `build/` 当作已包含的应用资源。开发态和安装态路径分别回归。
 - main 的 workspace backend/shared 需按现有 Vite 配置打入 bundle，避免被 externalize 当普通外部包；SDK 保持既有 external 边界。
-- electron-builder 从 desktop 依赖树收包，需要的生产依赖不能只放根 devDependencies。Electron 使用精确版本。
+- electron-builder 从 desktop 依赖树收包，需要的生产依赖不能只放根 devDependencies；只在渲染进程使用、由 Vite 打包的库放在 devDependencies。Electron 使用精确版本。
 - `PI_PACKAGE_DIR` 指向随包 `pi-package`，相关 docs/examples、主题和导出资源需一起带入；不要只复制文档漏掉运行时资源。
 - esbuild 等需要 spawn 的二进制不能在 asar 内执行；保留 `asarUnpack` 和 `ESBUILD_BINARY_PATH` 处理。
 - 项目要求 Node >=22.19；Electron 二进制缺失时先核对安装脚本授权与依赖安装日志，不要改应用代码绕过。
@@ -53,7 +63,7 @@ npx asar extract "packages/desktop/dist/releases/0.6.8-beta.1/darwin/build.noind
 
 ## SSH 运行包
 
-在目标 glibc Linux 架构的构建容器内执行 `node scripts/build-remote-runtime.mjs --out <隔离产物目录>`。构建使用固定 Node 基线，Node 不随包分发；依赖从提交的锁文件中选出、独立安装并应用 SDK 补丁，不复制桌面 `node_modules`。新增运行包依赖时同步核对 `runtimeBuildLock` 和 `runtimeBuildAliases`，桌面能解析不代表隔离构建能解析。保留包内 SDK 资源、fd/rg 和维护 CLI；运行包入口固定自己的 SDK 资源根，不继承其他 Pi CLI 的 `PI_PACKAGE_DIR`。
+在目标 glibc Linux 架构的构建容器内执行 `node scripts/build-remote-runtime.mjs --out <隔离产物目录>`。构建使用固定 Node 基线，Node 不打入该运行包；依赖从提交的锁文件中选出、独立安装并应用 SDK 补丁，不复制桌面 `node_modules`。新增运行包依赖时同步核对 `runtimeBuildLock` 和 `runtimeBuildAliases`，桌面能解析不代表隔离构建能解析。保留包内 SDK 资源、fd/rg 和维护 CLI；运行包入口固定自己的 SDK 资源根，不继承其他 Pi CLI 的 `PI_PACKAGE_DIR`。
 
 按 [远端构建工作流](../.github/workflows/remote-runtime.yml) 单独验收两条链路：
 
@@ -68,5 +78,11 @@ npx asar extract "packages/desktop/dist/releases/0.6.8-beta.1/darwin/build.noind
 node scripts/prepare-remote-runtime-manifest.mjs --input .local/runtime-release \
   --output packages/desktop/resources/remote-runtime/manifest.json --version 0.6.8-beta.1
 ```
+
+### 按需准备的专用 Node
+
+桌面另行内置 `packages/desktop/src/main/managed-node-pin.json`，固定 Node.js 24.24.0 的官方 Linux x64/arm64 归档及其中唯一 `bin/node` 摘要；不改变运行包清单格式，也不查询 latest。`package:release` 在构建前从固定的 nodejs.org 版本 URL 获取上游校验清单和两份归档。校验清单必须与预先验签的清单摘要一致，归档摘要必须出现在该清单中，并复核大小、归档 SHA256 和实际 `bin/node` SHA256；任一失败即中止。需要 `curl` 和 `tar`，构建机需能访问 nodejs.org。
+
+当前归档的摘要来自 [Node.js v24.24.0 SHASUMS256](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)，已使用 [Node 官方发行密钥环](https://github.com/nodejs/release-keys) 对其 [签名](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt.sig) 做独立验证：签名密钥 `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`（Antoine du Hamel）。可执行文件摘要是从校验通过的归档中提取对应 `bin/node` 后计算，并非上游单独发布的摘要。更新版本时须先按 [Node 官方验签说明](https://github.com/nodejs/node/blob/v24.24.0/README.md#verifying-binaries) 独立验证发行签名和两份归档，再计算签名所覆盖的清单摘要、归档大小及单文件摘要、更新 pin 和独立测试期望，并实际验收两种目标架构；不能只照抄未验签的下载元数据。
 
 `--require-published` 只额外检查清单中的发行 URL，不是构建前提；本地清单不是已公开的证据，公开核验走[发版流程](release.md#4-核对公开结果)。

@@ -24,11 +24,11 @@ vi.mock("../../i18n", async () => {
 });
 
 import { channelDraftKey, useChannelDrafts } from "../../stores/channel-drafts";
+import { getChannelHistorySnapshot } from "../../stores/channel-history-cache";
 import { useChannelPosts } from "../../stores/channel-post";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { getComposerEditor } from "../composer/editor-host";
 import { ChannelComposer } from "./ChannelComposer";
-import { getChannelHistorySnapshot } from "./channel-history-cache";
 
 it("does not send IME confirmation and preserves edits made while a frozen request is in flight", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -48,7 +48,7 @@ it("does not send IME confirmation and preserves edits made while a frozen reque
 	const host = document.createElement("div");
 	document.body.append(host);
 	const root = createRoot(host);
-	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
+	await act(async () => root.render(<ChannelComposer target={target} disabled={false} />));
 	const editor = getComposerEditor(channelDraftKey(target), composerDocumentFromText("")).editor;
 	await act(async () =>
 		editor.update(() => {
@@ -132,15 +132,15 @@ it.each([
 	const host = document.createElement("div");
 	document.body.append(host);
 	const root = createRoot(host);
-	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
-	await act(async () => useChannelPosts.getState().send(target, () => {}));
+	await act(async () => root.render(<ChannelComposer target={target} disabled={false} />));
+	await act(async () => useChannelPosts.getState().send(target));
 	expect(host.textContent).toContain(known);
 	api.postChannelMessage.mockImplementation(async (request) => ({
 		...request,
 		rejected: true,
 		reason: "secret backend text",
 	}));
-	await act(async () => useChannelPosts.getState().send(target, () => {}));
+	await act(async () => useChannelPosts.getState().send(target));
 	expect(host.textContent).toContain(generic);
 	expect(host.textContent).not.toContain("secret backend text");
 	await act(async () => root.unmount());
@@ -162,10 +162,10 @@ it("retains an uncertain request without resending and isolates target drafts", 
 		secondKey = channelDraftKey(second);
 	useChannelDrafts.getState().setText(firstKey, "  original  ");
 	useChannelDrafts.getState().setText(secondKey, "other");
-	await useChannelPosts.getState().send(first, () => {});
+	await useChannelPosts.getState().send(first);
 	const pending = useChannelPosts.getState().pending[firstKey];
 	expect(pending).toMatchObject({ status: "uncertain", input: { body: "original", topic: "one" } });
-	await useChannelPosts.getState().send(first, () => {});
+	await useChannelPosts.getState().send(first);
 	expect(api.postChannelMessage).toHaveBeenCalledTimes(1);
 	expect(useChannelDrafts.getState().drafts[firstKey]?.document.parts).toEqual([
 		{ type: "text", text: "  original  " },
@@ -186,10 +186,10 @@ it("confirms a lost reply, then retries the exact request after a null lookup", 
 	};
 	const key = channelDraftKey(target);
 	useChannelDrafts.getState().setText(key, "hello");
-	await useChannelPosts.getState().send(target, () => {});
+	await useChannelPosts.getState().send(target);
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
 	api.confirmChannelPost.mockResolvedValueOnce({ ...request, message: null });
-	await useChannelPosts.getState().confirm(target, () => {});
+	await useChannelPosts.getState().confirm(target);
 	expect(useChannelPosts.getState().pending[key]?.status).toBe("uncertain");
 	const message = {
 		id: "8",
@@ -202,7 +202,7 @@ it("confirms a lost reply, then retries the exact request after a null lookup", 
 		body: "hello",
 	};
 	api.postChannelMessage.mockResolvedValueOnce({ ...request, message });
-	await useChannelPosts.getState().retry(target, () => {});
+	await useChannelPosts.getState().retry(target);
 	expect(api.postChannelMessage.mock.calls[1]?.[0]).toEqual(request);
 	expect(getChannelHistorySnapshot(target).messages).toEqual([message]);
 	expect(useChannelDrafts.getState().drafts[key]?.document.parts).toEqual([]);
@@ -224,13 +224,13 @@ it("shows a rejection without resending and permits confirmation when sending is
 	const host = document.createElement("div");
 	document.body.append(host);
 	const root = createRoot(host);
-	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
+	await act(async () => root.render(<ChannelComposer target={target} disabled={false} />));
 	await act(async () => {
 		host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]')!.click();
 	});
 	expect(host.textContent).toContain("channels.postRejected");
 	expect(host.textContent).not.toContain("denied");
-	await act(async () => root.render(<ChannelComposer target={target} disabled={true} refresh={() => {}} />));
+	await act(async () => root.render(<ChannelComposer target={target} disabled={true} />));
 	const confirm = Array.from(host.querySelectorAll("button")).find(
 		(button) => button.textContent === "channels.postConfirm",
 	)!;
@@ -238,7 +238,7 @@ it("shows a rejection without resending and permits confirmation when sending is
 	await act(async () => confirm.click());
 	expect(api.confirmChannelPost).toHaveBeenCalledOnce();
 	expect(api.postChannelMessage).toHaveBeenCalledOnce();
-	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
+	await act(async () => root.render(<ChannelComposer target={target} disabled={false} />));
 	const editor = getComposerEditor(channelDraftKey(target), composerDocumentFromText("")).editor;
 	await act(async () =>
 		editor.update(() => {
@@ -278,7 +278,7 @@ it("retries an unchanged business rejection using the original request", async (
 	const host = document.createElement("div");
 	document.body.append(host);
 	const root = createRoot(host);
-	await act(async () => root.render(<ChannelComposer target={target} disabled={false} refresh={() => {}} />));
+	await act(async () => root.render(<ChannelComposer target={target} disabled={false} />));
 	const send = host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]');
 	if (!send) throw new Error("Send button missing");
 	await act(async () => send.click());
@@ -327,8 +327,8 @@ it("leaves a stale remote rejection uncertain so the current connection can conf
 				resolve = r;
 			}),
 	);
-	const refresh = vi.fn();
-	const flight = useChannelPosts.getState().send(target, refresh);
+
+	const flight = useChannelPosts.getState().send(target);
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
 	useRemoteConnectionStore.setState({ status: { ...connected, revision: 2, generation: 2 } });
 	resolve({ ...request, rejected: true, reason: "activegone" });
@@ -338,7 +338,6 @@ it("leaves a stale remote rejection uncertain so the current connection can conf
 	expect(useChannelDrafts.getState().drafts[key]?.document.parts).toEqual([
 		{ type: "text", text: "original" },
 	]);
-	expect(refresh).not.toHaveBeenCalled();
 	const message = {
 		id: "confirmed-stale",
 		topic: "news",
@@ -350,7 +349,7 @@ it("leaves a stale remote rejection uncertain so the current connection can conf
 		body: "original",
 	};
 	api.confirmChannelPost.mockReset().mockResolvedValueOnce({ ...request, message });
-	await useChannelPosts.getState().confirm(target, refresh);
+	await useChannelPosts.getState().confirm(target);
 	expect(api.confirmChannelPost).toHaveBeenCalledWith({
 		databaseId: request.databaseId,
 		projectRoot: request.projectRoot,
@@ -376,7 +375,7 @@ it("does not merge or clear a stale remote reply after generation changes", asyn
 				resolve = r;
 			}),
 	);
-	const flight = useChannelPosts.getState().send(target, () => {});
+	const flight = useChannelPosts.getState().send(target);
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
 	useRemoteConnectionStore.setState({
 		status: { revision: 2, state: "connected", environment, epoch: "e", generation: 2, instanceId: "i" },
@@ -417,9 +416,9 @@ it("keeps the frozen request when confirmation reaches a different database", as
 		if (request.databaseId !== replacement.databaseId) throw new Error("Channel database identity mismatch");
 		return { ...request, message: null };
 	});
-	await useChannelPosts.getState().send(target, () => {});
+	await useChannelPosts.getState().send(target);
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
-	await useChannelPosts.getState().confirm(target, () => {});
+	await useChannelPosts.getState().confirm(target);
 	expect(api.confirmChannelPost).toHaveBeenCalledWith({
 		databaseId: "old-db",
 		projectRoot: "/project",
@@ -450,13 +449,13 @@ it("guards remote confirm and retry against inactive and changed connections", a
 	useChannelDrafts.getState().setText(key, "guarded");
 	api.postChannelMessage.mockReset().mockRejectedValueOnce(new Error("lost"));
 	api.confirmChannelPost.mockReset();
-	await useChannelPosts.getState().send(target, () => {});
+	await useChannelPosts.getState().send(target);
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
 	useRemoteConnectionStore.setState({
 		status: { ...connected, environment: { ...environment, environmentId: "other" } },
 	});
-	await useChannelPosts.getState().confirm(target, () => {});
-	await useChannelPosts.getState().retry(target, () => {});
+	await useChannelPosts.getState().confirm(target);
+	await useChannelPosts.getState().retry(target);
 	expect(api.confirmChannelPost).not.toHaveBeenCalled();
 	expect(api.postChannelMessage).toHaveBeenCalledOnce();
 	useRemoteConnectionStore.setState({ status: connected });
@@ -467,7 +466,7 @@ it("guards remote confirm and retry against inactive and changed connections", a
 				resolve = r;
 			}),
 	);
-	const flight = useChannelPosts.getState().confirm(target, () => {});
+	const flight = useChannelPosts.getState().confirm(target);
 	useRemoteConnectionStore.setState({ status: { ...connected, generation: 2 } });
 	resolve({
 		...request,
@@ -494,7 +493,7 @@ it("guards remote confirm and retry against inactive and changed connections", a
 				resolve = r;
 			}),
 	);
-	const retry = useChannelPosts.getState().retry(target, () => {});
+	const retry = useChannelPosts.getState().retry(target);
 	useRemoteConnectionStore.setState({ status: { ...connected, generation: 3 } });
 	resolve({
 		...request,
@@ -520,9 +519,9 @@ it("keeps a late response scoped to its original target after switching", async 
 		environment: LOCAL_ENVIRONMENT,
 		databaseId: "switch-db",
 		projectRoot: "/project",
-		topic: "first",
+		topic: "news",
 	};
-	const second = { ...first, topic: "second" };
+	const second = { ...first, databaseId: "switch-other-db" };
 	const firstKey = channelDraftKey(first),
 		secondKey = channelDraftKey(second);
 	useChannelDrafts.getState().setText(firstKey, "first message");
@@ -534,22 +533,23 @@ it("keeps a late response scoped to its original target after switching", async 
 				resolve = r;
 			}),
 	);
-	const refresh = vi.fn();
+
 	const host = document.createElement("div");
 	document.body.append(host);
 	const root = createRoot(host);
-	await act(async () => root.render(<ChannelComposer target={first} disabled={false} refresh={refresh} />));
+	await act(async () => root.render(<ChannelComposer target={first} disabled={false} />));
 	await act(async () => {
 		host.querySelector<HTMLButtonElement>('button[aria-label^="channels.postSend"]')!.click();
 	});
 	const request = api.postChannelMessage.mock.calls[0]?.[0];
-	await act(async () => root.render(<ChannelComposer target={second} disabled={false} refresh={refresh} />));
+	await act(async () => root.render(<ChannelComposer target={second} disabled={false} />));
+	await act(async () => useChannelDrafts.getState().setText(secondKey, "second channel edits"));
 	await act(async () =>
 		resolve({
 			...request,
 			message: {
-				id: "first-reply",
-				topic: "first",
+				id: "1",
+				topic: "news",
 				sender: "human",
 				authorKind: "human",
 				name: "Human",
@@ -560,12 +560,11 @@ it("keeps a late response scoped to its original target after switching", async 
 		}),
 	);
 	expect(useChannelPosts.getState().pending[firstKey]).toBeUndefined();
-	expect(getChannelHistorySnapshot(first).messages.map((message) => message.id)).toEqual(["first-reply"]);
+	expect(getChannelHistorySnapshot(first).messages.map((message) => message.body)).toEqual(["first message"]);
 	expect(getChannelHistorySnapshot(second).messages).toEqual([]);
-	expect(useChannelDrafts.getState().drafts[secondKey]?.document.parts).toEqual([
-		{ type: "text", text: "second message" },
-	]);
-	expect(refresh).not.toHaveBeenCalled();
+	expect(host.querySelector("[contenteditable]")?.textContent).toBe("second channel edits");
+	await act(async () => root.render(<ChannelComposer target={first} disabled={false} />));
+	expect(host.querySelector("[contenteditable]")?.textContent).toBe("");
 	await act(async () => root.unmount());
 	host.remove();
 	vi.unstubAllGlobals();
@@ -581,8 +580,8 @@ it("validates trimmed Unicode character count before posting", async () => {
 	};
 	const key = channelDraftKey(target);
 	useChannelDrafts.getState().setText(key, "  ");
-	await useChannelPosts.getState().send(target, () => {});
+	await useChannelPosts.getState().send(target);
 	useChannelDrafts.getState().setText(key, "😀".repeat(1001));
-	await useChannelPosts.getState().send(target, () => {});
+	await useChannelPosts.getState().send(target);
 	expect(api.postChannelMessage).not.toHaveBeenCalled();
 });

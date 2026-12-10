@@ -16,6 +16,7 @@ const { models, setCurrentModel } = vi.hoisted(() => ({
 	setCurrentModel: vi.fn(),
 }));
 vi.mock("../../stores/sessions", () => ({
+	selectEnvironmentModels: (state: { models: AvailableModel[] }) => state.models,
 	useSessionsStore: (
 		selector: (state: { models: AvailableModel[]; setCurrentModel: typeof setCurrentModel }) => unknown,
 	) => selector({ models, setCurrentModel }),

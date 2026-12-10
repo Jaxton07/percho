@@ -1,24 +1,80 @@
-import type { TrustOption, TrustRequest } from "@percho/shared";
+import { environmentEntityRef, type TrustOption, type TrustRequest } from "@percho/shared";
 import { useState } from "react";
+import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
+import { selectActiveCwd } from "../../lib/active-cwd";
 import { displayPath } from "../../lib/path-display";
-import { useCanAnswerInteraction } from "../../stores/interactions";
+import {
+	canAnswerInteraction,
+	useCanAnswerInteraction,
+	useInteractionStore,
+} from "../../stores/interactions";
+import { useSessionsStore } from "../../stores/sessions";
 import { Button } from "../ui/Button";
 
-/** 项目信任对话框：添加项目/创建会话前确认是否加载项目本地资源（.pi/ 扩展、skills 等） */
-export function TrustDialog({
-	requests,
-	onRespond,
-}: {
-	requests: TrustRequest[];
-	onRespond: (requestId: string, optionIndex: number) => Promise<void> | void;
-}) {
+type TrustPresentationState = Pick<
+	ReturnType<typeof useInteractionStore.getState>,
+	"selectedTrustId" | "foregroundTrustTarget" | "projectTrustRequestIds"
+>;
+type TrustPresentation =
+	| "selected"
+	| "ordinary"
+	| NonNullable<TrustPresentationState["foregroundTrustTarget"]>;
+
+function trustPresentation(
+	request: TrustRequest,
+	activeCwd: string | null,
+	{ selectedTrustId, foregroundTrustTarget, projectTrustRequestIds }: TrustPresentationState,
+): TrustPresentation | null {
+	if (request.id === selectedTrustId) return "selected";
+	if (
+		environmentEntityRef(request.id).environment.kind === "local" ||
+		(request.cwd === activeCwd && !projectTrustRequestIds.has(request.id))
+	)
+		return "ordinary";
+	return request.cwd === foregroundTrustTarget?.cwd ? foregroundTrustTarget : null;
+}
+
+async function respondToVisibleTrustRequest(
+	requestId: string,
+	answer: number,
+	presentation: TrustPresentation,
+): Promise<void> {
+	const state = useInteractionStore.getState();
+	const request = state.trustRequests.find((item) => item.id === requestId);
+	// A click can already be queued when navigation revokes the foreground handoff.
+	if (
+		!canAnswerInteraction(requestId) ||
+		!request ||
+		trustPresentation(request, selectActiveCwd(useSessionsStore.getState()), state) !== presentation
+	)
+		return;
+	await getExecutionApi(requestId).respondTrust({ requestId, answer });
+	useInteractionStore.getState().removeTrust(requestId);
+}
+
+/** 项目信任对话框：只展示仍在前台处理的请求，提交时再核对一次。 */
+export function TrustDialog() {
+	const trustRequests = useInteractionStore((state) => state.trustRequests);
+	const selectedTrustId = useInteractionStore((state) => state.selectedTrustId);
+	const foregroundTrustTarget = useInteractionStore((state) => state.foregroundTrustTarget);
+	const projectTrustRequestIds = useInteractionStore((state) => state.projectTrustRequestIds);
+	const activeCwd = useSessionsStore(selectActiveCwd);
+	const requests = trustRequests.flatMap((request) => {
+		const presentation = trustPresentation(request, activeCwd, {
+			selectedTrustId,
+			foregroundTrustTarget,
+			projectTrustRequestIds,
+		});
+		return presentation ? [{ request, presentation }] : [];
+	});
 	const t = useT();
-	const request = requests[0];
-	const canAnswer = useCanAnswerInteraction(request?.id);
+	const first = requests[0];
+	const canAnswer = useCanAnswerInteraction(first?.request.id);
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState("");
-	if (!request) return null;
+	if (!first) return null;
+	const { request, presentation } = first;
 
 	const label = (option: TrustOption): string => {
 		switch (option.key) {
@@ -51,7 +107,7 @@ export function TrustDialog({
 								setSending(true);
 								setError("");
 								Promise.resolve()
-									.then(() => onRespond(request.id, index))
+									.then(() => respondToVisibleTrustRequest(request.id, index, presentation))
 									.catch((error) => setError(error instanceof Error ? error.message : String(error)))
 									.finally(() => setSending(false));
 							}}

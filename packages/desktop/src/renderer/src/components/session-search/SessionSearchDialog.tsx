@@ -8,8 +8,8 @@ import { isProjectHidden } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { ChatBubbleIcon, SearchIcon } from "../icons";
+import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { sessionTitle } from "../session/session-status";
-import { NavigationPersistenceNotice } from "../ui/NavigationPersistenceNotice";
 import { type SessionSearchItem, useSessionSearch } from "./use-session-search";
 
 const itemKey = (item: SessionSearchItem) => item.session.sessionFile ?? item.session.sessionId;
@@ -249,7 +249,7 @@ export function SessionSearchDialog({
 						})}
 					</div>
 					{loading && <div className="px-3 py-3 text-ui-12 text-ink-faint">{t("sessionSearch.loading")}</div>}
-					{!loading && !items.length && (
+					{!loading && !items.length && (hasMore || !partial) && (
 						<div className="px-3 py-3 text-ui-12 text-ink-faint">
 							{t(
 								hasMore

@@ -17,8 +17,11 @@ export class LiveTranscript {
 	private userSources = new WeakMap<object, string>();
 	private imageSources = new WeakMap<DisplayImage[], object>();
 	private state = emptyTranscript();
-	// 仅由恢复事件置位；普通新任务的 streaming/compacting 不能替旧轮失败作恢复证明。
+	// 仅由恢复事件或已受理的手动重试置位；普通新任务不能替旧轮失败作恢复证明。
 	private recoveryActive = false;
+	startManualRecovery(): void {
+		this.recoveryActive = true;
+	}
 	apply(
 		event: SessionEvent,
 		branch: readonly SessionEntry[],

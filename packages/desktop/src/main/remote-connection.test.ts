@@ -11,6 +11,9 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest"
 const fixture = vi.hoisted(() => ({
 	directory: "",
 	probe: vi.fn(),
+	host: vi.fn(),
+	resolveNode: vi.fn(),
+	stageNode: vi.fn(),
 	resolveTarget: vi.fn(),
 	connect: vi.fn(),
 	close: vi.fn(),
@@ -39,6 +42,7 @@ vi.mock("./environment-router", () => ({ environmentRouter: { attach: fixture.at
 vi.mock("./remote-runtime-download", () => ({
 	readRuntimeManifest: fixture.manifest,
 	downloadRuntimeArtifact: fixture.download,
+	managedNodeArtifact: (arch: string) => ({ ...managedNode, arch }),
 }));
 vi.mock("@percho/backend", async () => {
 	const storage = await import("../../../backend/src/json-store");
@@ -49,6 +53,9 @@ vi.mock("@percho/backend", async () => {
 		...storage,
 		...ssh,
 		preflightSsh: fixture.probe,
+		probeSshBootstrapHost: fixture.host,
+		resolveSshNode: fixture.resolveNode,
+		stageSshManagedNode: fixture.stageNode,
 		resolveSshTarget: fixture.resolveTarget,
 		validateSshAlias: args.validateSshAlias,
 		RemoteMutationUnknownError: client.RemoteMutationUnknownError,
@@ -84,6 +91,14 @@ const probe: SshPreflight = {
 	environmentId: "data",
 	serviceState: "stopped",
 };
+const managedNode = {
+	version: "24.1.0",
+	bytes: 24,
+	sha256: "b".repeat(64),
+	executableSha256: "c".repeat(64),
+};
+const managedPath = "/home/developer/.percho/runtimes/node/bin/node";
+const stagedPath = "/home/developer/.percho/staging/node/bin/node";
 const manifest = {
 	releaseId: "v1.0.0",
 	runtimeVersion: "1.0.0",
@@ -147,6 +162,7 @@ beforeEach(async () => {
 	await mkdir(root, { recursive: true });
 	fixture.directory = await mkdtemp(`${root}/case-`);
 	fixture.probe.mockImplementation(async (alias: string) => ({ ...probe, alias }));
+	fixture.host.mockResolvedValue({ ...probe, root: `${probe.home}/.percho`, agentDataExists: true });
 	fixture.manifest.mockResolvedValue(manifest);
 	fixture.download.mockImplementation(async (_item, _directory, _signal, _request, onDownloading) => {
 		onDownloading?.();
@@ -184,6 +200,116 @@ afterEach(async () => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 	await rm(fixture.directory, { recursive: true, force: true });
+});
+
+function missingShellNode() {
+	fixture.probe.mockImplementation(async (_alias, _signal, node) => {
+		if (!node) throw new Error("NODE_REQUIRED: Node is not visible to non-interactive SSH");
+		return { ...probe, agentDataExists: true, node, nodeVersion: "24.1.0" };
+	});
+}
+
+describe("Percho-managed Node over SSH", () => {
+	it("prepares a private Node, connects without a second click, and records the working path", async () => {
+		missingShellNode();
+		const dispose = vi.fn(),
+			publish = vi.fn().mockResolvedValue(managedPath);
+		fixture.stageNode.mockImplementation(async (_host, _artifact, _archive, _signal, phase) => {
+			phase("uploading");
+			phase("installing");
+			return { node: stagedPath, publish, dispose };
+		});
+		const result = await connect();
+		expect(result).toMatchObject({ state: "connected", preflight: { node: managedPath } });
+		expect((await manager.getCatalog()).records[0]?.binding).toMatchObject({
+			node: managedPath,
+			environmentId: "data",
+		});
+		expect(fixture.send.mock.calls.map(([, status]) => status?.phase)).toEqual(
+			expect.arrayContaining(["preparingNode", "downloadingNode", "uploadingNode", "installingNode"]),
+		);
+		expect(dispose).toHaveBeenCalled();
+	});
+	it("reports that the host can be prepared, without downloads, uploads or startup on Detect", async () => {
+		missingShellNode();
+		const id = await add();
+		await expect(manager.preflight(await command(id))).resolves.toBeNull();
+		expect(await manager.getStatus()).toMatchObject({
+			state: "disconnected",
+			nodePreparationNeeded: true,
+			detectedTarget: probe.target,
+			detectedPlatform: { platform: "linux", arch: "arm64", glibc: "2.35" },
+		});
+		expect(fixture.download).not.toHaveBeenCalled();
+		expect(fixture.stageNode).not.toHaveBeenCalled();
+		expect(fixture.connect).not.toHaveBeenCalled();
+	});
+	it("does not turn a missing system library into a Node download", async () => {
+		fixture.probe.mockRejectedValue(
+			new Error("REQUIREMENTS: error while loading shared libraries: libatomic.so.1"),
+		);
+		await expect(connect()).rejects.toThrow("libatomic.so.1");
+		expect(await manager.getStatus()).toMatchObject({ state: "error", errorKind: "requirements" });
+		expect(fixture.download).not.toHaveBeenCalled();
+	});
+	it("reuses verified Node without another upload when the shell provides an older version", async () => {
+		fixture.probe.mockImplementation(async (_alias, _signal, node) =>
+			node
+				? { ...probe, node, nodeVersion: "24.1.0", agentDataExists: true }
+				: { ...probe, nodeVersion: "20.0.0" },
+		);
+		fixture.resolveNode.mockResolvedValue(managedPath);
+		await expect(connect()).resolves.toMatchObject({ state: "connected", preflight: { node: managedPath } });
+		expect(fixture.download).not.toHaveBeenCalled();
+		expect(fixture.stageNode).not.toHaveBeenCalled();
+	});
+	it("refuses a newer remote version before publishing Node or stopping the remote service", async () => {
+		missingShellNode();
+		fixture.probe.mockImplementation(async (_alias, _signal, node) => {
+			if (!node) throw new Error("NODE_REQUIRED: Node unavailable");
+			return { ...probe, agentDataExists: true, node, installedReleaseId: "v2.0.0" };
+		});
+		const publish = vi.fn(),
+			dispose = vi.fn();
+		fixture.stageNode.mockResolvedValue({ node: stagedPath, publish, dispose });
+		await expect(connect()).rejects.toThrow("NEWER_RUNTIME");
+		expect(publish).not.toHaveBeenCalled();
+		expect(fixture.maintain).not.toHaveBeenCalled();
+		expect(dispose).toHaveBeenCalled();
+	});
+	it("refuses to stage Node when the saved target no longer owns the same environment", async () => {
+		await connect();
+		await disconnect();
+		missingShellNode();
+		fixture.host.mockResolvedValue({ ...probe, environmentId: "other-environment" });
+		await expect(connect()).rejects.toThrow("identity changed");
+		expect(fixture.download).not.toHaveBeenCalled();
+		expect(fixture.stageNode).not.toHaveBeenCalled();
+	});
+	it("does not publish a staged Node that completes after the user cancelled", async () => {
+		missingShellNode();
+		const pending = deferred<{
+			node: string;
+			publish: () => Promise<string>;
+			dispose: () => Promise<void>;
+		}>();
+		const publish = vi.fn(),
+			dispose = vi.fn();
+		fixture.stageNode.mockImplementation((_host, _artifact, _archive, _signal, onPhase) => {
+			onPhase("uploading");
+			return pending.promise;
+		});
+		const connecting = connect();
+		await vi.waitFor(() => expect(fixture.stageNode).toHaveBeenCalled());
+		const cancelling = disconnect();
+		await vi.waitFor(async () => expect((await manager.getStatus()).phase).toBe("cancelling"));
+		pending.resolve({ node: stagedPath, publish, dispose });
+		await Promise.all([connecting, cancelling]);
+		expect(publish).not.toHaveBeenCalled();
+		expect(dispose).toHaveBeenCalled();
+		expect(fixture.connect).not.toHaveBeenCalled();
+		expect(await manager.getStatus()).toMatchObject({ state: "disconnected", cancelledUncertain: true });
+	});
 });
 
 describe("saved SSH intent and identity", () => {
@@ -913,7 +1039,7 @@ describe("installation, retries and explicit stop", () => {
 		manager = new RemoteConnectionManager();
 		manager.startAutoConnect(async () => {});
 		await vi.waitFor(async () => expect((await manager.getStatus()).state).toBe("connected"));
-		expect(fixture.probe).toHaveBeenLastCalledWith("dev", expect.anything());
+		expect(fixture.probe).toHaveBeenLastCalledWith("dev", expect.anything(), probe.node);
 		expect(fixture.download).toHaveBeenCalled();
 		expect(fixture.install).toHaveBeenCalled();
 		expect((await manager.getStatus()).installation).toBeUndefined();

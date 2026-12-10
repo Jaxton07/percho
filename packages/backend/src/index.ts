@@ -53,7 +53,7 @@ export {
 } from "./permissions/extension";
 export { PermissionGate, type PermissionRequestMeta, type PermissionResponder } from "./permissions/gate";
 export { PiBackend, type PiBackendOptions } from "./pi-backend";
-export { validateProjectDirectory } from "./project/directory";
+export { listProjectDirectories, validateProjectDirectory } from "./project/directory";
 export {
 	buildTrustOptions,
 	type ResolveTrustOptions,
@@ -88,6 +88,16 @@ export {
 	stopSshRuntime,
 	validateSshAlias,
 } from "./runtime/ssh";
+export { stageSshManagedNode } from "./runtime/ssh-managed-node";
+export {
+	assertSshBootstrapTarget,
+	type ManagedNodeArtifact,
+	probeSshBootstrapHost,
+	resolveSshNode,
+	type SshBootstrapHost,
+	sshBootstrapIdentityGuard,
+	sshManagedNodeVerification,
+} from "./runtime/ssh-node-host";
 export {
 	checkSshRequirements,
 	preflightSsh,

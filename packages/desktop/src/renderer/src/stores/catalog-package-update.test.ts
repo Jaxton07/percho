@@ -10,10 +10,12 @@ const fixture = vi.hoisted(() => ({
 		removePackage: vi.fn(),
 	},
 	refresh: vi.fn(),
+	openManagement: vi.fn(),
 	getApi: vi.fn(),
 }));
 vi.mock("../environment-api", () => ({ getExecutionApi: fixture.getApi }));
 vi.mock("./settings", () => ({
+	useLocalSettingsStore: { getState: () => ({ openRemoteManagement: fixture.openManagement }) },
 	getSettingsStore: () => ({ getState: () => ({ refreshAfterMutation: fixture.refresh }) }),
 }));
 function pkg(name = "demo", scope: "user" | "project" = "user"): InstalledPackageInfo {
@@ -240,7 +242,7 @@ it.each(["single", "batch"] as const)(
 					: remote.getState().updatePackages([target(user)]);
 			await retry();
 			expect(fixture.api.updatePackage).toHaveBeenCalledOnce();
-			expect(connection.getState().open).toBe(true);
+			expect(fixture.openManagement).toHaveBeenCalledWith(environment);
 			connection.setState({
 				status: {
 					revision: 3,

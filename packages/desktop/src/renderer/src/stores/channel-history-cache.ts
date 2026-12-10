@@ -1,5 +1,5 @@
-import { type ChannelHistoryPage, type ChannelObservedMessage, environmentKey } from "@percho/shared";
-import type { ChannelViewTarget } from "../../stores/channel-navigation";
+import type { ChannelHistoryPage, ChannelObservedMessage } from "@percho/shared";
+import { type ChannelViewTarget, channelTargetKey } from "./channel-target";
 
 export interface ChannelHistorySnapshot {
 	messages: readonly ChannelObservedMessage[];
@@ -11,16 +11,18 @@ export interface ChannelHistorySnapshot {
 
 const empty: ChannelHistorySnapshot = { messages: [] };
 const cache = new Map<string, ChannelHistorySnapshot>();
-const listeners = new Map<string, Set<() => void>>();
-const key = (target: ChannelViewTarget) =>
-	JSON.stringify([environmentKey(target.environment), target.databaseId, target.projectRoot, target.topic]);
+type HistoryChange = "page" | "receipt";
+const listeners = new Map<string, Set<(change: HistoryChange) => void>>();
 
 export function getChannelHistorySnapshot(target: ChannelViewTarget): ChannelHistorySnapshot {
-	return cache.get(key(target)) ?? empty;
+	return cache.get(channelTargetKey(target)) ?? empty;
 }
 
-export function subscribeChannelHistory(target: ChannelViewTarget, notify: () => void): () => void {
-	const id = key(target);
+export function subscribeChannelHistory(
+	target: ChannelViewTarget,
+	notify: (change: HistoryChange) => void,
+): () => void {
+	const id = channelTargetKey(target);
 	let group = listeners.get(id);
 	if (!group) {
 		group = new Set();
@@ -33,10 +35,10 @@ export function subscribeChannelHistory(target: ChannelViewTarget, notify: () =>
 	};
 }
 
-function publish(target: ChannelViewTarget, snapshot: ChannelHistorySnapshot): void {
-	const id = key(target);
+function publish(target: ChannelViewTarget, snapshot: ChannelHistorySnapshot, change: HistoryChange): void {
+	const id = channelTargetKey(target);
 	cache.set(id, snapshot);
-	for (const notify of listeners.get(id) ?? []) notify();
+	for (const notify of listeners.get(id) ?? []) notify(change);
 }
 
 function combine(
@@ -56,7 +58,7 @@ export function mergeConfirmedChannelMessage(
 	message: ChannelObservedMessage,
 ): void {
 	const current = getChannelHistorySnapshot(target);
-	publish(target, { ...current, messages: combine(current.messages, [message]) });
+	publish(target, { ...current, messages: combine(current.messages, [message]) }, "receipt");
 }
 
 export function mergeChannelHistoryPage(target: ChannelViewTarget, page: ChannelHistoryPage): void {
@@ -72,14 +74,18 @@ export function mergeChannelHistoryPage(target: ChannelViewTarget, page: Channel
 		(page.direction === "older" || BigInt(current.frontier) >= BigInt(page.coveredThrough))
 			? current.frontier
 			: page.coveredThrough;
-	publish(target, {
-		...current,
-		messages:
-			page.direction === "older"
-				? combine(page.messages, current.messages)
-				: combine(current.messages, page.messages),
-		frontier,
-		page: page.direction === "older" && current.page ? current.page : page,
-		...(page.direction === "older" ? { olderCursor: page.nextCursor } : { newerCursor: page.nextCursor }),
-	});
+	publish(
+		target,
+		{
+			...current,
+			messages:
+				page.direction === "older"
+					? combine(page.messages, current.messages)
+					: combine(current.messages, page.messages),
+			frontier,
+			page: page.direction === "older" && current.page ? current.page : page,
+			...(page.direction === "older" ? { olderCursor: page.nextCursor } : { newerCursor: page.nextCursor }),
+		},
+		"page",
+	);
 }

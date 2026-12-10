@@ -158,6 +158,27 @@ it("filters subsequent pages and retry responses without automatically scanning"
 	expect(result.items.map((x) => x.session.sessionId)).toEqual(["retry-visible"]);
 });
 
+it("allows manual continuation across empty filtered pages without automatic queries", async () => {
+	useProjectVisibilityStore.setState({ hiddenProjects: ["/p"] });
+	api.querySessionCatalog
+		.mockResolvedValueOnce(page([meta("hidden")], "first"))
+		.mockResolvedValueOnce(page([meta("also hidden")], "second"))
+		.mockResolvedValueOnce(page([meta("visible", { cwd: "/other" })]));
+	await render("");
+	expect(result.items).toEqual([]);
+	expect(result.hasMore).toBe(true);
+	expect(api.querySessionCatalog).toHaveBeenCalledTimes(1);
+	await act(() => result.loadMore());
+	expect(result.items).toEqual([]);
+	expect(result.hasMore).toBe(true);
+	expect(api.querySessionCatalog).toHaveBeenLastCalledWith({
+		query: expect.objectContaining({ cursor: "first" }),
+	});
+	await act(() => result.loadMore());
+	expect(result.items.map((item) => item.session.name)).toEqual(["visible"]);
+	expect(result.hasMore).toBe(false);
+});
+
 it("does not count hidden cached entries toward either visible window", async () => {
 	useProjectsStore.setState({
 		allSessions: Array.from({ length: 65 }, (_, i) =>
@@ -253,6 +274,17 @@ it("prefers the online page over cached metadata and only supplements active mem
 	await render("");
 	expect(result.items.map((item) => item.session.name)).toEqual(["active", "authoritative"]);
 });
+it("does not treat an empty snapshot while scanning as a complete search", async () => {
+	api.querySessionCatalog.mockResolvedValueOnce({
+		...page([]),
+		scan: { id: "scan", startedAt: 1 },
+	});
+	await render("absent");
+	expect(result.items).toEqual([]);
+	expect(result.partial).toBe(true);
+	expect(api.querySessionCatalog).toHaveBeenCalledTimes(1);
+});
+
 it("reports a failed source and retries it", async () => {
 	api.querySessionCatalog
 		.mockRejectedValueOnce(new Error("offline"))

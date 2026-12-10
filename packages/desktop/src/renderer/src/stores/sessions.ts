@@ -112,14 +112,19 @@ function rejectRetired(
 
 let draftGenerationSeq = 0;
 const modelLoads = new Map<string, number>();
+type ModelPreference = Pick<SessionsStore, "lastUsedModel" | "lastUsedThinkingLevel">;
+type ModelSettingPatch = Pick<SessionMeta, "model" | "thinkingLevel">;
+type ModelSettingOwners = Partial<Record<keyof ModelSettingPatch, symbol>>;
+const preferenceOwners = new Map<string, ModelSettingOwners>();
+const sessionSettingOwners = new Map<string, ModelSettingOwners>();
+const DEFAULT_MODEL_PREFERENCE: ModelPreference = { lastUsedModel: null, lastUsedThinkingLevel: "medium" };
+const EMPTY_MODELS: AvailableModel[] = [];
 
 /**
- * 造一份 draft 配置。**有真实会话来源的字段才算「已定」**，没来源的一律留给 `loadModels`
- * 用持久化偏好回填（冷启动时 lastUsedThinkingLevel 还只是占位 `medium`，不能当成用户选择）。
+ * 真实会话快照是「已定」的选择；其他字段跟随所属环境，目录没到时仍可由 loadModels 补齐。
  */
 function makeDraft(
-	state: Pick<SessionsStore, "cwd" | "lastUsedModel" | "lastUsedThinkingLevel"> &
-		Partial<Pick<SessionsStore, "activeSessionId" | "newSessionDraft">>,
+	state: SessionsStore | null,
 	source: {
 		environment?: EnvironmentRef;
 		cwd?: string | null;
@@ -128,22 +133,17 @@ function makeDraft(
 	} = {},
 ): NewSessionDraftConfig {
 	const model = source.model ?? null;
-	draftGenerationSeq += 1;
-	return {
-		environment:
-			source.environment ??
-			(state.activeSessionId
-				? environmentEntityRef(state.activeSessionId).environment
-				: (state.newSessionDraft?.environment ?? LOCAL_ENVIRONMENT)),
-		cwd: source.cwd ?? state.cwd,
+	const draft: NewSessionDraftConfig = {
+		environment: source.environment ?? (state ? currentEnvironment(state) : LOCAL_ENVIRONMENT),
+		cwd: source.cwd ?? state?.cwd ?? null,
 		model,
-		// 未定时先用「最近使用」占位（UI 立刻有值），但标成未定，等 loadModels 用持久化偏好回填
-		thinkingLevel: source.thinkingLevel ?? state.lastUsedThinkingLevel,
+		thinkingLevel: source.thinkingLevel ?? DEFAULT_MODEL_PREFERENCE.lastUsedThinkingLevel,
 		permissionMode: "default",
 		modelResolved: model != null,
 		thinkingResolved: source.thinkingLevel != null,
-		generation: draftGenerationSeq,
+		generation: ++draftGenerationSeq,
 	};
+	return state ? resolveDraftModel(state, draft) : draft;
 }
 
 /**
@@ -198,23 +198,19 @@ function withPermissionMode(
 /**
  * 乐观会话设置骨架（D4，setCurrentModel/setThinkingLevel 共用）：
  * 快照 → 乐观写（跟随字段 + 当前会话条目 + ui-state 持久化）→ 真实会话 IPC 同步 →
- * 失败整体回滚（乐观态 + ui-state 重新持久化）+ toast。新会话页（activeSessionId === null）没有
+ * 失败仅回滚本次仍拥有的字段（乐观态 + ui-state 重新持久化）并提示。新会话页没有
  * 后端会话：只写 draft 配置 + 跟随值，promotion 时随入口快照生效。
  */
 async function optimisticSessionSetting(
 	label: string,
 	toastKey: "toast.modelSwitchFailed" | "toast.thinkingSwitchFailed",
 	compute: () => {
-		/** 乐观写入的跟随字段（lastUsedModel / lastUsedThinkingLevel） */
-		global: { lastUsedModel?: { provider: string; modelId: string } | null; lastUsedThinkingLevel?: string };
-		/** 乐观写入当前会话条目的补丁（model / thinkingLevel） */
-		sessionPatch: { model?: { provider: string; modelId: string } | null; thinkingLevel?: string | null };
+		/** 乐观写入会话与所属环境的跟随字段 */
+		sessionPatch: ModelSettingPatch;
 		/** draft 页（activeSessionId === null）写 newSessionDraft 的补丁；draft 不调 IPC */
 		draftPatch: Partial<
 			Pick<NewSessionDraftConfig, "model" | "thinkingLevel" | "modelResolved" | "thinkingResolved">
 		>;
-		/** saveUiState 载荷（乐观与回滚各一次） */
-		uiState: { lastUsedModel?: { provider: string; modelId: string } | null; lastUsedThinkingLevel?: string };
 		/** 真实会话的 SDK 同步 */
 		sync: (sessionId: string) => Promise<void>;
 	},
@@ -224,33 +220,45 @@ async function optimisticSessionSetting(
 	// 只有「本次动作发生在 draft 页」才能动 draft 配置：单例 draft 会跨会话存活，
 	// 在真实会话里改模型/思考不得覆盖后台那份 draft 快照
 	const onDraftPage = activeSessionId === null;
-	const previousGlobal = {
-		lastUsedModel: s.lastUsedModel,
-		lastUsedThinkingLevel: s.lastUsedThinkingLevel,
-	};
+	const environment = currentEnvironment(s);
+	const key = environmentKey(environment);
+	const previousPreference = modelPreference(s, key);
 	const previousSession = s.sessions.find((x) => x.sessionId === activeSessionId);
-	const { global, sessionPatch, draftPatch, uiState, sync } = compute();
-	const apply = (
-		g: { lastUsedModel?: { provider: string; modelId: string } | null; lastUsedThinkingLevel?: string },
-		patch: { model?: { provider: string; modelId: string } | null; thinkingLevel?: string | null },
-		draft: Partial<
-			Pick<NewSessionDraftConfig, "model" | "thinkingLevel" | "modelResolved" | "thinkingResolved">
-		>,
-	) =>
-		commitSessionState((state) => ({
-			...(state.activeSessionId === activeSessionId ? g : {}),
-			sessions: state.sessions.map((x) => (x.sessionId === activeSessionId ? { ...x, ...patch } : x)),
-			// draft 页没有会话条目可写：选择落在 draft 配置上（promotion 时随快照生效）
-			newSessionDraft:
-				state.newSessionDraft && state.newSessionDraft.generation === s.newSessionDraft?.generation
-					? { ...state.newSessionDraft, ...draft }
-					: state.newSessionDraft,
-		}));
-	apply(global, sessionPatch, onDraftPage ? draftPatch : {});
-	(currentEnvironment(s).kind === "local"
-		? getPi().saveUiState({ state: uiState })
-		: Promise.resolve()
-	).catch((error) => {
+	const { sessionPatch, draftPatch, sync } = compute();
+	const preference: Partial<ModelPreference> = {
+		...(sessionPatch.model !== undefined ? { lastUsedModel: sessionPatch.model } : {}),
+		...(sessionPatch.thinkingLevel != null ? { lastUsedThinkingLevel: sessionPatch.thinkingLevel } : {}),
+	};
+	const operation = Symbol();
+	const claimed: ModelSettingOwners = {
+		...(sessionPatch.model !== undefined ? { model: operation } : {}),
+		...(sessionPatch.thinkingLevel !== undefined ? { thinkingLevel: operation } : {}),
+	};
+	// Claim before publishing, so even a synchronous store subscriber can start a newer choice.
+	preferenceOwners.set(key, { ...preferenceOwners.get(key), ...claimed });
+	if (activeSessionId !== null)
+		sessionSettingOwners.set(activeSessionId, { ...sessionSettingOwners.get(activeSessionId), ...claimed });
+	const persist = (patch: Partial<ModelPreference>, onError: (error: unknown) => void) => {
+		if (environment.kind !== "local") return;
+		const owner = preferenceOwners.get(key);
+		const state = {
+			...(owner?.model === operation && patch.lastUsedModel !== undefined
+				? { lastUsedModel: patch.lastUsedModel }
+				: {}),
+			...(owner?.thinkingLevel === operation && patch.lastUsedThinkingLevel !== undefined
+				? { lastUsedThinkingLevel: patch.lastUsedThinkingLevel }
+				: {}),
+		};
+		if (Object.keys(state).length > 0) void getPi().saveUiState({ state }).catch(onError);
+	};
+	commitSessionState((state) => ({
+		...modelPreferencePatch(state, key, preference),
+		sessions: patchSessionModelSettings(state.sessions, activeSessionId, sessionPatch),
+		...(onDraftPage && state.newSessionDraft
+			? { newSessionDraft: { ...state.newSessionDraft, ...draftPatch } }
+			: {}),
+	}));
+	persist(preference, (error) => {
 		console.error("ui-state 持久化失败", error);
 		pushToast("warning", "toast.uiStateSaveFailed", errText(error));
 	});
@@ -258,23 +266,59 @@ async function optimisticSessionSetting(
 	if (onDraftPage) return;
 	try {
 		await sync(activeSessionId);
+		if (sessionSettingOwners.get(activeSessionId)?.model === operation)
+			commitSessionState((state) => ({
+				sessions: patchSessionModelSettings(state.sessions, activeSessionId, {
+					modelFallbackMessage: undefined,
+				}),
+			}));
 	} catch (error) {
-		// SDK 同步失败（如凭证缺失/模型不可用）：回滚乐观态 + 重新持久化 + toast
-		apply(
-			previousGlobal,
-			previousSession
-				? { model: previousSession.model, thinkingLevel: previousSession.thinkingLevel }
-				: { model: null, thinkingLevel: null },
-			// 不在 draft 页就没写过 draft，回滚也不能碰它（后台 draft 可能活着）
-			{},
-		);
-		(currentEnvironment(s).kind === "local"
-			? getPi().saveUiState({ state: previousGlobal })
-			: Promise.resolve()
-		).catch((e) => console.error("ui-state 回滚持久化失败", e));
+		const state = useSessionsStore.getState();
+		const latest = modelPreference(state, key);
+		const preferenceOwner = preferenceOwners.get(key);
+		const preferenceRollback: Partial<ModelPreference> = {
+			...(preferenceOwner?.model === operation && preference.lastUsedModel === latest.lastUsedModel
+				? { lastUsedModel: previousPreference.lastUsedModel }
+				: {}),
+			...(preferenceOwner?.thinkingLevel === operation &&
+			preference.lastUsedThinkingLevel === latest.lastUsedThinkingLevel
+				? { lastUsedThinkingLevel: previousPreference.lastUsedThinkingLevel }
+				: {}),
+		};
+		const sessionOwner = sessionSettingOwners.get(activeSessionId);
+		const currentSession = state.sessions.find((session) => session.sessionId === activeSessionId);
+		const sessionRollback: ModelSettingPatch = {
+			...(sessionOwner?.model === operation && currentSession?.model === sessionPatch.model
+				? { model: previousSession?.model }
+				: {}),
+			...(sessionOwner?.thinkingLevel === operation &&
+			currentSession?.thinkingLevel === sessionPatch.thinkingLevel
+				? { thinkingLevel: previousSession?.thinkingLevel }
+				: {}),
+		};
+		commitSessionState((current) => ({
+			...modelPreferencePatch(current, key, preferenceRollback),
+			sessions: patchSessionModelSettings(current.sessions, activeSessionId, sessionRollback),
+		}));
+		persist(preferenceRollback, (e) => console.error("ui-state 回滚持久化失败", e));
 		console.error(`${label}失败`, error);
 		pushToast("warning", toastKey, errText(error));
+	} finally {
+		const owners = sessionSettingOwners.get(activeSessionId);
+		if (owners?.model === operation) delete owners.model;
+		if (owners?.thinkingLevel === operation) delete owners.thinkingLevel;
+		if (!owners?.model && !owners?.thinkingLevel) sessionSettingOwners.delete(activeSessionId);
 	}
+}
+
+function patchSessionModelSettings(
+	sessions: SessionMeta[],
+	sessionId: string | null,
+	patch: Pick<SessionMeta, "model" | "thinkingLevel" | "modelFallbackMessage">,
+): SessionMeta[] {
+	return sessionId === null || Object.keys(patch).length === 0
+		? sessions
+		: sessions.map((session) => (session.sessionId === sessionId ? { ...session, ...patch } : session));
 }
 
 /**
@@ -390,11 +434,13 @@ interface SessionsStore {
 	sessions: SessionMeta[];
 	activeSessionId: string | null;
 	cwd: string | null;
+	/** Plugin compatibility: projection for the current session/draft, not a source of model data. */
 	models: AvailableModel[];
 	modelsByEnvironment: Record<string, AvailableModel[]>;
+	modelPreferencesByEnvironment: Record<string, ModelPreference>;
 	/** 全局唯一的新会话 draft；null = 当前已有真实会话（或还没初始化） */
 	newSessionDraft: NewSessionDraftConfig | null;
-	/** 上次使用的模型/思考深度（新会话与 draft 起步跟随；持久化 ui-state.json，语义 = 跟随最近选择，非独立默认设置） */
+	/** 当前环境最近选择的兼容投影；实际偏好按环境保存，仅本机写入 ui-state.json。 */
 	lastUsedModel: { provider: string; modelId: string } | null;
 	lastUsedThinkingLevel: string;
 	/** 项目信任决策完成计数：ensureProjectTrust 应答后 +1，驱动 draft 斜杠菜单按新决策重拉 */
@@ -467,13 +513,98 @@ function currentEnvironment(
 		: (state.newSessionDraft?.environment ?? LOCAL_ENVIRONMENT);
 }
 
+/** Selection follows the execution target directly, including while the dock has no Composer. */
+export function selectEnvironmentModels(state: SessionsStore, environment = currentEnvironment(state)) {
+	return state.modelsByEnvironment[environmentKey(environment)] ?? EMPTY_MODELS;
+}
+
+function modelPreference(state: SessionsStore, key: string): ModelPreference {
+	return state.modelPreferencesByEnvironment[key] ?? DEFAULT_MODEL_PREFERENCE;
+}
+
+function modelPreferencePatch(
+	state: SessionsStore,
+	key: string,
+	patch: Partial<ModelPreference>,
+): Partial<SessionsStore> {
+	return Object.keys(patch).length === 0
+		? {}
+		: {
+				modelPreferencesByEnvironment: {
+					...state.modelPreferencesByEnvironment,
+					[key]: { ...modelPreference(state, key), ...patch },
+				},
+			};
+}
+
+function findModel(models: readonly AvailableModel[], ref: ModelPreference["lastUsedModel"] | undefined) {
+	return ref ? models.find((m) => m.provider === ref.provider && m.id === ref.modelId) : undefined;
+}
+
+export function selectTargetModel(state: SessionsStore, sessionId = state.activeSessionId) {
+	const environment = sessionId
+		? environmentEntityRef(sessionId).environment
+		: (state.newSessionDraft?.environment ?? LOCAL_ENVIRONMENT);
+	const model = sessionId
+		? (state.sessions.find((session) => session.sessionId === sessionId)?.model ??
+			modelPreference(state, environmentKey(environment)).lastUsedModel)
+		: state.newSessionDraft?.model;
+	return findModel(selectEnvironmentModels(state, environment), model);
+}
+
+export function selectTargetThinkingLevel(state: SessionsStore): string {
+	const level = state.activeSessionId
+		? state.sessions.find((session) => session.sessionId === state.activeSessionId)?.thinkingLevel
+		: state.newSessionDraft?.thinkingLevel;
+	return level ?? modelPreference(state, environmentKey(currentEnvironment(state))).lastUsedThinkingLevel;
+}
+
+function resolveDraftModel(state: SessionsStore, draft: NewSessionDraftConfig): NewSessionDraftConfig {
+	const environment = draft.environment ?? LOCAL_ENVIRONMENT;
+	const preference = modelPreference(state, environmentKey(environment));
+	const candidate = draft.modelResolved ? draft.model : preference.lastUsedModel;
+	const record = findModel(selectEnvironmentModels(state, environment), candidate);
+	const model = draft.modelResolved || record ? candidate : null;
+	const thinkingLevel = clampThinkingLevel(
+		draft.thinkingResolved ? draft.thinkingLevel : preference.lastUsedThinkingLevel,
+		record?.thinkingLevels ?? [],
+	);
+	return model === draft.model && thinkingLevel === draft.thinkingLevel
+		? draft
+		: { ...draft, model, thinkingLevel };
+}
+
+function retargetDraft(
+	state: SessionsStore,
+	draft: NewSessionDraftConfig,
+	cwd: string,
+	environment: EnvironmentRef,
+	generation: number,
+): NewSessionDraftConfig {
+	const next = { ...draft, environment, cwd, generation };
+	if (sameEnvironment(draft.environment ?? LOCAL_ENVIRONMENT, environment)) return next;
+	return resolveDraftModel(state, {
+		...next,
+		modelResolved: false,
+		thinkingResolved: false,
+		permissionMode: "default",
+	});
+}
+
 /** Host-only commit projects the final patched state; external Zustand setState stays native. */
 function commitSessionState(
 	patch: Partial<SessionsStore> | ((state: SessionsStore) => Partial<SessionsStore>),
 ): void {
 	useSessionsStore.setState((state) => {
 		const changes = typeof patch === "function" ? patch(state) : patch;
-		return { ...changes, cwd: selectActiveCwd({ ...state, ...changes }) };
+		const next = { ...state, ...changes };
+		const environment = currentEnvironment(next);
+		return {
+			...changes,
+			cwd: selectActiveCwd(next),
+			models: selectEnvironmentModels(next, environment),
+			...modelPreference(next, environmentKey(environment)),
+		};
 	});
 }
 
@@ -483,13 +614,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	sessions: [],
 	activeSessionId: null,
 	cwd: null,
-	models: [],
+	models: EMPTY_MODELS,
 	modelsByEnvironment: {},
+	modelPreferencesByEnvironment: {},
 	// 不变式：新会话页（`activeSessionId === null`）必须有一份 draft。开机就是新会话页，
 	// 所以初始化就建好（App 启动再把 lastCwd 种进来，见 App.tsx），不留「active=null 且 draft=null」的窗口
-	newSessionDraft: makeDraft({ cwd: null, lastUsedModel: null, lastUsedThinkingLevel: "medium" }),
-	lastUsedModel: null,
-	lastUsedThinkingLevel: "medium",
+	newSessionDraft: makeDraft(null),
+	...DEFAULT_MODEL_PREFERENCE,
 	trustVersion: 0,
 	permissionModes: {},
 	lastUsedAt: {},
@@ -543,7 +674,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			const nextDraft = makeDraft(state, {
 				environment,
 				cwd: targetCwd,
-				model: activeSession.model ?? state.lastUsedModel,
+				model: activeSession.model,
 				thinkingLevel: activeSession.thinkingLevel,
 			});
 			nextDraft.permissionMode =
@@ -603,34 +734,17 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			activeSession && sameEnvironment(environmentEntityRef(activeSession.sessionId).environment, environment)
 				? activeSession
 				: undefined;
-		const followsCurrentEnvironment = sameEnvironment(currentEnvironment(state), environment);
 		// 与普通「＋」不同，项目行点击即使已经在 draft 页也是一次新的导航意图：
 		// 淘汰在途 open/create/fork，且换 generation，避免旧 cwd 的 promotion single-flight 被复用。
 		claimActivation();
 		noteUserIntent();
 		const existing = state.newSessionDraft;
-		draftGenerationSeq += existing ? 1 : 0;
-		const changedEnvironment =
-			existing && !sameEnvironment(existing.environment ?? LOCAL_ENVIRONMENT, environment);
 		const newSessionDraft = existing
-			? {
-					...existing,
-					environment,
-					cwd,
-					generation: draftGenerationSeq,
-					...(changedEnvironment
-						? {
-								model: null,
-								modelResolved: false,
-								thinkingResolved: false,
-								permissionMode: "default" as const,
-							}
-						: {}),
-				}
+			? retargetDraft(state, existing, cwd, environment, ++draftGenerationSeq)
 			: makeDraft(state, {
 					environment,
 					cwd,
-					model: sourceSession?.model ?? (followsCurrentEnvironment ? state.lastUsedModel : null),
+					model: sourceSession?.model,
 					thinkingLevel: sourceSession?.thinkingLevel,
 				});
 		set({ activeSessionId: null, newSessionDraft });
@@ -653,22 +767,9 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			if (!draft) return {};
 			const changed =
 				draft.cwd !== cwd || !sameEnvironment(draft.environment ?? LOCAL_ENVIRONMENT, environment);
-			return {
-				newSessionDraft: {
-					...draft,
-					environment,
-					cwd,
-					generation: changed ? ++draftGenerationSeq : draft.generation,
-					...(!sameEnvironment(draft.environment ?? LOCAL_ENVIRONMENT, environment)
-						? {
-								model: null,
-								modelResolved: false,
-								thinkingResolved: false,
-								permissionMode: "default" as const,
-							}
-						: {}),
-				},
-			};
+			return changed
+				? { newSessionDraft: retargetDraft(state, draft, cwd, environment, ++draftGenerationSeq) }
+				: {};
 		});
 		// 在选择器里选过项目 = 用户明确表态要用它：立刻记住（典型场景：首启选了项目、还没发消息就退出）
 		rememberCwd(cwd);
@@ -991,58 +1092,47 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const key = environmentKey(environment);
 		const seq = (modelLoads.get(key) ?? 0) + 1;
 		modelLoads.set(key, seq);
+		const initialOwners = preferenceOwners.get(key);
+		const initial = modelPreference(get(), key);
 		try {
 			const models = await getExecutionApi(environment).listModels();
-			// 复用上次使用的模型/思考级别（失效则回退到第一个可用模型）
 			const saved = environment.kind === "local" ? await getPi().loadUiState() : null;
 			if (modelLoads.get(key) !== seq) return;
-			set((state) => ({ modelsByEnvironment: { ...state.modelsByEnvironment, [key]: models } }));
-			if (!sameEnvironment(environment, currentEnvironment(get()))) return;
-			const savedModel =
-				saved?.lastUsedModel &&
-				models.some(
-					(m) => m.provider === saved.lastUsedModel?.provider && m.id === saved.lastUsedModel?.modelId,
-				)
-					? saved.lastUsedModel
-					: null;
-			const current = environment.kind === "local" ? get().lastUsedModel : get().newSessionDraft?.model;
-			const fallback = models.find((m) => m.authed) ?? models[0];
-			const nextLastUsedModel =
-				savedModel ?? current ?? (fallback ? { provider: fallback.provider, modelId: fallback.id } : null);
-			// 持久化级别也按当前选中模型的能力夹紧（避免恢复后 store 与 UI/SDK 实际生效值不一致）
-			const nextModelRecord = nextLastUsedModel
-				? models.find((m) => m.provider === nextLastUsedModel.provider && m.id === nextLastUsedModel.modelId)
-				: undefined;
-			const supportedLevels = nextModelRecord?.thinkingLevels;
-			const rawLevel = saved?.lastUsedThinkingLevel ?? get().lastUsedThinkingLevel;
-			const clampedLevel =
-				supportedLevels && supportedLevels.length > 0
-					? clampThinkingLevel(rawLevel, supportedLevels)
-					: rawLevel;
-			// draft 的起步模型：已定（会话快照/用户选过）就保留，没定就用刚解析出的默认值
-			const draft = get().newSessionDraft;
-			const draftModel = draft?.modelResolved ? draft.model : nextLastUsedModel;
-			const draftModelRecord = draftModel
-				? models.find((m) => m.provider === draftModel.provider && m.id === draftModel.modelId)
-				: undefined;
-			set({
-				models,
-				lastUsedModel: nextLastUsedModel,
-				lastUsedThinkingLevel: clampedLevel,
-				// draft 起步值（spec §5.1）：**分字段**判断已定/未定——
-				// 模型未定时用默认值补；档位已定的仍要按所选模型的能力夹紧（与全局/会话同一套规则）
-				newSessionDraft: draft
-					? {
-							...draft,
-							model: draftModel,
-							thinkingLevel: clampThinkingLevel(
-								draft.thinkingResolved ? draft.thinkingLevel : clampedLevel,
-								draftModelRecord?.thinkingLevels ?? [],
-							),
-						}
-					: null,
+			set((state) => {
+				const current = modelPreference(state, key);
+				const owners = preferenceOwners.get(key);
+				// Even choosing the same value during a read is newer than the saved snapshot.
+				const savedModel =
+					owners?.model === initialOwners?.model && current.lastUsedModel === initial.lastUsedModel
+						? saved?.lastUsedModel
+						: null;
+				const currentModel = findModel(models, current.lastUsedModel);
+				const model =
+					findModel(models, savedModel) ?? currentModel ?? models.find((m) => m.authed) ?? models[0];
+				const lastUsedModel = !model
+					? null
+					: model === currentModel
+						? current.lastUsedModel
+						: { provider: model.provider, modelId: model.id };
+				const level =
+					owners?.thinkingLevel === initialOwners?.thinkingLevel &&
+					current.lastUsedThinkingLevel === initial.lastUsedThinkingLevel
+						? (saved?.lastUsedThinkingLevel ?? current.lastUsedThinkingLevel)
+						: current.lastUsedThinkingLevel;
+				const patch = {
+					modelsByEnvironment: { ...state.modelsByEnvironment, [key]: models },
+					...modelPreferencePatch(state, key, {
+						lastUsedModel,
+						lastUsedThinkingLevel: clampThinkingLevel(level, model?.thinkingLevels ?? []),
+					}),
+				};
+				const draft = state.newSessionDraft;
+				return draft && sameEnvironment(draft.environment ?? LOCAL_ENVIRONMENT, environment)
+					? { ...patch, newSessionDraft: resolveDraftModel({ ...state, ...patch }, draft) }
+					: patch;
 			});
 		} catch (error) {
+			if (modelLoads.get(key) !== seq) return;
 			console.error("加载模型列表失败", error);
 			pushToast("warning", "toast.modelsLoadFailed", errText(error));
 		}
@@ -1056,13 +1146,12 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	setCurrentModel: async (provider, modelId) => {
 		// 思考深度跟随新模型能力收缩（就近向上找，找不到再取最高档，与 UI 一致）
 		const state = get();
-		const nextModel = state.models.find((m) => m.provider === provider && m.id === modelId);
-		let thinkingLevel = state.lastUsedThinkingLevel;
-		if (nextModel?.thinkingLevels && nextModel.thinkingLevels.length > 0) {
-			thinkingLevel = clampThinkingLevel(thinkingLevel, nextModel.thinkingLevels);
-		}
+		const nextModel = findModel(selectEnvironmentModels(state), { provider, modelId });
+		const thinkingLevel = clampThinkingLevel(
+			selectTargetThinkingLevel(state),
+			nextModel?.thinkingLevels ?? [],
+		);
 		await optimisticSessionSetting("切换模型", "toast.modelSwitchFailed", () => ({
-			global: { lastUsedModel: { provider, modelId }, lastUsedThinkingLevel: thinkingLevel },
 			sessionPatch: { model: { provider, modelId }, thinkingLevel },
 			// draft 页：选择写进 draft 配置（两个 resolved 位分字段置位，互不干扰）
 			draftPatch: {
@@ -1071,26 +1160,17 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				modelResolved: true,
 				thinkingResolved: true,
 			},
-			uiState: { lastUsedModel: { provider, modelId }, lastUsedThinkingLevel: thinkingLevel },
-			sync: async (sessionId) => {
-				await getExecutionApi(sessionId).setModel({ sessionId, provider, modelId });
-				set((state) => ({
-					sessions: state.sessions.map((meta) =>
-						meta.sessionId === sessionId ? { ...meta, modelFallbackMessage: undefined } : meta,
-					),
-				}));
-			},
+			sync: (sessionId) => getExecutionApi(sessionId).setModel({ sessionId, provider, modelId }),
 		}));
 	},
 
 	/** 切换当前会话的思考深度：更新跟随记录 + 当前会话（只影响该会话），并同步 SDK（失败回滚 + toast） */
-	setThinkingLevel: async (level) => {
+	setThinkingLevel: async (requested) => {
+		const level = clampThinkingLevel(requested, selectTargetModel(get())?.thinkingLevels ?? []);
 		await optimisticSessionSetting("切换思考深度", "toast.thinkingSwitchFailed", () => ({
-			global: { lastUsedThinkingLevel: level },
 			sessionPatch: { thinkingLevel: level },
 			// draft 页：只置「档位已定」，**不得**碰 modelResolved（改档位 ≠ 改模型，模型仍要能按默认补齐）
 			draftPatch: { thinkingLevel: level, thinkingResolved: true },
-			uiState: { lastUsedThinkingLevel: level },
 			sync: (sessionId) => getExecutionApi(sessionId).setThinkingLevel({ sessionId, level }),
 		}));
 	},
