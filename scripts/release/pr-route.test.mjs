@@ -58,6 +58,9 @@ for (const path of [
 	"docs/assets/img/unknown.png",
 	"packages/desktop/src/renderer/src/components/new-area/view.tsx",
 	"package-lock.json",
+	"packages/desktop/package.json",
+	"packages/desktop/test/other-sdk-contract.test.ts",
+	"packages/desktop/src/renderer/src/components/settings/providers/LoginDialog.tsx",
 	"packages/desktop/resources/ui-plugins/SPEC.md",
 	"packages/desktop/src/renderer/src/components/session/UpdateButton.tsx",
 	"packages/desktop/src/renderer/src/styles/startup.css",
@@ -81,6 +84,44 @@ for (const path of [
 			const result = route(f);
 			assert.equal(result.status, 0, result.stderr);
 			assert.match(result.output, /^route=full$/m);
+		}));
+}
+
+// Replay the changed paths from #233 and #236 without requiring their commits in the checkout.
+const providers = "packages/desktop/src/renderer/src/components/settings/providers";
+const modelContract = "packages/desktop/test/model-thinking-sdk-contract.test.ts";
+for (const [name, paths, expectedRoute, desktopBuild] of [
+	[
+		"model thinking editor (#233)",
+		[
+			`${providers}/CustomProviderForm.test.tsx`,
+			`${providers}/ModelRowsEditor.tsx`,
+			`${providers}/ThinkingLevelsEditor.tsx`,
+			`${providers}/model-rows.test.ts`,
+			`${providers}/model-rows.ts`,
+			"packages/desktop/src/renderer/src/i18n/en.ts",
+			"packages/desktop/src/renderer/src/i18n/zh.ts",
+			modelContract,
+		],
+		"standard",
+		true,
+	],
+	["model contract test alone", [modelContract], "standard", false],
+	[
+		"renderer dependency change (#236)",
+		["docs/build-release.md", "package-lock.json", "packages/desktop/package.json"],
+		"full",
+		true,
+	],
+]) {
+	test(`${name}: ${expectedRoute}, desktop_build=${desktopBuild}`, () =>
+		fixture((f) => {
+			for (const path of paths) f.put(path);
+			f.git("add", ".");
+			f.git("commit", "-qm", name);
+			const result = route(f);
+			assert.equal(result.status, 0, result.stderr);
+			assert.equal(result.output.trim(), `route=${expectedRoute}\ndesktop_build=${desktopBuild}`);
 		}));
 }
 
