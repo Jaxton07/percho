@@ -1,21 +1,18 @@
-import { isThinkingLevel, THINKING_LEVELS, type UpstreamModelInfo } from "@percho/shared";
+import type { UpstreamModelInfo } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../../i18n";
-import { thinkingLevelKey } from "../../../lib/thinking";
 import { ChevronDownIcon, CloseIcon, DownloadIcon, PlusIcon } from "../../icons";
-import { Select } from "../../ui/Select";
 import { SelectionMenu } from "../../ui/SelectionMenu";
 import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";
 import {
 	EMPTY_MODEL_ROW,
 	type ModelRow,
-	modelThinkingLimitPatch,
 	parseTokenCount,
 	rowFromUpstreamModel,
-	rowThinkingLimit,
 	splitPastedModelIds,
 } from "./model-rows";
+import { ThinkingLevelsEditor } from "./ThinkingLevelsEditor";
 
 const inputClass =
 	"w-full rounded-lg border border-border px-2.5 py-1.5 text-ui-12 outline-none focus:border-ink-faint disabled:cursor-not-allowed disabled:text-ink-faint";
@@ -137,12 +134,6 @@ export function ModelRowsEditor({
 }) {
 	const t = useT();
 
-	const reasoningLabel = t("settings.providers.customModelReasoning");
-	const thinkingOptions = THINKING_LEVELS.map((value) => ({ value, label: t(thinkingLevelKey(value)) }));
-	const customThinkingOptions = [
-		{ value: "custom", label: t("settings.providers.customModelReasoningCustom") },
-		...thinkingOptions,
-	];
 	const updateRow = (index: number, update: (row: ModelRow) => ModelRow) =>
 		onChange(rows.map((row, i) => (i === index ? update(row) : row)));
 	const setRow = (index: number, patch: Partial<ModelRow>) =>
@@ -187,8 +178,6 @@ export function ModelRowsEditor({
 	return (
 		<div className="mt-1.5">
 			{rows.map((row, i) => {
-				const limit = rowThinkingLimit(row);
-				const customThinking = limit === "custom";
 				return (
 					// 行随增删变化，无稳定 id，用序号做 key（局部编辑器，重排场景不存在）
 					// biome-ignore lint/suspicious/noArrayIndexKey: 行编辑器无稳定标识
@@ -237,25 +226,20 @@ export function ModelRowsEditor({
 									/>
 								</div>
 								<div className="flex items-center gap-1.5">
-									<span className="whitespace-nowrap text-ui-11 text-ink-dim">{reasoningLabel}</span>
-									<Select
-										className="min-w-20"
-										ariaLabel={reasoningLabel}
-										value={limit}
-										options={customThinking ? customThinkingOptions : thinkingOptions}
-										onChange={(value) => {
-											if (value !== limit && isThinkingLevel(value))
-												setRow(i, modelThinkingLimitPatch(value));
-										}}
+									<span className="whitespace-nowrap text-ui-11 text-ink-dim">
+										{t("settings.providers.customModelReasoning")}
+									</span>
+									<Switch
+										aria-label={t("settings.providers.customModelReasoning")}
+										checked={row.reasoning === true}
+										onCheckedChange={(reasoning) => setRow(i, { reasoning })}
 									/>
 								</div>
 							</div>
-							{customThinking && (
-								<p className="w-full text-ui-10 leading-relaxed text-ink-faint">
-									{t("settings.providers.customModelReasoningCustomHint")}
-								</p>
-							)}
 						</div>
+						{row.reasoning && (
+							<ThinkingLevelsEditor row={row} onChange={(next) => updateRow(i, () => next)} />
+						)}
 					</div>
 				);
 			})}

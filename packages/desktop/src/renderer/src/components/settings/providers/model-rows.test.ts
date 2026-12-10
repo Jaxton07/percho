@@ -1,16 +1,20 @@
-import type { ModelThinkingLevelMap, ThinkingLevel } from "@percho/shared";
+import type { ModelThinkingLevelMap } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 import {
+	disableThinkingLevel,
 	EMPTY_MODEL_ROW,
+	enableThinkingLevel,
 	formatTokenCount,
 	modelsToRows,
-	modelThinkingLimitPatch,
+	moveThinkingLevel,
 	parseTokenCount,
 	rowFromUpstreamModel,
 	rowsToModelInputs,
 	rowsValid,
-	rowThinkingLimit,
+	setThinkingLevelValue,
 	splitPastedModelIds,
+	supportedThinkingLevels,
+	thinkingLevelValue,
 } from "./model-rows";
 
 describe("parseTokenCount", () => {
@@ -118,50 +122,113 @@ describe("splitPastedModelIds", () => {
 	});
 });
 
-describe("模型思考上限", () => {
-	it.each<[ThinkingLevel, ModelThinkingLevelMap | undefined]>([
-		["off", undefined],
-		["minimal", { low: null, medium: null, high: null, xhigh: null, max: null }],
-		["low", { medium: null, high: null, xhigh: null, max: null }],
-		["medium", { high: null, xhigh: null, max: null }],
-		["high", { xhigh: null, max: null }],
-		["xhigh", { xhigh: "xhigh", max: null }],
-		["max", { xhigh: "xhigh", max: "max" }],
-	])("%s 保存为连续档位并正确回填", (limit, thinkingLevelMap) => {
-		const original = rowFromUpstreamModel({
+describe("思考档位映射", () => {
+	it("按 SDK 规则计算可用档位：关闭只有 off，缺省支持 off~high", () => {
+		expect(supportedThinkingLevels(EMPTY_MODEL_ROW)).toEqual(["off"]);
+		expect(supportedThinkingLevels({ ...EMPTY_MODEL_ROW, reasoning: true })).toEqual([
+			"off",
+			"minimal",
+			"low",
+			"medium",
+			"high",
+		]);
+		expect(
+			supportedThinkingLevels({
+				reasoning: true,
+				thinkingLevelMap: { off: null, minimal: "low", medium: null, high: "high", xhigh: "xhigh" },
+			}),
+		).toEqual(["minimal", "low", "high", "xhigh"]);
+	});
+
+	it("启用档位：off~high 回到默认，扩展档必须显式写同名值", () => {
+		expect(
+			enableThinkingLevel(
+				{ ...EMPTY_MODEL_ROW, reasoning: true, thinkingLevelMap: { medium: null } },
+				"medium",
+			),
+		).toEqual({ ...EMPTY_MODEL_ROW, reasoning: true });
+
+		const xhigh = enableThinkingLevel({ ...EMPTY_MODEL_ROW, id: "m", reasoning: true }, "xhigh");
+		expect(xhigh.thinkingLevelMap).toEqual({ xhigh: "xhigh" });
+		expect(rowsToModelInputs([xhigh])).toEqual([
+			{ id: "m", reasoning: true, thinkingLevelMap: { xhigh: "xhigh" } },
+		]);
+	});
+
+	it("禁用档位：off~high 写 null，扩展档删键", () => {
+		const base = { ...EMPTY_MODEL_ROW, id: "m", reasoning: true };
+		expect(disableThinkingLevel(base, "medium").thinkingLevelMap).toEqual({ medium: null });
+		expect(
+			disableThinkingLevel({ ...base, thinkingLevelMap: { xhigh: "xhigh", max: "max" } }, "xhigh")
+				.thinkingLevelMap,
+		).toEqual({ max: "max" });
+	});
+
+	it("参数值默认回显档位名；清空后提交回落默认，扩展档保持同名直传", () => {
+		const base = { ...EMPTY_MODEL_ROW, id: "m", reasoning: true };
+		expect(thinkingLevelValue(base, "off")).toBe("");
+		expect(thinkingLevelValue(base, "low")).toBe("low");
+		expect(thinkingLevelValue({ ...base, thinkingLevelMap: { high: "max" } }, "high")).toBe("max");
+
+		// 行内清空保持空白（方便重新输入），提交时不写，跟随 SDK 默认
+		const cleared = setThinkingLevelValue({ ...base, thinkingLevelMap: { high: "max" } }, "high", "");
+		expect(cleared.thinkingLevelMap).toEqual({ high: "" });
+		expect(rowsToModelInputs([cleared])).toEqual([{ id: "m", reasoning: true }]);
+
+		// 编辑时必须能清空输入；只有保存时才回填同名值，确保扩展档仍然可用。
+		const clearedMax = setThinkingLevelValue({ ...base, thinkingLevelMap: { max: "high" } }, "max", "");
+		expect(thinkingLevelValue(clearedMax, "max")).toBe("");
+		expect(supportedThinkingLevels(clearedMax)).toContain("max");
+		expect(rowsToModelInputs([clearedMax])).toEqual([
+			{ id: "m", reasoning: true, thinkingLevelMap: { max: "max" } },
+		]);
+	});
+
+	it("切换档位：旧档禁用，新档只带显式自定义过的值", () => {
+		const row = {
+			...EMPTY_MODEL_ROW,
 			id: "m",
 			reasoning: true,
-			thinkingLevelMap: { off: null, max: "max" },
+			thinkingLevelMap: { low: "medium" } as ModelThinkingLevelMap,
+		};
+		expect(moveThinkingLevel(row, "low", "high").thinkingLevelMap).toEqual({
+			low: null,
+			high: "medium",
 		});
-		const inputs = rowsToModelInputs([{ ...original, ...modelThinkingLimitPatch(limit) }]);
-		expect(inputs).toEqual([{ id: "m", reasoning: limit !== "off", thinkingLevelMap }]);
-		expect(modelsToRows(inputs).map(rowThinkingLimit)).toEqual([limit]);
+		// 未自定义的档位切换后，目标档按新档位名走默认
+		const plain = { ...EMPTY_MODEL_ROW, id: "plain", reasoning: true };
+		expect(moveThinkingLevel(plain, "low", "high").thinkingLevelMap).toEqual({ low: null });
+		expect(moveThinkingLevel(enableThinkingLevel(plain, "xhigh"), "xhigh", "max").thinkingLevelMap).toEqual({
+			max: "max",
+		});
 	});
 
-	it("旧的 reasoning:false 与无映射 reasoning:true 原样提交", () => {
-		const original = [
-			{ id: "off", reasoning: false, thinkingLevelMap: { max: "max" } },
-			{ id: "default", reasoning: true },
-			{ id: "unset" },
-		];
-		const rows = modelsToRows(original);
-		expect(rows.map(rowThinkingLimit)).toEqual(["off", "high", "off"]);
-		expect(rowsToModelInputs(rows)).toEqual(original);
-		expect(rowThinkingLimit(EMPTY_MODEL_ROW)).toBe("off");
+	it("切换到或离开 off 时不把关闭思考参数与开启思考参数混用", () => {
+		const row = { ...EMPTY_MODEL_ROW, id: "m", reasoning: true };
+		expect(
+			moveThinkingLevel({ ...row, thinkingLevelMap: { off: "none" } }, "off", "max").thinkingLevelMap,
+		).toEqual({
+			off: null,
+			max: "max",
+		});
+		expect(
+			moveThinkingLevel({ ...row, thinkingLevelMap: { off: null, high: "max" } }, "high", "off")
+				.thinkingLevelMap,
+		).toEqual({
+			high: null,
+		});
 	});
 
-	it.each<ModelThinkingLevelMap>([
-		{ medium: null, high: "high" },
-		{ minimal: "low" },
-		{ off: null },
-		{ max: "max" },
-		{ minimal: null, low: null, medium: null, high: null },
-	])("既有自定义映射 %j 不能误显示为连续上限", (thinkingLevelMap) => {
-		const row = rowFromUpstreamModel({ id: "m", reasoning: true, thinkingLevelMap });
-		expect(rowThinkingLimit(row)).toBe("custom");
-		expect(rowsToModelInputs([{ ...row, imageInput: true }])).toEqual([
-			{ id: "m", reasoning: true, thinkingLevelMap, imageInput: true },
-		]);
+	it("旧上限数据按新规则回显并原样提交", () => {
+		const old = { id: "m", reasoning: true, thinkingLevelMap: { high: null, xhigh: null, max: null } };
+		const rows = modelsToRows([old]);
+		expect(supportedThinkingLevels(rows[0] ?? EMPTY_MODEL_ROW)).toEqual(["off", "minimal", "low", "medium"]);
+		expect(rowsToModelInputs(rows)).toEqual([old]);
+	});
+
+	it("无映射模型只打开思考开关不会脏写", () => {
+		const row = { ...EMPTY_MODEL_ROW, id: "m", reasoning: true };
+		expect(rowsToModelInputs([row])).toEqual([{ id: "m", reasoning: true }]);
 	});
 });
 
