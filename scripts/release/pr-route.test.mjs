@@ -1,121 +1,207 @@
-import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { test } from 'node:test';
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
 
-const script = resolve('scripts/ci/pr-route.mjs');
-const tempRoot = resolve('.local/tmp/ci-policy');
+const script = resolve("scripts/ci/pr-route.mjs");
+const tempRoot = resolve(".local/tmp/ci-policy");
 mkdirSync(tempRoot, { recursive: true });
 
 function fixture(run) {
-  const dir = mkdtempSync(join(tempRoot, 'git-'));
-  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
-  const put = (path, content = 'content') => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), content); };
-  try {
-    git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test');
-    put('seed', 'base'); git('add', '.'); git('commit', '-qm', 'base');
-    const base = git('rev-parse', 'HEAD');
-    run({ dir, git, put, base });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+	const dir = mkdtempSync(join(tempRoot, "git-"));
+	const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+	const put = (path, content = "content") => {
+		mkdirSync(dirname(join(dir, path)), { recursive: true });
+		writeFileSync(join(dir, path), content);
+	};
+	try {
+		git("init", "-q");
+		git("config", "user.email", "test@example.invalid");
+		git("config", "user.name", "Test");
+		put("seed", "base");
+		git("add", ".");
+		git("commit", "-qm", "base");
+		const base = git("rev-parse", "HEAD");
+		run({ dir, git, put, base });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 }
-function route(f, event = {}, eventName = 'pull_request') {
-  const head = f.git('rev-parse', 'HEAD');
-  const eventPath = join(f.dir, 'event.json'), output = join(f.dir, 'output'), summary = join(f.dir, 'summary');
-  writeFileSync(eventPath, JSON.stringify({ pull_request: { base: { sha: f.base }, head: { sha: head }, labels: [], ...event } }));
-  const result = spawnSync(process.execPath, [script], { cwd: f.dir, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: head } });
-  return { ...result, output: readFileSync(output, 'utf8'), summary: readFileSync(summary, 'utf8'), head };
+function route(f, event = {}, eventName = "pull_request") {
+	const head = f.git("rev-parse", "HEAD");
+	const eventPath = join(f.dir, "event.json"),
+		output = join(f.dir, "output"),
+		summary = join(f.dir, "summary");
+	writeFileSync(
+		eventPath,
+		JSON.stringify({ pull_request: { base: { sha: f.base }, head: { sha: head }, labels: [], ...event } }),
+	);
+	const result = spawnSync(process.execPath, [script], {
+		cwd: f.dir,
+		encoding: "utf8",
+		env: {
+			...process.env,
+			GITHUB_EVENT_NAME: eventName,
+			GITHUB_EVENT_PATH: eventPath,
+			GITHUB_OUTPUT: output,
+			GITHUB_STEP_SUMMARY: summary,
+			GITHUB_SHA: head,
+		},
+	});
+	return { ...result, output: readFileSync(output, "utf8"), summary: readFileSync(summary, "utf8"), head };
 }
 
 for (const path of [
-  'new-area/readme.md', 'docs/new-guide.md', 'docs/assets/img/unknown.png',
-  'packages/desktop/src/renderer/src/components/new-area/view.tsx', 'package-lock.json',
-  'packages/desktop/resources/ui-plugins/SPEC.md', 'packages/shared/src/remote-runtime.ts',
-  '.github/workflows/ci.yml', 'scripts/ci/pr-route.mjs',
+	"new-area/readme.md",
+	"docs/new-guide.md",
+	"docs/assets/img/unknown.png",
+	"packages/desktop/src/renderer/src/components/new-area/view.tsx",
+	"package-lock.json",
+	"packages/desktop/resources/ui-plugins/SPEC.md",
+	"packages/shared/src/remote-runtime.ts",
+	"LICENSE",
+	"packages/backend/src/tools/channels/worker.ts",
+	"packages/shared/src/transcript/index.ts",
+	"packages/backend/src/json-store.ts",
+	"packages/backend/src/session-registry.ts",
+	"packages/shared/src/index.ts",
+	".github/workflows/ci.yml",
+	"scripts/ci/pr-route.mjs",
 ]) {
-  test(`unknown or risky ${path} forces full even mixed with docs`, () => fixture((f) => {
-    f.put('README.md'); f.put(path); f.git('add', '.'); f.git('commit', '-qm', 'mixed');
-    const result = route(f);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.output, /^route=full$/m);
-  }));
+	test(`unknown or risky ${path} forces full even mixed with docs`, () =>
+		fixture((f) => {
+			f.put("README.md");
+			f.put(path);
+			f.git("add", ".");
+			f.git("commit", "-qm", "mixed");
+			const result = route(f);
+			assert.equal(result.status, 0, result.stderr);
+			assert.match(result.output, /^route=full$/m);
+		}));
 }
 
-test('ordinary test-only change does not require desktop build', () => fixture((f) => {
-  f.put('packages/backend/test/example.test.ts'); f.git('add', '.'); f.git('commit', '-qm', 'test');
-  const result = route(f);
-  assert.match(result.output, /^route=standard$/m);
-  assert.match(result.output, /^desktop_build=false$/m);
-}));
+test("ordinary test-only change does not require desktop build", () =>
+	fixture((f) => {
+		f.put("packages/desktop/src/renderer/src/components/chat/corner-stack-layout.test.ts");
+		f.git("add", ".");
+		f.git("commit", "-qm", "test");
+		const result = route(f);
+		assert.match(result.output, /^route=standard$/m);
+		assert.match(result.output, /^desktop_build=false$/m);
+	}));
 
-test('shared IPC contract requires full validation', () => fixture((f) => {
-  f.put('packages/shared/src/ipc-channels.ts'); f.git('add', '.'); f.git('commit', '-qm', 'contract');
-  assert.match(route(f).output, /^route=full$/m);
-}));
+test("shared IPC contract requires full validation", () =>
+	fixture((f) => {
+		f.put("packages/shared/src/ipc-channels.ts");
+		f.git("add", ".");
+		f.git("commit", "-qm", "contract");
+		assert.match(route(f).output, /^route=full$/m);
+	}));
 
-test('all commits are classified, not only the last', () => fixture((f) => {
-  f.put('packages/desktop/src/renderer/src/components/chat/Layout.tsx'); f.git('add', '.'); f.git('commit', '-qm', 'UI');
-  f.put('README.md'); f.git('add', '.'); f.git('commit', '-qm', 'docs');
-  assert.match(route(f).output, /^route=standard$/m);
-}));
+test("all commits are classified, not only the last", () =>
+	fixture((f) => {
+		f.put("packages/desktop/src/renderer/src/components/chat/Layout.tsx");
+		f.git("add", ".");
+		f.git("commit", "-qm", "UI");
+		f.put("README.md");
+		f.git("add", ".");
+		f.git("commit", "-qm", "docs");
+		assert.match(route(f).output, /^route=standard$/m);
+	}));
 
-test('fork PR uses the same ordinary route', () => fixture((f) => {
-  f.put('packages/desktop/src/renderer/src/components/chat/Layout.tsx'); f.git('add', '.'); f.git('commit', '-qm', 'UI');
-  const result = route(f, { head: { sha: f.git('rev-parse', 'HEAD'), repo: { fork: true } } });
-  assert.match(result.output, /^route=standard$/m);
-}));
+test("fork PR uses the same ordinary route", () =>
+	fixture((f) => {
+		f.put("packages/desktop/src/renderer/src/components/chat/Layout.tsx");
+		f.git("add", ".");
+		f.git("commit", "-qm", "UI");
+		const result = route(f, { head: { sha: f.git("rev-parse", "HEAD"), repo: { fork: true } } });
+		assert.match(result.output, /^route=standard$/m);
+	}));
 
-test('main push always selects full', () => fixture((f) => {
-  f.put('README.md'); f.git('add', '.'); f.git('commit', '-qm', 'docs');
-  assert.match(route(f, {}, 'push').output, /^route=full$/m);
-}));
+test("main push always selects full", () =>
+	fixture((f) => {
+		f.put("README.md");
+		f.git("add", ".");
+		f.git("commit", "-qm", "docs");
+		assert.match(route(f, {}, "push").output, /^route=full$/m);
+	}));
 
-test('full label upgrades a fork PR and appears in the summary', () => fixture((f) => {
-  f.put('README.md'); f.git('add', '.'); f.git('commit', '-qm', 'docs');
-  const result = route(f, { labels: [{ name: 'ci:full' }], head: { sha: f.git('rev-parse', 'HEAD'), repo: { fork: true } } });
-  assert.match(result.output, /^route=full$/m);
-  assert.match(result.summary, /ci:full/);
-}));
+test("full label upgrades a fork PR and appears in the summary", () =>
+	fixture((f) => {
+		f.put("README.md");
+		f.git("add", ".");
+		f.git("commit", "-qm", "docs");
+		const result = route(f, {
+			labels: [{ name: "ci:full" }],
+			head: { sha: f.git("rev-parse", "HEAD"), repo: { fork: true } },
+		});
+		assert.match(result.output, /^route=full$/m);
+		assert.match(result.summary, /ci:full/);
+	}));
 
-test('missing base falls back to full', () => fixture((f) => {
-  f.put('README.md'); f.git('add', '.'); f.git('commit', '-qm', 'docs');
-  assert.match(route(f, { base: { sha: 'f'.repeat(40) } }).output, /^route=full$/m);
-}));
+test("missing base falls back to full", () =>
+	fixture((f) => {
+		f.put("README.md");
+		f.git("add", ".");
+		f.git("commit", "-qm", "docs");
+		assert.match(route(f, { base: { sha: "f".repeat(40) } }).output, /^route=full$/m);
+	}));
 
-test('empty diff falls back to full', () => fixture((f) => {
-  assert.match(route(f).output, /^route=full$/m);
-}));
+test("empty diff falls back to full", () =>
+	fixture((f) => {
+		assert.match(route(f).output, /^route=full$/m);
+	}));
 
-test('deleted packaged resource is full', () => fixture((f) => {
-  f.put('packages/desktop/resources/icon.png'); f.git('add', '.'); f.git('commit', '-qm', 'resource');
-  f.base = f.git('rev-parse', 'HEAD'); f.git('rm', '-q', 'packages/desktop/resources/icon.png'); f.git('commit', '-qm', 'delete');
-  assert.match(route(f).output, /^route=full$/m);
-}));
+test("deleted packaged resource is full", () =>
+	fixture((f) => {
+		f.put("packages/desktop/resources/icon.png");
+		f.git("add", ".");
+		f.git("commit", "-qm", "resource");
+		f.base = f.git("rev-parse", "HEAD");
+		f.git("rm", "-q", "packages/desktop/resources/icon.png");
+		f.git("commit", "-qm", "delete");
+		assert.match(route(f).output, /^route=full$/m);
+	}));
 
-test('rename from packaged resource to docs examines both paths', () => fixture((f) => {
-  f.put('packages/desktop/resources/icon.png'); f.git('add', '.'); f.git('commit', '-qm', 'resource');
-  f.base = f.git('rev-parse', 'HEAD'); f.git('mv', 'packages/desktop/resources/icon.png', 'README.md'); f.git('commit', '-qm', 'rename');
-  assert.match(route(f).output, /^route=full$/m);
-}));
+test("rename from packaged resource to docs examines both paths", () =>
+	fixture((f) => {
+		f.put("packages/desktop/resources/icon.png");
+		f.git("add", ".");
+		f.git("commit", "-qm", "resource");
+		f.base = f.git("rev-parse", "HEAD");
+		f.git("mv", "packages/desktop/resources/icon.png", "README.md");
+		f.git("commit", "-qm", "rename");
+		assert.match(route(f).output, /^route=full$/m);
+	}));
 
-test('known documentation routes as docs', () => fixture((f) => {
-  f.put('docs/architecture.md'); f.git('add', '.'); f.git('commit', '-qm', 'docs');
-  assert.match(route(f).output, /^route=docs$/m);
-}));
+test("known documentation routes as docs", () =>
+	fixture((f) => {
+		f.put("docs/architecture.md");
+		f.git("add", ".");
+		f.git("commit", "-qm", "docs");
+		assert.match(route(f).output, /^route=docs$/m);
+	}));
 
-test('renderer layout change uses standard with desktop build', () => fixture((f) => {
-  f.put('packages/desktop/src/renderer/src/components/chat/Layout.tsx'); f.git('add', '.'); f.git('commit', '-qm', 'UI');
-  const result = route(f);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.output, /^route=standard$/m);
-  assert.match(result.output, /^desktop_build=true$/m);
-}));
+test("renderer layout change uses standard with desktop build", () =>
+	fixture((f) => {
+		f.put("packages/desktop/src/renderer/src/components/chat/Layout.tsx");
+		f.git("add", ".");
+		f.git("commit", "-qm", "UI");
+		const result = route(f);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.output, /^route=standard$/m);
+		assert.match(result.output, /^desktop_build=true$/m);
+	}));
 
-test('README community image follows the docs route', () => fixture((f) => {
-  f.put('docs/assets/img/percho-wechat-group.jpg'); f.git('add', '.'); f.git('commit', '-qm', 'docs');
-  const result = route(f);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.output, /^route=docs$/m);
-  assert.match(result.output, /^desktop_build=false$/m);
-  assert.match(result.summary, new RegExp(result.head));
-}));
+test("README community image follows the docs route", () =>
+	fixture((f) => {
+		f.put("docs/assets/img/percho-wechat-group.jpg");
+		f.git("add", ".");
+		f.git("commit", "-qm", "docs");
+		const result = route(f);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.output, /^route=docs$/m);
+		assert.match(result.output, /^desktop_build=false$/m);
+		assert.match(result.summary, new RegExp(result.head));
+	}));

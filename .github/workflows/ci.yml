@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, edited]
   push:
     branches: [main]
 
@@ -10,11 +10,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.run_id || 'commit' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && github.run_id || 'commit' }}
   cancel-in-progress: true
 
 jobs:
   route:
+    if: ${{ github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) }}
     runs-on: ubuntu-latest
     outputs:
       route: ${{ steps.classify.outputs.route }}
@@ -81,8 +82,9 @@ jobs:
       release_tag: ${{ needs.prepare.outputs.tag }}
 
   check:
+    name: ${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && 'ignored event' || 'check' }}
     needs: route
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
     runs-on: ubuntu-latest
     steps:
       - name: Require a successful classification
@@ -159,7 +161,7 @@ jobs:
 
   ci-summary:
     needs: [route, check, download-server, local-storage, desktop-build, prepare, runtime, desktop, release-bundle]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
     runs-on: ubuntu-latest
     steps:
       - name: Report actual validation and artifact status

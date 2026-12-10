@@ -11,11 +11,55 @@ const workflow = JSON.parse(
 	),
 );
 
-test("every label event runs independently and cannot cancel existing full validation", () => {
-	const events = workflow.on ?? workflow.true;
-	assert.deepEqual(events.pull_request.types, ["opened", "synchronize", "reopened", "labeled"]);
-	assert.match(workflow.concurrency.group, /github\.event\.action == 'labeled'.*github\.run_id/);
+// Evaluate the workflow's actual expressions against representative Actions contexts.
+function evaluate(template, github) {
+	const expression = template.match(/^\$\{\{\s*((?:(?!\}\})[\s\S])*?)\s*\}\}$/);
+	const run = (source) => Function("github", "always", `return (${source})`)(github, () => true);
+	if (expression) return run(expression[1]);
+	return template.replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, source) => run(source));
+}
+
+function context(action, { label = "other", base = false, run = 1 } = {}) {
+	return {
+		workflow: "CI",
+		ref: "refs/pull/42/merge",
+		run_id: run,
+		event_name: "pull_request",
+		event: { action, label: { name: label }, changes: { base: base ? {} : null } },
+	};
+}
+
+test("relevant PR events share cancellation; ignored edits and labels cannot cancel or report check", () => {
+	const types = (workflow.on ?? workflow.true).pull_request.types;
+	for (const type of ["opened", "synchronize", "reopened", "labeled", "edited"])
+		assert.ok(types.includes(type));
+	const { route, check, "ci-summary": summary } = workflow.jobs;
+	const opened = context("opened");
+	const group = evaluate(workflow.concurrency.group, opened);
 	assert.equal(workflow.concurrency["cancel-in-progress"], true);
+	for (const event of [
+		context("synchronize", { run: 2 }),
+		context("labeled", { label: "ci:full", run: 3 }),
+		context("edited", { base: true, run: 4 }),
+	]) {
+		assert.equal(evaluate(workflow.concurrency.group, event), group);
+		assert.ok(evaluate(route.if, event));
+		assert.equal(evaluate(check.name, event), "check");
+		assert.ok(evaluate(summary.if, event));
+	}
+	for (const event of [context("labeled", { run: 5 }), context("edited", { run: 6 })]) {
+		assert.notEqual(evaluate(workflow.concurrency.group, event), group);
+		assert.equal(Boolean(evaluate(route.if, event)), false);
+		assert.notEqual(evaluate(check.name, event), "check");
+		assert.equal(Boolean(evaluate(check.if, event)), false);
+		assert.equal(Boolean(evaluate(summary.if, event)), false);
+	}
+	assert.ok(evaluate(check.if, opened), "classification failure must still produce check");
+	const push = { ...context(""), event_name: "push", ref: "refs/heads/main" };
+	assert.ok(evaluate(route.if, push));
+	assert.ok(evaluate(check.if, push));
+	assert.equal(evaluate(check.name, push), "check");
+	assert.ok(evaluate(summary.if, push));
 });
 
 test("routing failure produces a failed check, while docs still get a real check", () => {
@@ -25,10 +69,14 @@ test("routing failure produces a failed check, while docs still get a real check
 	assert.match(check.if, /always\(\)/);
 	assert.ok(check.needs.includes("route"));
 	assert.ok(
-		check.steps.some((step) => step.if?.includes("needs.route.result != 'success'") && step.run?.includes("exit 1")),
+		check.steps.some(
+			(step) => step.if?.includes("needs.route.result != 'success'") && step.run?.includes("exit 1"),
+		),
 	);
 	assert.ok(
-		check.steps.some((step) => step.if?.includes("needs.route.outputs.route != 'docs'") && step.run === "npm run test"),
+		check.steps.some(
+			(step) => step.if?.includes("needs.route.outputs.route != 'docs'") && step.run === "npm run test",
+		),
 	);
 });
 
@@ -41,7 +89,7 @@ test("the run reports actual artifact verification and job results even on failu
 	assert.match(step.run, /verified/);
 	assert.match(step.run, /not requested/);
 	assert.match(step.run, /not verified/);
-	assert.equal(step.env.BUNDLE_RESULT, "${{ needs.release-bundle.result }}");
+	assert.equal(step.env.BUNDLE_RESULT, ["$", "{{ needs.release-bundle.result }}"].join(""));
 });
 
 test("selected routes retain native checks, desktop build and complete full packaging", () => {
