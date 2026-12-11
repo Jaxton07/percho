@@ -10,7 +10,7 @@ import {
 	type SshPreflight,
 	sameEnvironment,
 } from "@percho/shared";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
 import { type RemoteProjectEntry, useRemoteConnectionStore } from "../../stores/remote-connection";
@@ -25,6 +25,7 @@ import { RemoteAddDialog } from "./RemoteAddDialog";
 import { RemoteModal } from "./RemoteModal";
 import { RemoteModelReminder } from "./RemoteModelReminder";
 import { RemoteProjectPicker } from "./RemoteProjectPicker";
+import { remoteAvailability } from "./remote-availability";
 import "./remote.css";
 
 type Dialog =
@@ -101,6 +102,53 @@ export function RemoteConnectionPanel({
 } = {}) {
 	const intent = useLocalSettingsStore((state) => state.remoteManagement);
 	return <ManagementVisit key={intent?.visit} target={intent?.target} onModelSetup={onModelSetup} />;
+}
+
+function StartupAutoConnect({ record, epoch }: { record: RemoteConnectionRecord; epoch: string }) {
+	const t = useT();
+	const description = useId();
+	const save = useRemoteConnectionStore((state) => state.setStartupAutoConnect);
+	const [saving, setSaving] = useState(false);
+	const [failed, setFailed] = useState(false);
+	const onCheckedChange = async (startupAutoConnect: boolean) => {
+		setSaving(true);
+		setFailed(false);
+		try {
+			await save({
+				epoch,
+				connectionId: record.connectionId,
+				recordRevision: record.revision,
+				startupAutoConnect,
+			});
+		} catch {
+			setFailed(true);
+		} finally {
+			setSaving(false);
+		}
+	};
+	return (
+		<div className="mt-3">
+			<div className="remote-detail">
+				<span>{t("remote.startupAutoConnect.label")}</span>
+				<Switch
+					aria-label={t("remote.startupAutoConnect.label")}
+					aria-describedby={description}
+					checked={record.startupAutoConnect !== false}
+					disabled={saving}
+					onCheckedChange={onCheckedChange}
+				/>
+				<span className="fade-rule remote-rule" aria-hidden="true" />
+			</div>
+			<p id={description} className="remote-note">
+				{t("remote.startupAutoConnect.description")}
+			</p>
+			{failed && (
+				<p role="alert" className="remote-error-line">
+					{t("remote.startupAutoConnect.saveFailed")}
+				</p>
+			)}
+		</div>
+	);
 }
 
 function ManagementVisit({
@@ -272,26 +320,22 @@ function ManagementVisit({
 		const record = useRemoteConnectionStore.getState().catalog.records.find((r) => r.connectionId === id);
 		if (record) connect(record);
 	};
+	const detailRecord =
+		dialog?.type === "details"
+			? catalog.records.find((record) => record.connectionId === dialog.record.connectionId)
+			: undefined;
 	const snapshot =
 		dialog?.type === "details"
-			? detailsSnapshot(
-					catalog.records.find((record) => record.connectionId === dialog.record.connectionId) ??
-						dialog.record,
-					status,
-					store.getLastCheck(dialog.record.connectionId),
-				)
+			? detailsSnapshot(detailRecord ?? dialog.record, status, store.getLastCheck(dialog.record.connectionId))
 			: null;
-	const detailFailure =
+	const detailAvailability =
 		dialog?.type === "details"
-			? (status.failures?.[dialog.record.connectionId] ??
-				(status.connectionId === dialog.record.connectionId && status.state === "error" ? status : undefined))
+			? remoteAvailability(status, store.sessionRecovery, dialog.record.connectionId)
 			: undefined;
+	const detailFailure = detailAvailability?.failure;
 	const detailAdvice = nodeFailureAdvice(detailFailure?.failedPhase);
 	const detailUpdate =
-		detailFailure?.runtimeUpdate ??
-		(dialog?.type === "details" && status.connectionId === dialog.record.connectionId
-			? status.runtimeUpdate
-			: undefined);
+		(detailAvailability?.active ? status.runtimeUpdate : undefined) ?? detailFailure?.runtimeUpdate;
 	const targetMissing =
 		target?.kind === "ssh" &&
 		!catalog.records.some(
@@ -354,25 +398,12 @@ function ManagementVisit({
 			) : (
 				<ul className="remote-list" ref={listRef}>
 					{catalog.records.map((record) => {
-						const active = status.connectionId === record.connectionId;
+						const availability = remoteAvailability(status, store.sessionRecovery, record.connectionId);
+						const { active, pending, failure, sync } = availability;
 						const connected = active && status.state === "connected";
-						const pending = active && busy;
-						const failure =
-							status.failures?.[record.connectionId] ??
-							(active && (status.state === "error" || status.stopUnconfirmed) ? status : undefined);
-						const failed = !!failure;
 						const advice = nodeFailureAdvice(failure?.failedPhase);
 						const projectKnown = connected && hasProjects;
-						const label =
-							pending && status.phase
-								? t(`remote.phase.${status.phase}`)
-								: active
-									? status.targetConfirmation
-										? t("remote.ux.waitTarget")
-										: t(`remote.${status.state}`)
-									: failed
-										? t("remote.error")
-										: t("remote.disconnected");
+						const syncing = sync?.state === "recovering";
 						return (
 							<li
 								className="remote-row"
@@ -399,17 +430,17 @@ function ManagementVisit({
 										<SettingsIcon name="globe" size={14} />
 										<span className="truncate">{record.alias}</span>
 									</div>
-									<div role="status" aria-busy={pending || undefined} className="remote-status">
+									<div role="status" aria-busy={pending || syncing || undefined} className="remote-status">
 										<span
 											className={
-												pending && !status.targetConfirmation
+												(pending && !status.targetConfirmation) || syncing
 													? "remote-spinner"
-													: connected
+													: availability.cloud === "connected"
 														? "remote-dot remote-dot-ok"
 														: "remote-dot"
 											}
 										/>
-										{label}
+										{t(availability.label)}
 										{connected &&
 											status.epoch !== undefined &&
 											status.generation !== undefined &&
@@ -433,11 +464,14 @@ function ManagementVisit({
 												/>
 											)}
 									</div>
-									{failed && (
+									{(failure || availability.syncError) && (
 										<p className="remote-error-line">
 											{failure?.stopUnconfirmed
 												? t("remote.ux.stopUnconfirmed")
-												: t(`remote.ux.failure.${failure?.errorKind ?? "other"}`)}{" "}
+												: failure
+													? t(`remote.ux.failure.${failure.errorKind ?? "other"}`)
+													: t(availability.description)}{" "}
+											{availability.dnsHint && t("remote.availability.dnsHint")}{" "}
 											{failure?.failedPhase && t(`remote.phase.${failure.failedPhase}`)} {advice && t(advice)}{" "}
 											<button type="button" onClick={() => setDialog({ type: "details", record })}>
 												{t("remote.ux.details")}
@@ -489,7 +523,7 @@ function ManagementVisit({
 											{t("common.cancel")}
 										</button>
 									)}
-									{failed && !busy && failure?.errorKind !== "newerRuntime" && (
+									{failure && !busy && failure.errorKind !== "newerRuntime" && (
 										<button type="button" className="remote-button" onClick={() => connect(record)}>
 											{t("remote.ux.retry")}
 										</button>
@@ -686,13 +720,7 @@ function ManagementVisit({
 							</p>
 							<p className="remote-detail">
 								<span>{t("remote.ux.status")}</span>
-								<b>
-									{status.connectionId === dialog.record.connectionId
-										? status.phase
-											? t(`remote.phase.${status.phase}`)
-											: t(`remote.${status.state}`)
-										: t("remote.disconnected")}
-								</b>
+								<b>{detailAvailability && t(detailAvailability.label)}</b>
 								<span className="fade-rule remote-rule" aria-hidden="true" />
 							</p>
 							{status.connectionId === dialog.record.connectionId && status.nodePreparationNeeded && (
@@ -724,14 +752,26 @@ function ManagementVisit({
 									{detailUpdate.toReleaseId}
 								</p>
 							)}
+							{detailAvailability?.sync && detailAvailability.sync.state !== "ready" && (
+								<div className="remote-note">
+									<p>{t(detailAvailability.description)}</p>
+									{detailAvailability.sync.error && (
+										<details>
+											<summary>{t("remote.errorDetails")}</summary>
+											<pre className="remote-code">{detailAvailability.sync.error}</pre>
+										</details>
+									)}
+								</div>
+							)}
 							{detailFailure && (
-								<div className="remote-note" role="alert">
+								<div className="remote-note">
 									{detailFailure.failedPhase && (
 										<p>
 											{t("remote.failedPhase")}: {t(`remote.phase.${detailFailure.failedPhase}`)}
 										</p>
 									)}
 									<p>{t(`remote.ux.failure.${detailFailure.errorKind ?? "other"}`)}</p>
+									{detailAvailability?.dnsHint && <p>{t("remote.availability.dnsHint")}</p>}
 									{detailAdvice && <p>{t(detailAdvice)}</p>}
 									<details>
 										<summary>{t("remote.errorDetails")}</summary>
@@ -755,6 +795,13 @@ function ManagementVisit({
 										</p>
 									</details>
 								)}
+							{detailRecord && (
+								<StartupAutoConnect
+									key={detailRecord.connectionId}
+									record={detailRecord}
+									epoch={catalog.epoch}
+								/>
+							)}
 							<div className="mt-4 flex flex-wrap gap-2">
 								{(detailFailure ||
 									(status.connectionId === dialog.record.connectionId && status.nodePreparationNeeded)) &&

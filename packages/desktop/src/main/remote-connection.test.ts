@@ -61,7 +61,9 @@ vi.mock("@percho/backend", async () => {
 	const ssh = await import("../../../backend/src/runtime/ssh-preflight");
 	const args = await import("../../../backend/src/runtime/ssh-arguments");
 	const client = await import("../../../backend/src/runtime/client");
+	const logging = await import("../../../backend/src/log");
 	return {
+		createLogger: logging.createLogger,
 		...storage,
 		...ssh,
 		preflightSsh: fixture.probe,

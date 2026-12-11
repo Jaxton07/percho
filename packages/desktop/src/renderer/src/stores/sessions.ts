@@ -25,6 +25,8 @@ import { isEnvironmentRegistered } from "../environment-registry";
 import { selectActiveCwd } from "../lib/active-cwd";
 import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
+import { reportRemoteDiagnostic } from "../lib/remote-diagnostics";
+import { RemoteOperationBlocked } from "../lib/remote-operation-feedback";
 import { clampThinkingLevel } from "../lib/thinking";
 import { useChannelNavigation } from "./channel-navigation";
 import { useChannelSubscriptionsStore } from "./channel-subscriptions";
@@ -138,7 +140,10 @@ function warnUnloadFailure(
 	const last = lastUnloadWarning.get(key);
 	if (last !== undefined && now - last < 60_000) return;
 	lastUnloadWarning.set(key, now);
-	console.warn("Background session unload failed", { environment, category });
+	reportRemoteDiagnostic(
+		category === "outcome-unknown" ? "unload-outcome-unknown" : "unload-request-failed",
+		environment,
+	);
 }
 
 /**
@@ -928,13 +933,9 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			if (intent === "gc") {
 				if (unknown) warnUnloadFailure(environment, "outcome-unknown");
 				// Main can lose the route before the renderer receives its next status.
-				else if (
-					!message.endsWith("Execution environment is not attached or its identity has changed") &&
-					!message.endsWith("Remote connection changed")
-				)
-					warnUnloadFailure(environment, "request-failed");
+				else if (!(error instanceof RemoteOperationBlocked)) warnUnloadFailure(environment, "request-failed");
 			} else {
-				console.error("关闭会话失败", error);
+				if (environment.kind === "local") console.error("关闭会话失败", error);
 				pushToast("warning", "toast.closeFailed", errText(error));
 			}
 			return { closed: false };
@@ -1263,11 +1264,14 @@ const { loadSessionBundle, ensureOpenSession } = sessionLoader;
 export const { reloadHistory: reloadSessionHistory } = sessionLoader;
 
 const remoteRecovery = new Map<string, number>();
-export function invalidateEnvironmentSessions(environment: EnvironmentRef): number {
+export function invalidateEnvironmentSessions(
+	environment: EnvironmentRef,
+	reason?: "offline" | "syncing",
+): number {
 	const key = environmentKey(environment);
 	const generation = (remoteRecovery.get(key) ?? 0) + 1;
 	remoteRecovery.set(key, generation);
-	pauseEnvironmentEvents(environment);
+	pauseEnvironmentEvents(environment, reason);
 	invalidateImageEnvironment(environment);
 	invalidateInteractions(environment);
 	for (const meta of useSessionsStore.getState().sessions) {

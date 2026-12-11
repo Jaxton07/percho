@@ -46,6 +46,7 @@ import { app } from "electron";
 import { environmentRouter } from "./environment-router";
 import { sendToRenderer } from "./ipc/send";
 import { RemoteCatalog } from "./remote-catalog";
+import { logRemoteConnectionFailure } from "./remote-diagnostics";
 import {
 	downloadRuntimeArtifact,
 	managedNodeArtifact,
@@ -201,6 +202,17 @@ export class RemoteConnectionManager {
 		return this.loaded;
 	}
 	private update(patch: Omit<RemoteConnectionStatus, "revision">): RemoteConnectionStatus {
+		if (
+			patch.state === "error" &&
+			patch.error &&
+			(this.status.state !== "error" ||
+				this.status.generation !== this.generation ||
+				this.status.connectionId !== patch.connectionId ||
+				this.status.error !== patch.error ||
+				this.status.errorKind !== patch.errorKind ||
+				this.status.failedPhase !== patch.failedPhase)
+		)
+			logRemoteConnectionFailure(patch, this.status.state === "connected");
 		if (patch.state === "error" && patch.connectionId && patch.error) {
 			this.failures[patch.connectionId] = {
 				error: patch.error,
@@ -250,11 +262,15 @@ export class RemoteConnectionManager {
 		this.connection = undefined;
 		this.closing = Promise.all([this.closing, connection?.disconnect()]).then(() => {});
 	}
-	private reserve(record: RemoteConnectionRecord, state: "checking" | "connecting"): number {
+	private reserve(
+		record: RemoteConnectionRecord,
+		state: "checking" | "connecting",
+		keepFailure = false,
+	): number {
 		this.clearTransport();
 		this.generation++;
 		this.controller = new AbortController();
-		delete this.failures[record.connectionId];
+		if (!keepFailure) delete this.failures[record.connectionId];
 		this.update({
 			state,
 			connectionId: record.connectionId,
@@ -510,7 +526,7 @@ export class RemoteConnectionManager {
 				this.autoConnect = true;
 				this.retryCount = 0;
 			}
-			return { record, generation: this.reserve(record, "connecting") };
+			return { record, generation: this.reserve(record, "connecting", intent === "retry") };
 		});
 		return reservation ? this.run(reservation.record, reservation.generation, automatic) : this.status;
 	}
@@ -939,6 +955,7 @@ export class RemoteConnectionManager {
 				});
 				this.connection = target;
 				this.retryCount = 0;
+				delete this.failures[record.connectionId];
 				this.update({
 					state: "connected",
 					connectionId: record.connectionId,

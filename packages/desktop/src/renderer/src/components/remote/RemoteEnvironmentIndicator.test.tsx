@@ -37,6 +37,7 @@ beforeEach(() => {
 	useUiPreferencesStore.setState({ sidebarCollapsed: false });
 	useLocalSettingsStore.setState({ open: false, remoteManagement: null });
 	useRemoteConnectionStore.setState({
+		sessionRecovery: { state: "ready", environment: remote },
 		status: { state: "connected", revision: 1, connectionId: "server", environment: remote },
 		catalog: {
 			epoch: "test",
@@ -86,6 +87,38 @@ it("keeps a stale directory in the cloud, with diagnostics and retry only on dem
 	expect(cloud()).toBe("connected");
 });
 
+it("shows session recovery with both recovery and directory diagnostics on the owning project", async () => {
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			sessionRecovery: {
+				environment: remote,
+				state: "failed",
+				retryAt: Date.now() + 1000,
+				error: "recovery EIO",
+			},
+		}),
+	);
+	await render(directory({ error: "directory EACCES", hasContent: true }));
+	expect(button()?.getAttribute("aria-label")).toContain("remote.availability.syncFailed");
+	await click(button());
+	const dialog = document.querySelector('[role="dialog"]');
+	await click(dialog?.querySelector('button[aria-expanded="false"]') ?? null);
+	expect(dialog?.querySelector("pre")?.textContent).toContain("recovery EIO");
+	expect(dialog?.querySelector("pre")?.textContent).toContain("directory EACCES");
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			sessionRecovery: { environment: remote, state: "recovering", error: "recovery EIO" },
+		}),
+	);
+	expect(button()?.getAttribute("aria-label")).toContain("remote.availability.syncing");
+	await act(() =>
+		useRemoteConnectionStore.setState({ sessionRecovery: { environment: remote, state: "ready" } }),
+	);
+	expect(button()?.getAttribute("aria-label")).toContain("sidebarFeedback.staleTitle");
+	await render();
+	expect(cloud()).toBe("connected");
+});
+
 it("shows a passive connected cloud with a hover summary", async () => {
 	await render();
 	expect(cloud()).toBe("connected");
@@ -114,6 +147,38 @@ it("shows offline details without a settings action", async () => {
 	expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("remote.ux.details");
 	expect(useLocalSettingsStore.getState().open).toBe(false);
 	expect(retry).not.toHaveBeenCalled();
+});
+
+it("shows a retained network failure after the retry window on its bound project", async () => {
+	const failure = { error: "ssh: Could not resolve hostname dev.local", errorKind: "network" as const };
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			status: {
+				state: "reconnecting",
+				revision: 2,
+				connectionId: "server",
+				environment: remote,
+				retryAt: Date.now() + 1000,
+				failures: { server: failure },
+			},
+		}),
+	);
+	await render();
+	expect(button()?.getAttribute("aria-label")).toContain("remote.reconnecting");
+	await click(button());
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("remote.availability.dnsHint");
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			status: {
+				state: "error",
+				revision: 3,
+				connectionId: "server",
+				environment: remote,
+				failures: { server: failure },
+			},
+		}),
+	);
+	expect(button()?.getAttribute("aria-label")).toContain("remote.availability.unreachable");
 });
 
 it("does not attach a replacement binding's alias or error to an old project", async () => {

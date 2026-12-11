@@ -407,7 +407,7 @@ describe("remote synchronization recovery", () => {
 		useRemoteConnectionStore.getState().accept({ revision: 3, state: "disconnected" });
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(synchronizeEnvironmentSessions).toHaveBeenCalledTimes(1);
-		expect(invalidateEnvironmentSessions).toHaveBeenLastCalledWith(environment);
+		expect(invalidateEnvironmentSessions).toHaveBeenLastCalledWith(environment, "offline");
 	});
 });
 

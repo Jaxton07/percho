@@ -16,7 +16,22 @@ import {
 } from "@percho/shared";
 import { getPi } from "./api";
 import { getEnvironments, onEnvironmentsChanged } from "./environment-registry";
-import { isEnvironmentSynchronizing, isSessionSynchronizing } from "./stores/session-event-boundary";
+import { assertSessionCanSend, RemoteOperationBlocked } from "./lib/remote-operation-feedback";
+import { environmentPauseReason } from "./stores/session-event-boundary";
+
+function remoteRouteFailure(error: unknown): "offline" | "changed" | undefined {
+	if (!(error instanceof Error)) return undefined;
+	const message = error.message
+		.replace(/^Error invoking remote method '[^']+':\s*/i, "")
+		.replace(/^Error:\s*/i, "");
+	if (message === "Remote connection changed") return "changed";
+	if (
+		message === "Remote environment is not connected" ||
+		message === "Execution environment is not attached or its identity has changed"
+	)
+		return "offline";
+	return undefined;
+}
 
 function record(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
@@ -364,23 +379,26 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 						"markSessionHistoryReady",
 						"setViewedSubagent",
 					];
-					if (
-						definition.operation === "mutation" &&
-						isEnvironmentSynchronizing(environment) &&
-						!controls.includes(method)
-					)
-						throw new Error("Remote environment is synchronizing; wait before submitting new work");
+					const blocked = environmentPauseReason(environment);
+					if (definition.operation === "mutation" && blocked && !controls.includes(method))
+						throw new RemoteOperationBlocked(blocked);
 					if (
 						["prompt", "retryLastFailedTurn"].includes(method) &&
 						record(args) &&
-						typeof args.sessionId === "string" &&
-						isSessionSynchronizing(args.sessionId)
+						typeof args.sessionId === "string"
 					)
-						throw new Error("Remote session is synchronizing; wait before submitting new work");
+						assertSessionCanSend(args.sessionId);
 				}
 				const call = raw[method as EnvironmentMethod] as (input?: unknown) => Promise<unknown>;
 				if (typeof call !== "function") throw new Error(`Execution environment does not support ${method}`);
-				const value = args === undefined ? await call() : await call(argumentsFor(method, args, environment));
+				let value: unknown;
+				try {
+					value = args === undefined ? await call() : await call(argumentsFor(method, args, environment));
+				} catch (error) {
+					const reason = environment.kind === "ssh" ? remoteRouteFailure(error) : undefined;
+					if (reason) throw new RemoteOperationBlocked(reason);
+					throw error;
+				}
 				return resultFor(method, value, environment);
 			},
 		]);

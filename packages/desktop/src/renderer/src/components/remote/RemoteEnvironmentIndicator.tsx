@@ -1,4 +1,4 @@
-import { type EnvironmentRef, isRemoteConnectionBusy, sameEnvironment } from "@percho/shared";
+import { type EnvironmentRef, sameEnvironment } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
 import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
@@ -10,6 +10,7 @@ import type { SidebarSessionPaging } from "../sidebar/SidebarSessionList";
 import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
 import { Tooltip } from "../ui/Tooltip";
 import { RemoteCloudIcon, type RemoteCloudState } from "./RemoteCloudIcon";
+import { remoteAvailability } from "./remote-availability";
 
 /** 远端归属不会随断线消失；侧栏仅在非正常状态提供目录详情，不跳转设置。 */
 export function RemoteEnvironmentIndicator({
@@ -23,6 +24,7 @@ export function RemoteEnvironmentIndicator({
 }) {
 	const t = useT();
 	const status = useRemoteConnectionStore((state) => state.status);
+	const recovery = useRemoteConnectionStore((state) => state.sessionRecovery);
 	const connectionPanelOpen = useLocalSettingsStore((state) => state.open && state.category === "remote");
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const sidebarMode = useChannelNavigation((state) => state.sidebarMode);
@@ -38,30 +40,23 @@ export function RemoteEnvironmentIndicator({
 			item.binding?.environmentId === environment.environmentId,
 	);
 	const current = !!status.environment && sameEnvironment(status.environment, environment);
-	const known = !!record || current;
-	const online = status.state === "connected" && current;
 	const alias = record?.alias ?? (current ? status.alias : undefined);
-	const updating =
-		known && status.connectionId === environment.connectionId && isRemoteConnectionBusy(status);
-	const failure = known ? status.failures?.[environment.connectionId] : undefined;
-	const failed =
-		!!failure || (known && status.connectionId === environment.connectionId && status.state === "error");
-	let cloud: RemoteCloudState = updating ? "loading" : failed ? "error" : online ? "connected" : "offline";
-	let title = updating
-		? status.phase
-			? t(`remote.phase.${status.phase}`)
-			: t("remote.connecting")
-		: failed
-			? t("remote.error")
-			: online
-				? t("remote.connected")
-				: t("remote.disconnected");
-	let description = online
-		? t("sidebarFeedback.connectedDescription")
-		: t("sidebarFeedback.offlineDescription");
+	const availability = remoteAvailability(
+		status,
+		recovery,
+		record || current ? environment.connectionId : undefined,
+		environment,
+	);
+	const { online, failure, syncError } = availability;
+	let cloud = availability.cloud;
+	let title = t(availability.label);
+	let description = [t(availability.description), availability.dnsHint && t("remote.availability.dnsHint")]
+		.filter(Boolean)
+		.join("\n");
 	const reasons = directory?.diagnostics?.reasons;
 	const details = [
-		failure?.error ?? (known && status.connectionId === environment.connectionId ? status.error : undefined),
+		failure?.error,
+		syncError,
 		directory?.error,
 		reasons?.discovery ? t("sidebar.catalogReasonDiscovery") : "",
 		reasons?.unreadable ? t("sidebar.catalogReasonUnreadable") : "",
@@ -74,11 +69,11 @@ export function RemoteEnvironmentIndicator({
 		const issues = (directory.diagnostics?.errors ?? 0) > 0;
 		const unconfirmed = directory.hasSnapshot === false;
 		if (directory.error || issues || directory.partial || delayedProgress || unconfirmed) {
-			cloud = directory.error ? (directory.hasContent ? "stale" : "error") : "stale";
-			title = directory.error
+			let directoryCloud: RemoteCloudState = directory.error && !directory.hasContent ? "error" : "stale";
+			let directoryTitle = directory.error
 				? t(directory.hasContent ? "sidebarFeedback.staleTitle" : "sidebarFeedback.readFailedTitle")
 				: t("sidebarFeedback.partialTitle");
-			description = directory.error
+			let directoryDescription = directory.error
 				? t(
 						directory.hasContent
 							? "sidebarFeedback.staleDescription"
@@ -86,13 +81,20 @@ export function RemoteEnvironmentIndicator({
 					)
 				: t("sidebarFeedback.partialDescription");
 			if (unconfirmed && !directory.error && !issues) {
-				title = t("sidebarFeedback.unconfirmedTitle");
-				description = t("sidebarFeedback.unconfirmedDescription");
+				directoryTitle = t("sidebarFeedback.unconfirmedTitle");
+				directoryDescription = t("sidebarFeedback.unconfirmedDescription");
 			}
 			if (delayedProgress) {
-				cloud = "loading";
-				title = t("sidebarFeedback.loadingTitle");
-				description = t("sidebarFeedback.loadingDescription");
+				directoryCloud = "loading";
+				directoryTitle = t("sidebarFeedback.loadingTitle");
+				directoryDescription = t("sidebarFeedback.loadingDescription");
+			}
+			if (availability.cloud === "connected") {
+				cloud = directoryCloud;
+				title = directoryTitle;
+				description = directoryDescription;
+			} else {
+				description = `${description}\n${directoryDescription}`;
 			}
 			action = { label: t("sidebarFeedback.retry"), onClick: directory.onRetry, disabled: directory.loading };
 		}

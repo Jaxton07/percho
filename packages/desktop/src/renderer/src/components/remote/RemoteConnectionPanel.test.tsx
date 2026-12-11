@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
 
+const setStartupAutoConnect = vi.fn();
 const discover = vi.fn(async () => ({ aliases: ["new-host"], incomplete: false }));
 const execution = {
 	getPermissionConfig: async () => ({ enabled: true }),
@@ -21,7 +22,12 @@ const execution = {
 const forEnvironment = vi.fn((_environment: EnvironmentRef) => execution);
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../api", () => ({
-	getPi: () => ({ remoteListSshAliases: discover, forEnvironment, saveUiState: async () => {} }),
+	getPi: () => ({
+		remoteListSshAliases: discover,
+		remoteSetStartupAutoConnect: setStartupAutoConnect,
+		forEnvironment,
+		saveUiState: async () => {},
+	}),
 }));
 
 import { synchronizeInteractions, useInteractionStore } from "../../stores/interactions";
@@ -71,6 +77,7 @@ async function mount(connected = false) {
 	useLocalSettingsStore.setState({ open: true, category: "remote", remoteManagement: null });
 	useRemoteConnectionStore.setState({
 		lastChecks: {},
+		sessionRecovery: null,
 		status: {
 			epoch: "run",
 			generation: 1,
@@ -144,6 +151,80 @@ it("preserves the requested environment when StrictMode mounts the real panel", 
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 	expect(connect).not.toHaveBeenCalled();
 	expect(switchConnection).not.toHaveBeenCalled();
+});
+
+it("distinguishes waiting to retry from an unreachable host and retains its DNS details after switching", async () => {
+	await mount();
+	const failure = { error: "ssh: Could not resolve hostname dev.local", errorKind: "network" as const };
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			status: {
+				state: "reconnecting",
+				revision: 2,
+				connectionId: "a",
+				retryAt: Date.now() + 1000,
+				failures: { a: failure },
+			},
+		}),
+	);
+	const first = document.querySelector('[data-connection-id="a"]');
+	expect(first?.querySelector('[role="status"]')?.textContent).toContain("remote.reconnecting");
+	expect(first?.textContent).toContain("remote.availability.dnsHint");
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			status: {
+				state: "checking",
+				revision: 3,
+				connectionId: "b",
+				phase: "checkingVersion",
+				failures: { a: failure },
+			},
+		}),
+	);
+	expect(first?.querySelector('[role="status"]')?.textContent).toContain("remote.availability.unreachable");
+	expect(document.querySelector('[data-connection-id="b"]')?.textContent).not.toContain(
+		"remote.availability.dnsHint",
+	);
+	await click(button("remote.ux.details"));
+	expect(document.querySelector('[role="dialog"] pre')?.textContent).toBe(failure.error);
+});
+
+it("keeps session recovery details on the connected host until its sessions are ready", async () => {
+	await mount(true);
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			sessionRecovery: {
+				state: "failed",
+				environment: connectedEnvironment,
+				retryAt: Date.now() + 1000,
+				error: "summary unavailable",
+			},
+		}),
+	);
+	const first = document.querySelector('[data-connection-id="a"]');
+	const second = document.querySelector('[data-connection-id="b"]');
+	expect(first?.querySelector('[role="status"]')?.textContent).toContain("remote.availability.syncFailed");
+	expect(second?.querySelector('[role="status"]')?.textContent).toContain("remote.disconnected");
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	await click(first?.querySelector(".remote-error-line button") ?? null);
+	expect(document.querySelector('[role="dialog"] pre')?.textContent).toBe("summary unavailable");
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			sessionRecovery: {
+				state: "recovering",
+				environment: connectedEnvironment,
+				error: "summary unavailable",
+			},
+		}),
+	);
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("remote.availability.syncing");
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			sessionRecovery: { state: "ready", environment: connectedEnvironment },
+		}),
+	);
+	expect(first?.querySelector('[role="status"]')?.textContent).toContain("remote.connected");
+	expect(document.querySelector('[role="dialog"] pre')).toBeNull();
 });
 
 it("shows actual update progress and retained failures without installation confirmation", async () => {
@@ -774,6 +855,44 @@ it("captures a switch confirmation and only switches after approval", async () =
 		connectionId: "b",
 		currentConnectionId: "a",
 	});
+});
+
+it("shows the confirmed startup preference per connection, including after a failed save", async () => {
+	const { connect } = await mount(true);
+	await click(document.querySelector('[aria-label="remote.ux.more first"]'));
+	await click(button("remote.ux.details"));
+	const dialog = document.querySelector('[role="dialog"]');
+	const preference =
+		dialog?.querySelector<HTMLButtonElement>(
+			'[role="switch"][aria-label="remote.startupAutoConnect.label"]',
+		) ?? null;
+	expect(preference?.getAttribute("aria-checked")).toBe("true");
+	expect(dialog?.textContent).toContain("remote.startupAutoConnect.description");
+	setStartupAutoConnect.mockRejectedValueOnce(new Error("write failed"));
+	await click(preference);
+	expect(preference?.getAttribute("aria-checked")).toBe("true");
+	expect(dialog?.querySelector('[role="alert"]')?.textContent).toContain(
+		"remote.startupAutoConnect.saveFailed",
+	);
+	const { catalog } = useRemoteConnectionStore.getState();
+	setStartupAutoConnect.mockResolvedValueOnce({
+		...catalog,
+		revision: 2,
+		records: [{ ...catalog.records[0], revision: 4, startupAutoConnect: false }, catalog.records[1]],
+	});
+	await click(preference);
+	expect(setStartupAutoConnect).toHaveBeenLastCalledWith({
+		epoch: "run",
+		connectionId: "a",
+		recordRevision: 3,
+		startupAutoConnect: false,
+	});
+	expect(preference?.getAttribute("aria-checked")).toBe("false");
+	expect(dialog?.querySelector('[role="alert"]')).toBeNull();
+	expect(connect).not.toHaveBeenCalled();
+	expect(document.querySelector('[aria-label="remote.disconnect first"]')?.getAttribute("aria-checked")).toBe(
+		"true",
+	);
 });
 
 it("captures the record revision when removal is confirmed", async () => {

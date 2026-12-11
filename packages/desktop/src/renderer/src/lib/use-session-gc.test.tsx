@@ -3,6 +3,7 @@ import {
 	type EnvironmentRef,
 	environmentEntityKey,
 	type LoadedSessionSummary,
+	REMOTE_DIAGNOSTIC_PREFIX,
 	REMOTE_OUTCOME_UNKNOWN,
 	type RemoteConnectionStatus,
 	type SessionMeta,
@@ -10,6 +11,7 @@ import {
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useI18nStore } from "../i18n";
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "../stores/remote-connection";
 import { useSessionsStore } from "../stores/sessions";
 import { useToastsStore } from "../stores/toasts";
@@ -169,8 +171,33 @@ it("does not dispatch the next candidate after a disconnect in the same round; m
 	]);
 });
 
+it("explains an active close in English while offline and Chinese while synchronizing", async () => {
+	const previousLanguage = useI18nStore.getState().language;
+	try {
+		const recovery = deferred<LoadedSessionSummary[]>();
+		getLoadedSessions.mockReturnValue(recovery.promise);
+		await mount();
+		connection("connected");
+		connection("disconnected");
+		useI18nStore.setState({ language: "en" });
+		await useSessionsStore.getState().closeSession(key("first"));
+		expect(useToastsStore.getState().toasts.at(-1)?.detail).toBe(
+			"This SSH environment is not connected. Reconnect to it and try again.",
+		);
+		connection("connected");
+		useI18nStore.setState({ language: "zh" });
+		await useSessionsStore.getState().closeSession(key("first"));
+		expect(useToastsStore.getState().toasts.at(-1)?.detail).toBe(
+			"SSH 已连接。请等会话同步完成后再进行修改。",
+		);
+		expect(closeRemote).not.toHaveBeenCalled();
+	} finally {
+		useI18nStore.setState({ language: previousLanguage });
+	}
+});
+
 it("publishes failure and retry for only the current recovery, without a background toast", async () => {
-	vi.spyOn(console, "warn").mockImplementation(() => {});
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	const stale = deferred<LoadedSessionSummary[]>();
 	const current = deferred<LoadedSessionSummary[]>();
 	const retry = deferred<LoadedSessionSummary[]>();
@@ -203,6 +230,10 @@ it("publishes failure and retry for only the current recovery, without a backgro
 
 	retry.resolve(remoteSummaries);
 	await tick(19_000);
+	expect(warn.mock.calls).toEqual([
+		[`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"sync-failed","connectionId":"company"}`],
+		[`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"sync-recovered","connectionId":"company"}`],
+	]);
 	expect(recovery()).toEqual({ environment: remote, state: "ready" });
 	expect(openIds()).toEqual([key("running")]);
 });
@@ -222,10 +253,9 @@ it("does not resend an uncertain unload on later ticks or reconnect until an exi
 	await tick(60_000);
 	expect(closeRemote.mock.calls.map(([input]) => input.sessionId)).toEqual(["first", "second"]);
 	expect(openIds()).toContain(key("first"));
-	expect(warn).toHaveBeenCalledExactlyOnceWith("Background session unload failed", {
-		environment: remote,
-		category: "outcome-unknown",
-	});
+	expect(warn).toHaveBeenCalledExactlyOnceWith(
+		`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"unload-outcome-unknown","connectionId":"company"}`,
+	);
 	expect(useToastsStore.getState().toasts).toEqual([]);
 
 	connection("disconnected", 2);
@@ -267,10 +297,9 @@ it("rate-limits real background failures by environment but still reports a manu
 		connection("connected");
 		await tick(60_000);
 		expect(closeRemote).toHaveBeenCalledTimes(6);
-		expect(warn).toHaveBeenCalledExactlyOnceWith("Background session unload failed", {
-			environment: remote,
-			category: "request-failed",
-		});
+		expect(warn).toHaveBeenCalledExactlyOnceWith(
+			`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"unload-request-failed","connectionId":"company"}`,
+		);
 		expect(openIds()).toEqual([key("first"), key("second"), key("running")]);
 		expect(notifications).toEqual([]);
 		await expect(useSessionsStore.getState().closeSession(key("first"))).resolves.toEqual({ closed: false });
