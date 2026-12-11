@@ -915,7 +915,7 @@ function ManagementVisit({
 										<button
 											type="button"
 											className="remote-button"
-											disabled={working}
+											disabled={working || operation.gcSessionId !== undefined}
 											onClick={() => void run(() => store.dismissOperation(operation.id))}
 										>
 											{t("remote.checked")}

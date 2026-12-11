@@ -19,6 +19,7 @@ import {
 } from "@percho/backend";
 import {
 	compareRuntimeReleaseIds,
+	environmentEntityKey,
 	type EnvironmentRef,
 	isRemoteConnectionBusy,
 	isRemoteServiceStopped,
@@ -36,6 +37,7 @@ import {
 	type RemoteStartupAutoConnectCommand,
 	type RemoteSwitchCommand,
 	type RemoteTokenCommand,
+	type SessionCloseIntent,
 	type SessionEventEnvelope,
 	type SshPreflight,
 	SUBSCRIPTION_TABLE,
@@ -56,6 +58,7 @@ import {
 } from "./remote-runtime-download";
 import { observeTaskNotification, taskNotificationObserver } from "./task-notifications";
 
+const MAX_UNCERTAIN_OPERATIONS = 128;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const identityError = (error: unknown) => /identity|saved SSH|catalog|target changed/i.test(message(error));
 const targetEquals = (a: SshPreflight["target"], b: SshPreflight["target"]) =>
@@ -110,6 +113,7 @@ export class RemoteConnectionManager {
 	private readonly clientTag = randomUUID();
 	private authorize: () => Promise<void> = async () => {};
 	private readonly uncertain = new Map<string, UncertainRemoteOperation>();
+	private readonly gcInFlight = new Set<string>();
 	private operationsTruncated = false;
 	private closing: Promise<void> = Promise.resolve();
 	private readonly pendingWork = new Map<number, Set<Promise<unknown>>>();
@@ -936,26 +940,66 @@ export class RemoteConnectionManager {
 				if (committed && probe.ownerReleased === true)
 					this.unconfirmedStops.delete(this.maintenanceKey(committed));
 				if (!this.current(generation) || closed) throw new Error("Remote connection cancelled");
-				environment = { kind: "ssh", connectionId: record.connectionId, environmentId: info.environmentId };
+				const boundEnvironment = {
+					kind: "ssh",
+					connectionId: record.connectionId,
+					environmentId: info.environmentId,
+				} as const;
+				environment = boundEnvironment;
+				// A different runtime cannot execute an operation from the previous instance.
+				for (const operation of this.gcGuards(boundEnvironment)) {
+					if (operation.operation.instanceId !== info.instanceId)
+						this.uncertain.set(operation.id, { ...operation, gcSessionId: undefined });
+				}
 				this.detach = environmentRouter.attach(
-					environment,
+					boundEnvironment,
 					{
 						invoke: async (method, args) => {
 							if (!this.current(generation))
 								throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
+							const close =
+								method === "closeSession"
+									? (args as { sessionId: string; intent?: SessionCloseIntent })
+									: undefined;
+							const gcSessionId = close?.intent === "gc" ? close.sessionId : undefined;
+							const gcKey =
+								gcSessionId === undefined ? undefined : environmentEntityKey(boundEnvironment, gcSessionId);
+							const summaryGuards = method === "getLoadedSessions" ? this.gcGuards(boundEnvironment) : [];
+							if (gcKey !== undefined) {
+								const guards = this.gcGuards();
+								if (
+									this.gcInFlight.has(gcKey) ||
+									guards.some(
+										(operation) =>
+											operation.gcSessionId === gcSessionId &&
+											sameEnvironment(operation.environment, boundEnvironment),
+									) ||
+									// Reserve space before dispatch so a guarded receipt never has to be evicted.
+									this.gcInFlight.size + guards.length >= MAX_UNCERTAIN_OPERATIONS
+								)
+									return { closed: false };
+								this.gcInFlight.add(gcKey);
+							}
 							try {
 								const result = await target.invoke(method, args);
 								if (!this.current(generation))
 									throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
-								if (environment && method === "deleteSession")
-									taskNotificationObserver.delete(environment, (args as { sessionId: string }).sessionId);
-								if (environment && method === "closeSession" && (result as { closed: boolean }).closed)
-									taskNotificationObserver.unload(environment, (args as { sessionId: string }).sessionId);
+								if (summaryGuards.length && this.connection === target)
+									this.resolveAbsentGcSessions(summaryGuards, result as LoadedSessionSummary[]);
+								if (method === "deleteSession")
+									taskNotificationObserver.delete(
+										boundEnvironment,
+										(args as { sessionId: string }).sessionId,
+									);
+								if (close && (result as { closed: boolean }).closed)
+									taskNotificationObserver.unload(boundEnvironment, close.sessionId);
 								return result;
 							} catch (error) {
-								if (error instanceof RemoteMutationUnknownError && environment)
-									this.track(error, environment);
+								if (error instanceof RemoteMutationUnknownError)
+									this.track(error, boundEnvironment, gcSessionId);
 								throw error;
+							} finally {
+								if (gcKey !== undefined) this.gcInFlight.delete(gcKey);
 							}
 						},
 					},
@@ -1092,13 +1136,51 @@ export class RemoteConnectionManager {
 			agentDir: record.binding.canonicalAgentDir,
 		};
 	}
-	private track(error: RemoteMutationUnknownError, environment: EnvironmentRef): void {
+	private gcGuards(environment?: EnvironmentRef): UncertainRemoteOperation[] {
+		return [...this.uncertain.values()].filter(
+			(operation) =>
+				operation.gcSessionId !== undefined &&
+				(!environment || sameEnvironment(operation.environment, environment)),
+		);
+	}
+	private resolveAbsentGcSessions(
+		guards: UncertainRemoteOperation[],
+		summaries: LoadedSessionSummary[],
+	): void {
+		const loaded = new Set(summaries.map((summary) => summary.meta.sessionId));
+		let changed = false;
+		// A read can only verify guards that already existed when it was requested.
+		for (const { id } of guards) {
+			const current = this.uncertain.get(id);
+			if (current?.gcSessionId === undefined || loaded.has(current.gcSessionId)) continue;
+			this.uncertain.set(id, { ...current, gcSessionId: undefined });
+			changed = true;
+		}
+		if (changed) this.update(this.status);
+	}
+	private track(error: RemoteMutationUnknownError, environment: EnvironmentRef, gcSessionId?: string): void {
 		const reference = error.operation;
 		const id = `${reference.instanceId}:${reference.epoch}:${reference.sequence}`;
-		this.uncertain.set(id, { id, environment, operation: reference, createdAt: error.createdAt });
-		if (this.uncertain.size > 128) {
-			const oldest = this.uncertain.keys().next().value;
-			if (oldest) this.uncertain.delete(oldest);
+		// An old transport can report an unknown result after its replacement has already attached.
+		if (
+			gcSessionId !== undefined &&
+			this.status.environment &&
+			sameEnvironment(this.status.environment, environment) &&
+			this.connection &&
+			this.connection.info.instanceId !== reference.instanceId
+		)
+			gcSessionId = undefined;
+		this.uncertain.set(id, {
+			id,
+			environment,
+			operation: reference,
+			createdAt: error.createdAt,
+			...(gcSessionId !== undefined && { gcSessionId }),
+		});
+		if (this.uncertain.size > MAX_UNCERTAIN_OPERATIONS) {
+			// GC admission reserves space for its receipt. Evict only operations that do not veto GC.
+			const oldest = [...this.uncertain.values()].find((operation) => operation.gcSessionId === undefined);
+			if (oldest) this.uncertain.delete(oldest.id);
 			this.operationsTruncated = true;
 		}
 		this.update(this.status);
@@ -1116,13 +1198,22 @@ export class RemoteConnectionManager {
 		)
 			throw new Error("Reconnect to the original environment before checking the remote operation");
 		const receipt = await target.queryReceipt(record.operation);
-		if (this.uncertain.has(id)) {
-			this.uncertain.set(id, { ...record, receipt });
-			if (generation === this.generation) this.update(this.status);
+		const current = this.uncertain.get(id);
+		if (current) {
+			const terminal =
+				receipt.state === "succeeded" || receipt.state === "failed" || receipt.state === "rejected";
+			this.uncertain.set(id, {
+				...current,
+				receipt,
+				gcSessionId: terminal ? undefined : current.gcSessionId,
+			});
+			if (generation === this.generation || (terminal && current.gcSessionId !== undefined))
+				this.update(this.status);
 		}
 		return receipt;
 	}
 	dismissOperation(id: string): void {
+		if (this.uncertain.get(id)?.gcSessionId !== undefined) return;
 		this.uncertain.delete(id);
 		this.update(this.status);
 	}

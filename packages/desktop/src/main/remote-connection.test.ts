@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
+	CHANNEL_TABLE,
+	environmentInvocation,
 	executionContract,
 	type RemoteRecordCommand,
 	type RuntimeInfo,
@@ -50,7 +52,6 @@ vi.mock("./task-notifications", () => ({
 	taskNotificationObserver: { detach: fixture.detachNotices, delete: vi.fn(), unload: vi.fn() },
 }));
 vi.mock("./ipc/send", () => ({ sendToRenderer: fixture.send }));
-vi.mock("./environment-router", () => ({ environmentRouter: { attach: fixture.attach } }));
 vi.mock("./remote-runtime-download", () => ({
 	readRuntimeManifest: fixture.manifest,
 	downloadRuntimeArtifact: fixture.download,
@@ -86,6 +87,8 @@ vi.mock("@percho/backend", async () => {
 });
 
 import { JsonStore } from "../../../backend/src/json-store";
+import { RemoteMutationUnknownError } from "../../../backend/src/runtime/client";
+import { environmentRouter } from "./environment-router";
 import { RemoteConnectionManager } from "./remote-connection";
 
 const probe: SshPreflight = {
@@ -196,7 +199,15 @@ beforeEach(async () => {
 	});
 	fixture.stop.mockResolvedValue(undefined);
 	fixture.close.mockResolvedValue(undefined);
-	fixture.attach.mockReturnValue(fixture.detach);
+	const attach = environmentRouter.attach.bind(environmentRouter);
+	fixture.attach.mockImplementation((...args: Parameters<typeof attach>) => {
+		const detach = attach(...args);
+		return () => {
+			detach();
+			fixture.detach();
+		};
+	});
+	vi.spyOn(environmentRouter, "attach").mockImplementation(fixture.attach);
 	fixture.connect.mockImplementation(async (_alias, options) => ({
 		info: {
 			instanceId: "instance",
@@ -675,6 +686,116 @@ describe("multiple bookmarks and one active connection", () => {
 			await cancellation;
 		}
 		expect((await manager.getStatus()).state).toBe("disconnected");
+	});
+
+	function routeClose(status: Awaited<ReturnType<typeof connect>>, sessionId: string, gc = true) {
+		return environmentRouter.invoke(
+			CHANNEL_TABLE.closeSession.channel,
+			environmentInvocation(status.environment!, {
+				sessionId,
+				...(gc && { intent: "gc", boundary: { epoch: status.epoch, generation: status.generation } }),
+			}),
+		);
+	}
+
+	it("does not replay an uncertain GC close after a fresh renderer request or a same-runtime reconnect", async () => {
+		const status = await connect();
+		const target = await fixture.connect.mock.results[0]!.value;
+		const operation = { instanceId: "instance", epoch: 1, sequence: 1 };
+		target.invoke
+			.mockResolvedValue({ closed: true })
+			.mockRejectedValueOnce(new RemoteMutationUnknownError(operation, "closeSession", Date.now()));
+		await expect(routeClose(status, "one")).rejects.toThrow("instance:1:1");
+		await expect(routeClose(await manager.getStatus(), "one")).resolves.toEqual({ closed: false });
+		await expect(routeClose(status, "two")).resolves.toEqual({ closed: true });
+		target.invoke.mockResolvedValueOnce({ closed: false });
+		await expect(routeClose(status, "one", false)).resolves.toEqual({ closed: false });
+		expect(target.invoke).toHaveBeenLastCalledWith("closeSession", { sessionId: "one" });
+
+		const reconnected = await manager.reconnect(await command());
+		const next = await fixture.connect.mock.results[1]!.value;
+		next.invoke.mockResolvedValue({ closed: true });
+		next.queryReceipt = vi
+			.fn()
+			.mockResolvedValueOnce({ state: "expired" })
+			.mockResolvedValueOnce({ state: "rejected", error: "not run" });
+		const [record] = (await manager.getStatus()).operations ?? [];
+		assert(record);
+		manager.dismissOperation(record.id);
+		expect((await manager.getStatus()).operations).toHaveLength(1);
+		await manager.checkOperation(record.id);
+		manager.dismissOperation(record.id);
+		expect((await manager.getStatus()).operations).toHaveLength(1);
+		await expect(routeClose(reconnected, "one")).resolves.toEqual({ closed: false });
+		expect(next.invoke).not.toHaveBeenCalled();
+		await manager.checkOperation(record.id);
+		expect(next.queryReceipt).toHaveBeenCalledWith(operation);
+		manager.dismissOperation(record.id);
+		expect((await manager.getStatus()).operations).toHaveLength(0);
+		await expect(routeClose(reconnected, "one")).resolves.toEqual({ closed: true });
+	});
+
+	it.each(["instance changed", "session absent"] as const)(
+		"allows GC again after authoritative evidence that the %s",
+		async (evidence) => {
+			const status = await connect();
+			const target = await fixture.connect.mock.results[0]!.value;
+			target.invoke.mockRejectedValueOnce(
+				new RemoteMutationUnknownError(
+					{ instanceId: "instance", epoch: 1, sequence: 1 },
+					"closeSession",
+					Date.now(),
+				),
+			);
+			await expect(routeClose(status, "one")).rejects.toThrow();
+			const [record] = (await manager.getStatus()).operations ?? [];
+			assert(record);
+
+			if (evidence === "instance changed") {
+				fixture.connect.mockResolvedValueOnce({ ...target, info: { ...target.info, instanceId: "new" } });
+				await manager.reconnect(await command());
+			} else {
+				target.invoke.mockResolvedValueOnce([]);
+				await environmentRouter.invoke(
+					CHANNEL_TABLE.getLoadedSessions.channel,
+					environmentInvocation(status.environment!, undefined),
+				);
+			}
+
+			manager.dismissOperation(record.id);
+			expect((await manager.getStatus()).operations).toHaveLength(0);
+			target.invoke.mockResolvedValue({ closed: true });
+			await expect(routeClose(await manager.getStatus(), "one")).resolves.toEqual({ closed: true });
+		},
+	);
+
+	it("retains the GC veto when legacy receipts fill the bounded history", async () => {
+		const status = await connect();
+		const target = await fixture.connect.mock.results[0]!.value;
+		target.invoke.mockRejectedValueOnce(
+			new RemoteMutationUnknownError(
+				{ instanceId: "instance", epoch: 1, sequence: 1 },
+				"closeSession",
+				Date.now(),
+			),
+		);
+		await expect(routeClose(status, "one")).rejects.toThrow();
+		for (let sequence = 2; sequence <= 129; sequence++) {
+			target.invoke.mockRejectedValueOnce(
+				new RemoteMutationUnknownError(
+					{ instanceId: "instance", epoch: 1, sequence },
+					"closeSession",
+					Date.now(),
+				),
+			);
+			await expect(routeClose(status, "two", false)).rejects.toThrow();
+		}
+		const { operations, operationsTruncated } = await manager.getStatus();
+		expect(operations).toHaveLength(128);
+		expect(operationsTruncated).toBe(true);
+		expect(operations?.map(({ id }) => id)).toContain("instance:1:1");
+		expect(operations?.map(({ id }) => id)).not.toContain("instance:1:2");
+		await expect(routeClose(status, "one")).resolves.toEqual({ closed: false });
 	});
 
 	it.each(["dismissed", "evicted"])(

@@ -121,6 +121,49 @@ function button(text: string) {
 	return [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text) ?? null;
 }
 
+it("does not offer 已检查 for a guarded GC receipt, but allows checking it and dismissing unrelated operations", async () => {
+	await mount(true);
+	const checkOperation = vi.fn(async () => {});
+	const dismissOperation = vi.fn(async () => {});
+	const guarded = {
+		id: "gc",
+		environment: connectedEnvironment,
+		operation: { instanceId: "instance-1", epoch: 1, sequence: 1 },
+		createdAt: 0,
+		gcSessionId: "session-1",
+	};
+	const legacy = { ...guarded, id: "legacy", gcSessionId: undefined };
+	const status = { ...useRemoteConnectionStore.getState().status };
+	await act(async () => {
+		useRemoteConnectionStore.setState({
+			checkOperation,
+			dismissOperation,
+			status: { ...status, operations: [guarded, legacy] },
+		});
+	});
+	await click(button("remote.ux.operations"));
+	const actions = (label: string) =>
+		[...document.querySelectorAll("button")].filter((item) => item.textContent?.trim() === label);
+	const [guardedDismiss, legacyDismiss] = actions("remote.checked");
+	expect(guardedDismiss?.disabled).toBe(true);
+	await click(guardedDismiss ?? null);
+	expect(dismissOperation).not.toHaveBeenCalled();
+	await click(actions("remote.check")[0] ?? null);
+	expect(checkOperation).toHaveBeenCalledWith("gc");
+	await click(legacyDismiss ?? null);
+	expect(dismissOperation).toHaveBeenCalledWith("legacy");
+
+	await act(async () => {
+		useRemoteConnectionStore.setState({
+			status: {
+				...status,
+				operations: [{ ...guarded, gcSessionId: undefined, receipt: { state: "succeeded" } }],
+			},
+		});
+	});
+	expect(actions("remote.checked")[0]?.disabled).toBe(false);
+});
+
 it("preserves the requested environment when StrictMode mounts the real panel", async () => {
 	const { root, connect, switchConnection } = await mount();
 	await act(async () => root.render(null));

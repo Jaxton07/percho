@@ -238,6 +238,8 @@ export interface UncertainRemoteOperation {
 	operation: MutationReference;
 	createdAt: number;
 	receipt?: MutationReceipt;
+	/** Present while this operation vetoes automatic close of the session and cannot be dismissed. */
+	gcSessionId?: string;
 }
 
 /** A pending confirmation reserves the same slot as a running transport operation. */
