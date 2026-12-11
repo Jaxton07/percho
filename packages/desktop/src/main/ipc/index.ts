@@ -5,6 +5,7 @@ import { setEnvironmentUiAuthorization } from "../environment-ui-state";
 import type { LanObserverHandle } from "../lan";
 import { initializeNativeNotifications, nativeNotifications } from "../native-notifications";
 import { remoteConnectionManager } from "../remote-connection";
+import { logRendererRemoteDiagnostic } from "../remote-diagnostics";
 import { discoverSshAliases } from "../ssh-config";
 import { initializeTaskNotifications, observeTaskNotification } from "../task-notifications";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
@@ -56,6 +57,7 @@ export function registerIpc(
 	setEnvironmentUiAuthorization(authorizeRemote);
 	void remoteConnectionManager.startAutoConnect(authorizeRemote);
 	registerInvokeHandlers(REMOTE_CHANNELS, {
+		remoteReportDiagnostic: logRendererRemoteDiagnostic,
 		remoteListSshAliases: () => discoverSshAliases(),
 		remoteAuthGuide: ({ environment }) => remoteConnectionManager.authGuide(environment),
 		remoteGetCatalog: () => remoteConnectionManager.getCatalog(),

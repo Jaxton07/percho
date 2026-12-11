@@ -39,18 +39,11 @@ function unload(sessionId: string): Promise<{ closed: boolean }> {
 	const { unloadSession } = useSessionsStore.getState();
 	if (environment.kind === "local") return unloadSession(sessionId);
 	const token = availability(environment);
-	if (!token) return Promise.resolve({ closed: false });
+	const { epoch, generation } = useRemoteConnectionStore.getState().status;
+	if (!token || !epoch || generation === undefined) return Promise.resolve({ closed: false });
 	return unloadSession(sessionId, {
+		boundary: { epoch, generation },
 		isCurrent: () => availability(environment) === token,
-		hasFinalReceipt: (detail) =>
-			useRemoteConnectionStore
-				.getState()
-				.status.operations?.some(
-					({ environment: owner, id, receipt }) =>
-						sameEnvironment(environment, owner) &&
-						detail.endsWith(`(${id})`) &&
-						(receipt?.state === "succeeded" || receipt?.state === "failed" || receipt?.state === "rejected"),
-				) ?? false,
 	});
 }
 

@@ -6,6 +6,7 @@ const feedbackKeys = {
 	offline: "remote.availability.operationOffline",
 	changed: "remote.availability.operationConnectionChanged",
 	syncing: "remote.availability.syncingHint",
+	syncFailed: "remote.availability.syncFailedHint",
 	session: "remote.synchronizing",
 } as const satisfies Record<string, MessageKey>;
 

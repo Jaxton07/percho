@@ -30,10 +30,12 @@ export function createEnvironmentApi(ipc: EnvironmentIpc, environment: Environme
 			.filter(([, def]) => def.scope === "environment")
 			.map(([key, def]) => [
 				key,
-				(args: unknown) =>
-					bound.kind === "local"
-						? ipc.invoke(def.channel, environmentInvocation(bound, args))
-						: gate.ready().then(() => ipc.invoke(def.channel, environmentInvocation(bound, args))),
+				(args: unknown) => {
+					const send = () => ipc.invoke(def.channel, environmentInvocation(bound, args));
+					// GC belongs to the observed generation; never queue it behind readiness.
+					const gc = key === "closeSession" && (args as { intent?: unknown } | null)?.intent === "gc";
+					return bound.kind === "local" || gc ? send() : gate.ready().then(send);
+				},
 			]),
 	);
 	const subscriptions = Object.fromEntries(

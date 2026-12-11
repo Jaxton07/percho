@@ -196,7 +196,6 @@ it("keeps session recovery details on the connected host until its sessions are 
 			sessionRecovery: {
 				state: "failed",
 				environment: connectedEnvironment,
-				retryAt: Date.now() + 1000,
 				error: "summary unavailable",
 			},
 		}),

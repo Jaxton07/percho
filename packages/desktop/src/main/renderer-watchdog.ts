@@ -2,7 +2,6 @@ import type { PiBackend } from "@percho/backend";
 import { createLogger } from "@percho/backend";
 import { app, BrowserWindow, dialog } from "electron";
 import { consoleDedupLogLine, consoleSignature, createConsoleDeduper } from "./console-dedup";
-import { consumeRemoteDiagnostic } from "./remote-diagnostics";
 
 /**
  * renderer 进程看护（从 main/index.ts 抽出，index 回归纯装配）：
@@ -110,7 +109,6 @@ export function attachRendererWatchdog(backend: PiBackend): void {
 		contents.on("console-message", (details) => {
 			// details.level: debug / info / warning / error（Electron 37+ 对象形式，旧数值签名已废弃）
 			const { level, message, lineNumber, sourceId } = details;
-			if (consumeRemoteDiagnostic(level, message)) return;
 			if (level === "error") {
 				// 去重只对 error 分支（决策 4）；debug 本来就低价值，行为不变
 				const signature = consoleSignature(message, sourceId);

@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	executionContract,
 	type RemoteRecordCommand,
@@ -173,8 +173,8 @@ function deferred<T>() {
 beforeEach(async () => {
 	vi.resetAllMocks();
 	fixture.failCatalogRename = false;
-	const root = resolve(
-		process.env.PERCHO_REMOTE_CONNECTION_TEST_DIR ?? "../../.local/tmp/ssh-ux-implementation/manager-tests",
+	const root = fileURLToPath(
+		new URL("../../../../.local/tmp/ssh-offline-session-gc/manager-tests", import.meta.url),
 	);
 	await mkdir(root, { recursive: true });
 	fixture.directory = await mkdtemp(`${root}/case-`);
@@ -642,6 +642,10 @@ describe("multiple bookmarks and one active connection", () => {
 	it("forwards only current live events with a desktop generation boundary", async () => {
 		await connect();
 		const status = await manager.getStatus();
+		expect(fixture.attach).toHaveBeenCalledExactlyOnceWith(status.environment, expect.anything(), {
+			epoch: status.epoch,
+			generation: status.generation,
+		});
 		const options = fixture.connect.mock.calls[0]![1];
 		options.onEvent("onEvent", { sessionId: "one", event: { type: "agent_start" } });
 		expect(fixture.observe).toHaveBeenCalledTimes(1);

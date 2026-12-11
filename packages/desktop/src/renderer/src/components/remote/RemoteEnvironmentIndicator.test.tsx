@@ -87,13 +87,12 @@ it("keeps a stale directory in the cloud, with diagnostics and retry only on dem
 	expect(cloud()).toBe("connected");
 });
 
-it("shows session recovery with both recovery and directory diagnostics on the owning project", async () => {
+it("shows session recovery without exposing its raw error or hiding the directory diagnostic and retry", async () => {
 	await act(() =>
 		useRemoteConnectionStore.setState({
 			sessionRecovery: {
 				environment: remote,
 				state: "failed",
-				retryAt: Date.now() + 1000,
 				error: "recovery EIO",
 			},
 		}),
@@ -103,8 +102,14 @@ it("shows session recovery with both recovery and directory diagnostics on the o
 	await click(button());
 	const dialog = document.querySelector('[role="dialog"]');
 	await click(dialog?.querySelector('button[aria-expanded="false"]') ?? null);
-	expect(dialog?.querySelector("pre")?.textContent).toContain("recovery EIO");
+	expect(dialog?.textContent).toContain("remote.availability.syncFailedHint");
+	expect(dialog?.textContent).not.toContain("recovery EIO");
 	expect(dialog?.querySelector("pre")?.textContent).toContain("directory EACCES");
+	const retryButton = [...(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+		(element) => element.textContent === "sidebarFeedback.retry",
+	);
+	await click(retryButton ?? null);
+	expect(retry).toHaveBeenCalledTimes(1);
 	await act(() =>
 		useRemoteConnectionStore.setState({
 			sessionRecovery: { environment: remote, state: "recovering", error: "recovery EIO" },

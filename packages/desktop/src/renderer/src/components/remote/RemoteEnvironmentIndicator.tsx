@@ -47,7 +47,7 @@ export function RemoteEnvironmentIndicator({
 		record || current ? environment.connectionId : undefined,
 		environment,
 	);
-	const { online, failure, syncError } = availability;
+	const { online } = availability;
 	let cloud = availability.cloud;
 	let title = t(availability.label);
 	let description = [t(availability.description), availability.dnsHint && t("remote.availability.dnsHint")]
@@ -55,8 +55,6 @@ export function RemoteEnvironmentIndicator({
 		.join("\n");
 	const reasons = directory?.diagnostics?.reasons;
 	const details = [
-		failure?.error,
-		syncError,
 		directory?.error,
 		reasons?.discovery ? t("sidebar.catalogReasonDiscovery") : "",
 		reasons?.unreadable ? t("sidebar.catalogReasonUnreadable") : "",

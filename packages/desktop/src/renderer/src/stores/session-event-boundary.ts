@@ -9,11 +9,13 @@ interface Boundary {
 	bytes: number;
 	pending: Array<{ sequence: number; apply: () => void }>;
 }
+export type EnvironmentPauseReason = "offline" | "syncing" | "syncFailed";
+
 export function createEventBoundary() {
-	const pausedEnvironments = new Map<string, "offline" | "syncing">();
+	const pausedEnvironments = new Map<string, EnvironmentPauseReason>();
 	function pauseEnvironmentEvents(
 		environment: EnvironmentRef,
-		reason: "offline" | "syncing" = "syncing",
+		reason: EnvironmentPauseReason = "syncing",
 	): void {
 		pausedEnvironments.set(environmentKey(environment), reason);
 	}

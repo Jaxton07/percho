@@ -5,6 +5,8 @@ import { CHANNEL_TABLE, SUBSCRIPTION_TABLE } from "./ipc-channels";
 /** Control messages only. Business method identities and payloads remain in ipc-channels.ts. */
 export const REMOTE_PROTOCOL_VERSION = 3;
 export const REMOTE_OUTCOME_UNKNOWN = "[PERCHO_REMOTE_OUTCOME_UNKNOWN]";
+export const REMOTE_ROUTE_OFFLINE = "[PERCHO_REMOTE_ROUTE_OFFLINE]";
+export const REMOTE_ROUTE_CHANGED = "[PERCHO_REMOTE_ROUTE_CHANGED]";
 export const EXECUTION_EVENT_CONTRACT_VERSION = 9;
 export const OPTIONAL_EXECUTION_METHODS = ["getSessionNavigation", "listProjectDirectories"] as const;
 export function executionContract() {
@@ -212,6 +214,12 @@ export interface RemoteConnectionStatus {
 	environment?: Extract<EnvironmentRef, { kind: "ssh" }>;
 	error?: string;
 	operations?: UncertainRemoteOperation[];
+}
+
+/** Main-process attachment identity observed in renderer connection status. */
+export interface RemoteConnectionBoundary {
+	epoch: string;
+	generation: number;
 }
 
 export interface MutationReference {

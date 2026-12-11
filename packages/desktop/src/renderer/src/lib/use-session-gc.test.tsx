@@ -3,9 +3,10 @@ import {
 	type EnvironmentRef,
 	environmentEntityKey,
 	type LoadedSessionSummary,
-	REMOTE_DIAGNOSTIC_PREFIX,
 	REMOTE_OUTCOME_UNKNOWN,
+	REMOTE_ROUTE_OFFLINE,
 	type RemoteConnectionStatus,
+	type RendererRemoteDiagnosticReport,
 	type SessionMeta,
 } from "@percho/shared";
 import { act, useEffect } from "react";
@@ -38,12 +39,14 @@ const remoteSummaries: LoadedSessionSummary[] = ["first", "second", "running"].m
 const closeLocal = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
 const closeRemote = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
 const getLoadedSessions = vi.fn<() => Promise<LoadedSessionSummary[]>>();
+const reportDiagnostic = vi.fn(async (_report: RendererRemoteDiagnosticReport) => {});
 let onStatus: ((status: RemoteConnectionStatus) => void) | undefined;
 let revision = 0;
 const connection = (state: RemoteConnectionStatus["state"], generation = revision + 1) =>
 	onStatus?.({
 		state,
 		revision: ++revision,
+		epoch: "test-main",
 		generation,
 		connectionId: remote.connectionId,
 		environment: remote,
@@ -73,6 +76,7 @@ beforeEach(() => {
 	closeLocal.mockClear();
 	closeRemote.mockReset();
 	getLoadedSessions.mockReset();
+	reportDiagnostic.mockClear();
 	useTranscriptStore.setState({ bySession: {} });
 	useToastsStore.setState({ toasts: [] });
 	useSessionsStore.setState({
@@ -84,10 +88,12 @@ beforeEach(() => {
 		remoteGetCatalog: async () => ({ epoch: "", revision: 1, records: [], lastSuccessfulConnectionId: null }),
 		remoteGetStatus: async () => ({
 			state: "disconnected",
+			epoch: "test-main",
 			revision: ++revision,
 			connectionId: remote.connectionId,
 			environment: remote,
 		}),
+		remoteReportDiagnostic: reportDiagnostic,
 		onRemoteCatalog: () => () => {},
 		onRemoteConnectionStatus: (listener: typeof onStatus) => {
 			onStatus = listener;
@@ -140,8 +146,8 @@ it("leaves cached remote sessions alone while offline or recovering, without sto
 	recovery.resolve(remoteSummaries);
 	await tick(20_000);
 	expect(closeRemote.mock.calls.map(([input]) => input)).toEqual([
-		{ sessionId: "first", intent: "gc" },
-		{ sessionId: "second", intent: "gc" },
+		{ sessionId: "first", intent: "gc", boundary: { epoch: "test-main", generation: revision } },
+		{ sessionId: "second", intent: "gc", boundary: { epoch: "test-main", generation: revision } },
 	]);
 	expect(openIds()).toEqual([key("running")]);
 });
@@ -156,9 +162,13 @@ it("does not dispatch the next candidate after a disconnect in the same round; m
 	await mount();
 	connection("connected");
 	await tick(20_000);
-	expect(closeRemote).toHaveBeenCalledExactlyOnceWith({ sessionId: "first", intent: "gc" });
+	expect(closeRemote).toHaveBeenCalledExactlyOnceWith({
+		sessionId: "first",
+		intent: "gc",
+		boundary: { epoch: "test-main", generation: revision },
+	});
 	connection("disconnected");
-	first.reject(new Error("Execution environment is not attached or its identity has changed"));
+	first.reject(new Error(`Error invoking remote method 'session:close': Error: ${REMOTE_ROUTE_OFFLINE}`));
 	await tick(0);
 	expect(closeRemote).toHaveBeenCalledTimes(1);
 	expect(openIds()).toEqual([key("first"), key("second"), key("running")]);
@@ -196,8 +206,30 @@ it("explains an active close in English while offline and Chinese while synchron
 	}
 });
 
+it("explains a failed baseline and its pending retry rather than saying it is still syncing", async () => {
+	const previousLanguage = useI18nStore.getState().language;
+	try {
+		getLoadedSessions.mockRejectedValueOnce(new Error("private baseline error"));
+		getLoadedSessions.mockReturnValue(deferred<LoadedSessionSummary[]>().promise);
+		await mount();
+		connection("connected");
+		await tick(0);
+		useI18nStore.setState({ language: "en" });
+		await useSessionsStore.getState().closeSession(key("first"));
+		expect(useToastsStore.getState().toasts.at(-1)?.detail).toBe(
+			"SSH is connected. Percho will retry synchronization automatically.",
+		);
+		await tick(1000);
+		useI18nStore.setState({ language: "zh" });
+		await useSessionsStore.getState().closeSession(key("first"));
+		expect(useToastsStore.getState().toasts.at(-1)?.detail).toBe("SSH 已连接。Percho 会自动重试同步。");
+		expect(closeRemote).not.toHaveBeenCalled();
+	} finally {
+		useI18nStore.setState({ language: previousLanguage });
+	}
+});
+
 it("publishes failure and retry for only the current recovery, without a background toast", async () => {
-	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	const stale = deferred<LoadedSessionSummary[]>();
 	const current = deferred<LoadedSessionSummary[]>();
 	const retry = deferred<LoadedSessionSummary[]>();
@@ -222,7 +254,6 @@ it("publishes failure and retry for only the current recovery, without a backgro
 		environment: remote,
 		state: "failed",
 		error: "summary unavailable",
-		retryAt: Date.now() + 1000,
 	});
 	expect(useToastsStore.getState().toasts).toEqual([]);
 	await tick(1000);
@@ -230,16 +261,15 @@ it("publishes failure and retry for only the current recovery, without a backgro
 
 	retry.resolve(remoteSummaries);
 	await tick(19_000);
-	expect(warn.mock.calls).toEqual([
-		[`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"sync-failed","connectionId":"company"}`],
-		[`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"sync-recovered","connectionId":"company"}`],
+	expect(reportDiagnostic.mock.calls).toEqual([
+		[{ kind: "sync-failed", connectionId: "company" }],
+		[{ kind: "sync-recovered", connectionId: "company" }],
 	]);
 	expect(recovery()).toEqual({ environment: remote, state: "ready" });
 	expect(openIds()).toEqual([key("running")]);
 });
 
 it("does not resend an uncertain unload on later ticks or reconnect until an existing receipt confirms the result", async () => {
-	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	const op = { instanceId: "fixture-instance-with-a-long-id", epoch: 1, sequence: 2 };
 	const id = `${op.instanceId}:${op.epoch}:${op.sequence}`;
 	const replyLost = new Error(
@@ -253,9 +283,10 @@ it("does not resend an uncertain unload on later ticks or reconnect until an exi
 	await tick(60_000);
 	expect(closeRemote.mock.calls.map(([input]) => input.sessionId)).toEqual(["first", "second"]);
 	expect(openIds()).toContain(key("first"));
-	expect(warn).toHaveBeenCalledExactlyOnceWith(
-		`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"unload-outcome-unknown","connectionId":"company"}`,
-	);
+	expect(reportDiagnostic).toHaveBeenCalledExactlyOnceWith({
+		kind: "unload-outcome-unknown",
+		connectionId: "company",
+	});
 	expect(useToastsStore.getState().toasts).toEqual([]);
 
 	connection("disconnected", 2);
@@ -276,13 +307,14 @@ it("does not resend an uncertain unload on later ticks or reconnect until an exi
 			},
 		],
 	});
+	// Dismissing the verified receipt before the next policy run must not strand the session.
+	onStatus?.({ ...useRemoteConnectionStore.getState().status, revision: ++revision, operations: [] });
 	await tick(20_000);
 	expect(closeRemote.mock.calls.filter(([input]) => input.sessionId === "first")).toHaveLength(2);
 	expect(openIds()).toEqual([key("running")]);
 });
 
 it("rate-limits real background failures by environment but still reports a manual rejection", async () => {
-	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 	vi.spyOn(console, "error").mockImplementation(() => {});
 	getLoadedSessions.mockResolvedValue(remoteSummaries);
 	closeRemote.mockRejectedValue(new Error("session close rejected"));
@@ -297,9 +329,10 @@ it("rate-limits real background failures by environment but still reports a manu
 		connection("connected");
 		await tick(60_000);
 		expect(closeRemote).toHaveBeenCalledTimes(6);
-		expect(warn).toHaveBeenCalledExactlyOnceWith(
-			`${REMOTE_DIAGNOSTIC_PREFIX}{"kind":"unload-request-failed","connectionId":"company"}`,
-		);
+		expect(reportDiagnostic).toHaveBeenCalledExactlyOnceWith({
+			kind: "unload-request-failed",
+			connectionId: "company",
+		});
 		expect(openIds()).toEqual([key("first"), key("second"), key("running")]);
 		expect(notifications).toEqual([]);
 		await expect(useSessionsStore.getState().closeSession(key("first"))).resolves.toEqual({ closed: false });

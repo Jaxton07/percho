@@ -24,6 +24,7 @@ import {
 	isRemoteServiceStopped,
 	type LoadedSessionSummary,
 	type MutationReceipt,
+	REMOTE_ROUTE_CHANGED,
 	type RemoteAddCommand,
 	type RemoteCatalogSnapshot,
 	type RemoteConnectionFailure,
@@ -936,23 +937,30 @@ export class RemoteConnectionManager {
 					this.unconfirmedStops.delete(this.maintenanceKey(committed));
 				if (!this.current(generation) || closed) throw new Error("Remote connection cancelled");
 				environment = { kind: "ssh", connectionId: record.connectionId, environmentId: info.environmentId };
-				this.detach = environmentRouter.attach(environment, {
-					invoke: async (method, args) => {
-						if (!this.current(generation)) throw new Error("Remote connection changed");
-						try {
-							const result = await target.invoke(method, args);
-							if (!this.current(generation)) throw new Error("Remote connection changed");
-							if (environment && method === "deleteSession")
-								taskNotificationObserver.delete(environment, (args as { sessionId: string }).sessionId);
-							if (environment && method === "closeSession" && (result as { closed: boolean }).closed)
-								taskNotificationObserver.unload(environment, (args as { sessionId: string }).sessionId);
-							return result;
-						} catch (error) {
-							if (error instanceof RemoteMutationUnknownError && environment) this.track(error, environment);
-							throw error;
-						}
+				this.detach = environmentRouter.attach(
+					environment,
+					{
+						invoke: async (method, args) => {
+							if (!this.current(generation))
+								throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
+							try {
+								const result = await target.invoke(method, args);
+								if (!this.current(generation))
+									throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
+								if (environment && method === "deleteSession")
+									taskNotificationObserver.delete(environment, (args as { sessionId: string }).sessionId);
+								if (environment && method === "closeSession" && (result as { closed: boolean }).closed)
+									taskNotificationObserver.unload(environment, (args as { sessionId: string }).sessionId);
+								return result;
+							} catch (error) {
+								if (error instanceof RemoteMutationUnknownError && environment)
+									this.track(error, environment);
+								throw error;
+							}
+						},
 					},
-				});
+					{ epoch: this.epoch, generation },
+				);
 				this.connection = target;
 				this.retryCount = 0;
 				delete this.failures[record.connectionId];

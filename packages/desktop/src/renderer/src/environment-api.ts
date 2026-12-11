@@ -11,6 +11,8 @@ import {
 	extractSubagentRuns,
 	isReferenceImage,
 	type PiApi,
+	REMOTE_ROUTE_CHANGED,
+	REMOTE_ROUTE_OFFLINE,
 	type SessionMeta,
 	SUBSCRIPTION_TABLE,
 } from "@percho/shared";
@@ -24,12 +26,8 @@ function remoteRouteFailure(error: unknown): "offline" | "changed" | undefined {
 	const message = error.message
 		.replace(/^Error invoking remote method '[^']+':\s*/i, "")
 		.replace(/^Error:\s*/i, "");
-	if (message === "Remote connection changed") return "changed";
-	if (
-		message === "Remote environment is not connected" ||
-		message === "Execution environment is not attached or its identity has changed"
-	)
-		return "offline";
+	if (message.startsWith(REMOTE_ROUTE_CHANGED)) return "changed";
+	if (message.startsWith(REMOTE_ROUTE_OFFLINE)) return "offline";
 	return undefined;
 }
 

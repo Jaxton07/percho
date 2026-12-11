@@ -38,6 +38,7 @@ vi.mock("./projects", () => ({
 }));
 vi.mock("./sessions", () => ({
 	invalidateEnvironmentSessions: vi.fn(),
+	resolveVerifiedUnloads: vi.fn(),
 	synchronizeEnvironmentSessions: vi.fn(),
 	useSessionsStore: {
 		getState: () => ({ activateNewSessionDraftForCwd: fixture.draft, loadModels: vi.fn() }),
@@ -66,6 +67,7 @@ import {
 	useProjectVisibilityStore,
 } from "./project-visibility";
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "./remote-connection";
+import { resumeEnvironmentEvents } from "./session-event-boundary";
 import { claimActivation, noteUserIntent } from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions } from "./sessions";
 import { pushToast } from "./toasts";
@@ -92,6 +94,7 @@ beforeEach(() => {
 afterEach(() => {
 	const store = useRemoteConnectionStore.getState();
 	store.accept({ revision: store.status.revision + 1, state: "disconnected" });
+	resumeEnvironmentEvents(environment);
 	if (vi.isFakeTimers()) vi.useRealTimers();
 });
 

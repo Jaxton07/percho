@@ -23,6 +23,7 @@ import { reportRemoteDiagnostic } from "../lib/remote-diagnostics";
 import { trackProjectTrustRequest, useInteractionStore } from "./interactions";
 import { beginProjectAddition, canRestoreProject, restoreProject } from "./project-visibility";
 import { useProjectsStore } from "./projects";
+import { pauseEnvironmentEvents } from "./session-event-boundary";
 import {
 	claimActivation,
 	currentUserIntentToken,
@@ -31,7 +32,12 @@ import {
 	noteUserIntent,
 	subscribeNavigation,
 } from "./session-navigation";
-import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions, useSessionsStore } from "./sessions";
+import {
+	invalidateEnvironmentSessions,
+	resolveVerifiedUnloads,
+	synchronizeEnvironmentSessions,
+	useSessionsStore,
+} from "./sessions";
 import { invalidateRemoteModelCatalog, useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
@@ -50,7 +56,7 @@ export interface RemoteProjectEntry {
 export type RemoteSessionRecovery =
 	| { environment: EnvironmentRef; state: "recovering"; error?: string }
 	| { environment: EnvironmentRef; state: "ready" }
-	| { environment: EnvironmentRef; state: "failed"; error: string; retryAt: number };
+	| { environment: EnvironmentRef; state: "failed"; error: string };
 
 interface RemoteConnectionStore {
 	status: RemoteConnectionStatus;
@@ -109,25 +115,26 @@ function startSynchronization(
 			await synchronizeEnvironmentSessions(environment, token, () => {
 				if (!current()) return;
 				useRemoteConnectionStore.setState({ sessionRecovery: { environment, state: "ready" } });
-				if (retry > 0) reportRemoteDiagnostic("sync-recovered", environment);
+				if (retry > 0) void reportRemoteDiagnostic("sync-recovered", environment);
 			});
 		} catch (error) {
 			if (!current()) return;
 			// Keep mutations paused until a fresh summary succeeds. Disconnect cancels the retry.
 			const detail = error instanceof Error ? error.message : String(error);
 			const delay = Math.min(1000 * 2 ** Math.min(retry, 4), 10_000);
-			if (retry === 0) reportRemoteDiagnostic("sync-failed", environment);
+			pauseEnvironmentEvents(environment, "syncFailed");
+			if (retry === 0) void reportRemoteDiagnostic("sync-failed", environment);
 			synchronizationRetry = setTimeout(() => {
 				synchronizationRetry = undefined;
 				if (!current()) return;
-				const next = invalidateEnvironmentSessions(environment);
+				const next = invalidateEnvironmentSessions(environment, "syncFailed");
 				useRemoteConnectionStore.setState({
 					sessionRecovery: { environment, state: "recovering", error: detail },
 				});
 				void attempt(next, retry + 1);
 			}, delay);
 			useRemoteConnectionStore.setState({
-				sessionRecovery: { environment, state: "failed", error: detail, retryAt: Date.now() + delay },
+				sessionRecovery: { environment, state: "failed", error: detail },
 			});
 		}
 	};
@@ -222,6 +229,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		const recovery = needsSynchronization
 			? { environment, token: invalidateEnvironmentSessions(environment) }
 			: null;
+		resolveVerifiedUnloads(status.operations);
 		set({
 			status,
 			lastChecks,

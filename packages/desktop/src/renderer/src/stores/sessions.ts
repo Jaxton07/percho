@@ -10,11 +10,13 @@ import {
 	type PermissionMode,
 	REMOTE_DAILY_UNAVAILABLE,
 	REMOTE_OUTCOME_UNKNOWN,
+	type RemoteConnectionBoundary,
 	readLegacyCompactionPause,
 	type SessionCloseIntent,
 	type SessionMeta,
 	sameEnvironment,
 	syncSteeringUserMessages,
+	type UncertainRemoteOperation,
 } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
@@ -41,6 +43,7 @@ import { invalidateInteractions, synchronizeInteractions } from "./interactions"
 import { useLocalSessionsStore } from "./local-sessions";
 import {
 	beginSessionBaseline,
+	type EnvironmentPauseReason,
 	finishSessionBaseline,
 	forgetSessionBoundary,
 	isEnvironmentSynchronizing,
@@ -125,10 +128,22 @@ const DEFAULT_MODEL_PREFERENCE: ModelPreference = { lastUsedModel: null, lastUse
 const EMPTY_MODELS: AvailableModel[] = [];
 
 interface RemoteUnloadContext {
+	boundary: RemoteConnectionBoundary;
 	isCurrent: () => boolean;
-	hasFinalReceipt: (detail: string) => boolean;
 }
-const unconfirmedUnloads = new Map<string, string>();
+const unconfirmedUnloads = new Map<string, string | null>();
+
+export function resolveVerifiedUnloads(operations: readonly UncertainRemoteOperation[] | undefined): void {
+	if (!operations?.length || !unconfirmedUnloads.size) return;
+	for (const { id, environment, receipt } of operations) {
+		if (receipt?.state !== "succeeded" && receipt?.state !== "failed" && receipt?.state !== "rejected")
+			continue;
+		for (const [sessionId, operation] of unconfirmedUnloads) {
+			if (operation === id && sameEnvironment(environmentEntityRef(sessionId).environment, environment))
+				unconfirmedUnloads.delete(sessionId);
+		}
+	}
+}
 const lastUnloadWarning = new Map<string, number>();
 
 function warnUnloadFailure(
@@ -140,7 +155,7 @@ function warnUnloadFailure(
 	const last = lastUnloadWarning.get(key);
 	if (last !== undefined && now - last < 60_000) return;
 	lastUnloadWarning.set(key, now);
-	reportRemoteDiagnostic(
+	void reportRemoteDiagnostic(
 		category === "outcome-unknown" ? "unload-outcome-unknown" : "unload-request-failed",
 		environment,
 	);
@@ -890,16 +905,14 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	closeSession: async (sessionId, intent, gc) => {
 		const environment = environmentEntityRef(sessionId).environment;
 		if (gc && !gc.isCurrent()) return { closed: false };
-		const unconfirmed = intent === "gc" ? unconfirmedUnloads.get(sessionId) : undefined;
-		if (unconfirmed) {
-			if (!gc?.hasFinalReceipt(unconfirmed)) return { closed: false };
-			unconfirmedUnloads.delete(sessionId);
-		}
+		if (intent === "gc" && unconfirmedUnloads.has(sessionId)) return { closed: false };
 		try {
 			// intent 只在本轮是「内存策略自动卸载」时带上，用户主动关不传（保持既有语义）
-			const { closed } = await getExecutionApi(sessionId).closeSession(
-				intent ? { sessionId, intent } : { sessionId },
-			);
+			const { closed } = await getExecutionApi(sessionId).closeSession({
+				sessionId,
+				...(intent && { intent }),
+				...(gc && { boundary: gc.boundary }),
+			});
 			// 后端拒绝（agent 在跑 / 等审批）：**渲染层状态必须原样保留** —— 事务语义，
 			// 不能出现「后端会话还在、前端条目已消失」的半个动作（内存策略也会看走眼）
 			if (!closed || (gc && !gc.isCurrent())) return { closed: false };
@@ -926,10 +939,14 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				if (gc && !gc.isCurrent()) return { closed: false };
 			}
 		} catch (error) {
-			// Receipt matching needs the full operation ID; errText truncates user-facing detail.
 			const message = error instanceof Error ? error.message : String(error);
-			const unknown = environment.kind === "ssh" && message.includes(REMOTE_OUTCOME_UNKNOWN);
-			if (unknown) unconfirmedUnloads.set(sessionId, message);
+			const marker = environment.kind === "ssh" ? message.indexOf(REMOTE_OUTCOME_UNKNOWN) : -1;
+			const unknown = marker !== -1;
+			if (unknown) {
+				// The operation ID survives Electron's Error wrapping. Without it, do not auto-replay.
+				const operationId = /\(([^()]+)\)$/.exec(message.slice(marker))?.[1];
+				unconfirmedUnloads.set(sessionId, operationId ?? null);
+			}
 			if (intent === "gc") {
 				if (unknown) warnUnloadFailure(environment, "outcome-unknown");
 				// Main can lose the route before the renderer receives its next status.
@@ -1266,7 +1283,7 @@ export const { reloadHistory: reloadSessionHistory } = sessionLoader;
 const remoteRecovery = new Map<string, number>();
 export function invalidateEnvironmentSessions(
 	environment: EnvironmentRef,
-	reason?: "offline" | "syncing",
+	reason?: EnvironmentPauseReason,
 ): number {
 	const key = environmentKey(environment);
 	const generation = (remoteRecovery.get(key) ?? 0) + 1;
@@ -1383,7 +1400,7 @@ export async function synchronizeEnvironmentSessions(
 	if (active && previousActive && sameEnvironment(environmentEntityRef(active).environment, environment)) {
 		const logActiveFailure = () => {
 			if (remoteRecovery.get(key) === generation)
-				console.warn("Remote active session restore failed", { environment });
+				void reportRemoteDiagnostic("active-history-failed", environment);
 		};
 		if (!loadedIds.has(active) && previousActive.sessionFile)
 			await ensureOpenSession(previousActive.sessionFile, {

@@ -6,6 +6,8 @@ import {
 	environmentKey,
 	environmentRef,
 	isEnvironmentInvocation,
+	REMOTE_ROUTE_OFFLINE,
+	type RemoteConnectionBoundary,
 } from "@percho/shared";
 
 export interface EnvironmentExecutor {
@@ -18,7 +20,9 @@ export class EnvironmentRouter {
 		Object.entries(CHANNEL_TABLE).map(([method, def]) => [def.channel, { method, def }]),
 	);
 	private readonly local = new Map<string, (args: unknown) => unknown>();
-	private remote: { key: string; executor: EnvironmentExecutor } | undefined;
+	private remote:
+		| { key: string; executor: EnvironmentExecutor; boundary: RemoteConnectionBoundary }
+		| undefined;
 
 	registerLocal(channel: string, handler: (args: unknown) => unknown): void {
 		if (!this.channels.has(channel)) throw new Error("Unknown execution channel");
@@ -26,11 +30,15 @@ export class EnvironmentRouter {
 		this.local.set(channel, handler);
 	}
 
-	attach(environment: EnvironmentRef, executor: EnvironmentExecutor): () => void {
+	attach(
+		environment: EnvironmentRef,
+		executor: EnvironmentExecutor,
+		boundary: RemoteConnectionBoundary,
+	): () => void {
 		const ref = environmentRef(environment);
 		if (ref.kind !== "ssh") throw new Error("The local execution environment cannot be replaced");
 		if (this.remote) throw new Error("A remote execution environment is already attached");
-		const target = { key: environmentKey(ref), executor };
+		const target = { key: environmentKey(ref), executor, boundary };
 		this.remote = target;
 		return () => {
 			if (this.remote === target) this.remote = undefined;
@@ -50,8 +58,22 @@ export class EnvironmentRouter {
 			return handler(request.args);
 		}
 		const target = this.remote;
-		if (!target || target.key !== environmentKey(environment)) {
-			throw new Error("Execution environment is not attached or its identity has changed");
+		const attached = target?.key === environmentKey(environment);
+		if (entry.method === "closeSession") {
+			const { boundary, ...args } = request.args as typeof CHANNEL_TABLE.closeSession.args;
+			if (
+				args.intent === "gc" &&
+				(!attached ||
+					boundary?.epoch !== target.boundary.epoch ||
+					boundary.generation !== target.boundary.generation)
+			)
+				return { closed: false };
+			if (attached) return target.executor.invoke("closeSession", args);
+		}
+		if (!attached) {
+			throw new Error(
+				`${REMOTE_ROUTE_OFFLINE} Execution environment is not attached or its identity has changed`,
+			);
 		}
 		return target.executor.invoke(entry.method as EnvironmentMethod, request.args);
 	}
