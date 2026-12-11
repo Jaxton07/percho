@@ -36,14 +36,17 @@ import type {
 	PackageUpdateInfo,
 	PackageUpdateResult,
 } from "./packages";
+import { RENDERER_REMOTE_DIAGNOSTICS, type RendererRemoteDiagnosticReport } from "./remote-diagnostics";
 import type {
 	MutationReceipt,
 	RemoteAddCommand,
 	RemoteAuthGuide,
 	RemoteCatalogSnapshot,
+	RemoteConnectionBoundary,
 	RemoteConnectionStatus,
 	RemoteRecordCommand,
 	RemoteRemoveCommand,
+	RemoteStartupAutoConnectCommand,
 	RemoteSwitchCommand,
 	RemoteTokenCommand,
 	SshAliasDiscovery,
@@ -271,9 +274,13 @@ export const SESSION_CHANNELS = {
 		"session:close",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; intent?: SessionCloseIntent }, { closed: boolean }>({
+	)<
+		{ sessionId: string; intent?: SessionCloseIntent; boundary?: RemoteConnectionBoundary },
+		{ closed: boolean }
+	>({
 		sessionId: input.id,
 		intent: input.optional(input.oneOf("user", "gc")),
+		boundary: input.optional(input.object({ epoch: input.id, generation: input.nonNegativeInt })),
 	}),
 	/** 删除会话（含磁盘 jsonl 文件，不可恢复） */
 	deleteSession: ch(
@@ -1091,9 +1098,25 @@ const remoteRecordRules = {
 
 /** Desktop-owned connection control; never forwarded to a remote business handler. */
 export const REMOTE_CHANNELS = {
+	remoteReportDiagnostic: ch(
+		"remote:reportDiagnostic",
+		"desktop",
+	)<RendererRemoteDiagnosticReport, void>({
+		kind: input.oneOf(...RENDERER_REMOTE_DIAGNOSTICS),
+		connectionId: input.nullable(input.id),
+	}),
 	remoteListSshAliases: ch("remote:listSshAliases", "desktop")<void, SshAliasDiscovery>(),
 	remoteAuthGuide: ch("remote:authGuide", "desktop")<{ environment: EnvironmentRef }, RemoteAuthGuide>(),
 	remoteGetCatalog: ch("remote:catalog", "desktop")<void, RemoteCatalogSnapshot>(),
+	remoteSetStartupAutoConnect: ch(
+		"remote:setStartupAutoConnect",
+		"desktop",
+	)<RemoteStartupAutoConnectCommand, RemoteCatalogSnapshot>({
+		epoch: input.id,
+		connectionId: input.id,
+		recordRevision: input.nonNegativeInt,
+		startupAutoConnect: input.boolean,
+	}),
 	remoteAdd: ch(
 		"remote:add",
 		"desktop",

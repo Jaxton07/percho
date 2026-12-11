@@ -308,6 +308,24 @@ export const en: Messages = {
 		},
 		checking: "Checking",
 		reconnecting: "Waiting to reconnect",
+		availability: {
+			unreachable: "Host unreachable",
+			dnsHint: "Check the host name and whether you're on the network that can reach it.",
+			reconnectHint: "Percho will retry this connection automatically.",
+			syncing: "Synchronizing sessions",
+			syncingHint: "SSH is connected. Wait for sessions to finish synchronizing before making changes.",
+			syncFailed: "Session synchronization failed",
+			syncFailedHint: "SSH is connected. Percho will retry synchronization automatically.",
+			operationOffline: "This SSH environment is not connected. Reconnect to it and try again.",
+			operationConnectionChanged:
+				"The SSH connection changed. Check whether the operation completed before trying again.",
+		},
+		startupAutoConnect: {
+			label: "Connect automatically at startup",
+			description:
+				"Applies the next time Percho starts. Only the last successfully connected host is considered.",
+			saveFailed: "Could not save this preference. The last saved value is still shown.",
+		},
 		preflight: "Check",
 		installed: "Runtime installed",
 		notInstalled: "Runtime not installed",

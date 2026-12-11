@@ -12,6 +12,7 @@ import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { isRetiredRemoteDailyCwd } from "../../lib/daily";
 import { steerPendingMessage } from "../../lib/pending-queue";
+import { assertSessionCanSend, RemoteOperationBlocked } from "../../lib/remote-operation-feedback";
 import {
 	appendDraftInput,
 	type DraftEntry,
@@ -22,7 +23,6 @@ import {
 	takeDraft,
 	useDraftStore,
 } from "../../stores/drafts";
-import { isSessionSynchronizing } from "../../stores/session-event-boundary";
 import { selectTargetModel, useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
@@ -65,10 +65,33 @@ export function useComposerSend(options: UseComposerSendOptions) {
 	const sendGuard = useRef(createSendGuard());
 
 	/** 统一信封：发送失败也走 UiError（内联条 + 与消息流错误卡同语言）；传 null 清除 */
-	const setError = (message: string | null, key = options.draftKey) =>
+	const setError = (message: string | RemoteOperationBlocked | null, key = options.draftKey) =>
 		useDraftStore.setState((s) => ({
-			errorsBySession: { ...s.errorsBySession, [key]: message ? buildSendUiError(message) : undefined },
+			errorsBySession: {
+				...s.errorsBySession,
+				[key]:
+					message instanceof RemoteOperationBlocked
+						? {
+								severity: "warning",
+								source: "session",
+								titleKey: message.feedbackKey,
+								actions: [],
+								timestamp: Date.now(),
+							}
+						: message
+							? buildSendUiError(message)
+							: undefined,
+			},
 		}));
+	const setOperationError = (error: unknown, key: string) =>
+		setError(
+			error instanceof RemoteOperationBlocked
+				? error
+				: error instanceof Error
+					? error.message
+					: String(error),
+			key,
+		);
 	const setPending = (key: string, pending: boolean) =>
 		useDraftStore.setState((s) => {
 			const next = { ...s.pendingBySession };
@@ -92,7 +115,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 	const ensureSession = async (): Promise<string | null> => {
 		const current = options.activeSessionId;
 		if (current) {
-			if (isSessionSynchronizing(current)) throw new Error(t("remote.synchronizing"));
+			assertSessionCanSend(current);
 			return current;
 		}
 		// draft 页：promotion 用 draft 快照建真实会话（模型/思考/权限都从 `newSessionDraft` 取，
@@ -214,7 +237,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				draft,
 				!options.activeSessionId && recoveryKey === options.draftKey && generation !== newGeneration,
 			);
-			setError(error instanceof Error ? error.message : String(error), recoveryKey);
+			setOperationError(error, recoveryKey);
 		} finally {
 			setPending(options.draftKey, false);
 			if (recoveryKey !== options.draftKey) setPending(recoveryKey, false);
@@ -317,7 +340,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			await restoreQueue(sessionId);
 			await getExecutionApi(sessionId).abort({ sessionId });
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error), sessionId);
+			setOperationError(error, sessionId);
 		}
 	};
 
@@ -339,7 +362,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				if (useSessionsStore.getState().activeSessionId === sessionId) focus();
 			});
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error), sessionId);
+			setOperationError(error, sessionId);
 		}
 	};
 
@@ -350,7 +373,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		try {
 			await steerPendingMessage(sessionId, item);
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error), sessionId);
+			setOperationError(error, sessionId);
 		}
 	};
 
@@ -361,7 +384,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		try {
 			await getExecutionApi(sessionId).queueAction({ sessionId, itemId: item.id, action: "delete" });
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error), sessionId);
+			setOperationError(error, sessionId);
 		}
 	};
 

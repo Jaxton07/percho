@@ -39,7 +39,7 @@ describe("bound environment execution through the public API", () => {
 				}),
 		);
 		router.registerLocal(CHANNEL_TABLE.exportSession.channel, local);
-		router.attach(remote, { invoke: remoteInvoke });
+		router.attach(remote, { invoke: remoteInvoke }, { epoch: "main", generation: 1 });
 		const ipc = {
 			invoke: async (channel: string, args: unknown) =>
 				channel === CHANNEL_TABLE.remoteGetStatus.channel
@@ -73,7 +73,7 @@ describe("bound environment execution through the public API", () => {
 				environmentInvocation(remote, { sessionId: "same", text: "write" }),
 			),
 		).toThrow("not attached");
-		const detach = router.attach(remote, { invoke: execute });
+		const detach = router.attach(remote, { invoke: execute }, { epoch: "main", generation: 1 });
 		const changed = { ...remote, environmentId: "replacement" } as EnvironmentRef;
 		expect(() =>
 			router.invoke(
@@ -121,9 +121,12 @@ describe("bound environment execution through the public API", () => {
 		expect(calls).toEqual([environmentInvocation({ ...mutable, environmentId: "original" }, undefined)]);
 		expect("openPath" in api).toBe(false);
 		expect("saveUiState" in api).toBe(false);
-		expect(() => router.attach(LOCAL_ENVIRONMENT, { invoke: vi.fn() })).toThrow("cannot be replaced");
-		router.attach(remote, { invoke: vi.fn() });
-		expect(() => router.attach(remote, { invoke: vi.fn() })).toThrow("already attached");
+		const boundary = { epoch: "main", generation: 1 };
+		expect(() => router.attach(LOCAL_ENVIRONMENT, { invoke: vi.fn() }, boundary)).toThrow(
+			"cannot be replaced",
+		);
+		router.attach(remote, { invoke: vi.fn() }, boundary);
+		expect(() => router.attach(remote, { invoke: vi.fn() }, boundary)).toThrow("already attached");
 	});
 
 	it("isolates entity keys even for identical IDs, paths and delimiter-like characters", () => {

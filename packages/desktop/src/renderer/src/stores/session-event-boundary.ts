@@ -9,10 +9,18 @@ interface Boundary {
 	bytes: number;
 	pending: Array<{ sequence: number; apply: () => void }>;
 }
+export type EnvironmentPauseReason = "offline" | "syncing" | "syncFailed";
+
 export function createEventBoundary() {
-	const pausedEnvironments = new Set<string>();
-	function pauseEnvironmentEvents(environment: EnvironmentRef): void {
-		pausedEnvironments.add(environmentKey(environment));
+	const pausedEnvironments = new Map<string, EnvironmentPauseReason>();
+	function pauseEnvironmentEvents(
+		environment: EnvironmentRef,
+		reason: EnvironmentPauseReason = "syncing",
+	): void {
+		pausedEnvironments.set(environmentKey(environment), reason);
+	}
+	function environmentPauseReason(environment: EnvironmentRef) {
+		return pausedEnvironments.get(environmentKey(environment));
 	}
 	function resumeEnvironmentEvents(environment: EnvironmentRef): void {
 		pausedEnvironments.delete(environmentKey(environment));
@@ -135,6 +143,7 @@ export function createEventBoundary() {
 	return {
 		pauseEnvironmentEvents,
 		resumeEnvironmentEvents,
+		environmentPauseReason,
 		isEnvironmentSynchronizing,
 		forgetSessionBoundary,
 		pendingSessionBaselineToken,
@@ -151,6 +160,7 @@ export function createEventBoundary() {
 export const {
 	pauseEnvironmentEvents,
 	resumeEnvironmentEvents,
+	environmentPauseReason,
 	isEnvironmentSynchronizing,
 	forgetSessionBoundary,
 	pendingSessionBaselineToken,

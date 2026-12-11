@@ -8,6 +8,7 @@ import {
 	type RemoteConnectionStatus,
 	type RemoteRecordCommand,
 	type RemoteRemoveCommand,
+	type RemoteStartupAutoConnectCommand,
 	type RemoteSwitchCommand,
 	type RemoteTokenCommand,
 	type SshPreflight,
@@ -18,9 +19,11 @@ import { getExecutionApi } from "../environment-api";
 import { registerEnvironment } from "../environment-registry";
 import { flushDailyDirectories, rememberDailyDirectory } from "../lib/daily";
 import { errText } from "../lib/error-text";
+import { reportRemoteDiagnostic } from "../lib/remote-diagnostics";
 import { trackProjectTrustRequest, useInteractionStore } from "./interactions";
 import { beginProjectAddition, canRestoreProject, restoreProject } from "./project-visibility";
 import { useProjectsStore } from "./projects";
+import { pauseEnvironmentEvents } from "./session-event-boundary";
 import {
 	claimActivation,
 	currentUserIntentToken,
@@ -29,7 +32,12 @@ import {
 	noteUserIntent,
 	subscribeNavigation,
 } from "./session-navigation";
-import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions, useSessionsStore } from "./sessions";
+import {
+	invalidateEnvironmentModelLoads,
+	invalidateEnvironmentSessions,
+	synchronizeEnvironmentSessions,
+	useSessionsStore,
+} from "./sessions";
 import { invalidateRemoteModelCatalog, useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
@@ -44,13 +52,21 @@ export interface RemoteProjectEntry {
 	cancelValidation: () => void;
 }
 
+/** Session recovery of the current SSH generation; null when no SSH link is connected. */
+export type RemoteSessionRecovery =
+	| { environment: EnvironmentRef; state: "recovering"; error?: string }
+	| { environment: EnvironmentRef; state: "ready" }
+	| { environment: EnvironmentRef; state: "failed"; error: string };
+
 interface RemoteConnectionStore {
 	status: RemoteConnectionStatus;
+	sessionRecovery: RemoteSessionRecovery | null;
 	catalog: RemoteCatalogSnapshot;
 	lastChecks: Readonly<Record<string, SshPreflight>>;
 	getLastCheck: (connectionId: string) => SshPreflight | undefined;
 	acceptCatalog: (catalog: RemoteCatalogSnapshot) => void;
 	refreshCatalog: () => Promise<void>;
+	setStartupAutoConnect: (command: RemoteStartupAutoConnectCommand) => Promise<void>;
 	capture: (id?: string) => RemoteRecordCommand;
 	add: (alias: string, observation?: Omit<RemoteAddCommand, "alias">) => Promise<string>;
 	reconnect: (cmd: RemoteRecordCommand) => Promise<void>;
@@ -96,19 +112,30 @@ function startSynchronization(
 	};
 	const attempt = async (token: number, retry: number): Promise<void> => {
 		try {
-			await synchronizeEnvironmentSessions(environment, token);
+			await synchronizeEnvironmentSessions(environment, token, () => {
+				if (!current()) return;
+				useRemoteConnectionStore.setState({ sessionRecovery: { environment, state: "ready" } });
+				if (retry > 0) void reportRemoteDiagnostic("sync-recovered", environment);
+			});
 		} catch (error) {
 			if (!current()) return;
-			console.warn("Remote session synchronization failed", error);
-			if (retry === 0) pushToast("warning", "remote.syncFailed", errText(error));
 			// Keep mutations paused until a fresh summary succeeds. Disconnect cancels the retry.
-			synchronizationRetry = setTimeout(
-				() => {
-					synchronizationRetry = undefined;
-					if (current()) void attempt(invalidateEnvironmentSessions(environment), retry + 1);
-				},
-				Math.min(1000 * 2 ** Math.min(retry, 4), 10_000),
-			);
+			const detail = error instanceof Error ? error.message : String(error);
+			const delay = Math.min(1000 * 2 ** Math.min(retry, 4), 10_000);
+			pauseEnvironmentEvents(environment, "syncFailed");
+			if (retry === 0) void reportRemoteDiagnostic("sync-failed", environment);
+			synchronizationRetry = setTimeout(() => {
+				synchronizationRetry = undefined;
+				if (!current()) return;
+				const next = invalidateEnvironmentSessions(environment, "syncFailed");
+				useRemoteConnectionStore.setState({
+					sessionRecovery: { environment, state: "recovering", error: detail },
+				});
+				void attempt(next, retry + 1);
+			}, delay);
+			useRemoteConnectionStore.setState({
+				sessionRecovery: { environment, state: "failed", error: detail },
+			});
 		}
 	};
 	void attempt(generation, 0);
@@ -119,6 +146,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 	lastChecks: EMPTY_CHECKS,
 	getLastCheck: (id) => get().lastChecks[id],
 	status: { revision: -1, state: "disconnected" },
+	sessionRecovery: null,
 	catalog: { epoch: "", revision: -1, records: [], lastSuccessfulConnectionId: null },
 	acceptCatalog: (catalog) => {
 		const current = get().catalog;
@@ -148,6 +176,9 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 	refreshCatalog: async () => {
 		get().acceptCatalog(await getPi().remoteGetCatalog());
 	},
+	setStartupAutoConnect: async (command) => {
+		get().acceptCatalog(await getPi().remoteSetStartupAutoConnect(command));
+	},
 	capture: (id) => remoteCommand(get(), id),
 	accept: (status) => {
 		const previous = get().status;
@@ -166,7 +197,10 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				previous.instanceId !== status.instanceId ||
 				previous.generation !== status.generation);
 		if (previous.state === "connected" && (status.state !== "connected" || needsSynchronization)) {
-			if (previous.environment) invalidateRemoteModelCatalog(previous.environment);
+			if (previous.environment) {
+				invalidateEnvironmentModelLoads(previous.environment);
+				invalidateRemoteModelCatalog(previous.environment);
+			}
 		}
 		if (status.state !== "connected" || needsSynchronization) cancelSynchronization();
 		if (!environment && registered) {
@@ -184,7 +218,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 			previous.state === "connected" &&
 			(status.state !== "connected" || changedEnvironment)
 		)
-			invalidateEnvironmentSessions(previous.environment);
+			invalidateEnvironmentSessions(previous.environment, "offline");
 		const id = status.connectionId;
 		const catalog = get().catalog;
 		let lastChecks = get().lastChecks;
@@ -195,23 +229,26 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		) {
 			lastChecks = { ...lastChecks, [id]: status.preflight };
 		}
-		set({ status, lastChecks });
-		if (environment && status.state === "connected") {
-			if (needsSynchronization) {
-				const update = status.runtimeUpdate ?? previous.runtimeUpdate;
-				const upgraded = update && update.fromReleaseId !== update.toReleaseId;
-				if (
-					!upgraded &&
-					previous.instanceId &&
-					status.instanceId &&
-					previous.instanceId !== status.instanceId
-				)
-					pushToast("warning", "remote.restarted");
-				const generation = invalidateEnvironmentSessions(environment);
-				startSynchronization(environment, generation);
-				void useProjectsStore.getState().load(environment);
-				void useSessionsStore.getState().loadModels(environment);
-			}
+		const recovery = needsSynchronization
+			? { environment, token: invalidateEnvironmentSessions(environment) }
+			: null;
+		set({
+			status,
+			lastChecks,
+			sessionRecovery: recovery
+				? { environment: recovery.environment, state: "recovering" }
+				: status.state === "connected" && environment
+					? get().sessionRecovery
+					: null,
+		});
+		if (recovery) {
+			const update = status.runtimeUpdate ?? previous.runtimeUpdate;
+			const upgraded = update && update.fromReleaseId !== update.toReleaseId;
+			if (!upgraded && previous.instanceId && status.instanceId && previous.instanceId !== status.instanceId)
+				pushToast("warning", "remote.restarted");
+			startSynchronization(recovery.environment, recovery.token);
+			void useProjectsStore.getState().load(recovery.environment);
+			void useSessionsStore.getState().loadModels(recovery.environment, "reconnect");
 		}
 	},
 	checkOperation: async (id) => {

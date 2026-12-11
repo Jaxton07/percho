@@ -11,6 +11,7 @@ import type { Window as HappyWindow } from "happy-dom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RemoteOperationBlocked } from "../../lib/remote-operation-feedback";
 import { EMPTY_DRAFT, NEW_SESSION_DRAFT_KEY, useDraftStore } from "../../stores/drafts";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionsStore } from "../../stores/sessions";
@@ -27,7 +28,8 @@ const fixture = vi.hoisted(() => ({
 	respondPermission: vi.fn(),
 	render: vi.fn(),
 }));
-vi.mock("../../i18n", () => ({
+vi.mock("../../i18n", async (original) => ({
+	...(await original<typeof import("../../i18n")>()),
 	useT: () => {
 		fixture.render();
 		return (key: string) => key;
@@ -332,6 +334,38 @@ it("发送失败保留草稿并将详情折叠，用户可再次发送", async (
 	});
 	expect(fixture.prompt).toHaveBeenCalledTimes(2);
 });
+it.each([
+	["offline", "remote.availability.operationOffline"],
+	["syncing", "remote.availability.syncingHint"],
+] as const)(
+	"explains a blocked %s send without hiding the reason in technical details",
+	async (reason, label) => {
+		const id = environmentEntityKey(
+			{ kind: "ssh", connectionId: "sample", environmentId: "runtime" },
+			"session",
+		);
+		fixture.prompt.mockReset().mockRejectedValueOnce(new RemoteOperationBlocked(reason));
+		useSessionsStore.setState({ activeSessionId: id });
+		try {
+			await act(() => root.render(<Composer />));
+			await act(() =>
+				useDraftStore
+					.getState()
+					.updateDraft(id, () => ({ ...EMPTY_DRAFT, document: composerDocumentFromText("keep draft") })),
+			);
+			await act(() => sendButton()?.click());
+			const alert = container.querySelector('[role="alert"]');
+			expect(alert?.querySelector("summary")?.textContent).toContain(label);
+			expect(alert?.querySelector("pre")).toBeNull();
+			const draft = useDraftStore.getState().bySession[id];
+			expect(draft && composerDocumentText(draft.document)).toBe("keep draft");
+		} finally {
+			await act(() => root.render(null));
+			releaseComposerEditor(id);
+		}
+	},
+);
+
 it("远端结果未知时检查原连接，不重复发送", async () => {
 	const environment = { kind: "ssh", connectionId: "fixture-remote", environmentId: "runtime" } as const;
 	const id = environmentEntityKey(environment, "fixture");

@@ -37,6 +37,7 @@ vi.mock("./projects", () => ({
 	},
 }));
 vi.mock("./sessions", () => ({
+	invalidateEnvironmentModelLoads: vi.fn(),
 	invalidateEnvironmentSessions: vi.fn(),
 	synchronizeEnvironmentSessions: vi.fn(),
 	useSessionsStore: {
@@ -66,6 +67,7 @@ import {
 	useProjectVisibilityStore,
 } from "./project-visibility";
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "./remote-connection";
+import { resumeEnvironmentEvents } from "./session-event-boundary";
 import { claimActivation, noteUserIntent } from "./session-navigation";
 import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions } from "./sessions";
 import { pushToast } from "./toasts";
@@ -92,6 +94,7 @@ beforeEach(() => {
 afterEach(() => {
 	const store = useRemoteConnectionStore.getState();
 	store.accept({ revision: store.status.revision + 1, state: "disconnected" });
+	resumeEnvironmentEvents(environment);
 	if (vi.isFakeTimers()) vi.useRealTimers();
 });
 
@@ -393,9 +396,9 @@ describe("remote synchronization recovery", () => {
 		useRemoteConnectionStore.setState({ status: { revision: 1, state: "disconnected" } });
 		useRemoteConnectionStore.getState().accept({ revision: 2, state: "connected", environment });
 		await Promise.resolve();
-		expect(synchronizeEnvironmentSessions).toHaveBeenCalledWith(environment, 1);
+		expect(synchronizeEnvironmentSessions).toHaveBeenCalledWith(environment, 1, expect.any(Function));
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(synchronizeEnvironmentSessions).toHaveBeenLastCalledWith(environment, 2);
+		expect(synchronizeEnvironmentSessions).toHaveBeenLastCalledWith(environment, 2, expect.any(Function));
 		expect(synchronizeEnvironmentSessions).toHaveBeenCalledTimes(2);
 	});
 	it("cancels a pending retry when the connection disappears without an environment", async () => {
@@ -407,7 +410,7 @@ describe("remote synchronization recovery", () => {
 		useRemoteConnectionStore.getState().accept({ revision: 3, state: "disconnected" });
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(synchronizeEnvironmentSessions).toHaveBeenCalledTimes(1);
-		expect(invalidateEnvironmentSessions).toHaveBeenLastCalledWith(environment);
+		expect(invalidateEnvironmentSessions).toHaveBeenLastCalledWith(environment, "offline");
 	});
 });
 

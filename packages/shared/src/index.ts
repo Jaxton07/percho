@@ -21,6 +21,7 @@ export * from "./model-generation";
 export * from "./model-visibility";
 export * from "./packages";
 export * from "./preview-excerpt";
+export * from "./remote-diagnostics";
 export * from "./remote-runtime";
 export * from "./runtime-node-policy";
 export * from "./runtime-release-policy";

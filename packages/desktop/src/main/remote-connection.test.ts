@@ -1,6 +1,8 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+	CHANNEL_TABLE,
+	environmentInvocation,
 	executionContract,
 	type RemoteRecordCommand,
 	type RuntimeInfo,
@@ -29,7 +31,19 @@ const fixture = vi.hoisted(() => ({
 	inspectRelease: vi.fn(),
 	selectRelease: vi.fn(),
 	maintain: vi.fn(),
+	failCatalogRename: false,
 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const fs = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...fs,
+		rename: async (from: string, to: string) => {
+			if (fixture.failCatalogRename && to === `${fixture.directory}/remote-connection.json`)
+				throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+			return fs.rename(from, to);
+		},
+	};
+});
 vi.mock("electron", () => ({
 	app: { getPath: () => fixture.directory, getAppPath: () => fixture.directory, isPackaged: false },
 }));
@@ -38,7 +52,6 @@ vi.mock("./task-notifications", () => ({
 	taskNotificationObserver: { detach: fixture.detachNotices, delete: vi.fn(), unload: vi.fn() },
 }));
 vi.mock("./ipc/send", () => ({ sendToRenderer: fixture.send }));
-vi.mock("./environment-router", () => ({ environmentRouter: { attach: fixture.attach } }));
 vi.mock("./remote-runtime-download", () => ({
 	readRuntimeManifest: fixture.manifest,
 	downloadRuntimeArtifact: fixture.download,
@@ -49,7 +62,9 @@ vi.mock("@percho/backend", async () => {
 	const ssh = await import("../../../backend/src/runtime/ssh-preflight");
 	const args = await import("../../../backend/src/runtime/ssh-arguments");
 	const client = await import("../../../backend/src/runtime/client");
+	const logging = await import("../../../backend/src/log");
 	return {
+		createLogger: logging.createLogger,
 		...storage,
 		...ssh,
 		preflightSsh: fixture.probe,
@@ -72,6 +87,8 @@ vi.mock("@percho/backend", async () => {
 });
 
 import { JsonStore } from "../../../backend/src/json-store";
+import { RemoteMutationUnknownError } from "../../../backend/src/runtime/client";
+import { environmentRouter } from "./environment-router";
 import { RemoteConnectionManager } from "./remote-connection";
 
 const probe: SshPreflight = {
@@ -158,7 +175,10 @@ function deferred<T>() {
 
 beforeEach(async () => {
 	vi.resetAllMocks();
-	const root = resolve("../../.local/tmp/ssh-ux-implementation/manager-tests");
+	fixture.failCatalogRename = false;
+	const root = fileURLToPath(
+		new URL("../../../../.local/tmp/ssh-offline-session-gc/manager-tests", import.meta.url),
+	);
 	await mkdir(root, { recursive: true });
 	fixture.directory = await mkdtemp(`${root}/case-`);
 	fixture.probe.mockImplementation(async (alias: string) => ({ ...probe, alias }));
@@ -179,7 +199,15 @@ beforeEach(async () => {
 	});
 	fixture.stop.mockResolvedValue(undefined);
 	fixture.close.mockResolvedValue(undefined);
-	fixture.attach.mockReturnValue(fixture.detach);
+	const attach = environmentRouter.attach.bind(environmentRouter);
+	fixture.attach.mockImplementation((...args: Parameters<typeof attach>) => {
+		const detach = attach(...args);
+		return () => {
+			detach();
+			fixture.detach();
+		};
+	});
+	vi.spyOn(environmentRouter, "attach").mockImplementation(fixture.attach);
 	fixture.connect.mockImplementation(async (_alias, options) => ({
 		info: {
 			instanceId: "instance",
@@ -625,6 +653,10 @@ describe("multiple bookmarks and one active connection", () => {
 	it("forwards only current live events with a desktop generation boundary", async () => {
 		await connect();
 		const status = await manager.getStatus();
+		expect(fixture.attach).toHaveBeenCalledExactlyOnceWith(status.environment, expect.anything(), {
+			epoch: status.epoch,
+			generation: status.generation,
+		});
 		const options = fixture.connect.mock.calls[0]![1];
 		options.onEvent("onEvent", { sessionId: "one", event: { type: "agent_start" } });
 		expect(fixture.observe).toHaveBeenCalledTimes(1);
@@ -654,6 +686,116 @@ describe("multiple bookmarks and one active connection", () => {
 			await cancellation;
 		}
 		expect((await manager.getStatus()).state).toBe("disconnected");
+	});
+
+	function routeClose(status: Awaited<ReturnType<typeof connect>>, sessionId: string, gc = true) {
+		return environmentRouter.invoke(
+			CHANNEL_TABLE.closeSession.channel,
+			environmentInvocation(status.environment!, {
+				sessionId,
+				...(gc && { intent: "gc", boundary: { epoch: status.epoch, generation: status.generation } }),
+			}),
+		);
+	}
+
+	it("does not replay an uncertain GC close after a fresh renderer request or a same-runtime reconnect", async () => {
+		const status = await connect();
+		const target = await fixture.connect.mock.results[0]!.value;
+		const operation = { instanceId: "instance", epoch: 1, sequence: 1 };
+		target.invoke
+			.mockResolvedValue({ closed: true })
+			.mockRejectedValueOnce(new RemoteMutationUnknownError(operation, "closeSession", Date.now()));
+		await expect(routeClose(status, "one")).rejects.toThrow("instance:1:1");
+		await expect(routeClose(await manager.getStatus(), "one")).resolves.toEqual({ closed: false });
+		await expect(routeClose(status, "two")).resolves.toEqual({ closed: true });
+		target.invoke.mockResolvedValueOnce({ closed: false });
+		await expect(routeClose(status, "one", false)).resolves.toEqual({ closed: false });
+		expect(target.invoke).toHaveBeenLastCalledWith("closeSession", { sessionId: "one" });
+
+		const reconnected = await manager.reconnect(await command());
+		const next = await fixture.connect.mock.results[1]!.value;
+		next.invoke.mockResolvedValue({ closed: true });
+		next.queryReceipt = vi
+			.fn()
+			.mockResolvedValueOnce({ state: "expired" })
+			.mockResolvedValueOnce({ state: "rejected", error: "not run" });
+		const [record] = (await manager.getStatus()).operations ?? [];
+		assert(record);
+		manager.dismissOperation(record.id);
+		expect((await manager.getStatus()).operations).toHaveLength(1);
+		await manager.checkOperation(record.id);
+		manager.dismissOperation(record.id);
+		expect((await manager.getStatus()).operations).toHaveLength(1);
+		await expect(routeClose(reconnected, "one")).resolves.toEqual({ closed: false });
+		expect(next.invoke).not.toHaveBeenCalled();
+		await manager.checkOperation(record.id);
+		expect(next.queryReceipt).toHaveBeenCalledWith(operation);
+		manager.dismissOperation(record.id);
+		expect((await manager.getStatus()).operations).toHaveLength(0);
+		await expect(routeClose(reconnected, "one")).resolves.toEqual({ closed: true });
+	});
+
+	it.each(["instance changed", "session absent"] as const)(
+		"allows GC again after authoritative evidence that the %s",
+		async (evidence) => {
+			const status = await connect();
+			const target = await fixture.connect.mock.results[0]!.value;
+			target.invoke.mockRejectedValueOnce(
+				new RemoteMutationUnknownError(
+					{ instanceId: "instance", epoch: 1, sequence: 1 },
+					"closeSession",
+					Date.now(),
+				),
+			);
+			await expect(routeClose(status, "one")).rejects.toThrow();
+			const [record] = (await manager.getStatus()).operations ?? [];
+			assert(record);
+
+			if (evidence === "instance changed") {
+				fixture.connect.mockResolvedValueOnce({ ...target, info: { ...target.info, instanceId: "new" } });
+				await manager.reconnect(await command());
+			} else {
+				target.invoke.mockResolvedValueOnce([]);
+				await environmentRouter.invoke(
+					CHANNEL_TABLE.getLoadedSessions.channel,
+					environmentInvocation(status.environment!, undefined),
+				);
+			}
+
+			manager.dismissOperation(record.id);
+			expect((await manager.getStatus()).operations).toHaveLength(0);
+			target.invoke.mockResolvedValue({ closed: true });
+			await expect(routeClose(await manager.getStatus(), "one")).resolves.toEqual({ closed: true });
+		},
+	);
+
+	it("retains the GC veto when legacy receipts fill the bounded history", async () => {
+		const status = await connect();
+		const target = await fixture.connect.mock.results[0]!.value;
+		target.invoke.mockRejectedValueOnce(
+			new RemoteMutationUnknownError(
+				{ instanceId: "instance", epoch: 1, sequence: 1 },
+				"closeSession",
+				Date.now(),
+			),
+		);
+		await expect(routeClose(status, "one")).rejects.toThrow();
+		for (let sequence = 2; sequence <= 129; sequence++) {
+			target.invoke.mockRejectedValueOnce(
+				new RemoteMutationUnknownError(
+					{ instanceId: "instance", epoch: 1, sequence },
+					"closeSession",
+					Date.now(),
+				),
+			);
+			await expect(routeClose(status, "two", false)).rejects.toThrow();
+		}
+		const { operations, operationsTruncated } = await manager.getStatus();
+		expect(operations).toHaveLength(128);
+		expect(operationsTruncated).toBe(true);
+		expect(operations?.map(({ id }) => id)).toContain("instance:1:1");
+		expect(operations?.map(({ id }) => id)).not.toContain("instance:1:2");
+		await expect(routeClose(status, "one")).resolves.toEqual({ closed: false });
 	});
 
 	it.each(["dismissed", "evicted"])(
@@ -987,6 +1129,133 @@ describe("automatic runtime upgrades", () => {
 	});
 });
 
+describe("startup connection preference", () => {
+	it("skips a disabled last-successful target without trying another bound bookmark", async () => {
+		const binding = {
+			environmentId: "data",
+			uid: probe.uid,
+			canonicalAgentDir: probe.agentDir,
+			node: probe.node,
+			target: probe.target,
+		};
+		await writeFile(
+			`${fixture.directory}/remote-connection.json`,
+			JSON.stringify({
+				version: 2,
+				lastSuccessfulConnectionId: "primary",
+				records: [
+					{ connectionId: "primary", alias: "dev", revision: 0, binding },
+					{ connectionId: "backup", alias: "backup", revision: 0, binding },
+				],
+			}),
+		);
+		const before = await manager.getCatalog();
+		const saved = await manager.setStartupAutoConnect({
+			epoch: before.epoch,
+			connectionId: "primary",
+			recordRevision: 0,
+			startupAutoConnect: false,
+		});
+		expect(saved.records[1]).toEqual(before.records[1]);
+		await manager.shutdown();
+		manager = new RemoteConnectionManager();
+		const authorize = vi.fn(async () => {});
+		await manager.startAutoConnect(authorize);
+		expect(await manager.getCatalog()).toMatchObject({
+			lastSuccessfulConnectionId: "primary",
+			records: [{ connectionId: "primary", startupAutoConnect: false, binding }, before.records[1]],
+		});
+		expect(await manager.getStatus()).toMatchObject({ state: "disconnected", connectionId: "primary" });
+		expect(authorize).not.toHaveBeenCalled();
+		expect(fixture.probe).not.toHaveBeenCalled();
+	});
+	it("keeps a manual connection and its in-process reconnects when startup is disabled", async () => {
+		const id = await add();
+		const initial = await manager.getCatalog();
+		const pending = deferred<SshPreflight>();
+		fixture.probe.mockReturnValueOnce(pending.promise);
+		const connecting = manager.connect(await command(id));
+		await vi.waitFor(() => expect(fixture.probe).toHaveBeenCalled());
+		try {
+			await manager.setStartupAutoConnect({
+				epoch: initial.epoch,
+				connectionId: id,
+				recordRevision: 0,
+				startupAutoConnect: false,
+			});
+		} finally {
+			pending.resolve(probe);
+			await connecting;
+		}
+		expect(await manager.getStatus()).toMatchObject({ state: "connected" });
+		const [record] = (await manager.getCatalog()).records;
+		expect(record).toMatchObject({ startupAutoConnect: false, binding: { environmentId: "data" } });
+		vi.useFakeTimers();
+		const active = fixture.connect.mock.lastCall;
+		assert(active);
+		active[1].onClose();
+		expect(await manager.getStatus()).toMatchObject({ state: "reconnecting" });
+		await vi.runAllTimersAsync();
+		await vi.waitFor(async () => expect(await manager.getStatus()).toMatchObject({ state: "connected" }));
+		expect((await manager.getCatalog()).records[0]).toEqual(record);
+	});
+	it("saves changes without touching an active link, and uses the new setting on next startup", async () => {
+		await connect();
+		const status = await manager.getStatus();
+		const initial = await manager.getCatalog();
+		const [record] = initial.records;
+		assert(record);
+		const edit = { epoch: initial.epoch, connectionId: record.connectionId, recordRevision: record.revision };
+		const disabledCatalog = await manager.setStartupAutoConnect({ ...edit, startupAutoConnect: false });
+		const [disabled] = disabledCatalog.records;
+		assert(disabled);
+		const enabled = await manager.setStartupAutoConnect({
+			...edit,
+			recordRevision: disabled.revision,
+			startupAutoConnect: true,
+		});
+		expect(enabled.records[0]).toMatchObject({ startupAutoConnect: true, binding: record.binding });
+		expect(await manager.getStatus()).toEqual(status);
+		expect(fixture.connect).toHaveBeenCalledTimes(1);
+		expect(fixture.close).not.toHaveBeenCalled();
+		expect(fixture.stop).not.toHaveBeenCalled();
+		await manager.shutdown();
+		manager = new RemoteConnectionManager();
+		await manager.startAutoConnect(async () => {});
+		expect(await manager.getStatus()).toMatchObject({
+			state: "connected",
+			connectionId: record.connectionId,
+		});
+	});
+	it("rejects a stale edit or a failed save and retains the confirmed preference", async () => {
+		await connect();
+		const initial = await manager.getCatalog();
+		const [record] = initial.records;
+		assert(record);
+		const edit = { epoch: initial.epoch, connectionId: record.connectionId, recordRevision: record.revision };
+		const confirmed = await manager.setStartupAutoConnect({ ...edit, startupAutoConnect: false });
+		const [saved] = confirmed.records;
+		assert(saved);
+		await expect(manager.setStartupAutoConnect({ ...edit, startupAutoConnect: true })).rejects.toThrow(
+			"Stale",
+		);
+		fixture.failCatalogRename = true;
+		fixture.send.mockClear();
+		await expect(
+			manager.setStartupAutoConnect({
+				...edit,
+				recordRevision: saved.revision,
+				startupAutoConnect: true,
+			}),
+		).rejects.toThrow("disk full");
+		expect(fixture.send).not.toHaveBeenCalled();
+		expect(await manager.getCatalog()).toEqual(confirmed);
+		await manager.shutdown();
+		manager = new RemoteConnectionManager();
+		expect((await manager.getCatalog()).records).toEqual(confirmed.records);
+	});
+});
+
 describe("installation, retries and explicit stop", () => {
 	it("rejects obsolete installation confirmations without mutating the server", async () => {
 		const id = await add();
@@ -1033,6 +1302,8 @@ describe("installation, retries and explicit stop", () => {
 	});
 	it("restores only the last successful host and automatically installs in background", async () => {
 		await connect();
+		expect((await manager.getCatalog()).records[0]).not.toHaveProperty("startupAutoConnect");
+		await add("backup");
 		await manager.shutdown();
 		fixture.connect.mockClear();
 		fixture.probe.mockResolvedValue({ ...probe, installed: false, installedReleaseId: undefined });

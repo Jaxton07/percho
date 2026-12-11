@@ -2,6 +2,7 @@ import {
 	CHANNEL_TABLE,
 	type EnvironmentRef,
 	environmentRef,
+	REMOTE_ROUTE_OFFLINE,
 	SUBSCRIPTION_TABLE,
 	sameEnvironment,
 } from "@percho/shared";
@@ -97,7 +98,7 @@ export function installRemoteEventGate(ipc: EnvironmentIpc, queryBaseline = true
 						(baseline.revision as number) <= (current.revision as number))
 				) {
 					if (connected()) resolve();
-					else reject(new Error("Remote environment is not connected"));
+					else reject(new Error(`${REMOTE_ROUTE_OFFLINE} Remote environment is not connected`));
 				} else reject(new Error("Invalid remote status baseline"));
 			},
 			(error) => {

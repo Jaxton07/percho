@@ -1,5 +1,12 @@
+import {
+	type EnvironmentRef,
+	environmentEntityRef,
+	LOCAL_ENVIRONMENT,
+	sameEnvironment,
+} from "@percho/shared";
 import { useEffect } from "react";
 import { getEnvironments } from "../environment-registry";
+import { useRemoteConnectionStore } from "../stores/remote-connection";
 import { useSessionsStore } from "../stores/sessions";
 import { useTranscriptStore } from "../stores/transcript";
 import type { SessionGcEntry } from "./session-gc";
@@ -20,6 +27,25 @@ const KEEP = 3;
  * 20s 而非 60s：爆发期的会话变化判定会被 `freshMs` 挡住，之后只能等 tick —— 60s 时实测最坏
  * 53s 才回收；20s 让「浏览完」最多 20s 收敛，代价只是每 20s 读一次 state（可忽略）。 */
 const TICK_MS = 20_000;
+
+function availability(environment: EnvironmentRef): object | undefined {
+	if (environment.kind === "local") return LOCAL_ENVIRONMENT;
+	const { sessionRecovery } = useRemoteConnectionStore.getState();
+	if (sessionRecovery?.state === "ready" && sameEnvironment(sessionRecovery.environment, environment))
+		return sessionRecovery;
+}
+function unload(sessionId: string): Promise<{ closed: boolean }> {
+	const { environment } = environmentEntityRef(sessionId);
+	const { unloadSession } = useSessionsStore.getState();
+	if (environment.kind === "local") return unloadSession(sessionId);
+	const token = availability(environment);
+	const { epoch, generation } = useRemoteConnectionStore.getState().status;
+	if (!token || !epoch || generation === undefined) return Promise.resolve({ closed: false });
+	return unloadSession(sessionId, {
+		boundary: { epoch, generation },
+		isCurrent: () => availability(environment) === token,
+	});
+}
 
 function entryOf(sessionId: string): SessionGcEntry | undefined {
 	const entry = useTranscriptStore.getState().bySession[sessionId];
@@ -59,7 +85,8 @@ export function useSessionGc(): void {
 						};
 					},
 					entryOf,
-					unload: (sessionId) => useSessionsStore.getState().unloadSession(sessionId),
+					availability,
+					unload,
 					now: Date.now(),
 					keep: KEEP,
 				});

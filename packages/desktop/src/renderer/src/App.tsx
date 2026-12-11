@@ -70,7 +70,8 @@ export default function App() {
 	// TodoPanel/DiffSidebar/…）无 memo，若订阅 transcript 对象会随每条流式 delta 全量级联重渲染
 	const showEmpty = useTranscriptStore((s) => {
 		const entry = activeSessionId ? s.bySession[activeSessionId] : undefined;
-		return !entry || (entry.messages.length === 0 && !entry.streaming);
+		// 无缓存消息也要显示历史恢复入口，不能被新会话空态盖住。
+		return !entry || (entry.messages.length === 0 && !entry.streaming && !entry.historyLoadError);
 	});
 
 	// 事件桥：conflator 装配 + 事件/权限/信任订阅（回调稳定引用，桥只订阅一次不重挂）

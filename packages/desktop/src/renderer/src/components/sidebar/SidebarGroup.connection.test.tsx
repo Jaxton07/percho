@@ -68,7 +68,10 @@ function status(
 	state: "connected" | "disconnected",
 	env: NonNullable<RemoteConnectionStatus["environment"]> = environment,
 ) {
-	useRemoteConnectionStore.setState({ status: { revision: 1, state, environment: env } });
+	useRemoteConnectionStore.setState({
+		status: { revision: 1, state, environment: env, connectionId: env.connectionId },
+		sessionRecovery: state === "connected" ? { environment: env, state: "ready" } : null,
+	});
 }
 async function render(expanded = true) {
 	await act(async () =>

@@ -20,10 +20,12 @@ import {
 import {
 	compareRuntimeReleaseIds,
 	type EnvironmentRef,
+	environmentEntityKey,
 	isRemoteConnectionBusy,
 	isRemoteServiceStopped,
 	type LoadedSessionSummary,
 	type MutationReceipt,
+	REMOTE_ROUTE_CHANGED,
 	type RemoteAddCommand,
 	type RemoteCatalogSnapshot,
 	type RemoteConnectionFailure,
@@ -32,8 +34,10 @@ import {
 	type RemoteConnectionStatus,
 	type RemoteRecordCommand,
 	type RemoteRemoveCommand,
+	type RemoteStartupAutoConnectCommand,
 	type RemoteSwitchCommand,
 	type RemoteTokenCommand,
+	type SessionCloseIntent,
 	type SessionEventEnvelope,
 	type SshPreflight,
 	SUBSCRIPTION_TABLE,
@@ -45,6 +49,7 @@ import { app } from "electron";
 import { environmentRouter } from "./environment-router";
 import { sendToRenderer } from "./ipc/send";
 import { RemoteCatalog } from "./remote-catalog";
+import { logRemoteConnectionFailure } from "./remote-diagnostics";
 import {
 	downloadRuntimeArtifact,
 	managedNodeArtifact,
@@ -53,6 +58,7 @@ import {
 } from "./remote-runtime-download";
 import { observeTaskNotification, taskNotificationObserver } from "./task-notifications";
 
+const MAX_UNCERTAIN_OPERATIONS = 128;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const identityError = (error: unknown) => /identity|saved SSH|catalog|target changed/i.test(message(error));
 const targetEquals = (a: SshPreflight["target"], b: SshPreflight["target"]) =>
@@ -100,12 +106,14 @@ export class RemoteConnectionManager {
 	private controller?: AbortController;
 	private connection?: SshRuntimeConnection;
 	private detach?: () => void;
+	/** Runtime intent for automatic attempts; separate from the saved startup preference. */
 	private autoConnect = true;
 	private retryCount = 0;
 	private retryTimer?: ReturnType<typeof setTimeout>;
 	private readonly clientTag = randomUUID();
 	private authorize: () => Promise<void> = async () => {};
 	private readonly uncertain = new Map<string, UncertainRemoteOperation>();
+	private readonly gcInFlight = new Set<string>();
 	private operationsTruncated = false;
 	private closing: Promise<void> = Promise.resolve();
 	private readonly pendingWork = new Map<number, Set<Promise<unknown>>>();
@@ -199,6 +207,17 @@ export class RemoteConnectionManager {
 		return this.loaded;
 	}
 	private update(patch: Omit<RemoteConnectionStatus, "revision">): RemoteConnectionStatus {
+		if (
+			patch.state === "error" &&
+			patch.error &&
+			(this.status.state !== "error" ||
+				this.status.generation !== this.generation ||
+				this.status.connectionId !== patch.connectionId ||
+				this.status.error !== patch.error ||
+				this.status.errorKind !== patch.errorKind ||
+				this.status.failedPhase !== patch.failedPhase)
+		)
+			logRemoteConnectionFailure(patch, this.status.state === "connected");
 		if (patch.state === "error" && patch.connectionId && patch.error) {
 			this.failures[patch.connectionId] = {
 				error: patch.error,
@@ -248,11 +267,15 @@ export class RemoteConnectionManager {
 		this.connection = undefined;
 		this.closing = Promise.all([this.closing, connection?.disconnect()]).then(() => {});
 	}
-	private reserve(record: RemoteConnectionRecord, state: "checking" | "connecting"): number {
+	private reserve(
+		record: RemoteConnectionRecord,
+		state: "checking" | "connecting",
+		keepFailure = false,
+	): number {
 		this.clearTransport();
 		this.generation++;
 		this.controller = new AbortController();
-		delete this.failures[record.connectionId];
+		if (!keepFailure) delete this.failures[record.connectionId];
 		this.update({
 			state,
 			connectionId: record.connectionId,
@@ -280,6 +303,18 @@ export class RemoteConnectionManager {
 			this.publishCatalog(snapshot);
 			if (!snapshot.error) this.update({ state: "disconnected" });
 			return snapshot;
+		});
+	}
+	async setStartupAutoConnect(command: RemoteStartupAutoConnectCommand): Promise<RemoteCatalogSnapshot> {
+		await this.ensure();
+		return this.serial(async () => {
+			if (command.epoch !== this.epoch) throw new Error("SSH catalog changed; refresh before trying again");
+			const catalog = await this.catalog.setStartupAutoConnect(
+				command.connectionId,
+				command.recordRevision,
+				command.startupAutoConnect,
+			);
+			return this.publishCatalog(catalog);
 		});
 	}
 	async add(command: RemoteAddCommand): Promise<{ connectionId: string; catalog: RemoteCatalogSnapshot }> {
@@ -430,7 +465,7 @@ export class RemoteConnectionManager {
 		}
 	}
 	async connect(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
-		return this.start(command, false);
+		return this.start(command, "manual");
 	}
 	/** Compatibility entry for older renderers; installation is part of connecting now. */
 	async prepareInstall(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
@@ -468,10 +503,22 @@ export class RemoteConnectionManager {
 		});
 		return this.run(record, generation, false);
 	}
-	private async start(command: RemoteRecordCommand, automatic: boolean): Promise<RemoteConnectionStatus> {
+	private async start(
+		command: RemoteRecordCommand,
+		intent: "manual" | "startup" | "retry",
+	): Promise<RemoteConnectionStatus> {
 		await this.ensure();
-		const { record, generation } = await this.serial(() => {
+		const automatic = intent !== "manual";
+		const reservation = await this.serial(() => {
 			const record = this.assert(command);
+			if (
+				intent === "startup" &&
+				(this.status.state !== "disconnected" ||
+					record.connectionId !== this.catalog.snapshot().lastSuccessfulConnectionId ||
+					!record.binding?.target ||
+					record.startupAutoConnect === false)
+			)
+				return undefined;
 			if (
 				automatic &&
 				(!this.autoConnect || (this.status.state !== "reconnecting" && this.status.state !== "disconnected"))
@@ -484,9 +531,9 @@ export class RemoteConnectionManager {
 				this.autoConnect = true;
 				this.retryCount = 0;
 			}
-			return { record, generation: this.reserve(record, "connecting") };
+			return { record, generation: this.reserve(record, "connecting", intent === "retry") };
 		});
-		return this.run(record, generation, automatic);
+		return reservation ? this.run(reservation.record, reservation.generation, automatic) : this.status;
 	}
 	private async checkIdentity(
 		record: RemoteConnectionRecord,
@@ -893,26 +940,74 @@ export class RemoteConnectionManager {
 				if (committed && probe.ownerReleased === true)
 					this.unconfirmedStops.delete(this.maintenanceKey(committed));
 				if (!this.current(generation) || closed) throw new Error("Remote connection cancelled");
-				environment = { kind: "ssh", connectionId: record.connectionId, environmentId: info.environmentId };
-				this.detach = environmentRouter.attach(environment, {
-					invoke: async (method, args) => {
-						if (!this.current(generation)) throw new Error("Remote connection changed");
-						try {
-							const result = await target.invoke(method, args);
-							if (!this.current(generation)) throw new Error("Remote connection changed");
-							if (environment && method === "deleteSession")
-								taskNotificationObserver.delete(environment, (args as { sessionId: string }).sessionId);
-							if (environment && method === "closeSession" && (result as { closed: boolean }).closed)
-								taskNotificationObserver.unload(environment, (args as { sessionId: string }).sessionId);
-							return result;
-						} catch (error) {
-							if (error instanceof RemoteMutationUnknownError && environment) this.track(error, environment);
-							throw error;
-						}
+				const boundEnvironment = {
+					kind: "ssh",
+					connectionId: record.connectionId,
+					environmentId: info.environmentId,
+				} as const;
+				environment = boundEnvironment;
+				// A different runtime cannot execute an operation from the previous instance.
+				for (const operation of this.gcGuards(boundEnvironment)) {
+					if (operation.operation.instanceId !== info.instanceId)
+						this.uncertain.set(operation.id, { ...operation, gcSessionId: undefined });
+				}
+				this.detach = environmentRouter.attach(
+					boundEnvironment,
+					{
+						invoke: async (method, args) => {
+							if (!this.current(generation))
+								throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
+							const close =
+								method === "closeSession"
+									? (args as { sessionId: string; intent?: SessionCloseIntent })
+									: undefined;
+							const gcSessionId = close?.intent === "gc" ? close.sessionId : undefined;
+							const gcKey =
+								gcSessionId === undefined ? undefined : environmentEntityKey(boundEnvironment, gcSessionId);
+							const summaryGuards = method === "getLoadedSessions" ? this.gcGuards(boundEnvironment) : [];
+							if (gcKey !== undefined) {
+								const guards = this.gcGuards();
+								if (
+									this.gcInFlight.has(gcKey) ||
+									guards.some(
+										(operation) =>
+											operation.gcSessionId === gcSessionId &&
+											sameEnvironment(operation.environment, boundEnvironment),
+									) ||
+									// Reserve space before dispatch so a guarded receipt never has to be evicted.
+									this.gcInFlight.size + guards.length >= MAX_UNCERTAIN_OPERATIONS
+								)
+									return { closed: false };
+								this.gcInFlight.add(gcKey);
+							}
+							try {
+								const result = await target.invoke(method, args);
+								if (!this.current(generation))
+									throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
+								if (summaryGuards.length && this.connection === target)
+									this.resolveAbsentGcSessions(summaryGuards, result as LoadedSessionSummary[]);
+								if (method === "deleteSession")
+									taskNotificationObserver.delete(
+										boundEnvironment,
+										(args as { sessionId: string }).sessionId,
+									);
+								if (close && (result as { closed: boolean }).closed)
+									taskNotificationObserver.unload(boundEnvironment, close.sessionId);
+								return result;
+							} catch (error) {
+								if (error instanceof RemoteMutationUnknownError)
+									this.track(error, boundEnvironment, gcSessionId);
+								throw error;
+							} finally {
+								if (gcKey !== undefined) this.gcInFlight.delete(gcKey);
+							}
+						},
 					},
-				});
+					{ epoch: this.epoch, generation },
+				);
 				this.connection = target;
 				this.retryCount = 0;
+				delete this.failures[record.connectionId];
 				this.update({
 					state: "connected",
 					connectionId: record.connectionId,
@@ -963,28 +1058,18 @@ export class RemoteConnectionManager {
 		this.retryTimer = setTimeout(() => {
 			this.retryTimer = undefined;
 			if (this.autoConnect && command.generation === this.generation)
-				void this.start(command, true).catch(() => {});
+				void this.start(command, "retry").catch(() => {});
 		}, delay);
 	}
-	startAutoConnect(authorize: () => Promise<void>): void {
+	async startAutoConnect(authorize: () => Promise<void>): Promise<void> {
 		this.authorize = authorize;
-		void this.ensure().then(() => {
-			const snapshot = this.catalog.snapshot();
-			const record = snapshot.records.find(
-				(item) => item.connectionId === snapshot.lastSuccessfulConnectionId,
-			);
-			if (
-				!snapshot.error &&
-				this.autoConnect &&
-				!isRemoteConnectionBusy(this.status) &&
-				!this.connection &&
-				record?.binding?.target
-			)
-				void this.start(
-					{ epoch: this.epoch, generation: this.generation, connectionId: record.connectionId },
-					true,
-				).catch(() => {});
-		});
+		await this.ensure();
+		const { lastSuccessfulConnectionId } = this.catalog.snapshot();
+		if (lastSuccessfulConnectionId)
+			await this.start(
+				{ epoch: this.epoch, generation: this.generation, connectionId: lastSuccessfulConnectionId },
+				"startup",
+			).catch(() => {});
 	}
 	stopService(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
 		return this.trackWork(command.generation, this.stop(command));
@@ -1051,13 +1136,51 @@ export class RemoteConnectionManager {
 			agentDir: record.binding.canonicalAgentDir,
 		};
 	}
-	private track(error: RemoteMutationUnknownError, environment: EnvironmentRef): void {
+	private gcGuards(environment?: EnvironmentRef): UncertainRemoteOperation[] {
+		return [...this.uncertain.values()].filter(
+			(operation) =>
+				operation.gcSessionId !== undefined &&
+				(!environment || sameEnvironment(operation.environment, environment)),
+		);
+	}
+	private resolveAbsentGcSessions(
+		guards: UncertainRemoteOperation[],
+		summaries: LoadedSessionSummary[],
+	): void {
+		const loaded = new Set(summaries.map((summary) => summary.meta.sessionId));
+		let changed = false;
+		// A read can only verify guards that already existed when it was requested.
+		for (const { id } of guards) {
+			const current = this.uncertain.get(id);
+			if (current?.gcSessionId === undefined || loaded.has(current.gcSessionId)) continue;
+			this.uncertain.set(id, { ...current, gcSessionId: undefined });
+			changed = true;
+		}
+		if (changed) this.update(this.status);
+	}
+	private track(error: RemoteMutationUnknownError, environment: EnvironmentRef, gcSessionId?: string): void {
 		const reference = error.operation;
 		const id = `${reference.instanceId}:${reference.epoch}:${reference.sequence}`;
-		this.uncertain.set(id, { id, environment, operation: reference, createdAt: error.createdAt });
-		if (this.uncertain.size > 128) {
-			const oldest = this.uncertain.keys().next().value;
-			if (oldest) this.uncertain.delete(oldest);
+		// An old transport can report an unknown result after its replacement has already attached.
+		if (
+			gcSessionId !== undefined &&
+			this.status.environment &&
+			sameEnvironment(this.status.environment, environment) &&
+			this.connection &&
+			this.connection.info.instanceId !== reference.instanceId
+		)
+			gcSessionId = undefined;
+		this.uncertain.set(id, {
+			id,
+			environment,
+			operation: reference,
+			createdAt: error.createdAt,
+			...(gcSessionId !== undefined && { gcSessionId }),
+		});
+		if (this.uncertain.size > MAX_UNCERTAIN_OPERATIONS) {
+			// GC admission reserves space for its receipt. Evict only operations that do not veto GC.
+			const oldest = [...this.uncertain.values()].find((operation) => operation.gcSessionId === undefined);
+			if (oldest) this.uncertain.delete(oldest.id);
 			this.operationsTruncated = true;
 		}
 		this.update(this.status);
@@ -1075,13 +1198,22 @@ export class RemoteConnectionManager {
 		)
 			throw new Error("Reconnect to the original environment before checking the remote operation");
 		const receipt = await target.queryReceipt(record.operation);
-		if (this.uncertain.has(id)) {
-			this.uncertain.set(id, { ...record, receipt });
-			if (generation === this.generation) this.update(this.status);
+		const current = this.uncertain.get(id);
+		if (current) {
+			const terminal =
+				receipt.state === "succeeded" || receipt.state === "failed" || receipt.state === "rejected";
+			this.uncertain.set(id, {
+				...current,
+				receipt,
+				gcSessionId: terminal ? undefined : current.gcSessionId,
+			});
+			if (generation === this.generation || (terminal && current.gcSessionId !== undefined))
+				this.update(this.status);
 		}
 		return receipt;
 	}
 	dismissOperation(id: string): void {
+		if (this.uncertain.get(id)?.gcSessionId !== undefined) return;
 		this.uncertain.delete(id);
 		this.update(this.status);
 	}
