@@ -173,4 +173,14 @@ describe("deriveTurnChanges", () => {
 		expect(turns).toHaveLength(1);
 		expect(at(at(turns, 0).files, 0).path).toBe("src/a.ts");
 	});
+
+	it("仅删除 Markdown 分割线 --- 的 edit 不会被当成 0/0 变更丢弃", () => {
+		const mdPatch = "--- a.md\n+++ a.md\n@@ -1,3 +1,2 @@\n title\n----\n body\n";
+		const turns = deriveTurnChanges([
+			user("u1"),
+			assistant("a1", [tool("edit", { path: "a.md" }, { diff: mdPatch })]),
+		]);
+		expect(turns).toHaveLength(1);
+		expect(at(at(turns, 0).files, 0)).toMatchObject({ path: "a.md", added: 0, removed: 1 });
+	});
 });
