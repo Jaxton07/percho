@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import {
+	type AvailableModel,
+	emptyTranscript,
 	type EnvironmentRef,
 	environmentEntityKey,
 	type LoadedSessionSummary,
@@ -14,7 +16,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useI18nStore } from "../i18n";
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "../stores/remote-connection";
-import { useSessionsStore } from "../stores/sessions";
+import { reloadSessionHistory, useSessionsStore } from "../stores/sessions";
 import { useToastsStore } from "../stores/toasts";
 import { useTranscriptStore } from "../stores/transcript";
 import { useSessionGc } from "./use-session-gc";
@@ -39,6 +41,10 @@ const remoteSummaries: LoadedSessionSummary[] = ["first", "second", "running"].m
 const closeLocal = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
 const closeRemote = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
 const getLoadedSessions = vi.fn<() => Promise<LoadedSessionSummary[]>>();
+const listModels = vi.fn(async (): Promise<AvailableModel[]> => []);
+const verifySessionCatalog = vi.fn();
+const openSession = vi.fn();
+const getSessionBaseline = vi.fn();
 const reportDiagnostic = vi.fn(async (_report: RendererRemoteDiagnosticReport) => {});
 let onStatus: ((status: RemoteConnectionStatus) => void) | undefined;
 let revision = 0;
@@ -76,6 +82,10 @@ beforeEach(() => {
 	closeLocal.mockClear();
 	closeRemote.mockReset();
 	getLoadedSessions.mockReset();
+	listModels.mockReset();
+	verifySessionCatalog.mockReset();
+	openSession.mockReset();
+	getSessionBaseline.mockReset();
 	reportDiagnostic.mockClear();
 	useTranscriptStore.setState({ bySession: {} });
 	useToastsStore.setState({ toasts: [] });
@@ -85,6 +95,7 @@ beforeEach(() => {
 		lastUsedAt: {},
 	});
 	vi.stubGlobal("pi", {
+		saveUiState: async () => {},
 		remoteGetCatalog: async () => ({ epoch: "", revision: 1, records: [], lastSuccessfulConnectionId: null }),
 		remoteGetStatus: async () => ({
 			state: "disconnected",
@@ -106,7 +117,11 @@ beforeEach(() => {
 			getLoadedSessions,
 			getPendingInteractions: async () => ({ revision: 1, permissions: [], dialogs: [], trust: [] }),
 			setViewedSubagent: async () => {},
-			listModels: async () => [],
+			listModels,
+			verifySessionCatalog,
+			openSession,
+			getSessionBaseline,
+			markSessionHistoryReady: async () => {},
 			getDailyDir: async () => "/daily",
 			listSessionProjects: async () => [],
 		}),
@@ -124,6 +139,112 @@ afterEach(async () => {
 const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 const mount = () => act(async () => root.render(<WorkbenchEffects />));
 const openIds = () => useSessionsStore.getState().sessions.map(({ sessionId }) => sessionId);
+
+it.each(["success", "failure"])("ignores a model load %s from a disconnected generation", async (result) => {
+	getLoadedSessions.mockResolvedValue(remoteSummaries);
+	const models = deferred<AvailableModel[]>();
+	listModels.mockReturnValueOnce(models.promise);
+	useSessionsStore.setState({ modelsByEnvironment: {} });
+	await mount();
+	connection("connected");
+	await tick(0);
+	expect(listModels).toHaveBeenCalledOnce();
+	connection("disconnected");
+	if (result === "success") models.resolve([]);
+	else models.reject(new Error("private remote model directory"));
+	await tick(0);
+	expect(useSessionsStore.getState().modelsByEnvironment).toEqual({});
+	expect(useToastsStore.getState().toasts).toEqual([]);
+	expect(reportDiagnostic).not.toHaveBeenCalled();
+});
+
+it("reports a current automatic model load failure privately, but still notifies on explicit retry", async () => {
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	const error = new Error("private remote model directory");
+	getLoadedSessions.mockResolvedValue(remoteSummaries);
+	listModels.mockRejectedValue(error);
+	await mount();
+	connection("connected");
+	await tick(0);
+	expect(useToastsStore.getState().toasts).toEqual([]);
+	expect(log).not.toHaveBeenCalled();
+	expect(reportDiagnostic).toHaveBeenCalledExactlyOnceWith({
+		kind: "models-load-failed",
+		connectionId: remote.connectionId,
+	});
+
+	await useSessionsStore.getState().loadModels(remote);
+	expect(useToastsStore.getState().toasts).toMatchObject([
+		{ titleKey: "toast.modelsLoadFailed", detail: error.message },
+	]);
+});
+
+it.each([false, true])(
+	"scopes cached-session reopen failure to current focus (navigated: %s)",
+	async (navigated) => {
+		const file = "/first.jsonl";
+		const raw = { ...session("first"), sessionFile: file };
+		const cached = { ...session(key("first")), sessionFile: key(file) };
+		const transcript = emptyTranscript();
+		transcript.messages = [{ kind: "user", id: "user-1", text: "Cached", images: [], timestamp: 1 }];
+		useSessionsStore.setState({ sessions: [cached, session("local")], activeSessionId: cached.sessionId });
+		useTranscriptStore.getState().loadHistory(cached.sessionId, transcript.messages);
+		getLoadedSessions.mockResolvedValue(remoteSummaries.slice(1));
+		verifySessionCatalog.mockResolvedValue([
+			{ status: "present", reference: { sessionFile: file }, meta: raw },
+		]);
+		const opening = deferred<SessionMeta>();
+		openSession.mockReturnValueOnce(opening.promise);
+		await mount();
+		connection("connected");
+		await tick(0);
+		expect(openSession).toHaveBeenCalledOnce();
+		if (navigated) {
+			useTranscriptStore.getState().loadHistory("local", []);
+			useSessionsStore.getState().switchSession("local");
+		}
+		opening.reject(new Error("private remote path"));
+		await tick(0);
+
+		expect(useRemoteConnectionStore.getState().sessionRecovery).toEqual({
+			environment: remote,
+			state: "ready",
+		});
+		expect(useSessionsStore.getState().activeSessionId).toBe(navigated ? "local" : cached.sessionId);
+		const entries = useTranscriptStore.getState().bySession;
+		expect(entries.local?.historyLoadError).toBeUndefined();
+		expect(useToastsStore.getState().toasts).toEqual([]);
+		if (navigated) {
+			expect(entries[cached.sessionId]?.historyLoadError).toBeUndefined();
+			expect(reportDiagnostic).not.toHaveBeenCalled();
+			return;
+		}
+		expect(entries[cached.sessionId]).toMatchObject({
+			messages: transcript.messages,
+			historyLoadError: expect.any(String),
+		});
+		expect(reportDiagnostic).toHaveBeenCalledExactlyOnceWith({
+			kind: "active-history-failed",
+			connectionId: remote.connectionId,
+		});
+
+		openSession.mockResolvedValueOnce(raw);
+		getSessionBaseline.mockResolvedValueOnce({
+			meta: raw,
+			sequence: 0,
+			permissionMode: "default",
+			transcript,
+		});
+		await reloadSessionHistory(cached.sessionId);
+		expect(getSessionBaseline).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "first",
+			historyTurns: 4,
+			imageMode: "references",
+		});
+		expect(useTranscriptStore.getState().bySession[cached.sessionId]?.historyLoadError).toBeUndefined();
+		expect(useSessionsStore.getState().activeSessionId).toBe(cached.sessionId);
+	},
+);
 
 it("leaves cached remote sessions alone while offline or recovering, without stopping local unload", async () => {
 	const recovery = deferred<LoadedSessionSummary[]>();

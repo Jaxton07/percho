@@ -23,6 +23,7 @@ import { getPi } from "../api";
 import { invalidateImageEnvironment } from "../components/chat/history-image/image-lifetime";
 import { releaseComposerEditor } from "../components/composer/editor-host";
 import { getExecutionApi } from "../environment-api";
+import { translate, useI18nStore } from "../i18n";
 import { isEnvironmentRegistered } from "../environment-registry";
 import { selectActiveCwd } from "../lib/active-cwd";
 import { isRetiredRemoteDailyCwd } from "../lib/daily";
@@ -44,6 +45,7 @@ import { useLocalSessionsStore } from "./local-sessions";
 import {
 	beginSessionBaseline,
 	type EnvironmentPauseReason,
+	failSessionBaseline,
 	finishSessionBaseline,
 	forgetSessionBoundary,
 	isEnvironmentSynchronizing,
@@ -72,7 +74,7 @@ import { beginProjectAddition, canRestoreProject, restoreProject } from "./proje
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSubagentReturnStore } from "./subagent-return";
 import { pushToast } from "./toasts";
-import { useTranscriptStore } from "./transcript";
+import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
 
 /**
@@ -119,6 +121,10 @@ function rejectRetired(
 
 let draftGenerationSeq = 0;
 const modelLoads = new Map<string, number>();
+export function invalidateEnvironmentModelLoads(environment: EnvironmentRef): void {
+	const key = environmentKey(environment);
+	modelLoads.set(key, (modelLoads.get(key) ?? 0) + 1);
+}
 type ModelPreference = Pick<SessionsStore, "lastUsedModel" | "lastUsedThinkingLevel">;
 type ModelSettingPatch = Pick<SessionMeta, "model" | "thinkingLevel">;
 type ModelSettingOwners = Partial<Record<keyof ModelSettingPatch, symbol>>;
@@ -538,7 +544,7 @@ interface SessionsStore {
 	/** 自动命名等事件带来的标题变更 */
 	updateSessionName: (sessionId: string, name: string | undefined) => void;
 	pickDirectory: () => Promise<void>;
-	loadModels: (environment?: EnvironmentRef) => Promise<void>;
+	loadModels: (environment?: EnvironmentRef, source?: "reconnect") => Promise<void>;
 	setModelDiagnostic: (
 		environment: EnvironmentRef,
 		diagnostic: string | null,
@@ -849,10 +855,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const environment = environmentEntityRef(sessionId).environment;
 		if (environment.kind === "ssh") {
 			// 离线或恢复期间只导航到缓存；恢复流程在事件接续后补拉当前会话。
-			if (!isEnvironmentSynchronizing(environment) && !isHistoryReady(sessionId))
-				void loadSessionBundle(sessionId).catch((error) =>
-					pushToast("warning", "toast.sessionOpenFailed", errText(error)),
-				);
+			if (!isEnvironmentSynchronizing(environment) && !isHistoryReady(sessionId)) {
+				if (target?.active === false && target.sessionFile) void reloadSessionHistory(sessionId);
+				else
+					void loadSessionBundle(sessionId).catch((error) =>
+						pushToast("warning", "toast.sessionOpenFailed", errText(error)),
+					);
+			}
 		} else if (!isHistoryReady(sessionId) && hasPendingSessionHistory(sessionId)) {
 			void retrySessionHistory(sessionId);
 		} else if (useTranscriptStore.getState().bySession[sessionId] === undefined) {
@@ -1159,7 +1168,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			),
 		})),
 
-	loadModels: async (environment = currentEnvironment(get())) => {
+	loadModels: async (environment = currentEnvironment(get()), source) => {
 		const key = environmentKey(environment);
 		const seq = (modelLoads.get(key) ?? 0) + 1;
 		modelLoads.set(key, seq);
@@ -1204,6 +1213,10 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			});
 		} catch (error) {
 			if (modelLoads.get(key) !== seq) return;
+			if (environment.kind === "ssh" && source === "reconnect") {
+				void reportRemoteDiagnostic("models-load-failed", environment);
+				return;
+			}
 			console.error("加载模型列表失败", error);
 			pushToast("warning", "toast.modelsLoadFailed", errText(error));
 		}
@@ -1265,7 +1278,8 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 }));
 
 const sessionLoader = createSessionLoader({
-	getCachedMeta: (file) => useSessionsStore.getState().sessions.find((meta) => meta.sessionFile === file),
+	getCachedMeta: (file) =>
+		useSessionsStore.getState().sessions.find((meta) => meta.active && meta.sessionFile === file),
 	isOpen: (sessionId) => useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId),
 	isReadOnly: (sessionId) =>
 		useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId && s.readOnly === true),
@@ -1278,9 +1292,40 @@ const sessionLoader = createSessionLoader({
 });
 // Bind the coordinator methods directly; no private forwarding facade.
 const { loadSessionBundle, ensureOpenSession } = sessionLoader;
-export const { reloadHistory: reloadSessionHistory } = sessionLoader;
-
 const remoteRecovery = new Map<string, number>();
+
+async function reopenCachedRemoteSession(sessionId: string, file: string): Promise<boolean> {
+	const environment = environmentEntityRef(sessionId).environment;
+	const key = environmentKey(environment);
+	const generation = remoteRecovery.get(key);
+	const isCurrent = () =>
+		remoteRecovery.get(key) === generation && useSessionsStore.getState().activeSessionId === sessionId;
+	if (!isCurrent() || isEnvironmentSynchronizing(environment)) return false;
+	const token = pendingSessionBaselineToken(sessionId) ?? beginSessionBaseline(sessionId);
+	// Retry is presented in this transcript, not as an app-wide toast.
+	const opened = await ensureOpenSession(file, { loadBundle: false, onBackgroundFailure: () => {} });
+	if (!isCurrent()) return false;
+	if (opened) return true;
+	failSessionBaseline(sessionId, token);
+	setSessionHistoryLoadError(
+		sessionId,
+		translate(useI18nStore.getState().language, "toast.sessionOpenFailed"),
+	);
+	void reportRemoteDiagnostic("active-history-failed", environment);
+	return false;
+}
+
+export async function reloadSessionHistory(sessionId: string, full = false): Promise<void> {
+	const meta = useSessionsStore.getState().sessions.find((entry) => entry.sessionId === sessionId);
+	if (
+		meta?.active === false &&
+		meta.sessionFile &&
+		environmentEntityRef(sessionId).environment.kind === "ssh" &&
+		!(await reopenCachedRemoteSession(sessionId, meta.sessionFile))
+	)
+		return;
+	await sessionLoader.reloadHistory(sessionId, full);
+}
 export function invalidateEnvironmentSessions(
 	environment: EnvironmentRef,
 	reason?: EnvironmentPauseReason,
@@ -1315,6 +1360,12 @@ export async function synchronizeEnvironmentSessions(
 	const active = old.activeSessionId;
 	const previousActive = old.sessions.find((meta) => meta.sessionId === active);
 	const loadedIds = new Set(summaries.map((summary) => summary.meta.sessionId));
+	const cachedActive =
+		previousActive?.sessionFile &&
+		!loadedIds.has(previousActive.sessionId) &&
+		sameEnvironment(environmentEntityRef(previousActive.sessionId).environment, environment)
+			? { ...previousActive, sessionFile: previousActive.sessionFile, active: false }
+			: undefined;
 	for (const id of unconfirmedUnloads.keys()) {
 		if (!loadedIds.has(id) && sameEnvironment(environmentEntityRef(id).environment, environment))
 			unconfirmedUnloads.delete(id);
@@ -1362,6 +1413,8 @@ export async function synchronizeEnvironmentSessions(
 				(meta) => !sameEnvironment(environmentEntityRef(meta.sessionId).environment, environment),
 			),
 			...summaries.map((summary) => summary.meta),
+			// Keep the visible session's cached metadata available to the existing history retry.
+			...(cachedActive ? [cachedActive] : []),
 		],
 	}));
 	for (const summary of summaries) {
@@ -1402,11 +1455,7 @@ export async function synchronizeEnvironmentSessions(
 			if (remoteRecovery.get(key) === generation)
 				void reportRemoteDiagnostic("active-history-failed", environment);
 		};
-		if (!loadedIds.has(active) && previousActive.sessionFile)
-			await ensureOpenSession(previousActive.sessionFile, {
-				loadBundle: false,
-				onBackgroundFailure: logActiveFailure,
-			});
+		if (cachedActive && !(await reopenCachedRemoteSession(active, cachedActive.sessionFile))) return;
 		if (
 			remoteRecovery.get(key) === generation &&
 			useSessionsStore.getState().activeSessionId === active &&
@@ -1425,7 +1474,9 @@ function synchronizeViewedSubagent(): void {
 	const state = useSessionsStore.getState();
 	const current =
 		useChannelNavigation.getState().content === "conversation"
-			? state.sessions.find((meta) => meta.sessionId === state.activeSessionId && meta.readOnly)?.sessionId
+			? state.sessions.find(
+					(meta) => meta.sessionId === state.activeSessionId && meta.active && meta.readOnly,
+				)?.sessionId
 			: undefined;
 	const previous = viewedSubagent;
 	if (previous === current) return;

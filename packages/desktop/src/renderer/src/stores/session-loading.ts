@@ -127,7 +127,8 @@ export function createSessionLoader(ports: SessionDataPorts) {
 				return;
 			}
 			const detail = errText(error);
-			if (error) console.error("打开或装载会话失败", error);
+			if (error && environmentEntityRef(key).environment.kind === "local")
+				console.error("打开或装载会话失败", error);
 			pushToast(
 				"warning",
 				phase === "open" && detail?.includes("CHANNEL_WAKE_PAUSED:")

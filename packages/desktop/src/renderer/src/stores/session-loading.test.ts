@@ -152,6 +152,27 @@ describe("remote open preflight", () => {
 		expect(pi.verifySessionCatalog).toHaveBeenCalledOnce();
 		expect(pi.openSession).not.toHaveBeenCalled();
 	});
+	it("shows an explicit remote open error without persisting its details to the console", async () => {
+		const error = new Error("CHANNEL_WAKE_PAUSED: private remote path");
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		pi.verifySessionCatalog.mockResolvedValue([
+			{
+				status: "present",
+				reference: { sessionFile: "/old.jsonl" },
+				meta: { ...meta("normal"), cwd: "/project" },
+			},
+		]);
+		pi.openSession.mockRejectedValue(error);
+		try {
+			expect(await fixture("other").loader.ensureOpenSession(file)).toBeNull();
+			expect(useToastsStore.getState().toasts).toMatchObject([
+				{ titleKey: "toast.channelWakeOpenFailed", detail: error.message },
+			]);
+			expect(log).not.toHaveBeenCalled();
+		} finally {
+			log.mockRestore();
+		}
+	});
 	it("opens a verified ordinary remote project", async () => {
 		setDailyDirForTest(environmentEntityKey(environment, "/agent/daily"), environment);
 		pi.verifySessionCatalog.mockResolvedValue([

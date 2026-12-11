@@ -3,6 +3,7 @@ export const RENDERER_REMOTE_DIAGNOSTICS = [
 	"sync-failed",
 	"sync-recovered",
 	"active-history-failed",
+	"models-load-failed",
 	"unload-outcome-unknown",
 	"unload-request-failed",
 ] as const;

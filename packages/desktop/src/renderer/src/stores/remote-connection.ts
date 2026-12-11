@@ -33,6 +33,7 @@ import {
 	subscribeNavigation,
 } from "./session-navigation";
 import {
+	invalidateEnvironmentModelLoads,
 	invalidateEnvironmentSessions,
 	resolveVerifiedUnloads,
 	synchronizeEnvironmentSessions,
@@ -197,7 +198,10 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				previous.instanceId !== status.instanceId ||
 				previous.generation !== status.generation);
 		if (previous.state === "connected" && (status.state !== "connected" || needsSynchronization)) {
-			if (previous.environment) invalidateRemoteModelCatalog(previous.environment);
+			if (previous.environment) {
+				invalidateEnvironmentModelLoads(previous.environment);
+				invalidateRemoteModelCatalog(previous.environment);
+			}
 		}
 		if (status.state !== "connected" || needsSynchronization) cancelSynchronization();
 		if (!environment && registered) {
@@ -246,7 +250,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				pushToast("warning", "remote.restarted");
 			startSynchronization(recovery.environment, recovery.token);
 			void useProjectsStore.getState().load(recovery.environment);
-			void useSessionsStore.getState().loadModels(recovery.environment);
+			void useSessionsStore.getState().loadModels(recovery.environment, "reconnect");
 		}
 	},
 	checkOperation: async (id) => {
