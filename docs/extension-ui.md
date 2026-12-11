@@ -1,6 +1,6 @@
 # pi 扩展在 Percho 中的 UI 能力
 
-SDK 契约以 [backend 锁定的 `@earendil-works/pi-coding-agent` 1.7.0](../packages/backend/package.json) 为基线。主会话和生产子会话各自绑定 UI 与对话框宿主，`mode: "rpc"` 表示非 TUI 宿主，不代表通过 stdio RPC 通信，也不承诺终端组件兼容。
+SDK 契约以 [backend 锁定的 `@earendil-works/pi-coding-agent`](../packages/backend/package.json) 为基线。主会话和生产子会话各自绑定 UI 与对话框宿主，`mode: "rpc"` 表示非 TUI 宿主，不代表通过 stdio RPC 通信，也不承诺终端组件兼容。
 
 ## 支持与降级
 

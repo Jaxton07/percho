@@ -1,7 +1,8 @@
 diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
+index cf5c420..1fa9c93 100644
 --- a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
 +++ b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
-@@ -46,7 +46,7 @@
+@@ -46,7 +46,7 @@ export function agentLoopContinue(context, config, signal, streamFn) {
      return stream;
  }
  export async function runAgentLoop(prompts, context, config, emit, signal, streamFn) {
@@ -10,7 +11,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/nod
      const newMessages = [...initialMessages];
      const currentContext = {
          ...context,
-@@ -58,7 +58,7 @@
+@@ -58,7 +58,7 @@ export async function runAgentLoop(prompts, context, config, emit, signal, strea
          await emit({ type: "message_start", message });
          await emit({ type: "message_end", message });
      }
@@ -19,7 +20,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/nod
      return newMessages;
  }
  export async function runAgentLoopContinue(context, config, emit, signal, streamFn) {
-@@ -85,6 +85,7 @@
+@@ -85,6 +85,7 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
      let currentContext = initialContext;
      let config = initialConfig;
      let lastCompletedTurn;
@@ -27,7 +28,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/nod
      let explicitContinuation = false;
      // Check for steering messages at start (user may have typed while waiting)
      let pendingMessages = (await config.getSteeringMessages?.()) || [];
-@@ -117,19 +118,81 @@
+@@ -117,33 +118,94 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
                  }
                  await emit({ type: "turn_start" });
              }
@@ -81,42 +82,96 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/nod
 -                model: config.model,
 -                thinkingLevel: config.reasoning ?? "off",
 -            }, signal);
-+            let requestUpdate;
+-            if (requestUpdate) {
+-                currentContext = requestUpdate.context ?? currentContext;
+-                config = {
+-                    ...config,
+-                    model: requestUpdate.model ?? config.model,
+-                    reasoning: requestUpdate.thinkingLevel === undefined
+-                        ? config.reasoning
+-                        : requestUpdate.thinkingLevel === "off"
+-                            ? undefined
+-                            : requestUpdate.thinkingLevel,
+-                };
++            const usesLease = !!config.preparePendingRequest;
++            const canDispatch = () => !signal?.aborted && config.validatePendingMessages?.(leased) !== false;
++            let dispatchStarted = false;
++            let message;
 +            try {
-+                requestUpdate = await config.prepareRequest?.({
++                const requestUpdate = await config.prepareRequest?.({
 +                    context: currentContext,
 +                    model: config.model,
 +                    thinkingLevel: config.reasoning ?? "off",
 +                }, signal);
++                if (requestUpdate?.action !== "end" && (!usesLease || canDispatch())) {
++                    if (requestUpdate) {
++                        currentContext = requestUpdate.context ?? currentContext;
++                        config = {
++                            ...config,
++                            model: requestUpdate.model ?? config.model,
++                            reasoning: requestUpdate.thinkingLevel === undefined
++                                ? config.reasoning
++                                : requestUpdate.thinkingLevel === "off"
++                                    ? undefined
++                                    : requestUpdate.thinkingLevel,
++                        };
++                    }
++                    message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction, usesLease ? () => {
++                        if (!canDispatch()) return false;
++                        dispatchStarted = true;
++                        config.commitPendingMessages?.(leased);
++                        return true;
++                    } : undefined);
++                }
 +            }
 +            catch (error) {
-+                if (config.preparePendingRequest) {
-+                    if (signal?.aborted || config.validatePendingMessages?.(leased) === false) {
-+                        config.retainPendingMessages?.(leased);
-+                        await emit({ type: "agent_end", messages: newMessages });
-+                        return;
-+                    }
-+                    // Published input belongs to this failed attempt. Ordinary model retry
-+                    // reuses its history; leaving the lease queued would replay it forever.
++                if (!usesLease || dispatchStarted) throw error;
++                if (canDispatch()) {
++                    // A normal preparation failure is retried from the published history,
++                    // so do not also replay the inputs from the queue.
 +                    config.commitPendingMessages?.(leased);
++                    throw error;
 +                }
-+                throw error;
 +            }
-+            if (requestUpdate?.action === "end" || (config.preparePendingRequest && signal?.aborted)) {
++            if (message === undefined) {
 +                config.retainPendingMessages?.(leased);
 +                await emit({ type: "agent_end", messages: newMessages });
 +                return;
-+            }
-+            if (config.preparePendingRequest && config.validatePendingMessages?.(leased) === false) {
-+                config.retainPendingMessages?.(leased);
-+                await emit({ type: "agent_end", messages: newMessages });
-+                return;
-+            }
-+            if (config.preparePendingRequest) config.commitPendingMessages?.(leased);
-             if (requestUpdate) {
-                 currentContext = requestUpdate.context ?? currentContext;
-                 config = {
+             }
+-            // Stream assistant response
+-            const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+             newMessages.push(message);
+             if (message.stopReason === "error" || message.stopReason === "aborted") {
+                 lastCompletedTurn = {
+@@ -262,7 +324,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
+  * Stream an assistant response from the LLM.
+  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
+  */
+-async function streamAssistantResponse(context, config, signal, emit, streamFunction) {
++async function streamAssistantResponse(context, config, signal, emit, streamFunction, beforeDispatch) {
+     // Apply context transform if configured (AgentMessage[] → AgentMessage[])
+     let messages = context.messages;
+     if (config.transformContext) {
+@@ -273,12 +335,15 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+     const llmContext = normalizeContext({ messages: llmMessages });
+     // Resolve API key (important for expiring tokens)
+     const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+-    const response = await streamFunction(config.model, llmContext, {
++    const options = {
+         ...config,
+         apiKey: resolvedApiKey,
+         identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+         signal,
+-    });
++    };
++    // Check and commit the lease without yielding before handing it to the provider.
++    if (beforeDispatch?.() === false) return;
++    const response = await streamFunction(config.model, llmContext, options);
+     // Record the requested level, whichever stream function answered.
+     const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+     let partialMessage = null;
 diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts b/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts
+index 0147d05..f6eb41a 100644
 --- a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts
 +++ b/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts
 @@ -1,5 +1,5 @@
@@ -126,7 +181,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts b/node_m
  export type { QueueMode } from "./types.ts";
  /** Initial state for {@link Agent}. `systemPrompt` and `tools` become the leading system message unless `messages` already starts with one. */
  export type AgentInitialState = Partial<Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">>;
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,7 @@ export interface AgentOptions {
      afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
@@ -134,7 +189,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts b/node_m
      prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
      prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
      steeringMode?: QueueMode;
-@@ -54,9 +55,11 @@
+@@ -54,9 +55,11 @@ export declare class Agent {
      afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
@@ -146,7 +201,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts b/node_m
      /** Session identifier forwarded to providers for cache-aware backends. */
      sessionId?: string;
      /** Optional per-level thinking token budgets forwarded to the stream function. */
-@@ -107,6 +110,13 @@
+@@ -107,6 +110,13 @@ export declare class Agent {
      hasQueuedMessages(): boolean;
      /** Preview the messages selected for the next turn without consuming them. */
      peekQueuedMessages(): AgentMessage[];
@@ -161,9 +216,10 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts b/node_m
      get signal(): AbortSignal | undefined;
      /** Abort the current run, if one is active. */
 diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_modules/@earendil-works/pi-agent-core/dist/agent.js
+index e34d91a..bde95d1 100644
 --- a/node_modules/@earendil-works/pi-agent-core/dist/agent.js
 +++ b/node_modules/@earendil-works/pi-agent-core/dist/agent.js
-@@ -106,6 +106,14 @@
+@@ -106,6 +106,14 @@ export class Agent {
      afterToolCall;
      finishTurn;
      prepareRequest;
@@ -178,7 +234,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
      prepareNextTurn;
      prepareNextTurnWithContext;
      activeRun;
-@@ -136,6 +144,7 @@
+@@ -136,6 +144,7 @@ export class Agent {
          this.afterToolCall = runtimeOptions.afterToolCall;
          this.finishTurn = runtimeOptions.finishTurn;
          this.prepareRequest = runtimeOptions.prepareRequest;
@@ -186,7 +242,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
          this.prepareNextTurn = runtimeOptions.prepareNextTurn;
          this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
          this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
-@@ -185,18 +194,22 @@
+@@ -185,18 +194,22 @@ export class Agent {
      }
      /** Queue a message to be injected after the current assistant turn finishes. */
      steer(message) {
@@ -209,7 +265,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
          this.followUpQueue.clear();
      }
      /** Remove all queued steering and follow-up messages. */
-@@ -213,6 +226,35 @@
+@@ -213,6 +226,35 @@ export class Agent {
          const steering = this.steeringQueue.peek();
          return steering.length > 0 ? steering : this.followUpQueue.peek();
      }
@@ -245,7 +301,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
      /** Active abort signal for the current run, if any. */
      get signal() {
          return this.activeRun?.abortController.signal;
-@@ -260,12 +302,12 @@
+@@ -260,12 +302,12 @@ export class Agent {
              throw new Error("No messages to continue from");
          }
          if (lastMessage.role === "assistant") {
@@ -260,7 +316,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
              if (queuedFollowUps.length > 0) {
                  await this.runPromptMessages(queuedFollowUps);
                  return;
-@@ -288,6 +330,7 @@
+@@ -288,6 +330,7 @@ export class Agent {
          return [{ role: "user", content, timestamp: Date.now() }];
      }
      async runPromptMessages(messages, options = {}) {
@@ -268,7 +324,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
          await this.runWithLifecycle(async (signal) => {
              await runAgentLoop(messages, this.createContextSnapshot(), this.createLoopConfig(options), (event) => this.processEvents(event), signal, this.streamFunction);
          });
-@@ -321,6 +364,12 @@
+@@ -321,6 +364,12 @@ export class Agent {
              afterToolCall: this.afterToolCall,
              finishTurn: this.finishTurn,
              prepareRequest: this.prepareRequest,
@@ -281,7 +337,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
              prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
                  ? async (context) => {
                      if (this.prepareNextTurnWithContext) {
-@@ -337,9 +386,9 @@
+@@ -337,9 +386,9 @@ export class Agent {
                      skipInitialSteeringPoll = false;
                      return [];
                  }
@@ -294,9 +350,10 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_mod
      }
      async runWithLifecycle(executor) {
 diff --git a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts b/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
+index 7555969..29d5b24 100644
 --- a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
 +++ b/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
-@@ -147,7 +147,11 @@
+@@ -147,7 +147,11 @@ export interface PrepareRequestContext {
      thinkingLevel: ThinkingLevel;
  }
  /** Replacement runtime state for the provider request being prepared. */
@@ -309,7 +366,7 @@ diff --git a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts b/node_m
  /**
   * Called immediately before every conversational provider request, including the first.
   * Pending messages have already been appended and emitted when this callback runs.
-@@ -229,6 +233,12 @@
+@@ -229,6 +233,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
       * replace the runtime values for this and later requests in the run. This hook does not poll queues.
       */
      prepareRequest?: PrepareRequest;

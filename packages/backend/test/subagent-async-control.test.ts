@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { uiResultEntries } from "@percho/shared";
 import { expect, test } from "vitest";
-import { callReply, lastUser, latch, textReply, workflow } from "./helpers/subagent-workflow";
+import { callReply, isParentReport, lastUser, latch, textReply, workflow } from "./helpers/subagent-workflow";
 
 test("owned status preserves a normal blocked report, sources, and numbering after close/reopen", async () => {
 	const release = latch();
@@ -273,7 +273,12 @@ test("post-acceptance filesystem startup errors retain every identity and do not
 			{ shortId: "A1", title: "First", error: expect.any(String) },
 			{ shortId: "A2", title: "Second", error: expect.any(String) },
 		]);
-		expect(f.requests).toHaveLength(2);
+		// A failed child can wake the parent to collect its terminal report. This is a parent
+		// request, not a child model invocation. Every request must still belong to CREATE.
+		expect(f.requests.every((context) => lastUser(context).includes("CREATE"))).toBe(true);
+		expect(f.requests.filter((context) => !context.messages.some(isParentReport)).length).toBeLessThanOrEqual(
+			2,
+		);
 	} finally {
 		await f.close();
 	}

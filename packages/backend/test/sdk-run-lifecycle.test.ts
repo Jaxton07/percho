@@ -205,7 +205,7 @@ const historyChartOption = (name: string) => ({
 	series: [{ type: "line", name, data: [1] }],
 });
 
-describe("SDK 1.7.0 real offline run lifecycle", () => {
+describe("SDK real offline run lifecycle", () => {
 	it("真实权限门控默认放行图表，显式 deny 阻止实际执行", async () => {
 		let confirmations = 0;
 		const f = await fixture(
@@ -1309,6 +1309,142 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 		expect(f.session.isIdle).toBe(true);
 	});
 
+	it.each([false, true])(
+		"rechecks a concurrent auth preflight before starting a second run (host policy: %s)",
+		async (host) => {
+			const bothChecking = Promise.withResolvers<void>();
+			const allowAuth = Promise.withResolvers<void>();
+			const allowStartup = Promise.withResolvers<void>();
+			const starts: string[] = [];
+			const f = await fixture({
+				name: "hold-startup",
+				factory: (pi) => {
+					pi.on("before_agent_start", async (event) => {
+						if (event.messageType !== "user") return;
+						starts.push(event.prompt);
+						if (event.prompt === "first message") await allowStartup.promise;
+					});
+				},
+			});
+			if (host) f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+			let checks = 0;
+			f.session.modelRuntime.hasConfiguredAuth = () => false;
+			f.session.modelRuntime.checkAuth = async () => {
+				if (++checks === 2) bothChecking.resolve();
+				await allowAuth.promise;
+				return { type: "api_key", key: "test-key" };
+			};
+			const first = f.session.prompt("first message");
+			const second = f.session.prompt("second message", { streamingBehavior: "followUp" });
+			const drained = Promise.allSettled([first, second]);
+			try {
+				await vi.waitFor(() => bothChecking.promise);
+				allowAuth.resolve();
+				await vi.waitFor(() => second);
+				expect(starts).toEqual(["first message"]);
+				expect(f.requests).toHaveLength(0);
+			} finally {
+				allowAuth.resolve();
+				allowStartup.resolve();
+				await vi.waitFor(() => drained);
+			}
+			await first;
+			const sessionFile = f.session.sessionManager.getSessionFile();
+			if (!sessionFile) throw new Error("Expected a persisted session");
+			const users = SessionManager.open(sessionFile)
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : [],
+				);
+			expect(users).toEqual([
+				[{ type: "text", text: "first message" }],
+				[{ type: "text", text: "second message" }],
+			]);
+			expect(f.requests).toHaveLength(2);
+		},
+	);
+
+	it("rejects a stopped preflight and holds background reports even with automatic compaction disabled", async () => {
+		const inputEntered = Promise.withResolvers<void>();
+		const releaseInput = Promise.withResolvers<void>();
+		const f = await fixture({
+			name: "hold-input",
+			factory: (pi) => {
+				pi.on("input", async (event) => {
+					if (event.text !== "cancel this input") return { action: "continue" };
+					inputEntered.resolve();
+					await releaseInput.promise;
+					return { action: "continue" };
+				});
+			},
+		});
+		f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+		await f.session.prompt("completed task");
+		const pending = f.session.prompt("cancel this input");
+		await inputEntered.promise;
+		try {
+			await f.session.abort();
+			await f.session.sendCustomMessage(
+				{ customType: "background", content: "late report", display: false },
+				{ triggerTurn: true },
+			);
+			const rejected = expect(pending).rejects.toThrow(/cancelled while preparing/i);
+			releaseInput.resolve();
+			await rejected;
+			expect(f.requests).toHaveLength(1);
+		} finally {
+			releaseInput.resolve();
+			await Promise.allSettled([pending]);
+		}
+		await f.session.prompt("explicit restart");
+		expect(f.requests).toHaveLength(2);
+		const context = JSON.stringify(f.requests[1]);
+		expect(context.match(/completed task/g)).toHaveLength(1);
+		expect(context.match(/late report/g)).toHaveLength(1);
+		expect(context).not.toContain("cancel this input");
+	});
+
+	it("counts newly accepted input and starts only one compaction before dispatch", async () => {
+		const f = await fixture({ name: "request-budget", factory: () => {} });
+		f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+		f.session.settingsManager.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 50 } });
+		await f.session.prompt("history ".repeat(100));
+		await f.session.prompt("another topic ".repeat(100));
+		const order: string[] = [];
+		f.session.subscribe((event) => {
+			if (event.type === "compaction_start" || event.type === "compaction_end") order.push(event.type);
+		});
+		const stream = f.session.agent.streamFunction;
+		f.session.agent.streamFunction = (selected, context, options) => {
+			const summary = JSON.stringify(context.messages[0]).includes("context summarization assistant");
+			if (!summary) order.push("request");
+			return stream(selected, context, options);
+		};
+		const input = `accepted input ${"x".repeat(420_000)}`;
+		await f.session.prompt(input);
+		expect(order).toEqual(["compaction_start", "compaction_end", "request"]);
+		expect(JSON.stringify(f.requests.at(-1)).split(input)).toHaveLength(2);
+	});
+
+	it("exposes the selected model to manual compaction extensions with auto compaction off", async () => {
+		const models: Array<Model<string> | undefined> = [];
+		const f = await fixture({
+			name: "observe-compaction-model",
+			factory: (pi) => {
+				pi.on("session_before_compact", (event) => {
+					models.push(event.model);
+				});
+			},
+		});
+		f.session.settingsManager.applyOverrides({ compaction: { enabled: false, keepRecentTokens: 50 } });
+		await f.session.prompt("first topic ".repeat(100));
+		await f.session.prompt("second topic ".repeat(100));
+		expect(models).toEqual([]);
+		await f.session.compact();
+		expect(models).toEqual([expect.objectContaining({ provider: model.provider, id: model.id })]);
+		expect(f.session.sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+	});
+
 	it("delivers shutdown while the extension context is still valid", async () => {
 		const shutdown: boolean[] = [];
 		const f = await fixture({
@@ -1325,7 +1461,7 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 	});
 });
 
-describe("SDK 1.7.0 real offline tools", () => {
+describe("SDK real offline tools", () => {
 	it.each([false, true])(
 		"MCP read-only calls bypass confirmation; unannotated calls require it: allow=%s",
 		async (allow) => {

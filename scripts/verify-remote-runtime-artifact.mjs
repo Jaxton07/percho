@@ -12,6 +12,19 @@ for (const path of ["/work/packages", "/source/packages", "/work/node_modules", 
 	await assert.rejects(access(path), { code: "ENOENT" });
 }
 // Resolve from the unpacked package so checkout dependencies cannot hide an unpatched SDK.
+const sdkVersion = "1.9.0";
+for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-mcp"]) {
+	const pkg = JSON.parse(
+		await readFile(`/runtime/node_modules/@earendil-works/${name}/package.json`, "utf8"),
+	);
+	assert.equal(pkg.version, sdkVersion, `${name} resolved artifact version`);
+}
+assert.equal(process.env.PI_CODING_AGENT_DIR, "/state/sdk-smoke-agent");
+const { getAgentDir, getSessionsDir } = await import(
+	"/runtime/node_modules/@earendil-works/pi-coding-agent/dist/config.js"
+);
+assert.equal(getAgentDir(), "/state/sdk-smoke-agent");
+assert.equal(getSessionsDir(), "/state/sdk-smoke-agent/sessions");
 const { Agent } = await import("/runtime/node_modules/@earendil-works/pi-agent-core/dist/index.js");
 const { AgentSession } = await import("/runtime/node_modules/@earendil-works/pi-coding-agent/dist/index.js");
 assert.equal(typeof AgentSession.prototype.setCompactionPolicy, "function", "coding-agent host policy patch");
@@ -29,12 +42,6 @@ const pendingMethods = [
 ];
 for (const name of pendingMethods)
 	assert.equal(typeof Agent.prototype[name], "function", `agent-core ${name} patch`);
-for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai"]) {
-	const pkg = JSON.parse(
-		await readFile(`/runtime/node_modules/@earendil-works/${name}/package.json`, "utf8"),
-	);
-	assert.equal(pkg.version, "1.7.0", `${name} resolved artifact version`);
-}
 const sessionTypes = await readFile(
 	"/runtime/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts",
 	"utf8",
@@ -70,9 +77,10 @@ const checked = JSON.parse(
 	).stdout,
 );
 assert.equal(checked.ok, true);
+assert.equal(checked.sdkVersion, sdkVersion);
 assert.equal(
-	checked.sdkVersion,
 	JSON.parse(await readFile("/runtime/package.json", "utf8")).dependencies["@earendil-works/pi-coding-agent"],
+	sdkVersion,
 );
 await assert.rejects(access("/state/check-must-not-exist"), { code: "ENOENT" });
 for (const root of ["r", "i", "c", "t", "a", "s"])

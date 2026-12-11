@@ -92,6 +92,7 @@ test.each(["tool-cancel", "user-cancel", "parent-stop-reopen"])(
 				const requests = app.requests.length;
 				await expect.poll(() => app.backend.closeSession(parent.sessionId, "gc")).toEqual({ closed: true });
 				await app.backend.openSession(parent.sessionFile as string);
+				expect(app.backend.getSessionBaseline(parent.sessionId).channelWakePause?.reason).toBe("stopped");
 				expect(app.requests).toHaveLength(requests);
 			}
 			expect(

@@ -2,12 +2,13 @@ import { join, posix } from "node:path";
 import nodePolicy from "../../packages/shared/src/runtime-node-policy.json" with { type: "json" };
 
 export const RUNTIME_NPM_REGISTRY = "https://registry.npmjs.org";
+export const RUNTIME_PI_VERSION = "1.9.0";
 
 /** Select exact installed lock entries, without introducing another dependency/version solver. */
 export function runtimeBuildLock(lock, version) {
 	const dependencies = {
-		"@earendil-works/pi-coding-agent": "1.7.0",
-		"@earendil-works/pi-ai": "1.7.0",
+		"@earendil-works/pi-coding-agent": RUNTIME_PI_VERSION,
+		"@earendil-works/pi-ai": RUNTIME_PI_VERSION,
 		ignore: "7.0.8",
 		"proper-lockfile": "4.1.2",
 	};
@@ -58,7 +59,13 @@ export function runtimeBuildLock(lock, version) {
 		packages[`node_modules/${name}`] = packages[nested];
 		delete packages[nested];
 	}
-	for (const [name, expected] of Object.entries({ ...dependencies, ...devDependencies })) {
+	for (const [name, expected] of Object.entries({
+		...dependencies,
+		...devDependencies,
+		// The core patch and build-time MCP alias both expect these transitive copies at the package root.
+		"@earendil-works/pi-agent-core": RUNTIME_PI_VERSION,
+		"@earendil-works/pi-mcp": RUNTIME_PI_VERSION,
+	})) {
 		if (packages[`node_modules/${name}`]?.version !== expected)
 			throw new Error(`Runtime lock mismatch for ${name}`);
 	}

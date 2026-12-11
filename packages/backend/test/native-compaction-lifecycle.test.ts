@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
+import { emptyTranscript, reduceEvent, type SessionEvent } from "@percho/shared";
 import { expect, test } from "vitest";
 import { callReply, lastUser, latch, textReply, workflow } from "./helpers/subagent-workflow";
 
@@ -116,18 +117,21 @@ test("a failed threshold summary reports the failure without freezing the accept
 			return { ...textReply(""), stopReason: "error", errorMessage: "401 Unauthorized" };
 		return lastUser(context).includes("ARM_NEXT_REQUEST") ? armCompaction() : textReply("Normal response.");
 	});
-	const failures: string[] = [];
-	const unsubscribe = app.backend.onEvent((_id, event) => {
-		if (event.type === "compaction_end" && event.errorMessage) failures.push(event.errorMessage);
-	});
+	const events: SessionEvent[] = [];
+	const unsubscribe = app.backend.onEvent((_id, event) => events.push(event));
 	try {
 		await enableCompaction(app);
 		const parent = await app.create();
 		await seed(app, parent.sessionId);
 		await app.run(parent.sessionId, "ARM_NEXT_REQUEST");
 		const baseline = await app.run(parent.sessionId, "ACCEPTED_INPUT_AFTER_SUMMARY_FAILURE");
-		expect(baseline.transcript.compactionPause).toBeNull();
-		expect(baseline.transcript.pendingMessages).toEqual([]);
+		expect(baseline.transcript).toMatchObject({
+			phase: "idle",
+			agentActive: false,
+			compactionPause: null,
+			pendingMessages: [],
+		});
+		expect(events.some((event) => event.type === "compaction_pause")).toBe(false);
 		expect(
 			app.requests.filter(
 				(context) =>
@@ -135,8 +139,16 @@ test("a failed threshold summary reports the failure without freezing the accept
 					JSON.stringify(context.messages).includes("ACCEPTED_INPUT_AFTER_SUMMARY_FAILURE"),
 			),
 		).toHaveLength(1);
-		expect(failures.length).toBeGreaterThan(0);
-		expect(failures.every((message) => message.includes("401 Unauthorized"))).toBe(true);
+		const replayed = events.reduce(reduceEvent, emptyTranscript());
+		expect(replayed.messages).toContainEqual(
+			expect.objectContaining({
+				kind: "system",
+				compact: expect.objectContaining({
+					status: "error",
+					errorMessage: expect.stringContaining("401 Unauthorized"),
+				}),
+			}),
+		);
 		expect((await readFile(parent.sessionFile as string, "utf8")).split('"type":"compaction"')).toHaveLength(
 			1,
 		);

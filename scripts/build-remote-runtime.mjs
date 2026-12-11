@@ -22,6 +22,7 @@ import nodePolicy from "../packages/shared/src/runtime-node-policy.json" with { 
 import { currentRelease } from "./release/plan.mjs";
 import {
 	RUNTIME_NPM_REGISTRY,
+	RUNTIME_PI_VERSION,
 	runtimeBuildAliases,
 	runtimeBuildLock,
 } from "./remote-runtime/production-lock.mjs";
@@ -70,8 +71,8 @@ try {
 	const patches = join(work, "patches");
 	await mkdir(patches);
 	for (const name of [
-		"@earendil-works+pi-agent-core+1.7.0.patch",
-		"@earendil-works+pi-coding-agent+1.7.0.patch",
+		`@earendil-works+pi-agent-core+${RUNTIME_PI_VERSION}.patch`,
+		`@earendil-works+pi-coding-agent+${RUNTIME_PI_VERSION}.patch`,
 	]) {
 		await copyFile(join(repo, "patches", name), join(patches, name));
 	}

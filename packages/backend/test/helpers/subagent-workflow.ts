@@ -1,12 +1,13 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import {
 	type AssistantMessage,
 	type Context,
 	createAssistantMessageEventStream,
 	type JsonObject,
 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import { PiBackend } from "../../src/pi-backend";
 
@@ -73,7 +74,7 @@ export async function workflow(
 		retry?: { enabled: boolean; maxRetries?: number; baseDelayMs?: number };
 	} = {},
 ) {
-	const base = resolve("../../.local/tmp/subagent-async");
+	const base = resolve(import.meta.dirname, "../../../../.local/tmp/subagent-async");
 	await mkdir(base, { recursive: true });
 	const root = await mkdtemp(join(base, "case-"));
 	const cwd = join(root, "project"),
@@ -82,6 +83,10 @@ export async function workflow(
 	await mkdir(agentDir);
 	vi.stubEnv("HOME", root);
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	const actualAgentDir = await realpath(getAgentDir());
+	assert.equal(actualAgentDir, await realpath(agentDir));
+	const sessionDir = SessionManager.create(cwd).getSessionDir();
+	assert.ok(sessionDir.startsWith(join(actualAgentDir, "sessions") + sep));
 	await writeFile(
 		join(agentDir, "settings.json"),
 		JSON.stringify({

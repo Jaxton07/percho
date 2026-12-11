@@ -1,4 +1,4 @@
-import { type SessionBaseline, syncSteeringUserMessages } from "@percho/shared";
+import { readLegacyCompactionPause, type SessionBaseline, syncSteeringUserMessages } from "@percho/shared";
 import { measureRendererSwitch } from "../lib/session-switch-probe";
 import { sessionDetailKeys } from "../lib/session-view-keys";
 import { finishSessionBaseline } from "./session-event-boundary";
@@ -24,6 +24,7 @@ export function installSessionBaseline(
 					previous,
 					syncSteeringUserMessages({
 						...baseline.transcript,
+						compactionPause: readLegacyCompactionPause(baseline.transcript.compactionPause),
 						channelWakePause:
 							baseline.channelWakePause !== undefined
 								? baseline.channelWakePause

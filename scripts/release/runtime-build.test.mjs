@@ -24,8 +24,11 @@ test("runtime build lock retains production MCP and channel locks with build-onl
 	assert.equal(selected.lock.packages["node_modules/percho-jsonc-parser-build"].name, "jsonc-parser");
 	assert.equal(selected.lock.packages["node_modules/percho-jsonc-parser-build"].dev, true);
 	assert.equal(selected.manifest.dependencies["percho-jsonc-parser-build"], undefined);
-	assert.equal(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].version, "1.7.0");
-	assert.notEqual(selected.lock.packages["node_modules/@earendil-works/pi-mcp"].dev, true);
+	for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-mcp"]) {
+		const entry = selected.lock.packages[`node_modules/@earendil-works/${name}`];
+		assert.equal(entry.version, "1.9.0", name);
+		assert.notEqual(entry.dev, true, name);
+	}
 	assert.equal(selected.manifest.dependencies["proper-lockfile"], "4.1.2");
 	assert.equal(selected.lock.packages["node_modules/proper-lockfile"].version, "4.1.2");
 	assert.notEqual(selected.lock.packages["node_modules/proper-lockfile"].dev, true);
@@ -34,15 +37,24 @@ test("runtime build lock retains production MCP and channel locks with build-onl
 	assert.notEqual(selected.lock.packages["node_modules/ignore"].dev, true);
 });
 
+test("runtime lock rejects an unexpected transitive agent-core version", () => {
+	const source = structuredClone(lock);
+	source.packages["node_modules/@earendil-works/pi-agent-core"].version = "1.7.0";
+	assert.throws(
+		() => runtimeBuildLock(source, "0.0.0-test"),
+		/Runtime lock mismatch for @earendil-works\/pi-agent-core/,
+	);
+});
+
 test("runtime install uses the official tarball source without changing versions, integrity or the checkout lock", () => {
 	const source = structuredClone(lock);
 	const key = "node_modules/@earendil-works/pi-ai";
-	source.packages[key].resolved = "https://registry.npmmirror.com/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz";
+	source.packages[key].resolved = "https://registry.npmmirror.com/@earendil-works/pi-ai/-/pi-ai-1.9.0.tgz";
 	const original = structuredClone(source);
 	const selected = runtimeBuildLock(source, "0.0.0-test");
 	assert.equal(
 		selected.lock.packages[key].resolved,
-		"https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz",
+		"https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.9.0.tgz",
 	);
 	for (const [path, entry] of Object.entries(selected.lock.packages)) {
 		if (!path) continue;
@@ -72,7 +84,7 @@ test("runtime install preserves official and unrelated tarball hosts", () => {
 	const source = structuredClone(lock);
 	const key = "node_modules/@earendil-works/pi-ai";
 	for (const resolved of [
-		"https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz",
+		"https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.9.0.tgz",
 		"https://registry.npmmirror.com.example.test/package.tgz",
 	]) {
 		source.packages[key].resolved = resolved;
