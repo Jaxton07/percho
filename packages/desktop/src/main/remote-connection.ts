@@ -32,6 +32,7 @@ import {
 	type RemoteConnectionStatus,
 	type RemoteRecordCommand,
 	type RemoteRemoveCommand,
+	type RemoteStartupAutoConnectCommand,
 	type RemoteSwitchCommand,
 	type RemoteTokenCommand,
 	type SessionEventEnvelope,
@@ -100,6 +101,7 @@ export class RemoteConnectionManager {
 	private controller?: AbortController;
 	private connection?: SshRuntimeConnection;
 	private detach?: () => void;
+	/** Runtime intent for automatic attempts; separate from the saved startup preference. */
 	private autoConnect = true;
 	private retryCount = 0;
 	private retryTimer?: ReturnType<typeof setTimeout>;
@@ -282,6 +284,18 @@ export class RemoteConnectionManager {
 			return snapshot;
 		});
 	}
+	async setStartupAutoConnect(command: RemoteStartupAutoConnectCommand): Promise<RemoteCatalogSnapshot> {
+		await this.ensure();
+		return this.serial(async () => {
+			if (command.epoch !== this.epoch) throw new Error("SSH catalog changed; refresh before trying again");
+			const catalog = await this.catalog.setStartupAutoConnect(
+				command.connectionId,
+				command.recordRevision,
+				command.startupAutoConnect,
+			);
+			return this.publishCatalog(catalog);
+		});
+	}
 	async add(command: RemoteAddCommand): Promise<{ connectionId: string; catalog: RemoteCatalogSnapshot }> {
 		await this.ensure();
 		return this.serial(async () => {
@@ -430,7 +444,7 @@ export class RemoteConnectionManager {
 		}
 	}
 	async connect(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
-		return this.start(command, false);
+		return this.start(command, "manual");
 	}
 	/** Compatibility entry for older renderers; installation is part of connecting now. */
 	async prepareInstall(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
@@ -468,10 +482,22 @@ export class RemoteConnectionManager {
 		});
 		return this.run(record, generation, false);
 	}
-	private async start(command: RemoteRecordCommand, automatic: boolean): Promise<RemoteConnectionStatus> {
+	private async start(
+		command: RemoteRecordCommand,
+		intent: "manual" | "startup" | "retry",
+	): Promise<RemoteConnectionStatus> {
 		await this.ensure();
-		const { record, generation } = await this.serial(() => {
+		const automatic = intent !== "manual";
+		const reservation = await this.serial(() => {
 			const record = this.assert(command);
+			if (
+				intent === "startup" &&
+				(this.status.state !== "disconnected" ||
+					record.connectionId !== this.catalog.snapshot().lastSuccessfulConnectionId ||
+					!record.binding?.target ||
+					record.startupAutoConnect === false)
+			)
+				return undefined;
 			if (
 				automatic &&
 				(!this.autoConnect || (this.status.state !== "reconnecting" && this.status.state !== "disconnected"))
@@ -486,7 +512,7 @@ export class RemoteConnectionManager {
 			}
 			return { record, generation: this.reserve(record, "connecting") };
 		});
-		return this.run(record, generation, automatic);
+		return reservation ? this.run(reservation.record, reservation.generation, automatic) : this.status;
 	}
 	private async checkIdentity(
 		record: RemoteConnectionRecord,
@@ -963,28 +989,18 @@ export class RemoteConnectionManager {
 		this.retryTimer = setTimeout(() => {
 			this.retryTimer = undefined;
 			if (this.autoConnect && command.generation === this.generation)
-				void this.start(command, true).catch(() => {});
+				void this.start(command, "retry").catch(() => {});
 		}, delay);
 	}
-	startAutoConnect(authorize: () => Promise<void>): void {
+	async startAutoConnect(authorize: () => Promise<void>): Promise<void> {
 		this.authorize = authorize;
-		void this.ensure().then(() => {
-			const snapshot = this.catalog.snapshot();
-			const record = snapshot.records.find(
-				(item) => item.connectionId === snapshot.lastSuccessfulConnectionId,
-			);
-			if (
-				!snapshot.error &&
-				this.autoConnect &&
-				!isRemoteConnectionBusy(this.status) &&
-				!this.connection &&
-				record?.binding?.target
-			)
-				void this.start(
-					{ epoch: this.epoch, generation: this.generation, connectionId: record.connectionId },
-					true,
-				).catch(() => {});
-		});
+		await this.ensure();
+		const { lastSuccessfulConnectionId } = this.catalog.snapshot();
+		if (lastSuccessfulConnectionId)
+			await this.start(
+				{ epoch: this.epoch, generation: this.generation, connectionId: lastSuccessfulConnectionId },
+				"startup",
+			).catch(() => {});
 	}
 	stopService(command: RemoteRecordCommand): Promise<RemoteConnectionStatus> {
 		return this.trackWork(command.generation, this.stop(command));

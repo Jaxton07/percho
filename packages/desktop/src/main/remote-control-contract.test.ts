@@ -1,7 +1,20 @@
-import { REMOTE_CHANNELS } from "@percho/shared";
+import { CHANNEL_TABLE, REMOTE_CHANNELS } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 
 describe("desktop SSH control requests", () => {
+	it("exposes the startup preference as a desktop record edit, not a live slot command", () => {
+		const channel = CHANNEL_TABLE.remoteSetStartupAutoConnect;
+		const command = {
+			epoch: "desktop",
+			connectionId: "server-a",
+			recordRevision: 3,
+			startupAutoConnect: false,
+		};
+		expect(channel.scope).toBe("desktop");
+		expect(() => channel.validate(command)).not.toThrow();
+		expect(() => channel.validate({ ...command, recordRevision: undefined })).toThrow();
+		expect(() => channel.validate({ ...command, startupAutoConnect: "false" })).toThrow();
+	});
 	it("requires the observed connection identity and generation for destructive control", () => {
 		const command = { epoch: "desktop", generation: 4, connectionId: "server-a" };
 		expect(() => REMOTE_CHANNELS.remoteDisconnect.validate(command)).not.toThrow();

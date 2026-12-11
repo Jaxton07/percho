@@ -71,7 +71,8 @@ function validateRecord(value: unknown): asserts value is RemoteConnectionRecord
 		!object(value) ||
 		!nonempty(value.connectionId) ||
 		typeof value.alias !== "string" ||
-		!integer(value.revision)
+		!integer(value.revision) ||
+		(value.startupAutoConnect !== undefined && typeof value.startupAutoConnect !== "boolean")
 	)
 		invalid();
 	try {
@@ -269,6 +270,20 @@ export class RemoteCatalog {
 			return connectionId;
 		});
 		return { connectionId: result, catalog };
+	}
+	async setStartupAutoConnect(
+		id: string,
+		recordRevision: number,
+		startupAutoConnect: boolean,
+	): Promise<RemoteCatalogSnapshot> {
+		const { catalog } = await this.change((data) => {
+			const record = data.records.find((item) => item.connectionId === id);
+			if (!record || record.revision !== recordRevision) throw new Error("Stale or missing SSH connection");
+			if (record.startupAutoConnect === startupAutoConnect) return;
+			record.startupAutoConnect = startupAutoConnect;
+			record.revision++;
+		});
+		return catalog;
 	}
 	async bind(id: string, binding: RemoteConnectionBinding): Promise<RemoteCatalogSnapshot> {
 		validateBinding(binding);

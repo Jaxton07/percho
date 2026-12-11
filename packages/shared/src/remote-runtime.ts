@@ -106,6 +106,8 @@ export interface RemoteConnectionRecord {
 	connectionId: string;
 	alias: string;
 	revision: number;
+	/** Absent on older records; defaults to true. Does not control in-process reconnects. */
+	startupAutoConnect?: boolean;
 	binding?: RemoteConnectionBinding;
 }
 export interface RemoteCatalogSnapshot {
@@ -130,6 +132,13 @@ export interface RemoteAddCommand extends RemoteControlContext {
 }
 export interface RemoteRemoveCommand extends RemoteRecordCommand {
 	recordRevision: number;
+}
+/** A saved-record edit, independent of the live connection generation. */
+export interface RemoteStartupAutoConnectCommand {
+	epoch: string;
+	connectionId: string;
+	recordRevision: number;
+	startupAutoConnect: boolean;
 }
 export interface RemoteSwitchCommand extends RemoteRecordCommand {
 	currentConnectionId: string;

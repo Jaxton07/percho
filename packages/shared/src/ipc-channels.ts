@@ -44,6 +44,7 @@ import type {
 	RemoteConnectionStatus,
 	RemoteRecordCommand,
 	RemoteRemoveCommand,
+	RemoteStartupAutoConnectCommand,
 	RemoteSwitchCommand,
 	RemoteTokenCommand,
 	SshAliasDiscovery,
@@ -1094,6 +1095,15 @@ export const REMOTE_CHANNELS = {
 	remoteListSshAliases: ch("remote:listSshAliases", "desktop")<void, SshAliasDiscovery>(),
 	remoteAuthGuide: ch("remote:authGuide", "desktop")<{ environment: EnvironmentRef }, RemoteAuthGuide>(),
 	remoteGetCatalog: ch("remote:catalog", "desktop")<void, RemoteCatalogSnapshot>(),
+	remoteSetStartupAutoConnect: ch(
+		"remote:setStartupAutoConnect",
+		"desktop",
+	)<RemoteStartupAutoConnectCommand, RemoteCatalogSnapshot>({
+		epoch: input.id,
+		connectionId: input.id,
+		recordRevision: input.nonNegativeInt,
+		startupAutoConnect: input.boolean,
+	}),
 	remoteAdd: ch(
 		"remote:add",
 		"desktop",

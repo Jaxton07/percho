@@ -54,11 +54,12 @@ export function registerIpc(
 	);
 	const authorizeRemote = () => trust.authorizeRemote();
 	setEnvironmentUiAuthorization(authorizeRemote);
-	remoteConnectionManager.startAutoConnect(authorizeRemote);
+	void remoteConnectionManager.startAutoConnect(authorizeRemote);
 	registerInvokeHandlers(REMOTE_CHANNELS, {
 		remoteListSshAliases: () => discoverSshAliases(),
 		remoteAuthGuide: ({ environment }) => remoteConnectionManager.authGuide(environment),
 		remoteGetCatalog: () => remoteConnectionManager.getCatalog(),
+		remoteSetStartupAutoConnect: (command) => remoteConnectionManager.setStartupAutoConnect(command),
 		remoteAdd: (command) => remoteConnectionManager.add(command),
 		remoteResetCatalog: (command) => remoteConnectionManager.resetCatalog(command),
 		remoteStopService: (command) => remoteConnectionManager.stopService(command),
