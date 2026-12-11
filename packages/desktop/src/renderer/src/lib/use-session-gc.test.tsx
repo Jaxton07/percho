@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import {
 	type AvailableModel,
-	emptyTranscript,
 	type EnvironmentRef,
+	emptyTranscript,
 	environmentEntityKey,
 	type LoadedSessionSummary,
 	REMOTE_OUTCOME_UNKNOWN,
@@ -390,7 +390,7 @@ it("publishes failure and retry for only the current recovery, without a backgro
 	expect(openIds()).toEqual([key("running")]);
 });
 
-it("does not resend an uncertain unload on later ticks or reconnect until an existing receipt confirms the result", async () => {
+it("keeps the session visible and only reports a diagnostic when a remote unload outcome is unknown", async () => {
 	const op = { instanceId: "fixture-instance-with-a-long-id", epoch: 1, sequence: 2 };
 	const id = `${op.instanceId}:${op.epoch}:${op.sequence}`;
 	const replyLost = new Error(
@@ -401,7 +401,7 @@ it("does not resend an uncertain unload on later ticks or reconnect until an exi
 
 	await mount();
 	connection("connected", 1);
-	await tick(60_000);
+	await tick(20_000);
 	expect(closeRemote.mock.calls.map(([input]) => input.sessionId)).toEqual(["first", "second"]);
 	expect(openIds()).toContain(key("first"));
 	expect(reportDiagnostic).toHaveBeenCalledExactlyOnceWith({
@@ -409,30 +409,17 @@ it("does not resend an uncertain unload on later ticks or reconnect until an exi
 		connectionId: "company",
 	});
 	expect(useToastsStore.getState().toasts).toEqual([]);
+});
 
-	connection("disconnected", 2);
-	connection("connected", 3);
-	await tick(40_000);
-	expect(closeRemote.mock.calls.filter(([input]) => input.sessionId === "first")).toHaveLength(1);
-
-	onStatus?.({
-		...useRemoteConnectionStore.getState().status,
-		revision: ++revision,
-		operations: [
-			{
-				id,
-				environment: remote,
-				operation: op,
-				createdAt: 0,
-				receipt: { state: "rejected", error: "not run" },
-			},
-		],
-	});
-	// Dismissing the verified receipt before the next policy run must not strand the session.
-	onStatus?.({ ...useRemoteConnectionStore.getState().status, revision: ++revision, operations: [] });
-	await tick(20_000);
-	expect(closeRemote.mock.calls.filter(([input]) => input.sessionId === "first")).toHaveLength(2);
-	expect(openIds()).toEqual([key("running")]);
+it("keeps the original feedback for a local unload failure", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	closeLocal.mockRejectedValueOnce(new Error("local close failed"));
+	await mount();
+	expect(openIds()).toContain("local");
+	expect(useToastsStore.getState().toasts).toEqual([
+		expect.objectContaining({ titleKey: "toast.closeFailed" }),
+	]);
+	expect(reportDiagnostic).not.toHaveBeenCalled();
 });
 
 it("rate-limits real background failures by environment but still reports a manual rejection", async () => {

@@ -35,7 +35,6 @@ import {
 import {
 	invalidateEnvironmentModelLoads,
 	invalidateEnvironmentSessions,
-	resolveVerifiedUnloads,
 	synchronizeEnvironmentSessions,
 	useSessionsStore,
 } from "./sessions";
@@ -233,7 +232,6 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		const recovery = needsSynchronization
 			? { environment, token: invalidateEnvironmentSessions(environment) }
 			: null;
-		resolveVerifiedUnloads(status.operations);
 		set({
 			status,
 			lastChecks,

@@ -39,7 +39,6 @@ vi.mock("./projects", () => ({
 vi.mock("./sessions", () => ({
 	invalidateEnvironmentModelLoads: vi.fn(),
 	invalidateEnvironmentSessions: vi.fn(),
-	resolveVerifiedUnloads: vi.fn(),
 	synchronizeEnvironmentSessions: vi.fn(),
 	useSessionsStore: {
 		getState: () => ({ activateNewSessionDraftForCwd: fixture.draft, loadModels: vi.fn() }),

@@ -16,15 +16,14 @@ import {
 	type SessionMeta,
 	sameEnvironment,
 	syncSteeringUserMessages,
-	type UncertainRemoteOperation,
 } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
 import { invalidateImageEnvironment } from "../components/chat/history-image/image-lifetime";
 import { releaseComposerEditor } from "../components/composer/editor-host";
 import { getExecutionApi } from "../environment-api";
-import { translate, useI18nStore } from "../i18n";
 import { isEnvironmentRegistered } from "../environment-registry";
+import { translate, useI18nStore } from "../i18n";
 import { selectActiveCwd } from "../lib/active-cwd";
 import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
@@ -136,19 +135,6 @@ const EMPTY_MODELS: AvailableModel[] = [];
 interface RemoteUnloadContext {
 	boundary: RemoteConnectionBoundary;
 	isCurrent: () => boolean;
-}
-const unconfirmedUnloads = new Map<string, string | null>();
-
-export function resolveVerifiedUnloads(operations: readonly UncertainRemoteOperation[] | undefined): void {
-	if (!operations?.length || !unconfirmedUnloads.size) return;
-	for (const { id, environment, receipt } of operations) {
-		if (receipt?.state !== "succeeded" && receipt?.state !== "failed" && receipt?.state !== "rejected")
-			continue;
-		for (const [sessionId, operation] of unconfirmedUnloads) {
-			if (operation === id && sameEnvironment(environmentEntityRef(sessionId).environment, environment))
-				unconfirmedUnloads.delete(sessionId);
-		}
-	}
 }
 const lastUnloadWarning = new Map<string, number>();
 
@@ -914,7 +900,6 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	closeSession: async (sessionId, intent, gc) => {
 		const environment = environmentEntityRef(sessionId).environment;
 		if (gc && !gc.isCurrent()) return { closed: false };
-		if (intent === "gc" && unconfirmedUnloads.has(sessionId)) return { closed: false };
 		try {
 			// intent 只在本轮是「内存策略自动卸载」时带上，用户主动关不传（保持既有语义）
 			const { closed } = await getExecutionApi(sessionId).closeSession({
@@ -925,7 +910,6 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			// 后端拒绝（agent 在跑 / 等审批）：**渲染层状态必须原样保留** —— 事务语义，
 			// 不能出现「后端会话还在、前端条目已消失」的半个动作（内存策略也会看走眼）
 			if (!closed || (gc && !gc.isCurrent())) return { closed: false };
-			unconfirmedUnloads.delete(sessionId);
 			// 自动卸载的选择竞态（spec D5）：策略判定「可卸」时它还不是 active，
 			// 但 close 在我们这个 await 里真的关掉了它 —— 此时用户刚好选中了它。
 			// 那样就把用户刚点的会话换成空白/消失 —— 所以重新打开后端会话，而不是把 UI 抹掉。
@@ -948,16 +932,9 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				if (gc && !gc.isCurrent()) return { closed: false };
 			}
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			const marker = environment.kind === "ssh" ? message.indexOf(REMOTE_OUTCOME_UNKNOWN) : -1;
-			const unknown = marker !== -1;
-			if (unknown) {
-				// The operation ID survives Electron's Error wrapping. Without it, do not auto-replay.
-				const operationId = /\(([^()]+)\)$/.exec(message.slice(marker))?.[1];
-				unconfirmedUnloads.set(sessionId, operationId ?? null);
-			}
-			if (intent === "gc") {
-				if (unknown) warnUnloadFailure(environment, "outcome-unknown");
+			if (intent === "gc" && environment.kind === "ssh") {
+				const message = error instanceof Error ? error.message : String(error);
+				if (message.includes(REMOTE_OUTCOME_UNKNOWN)) warnUnloadFailure(environment, "outcome-unknown");
 				// Main can lose the route before the renderer receives its next status.
 				else if (!(error instanceof RemoteOperationBlocked)) warnUnloadFailure(environment, "request-failed");
 			} else {
@@ -1366,10 +1343,6 @@ export async function synchronizeEnvironmentSessions(
 		sameEnvironment(environmentEntityRef(previousActive.sessionId).environment, environment)
 			? { ...previousActive, sessionFile: previousActive.sessionFile, active: false }
 			: undefined;
-	for (const id of unconfirmedUnloads.keys()) {
-		if (!loadedIds.has(id) && sameEnvironment(environmentEntityRef(id).environment, environment))
-			unconfirmedUnloads.delete(id);
-	}
 	for (const meta of old.sessions) {
 		if (
 			!sameEnvironment(environmentEntityRef(meta.sessionId).environment, environment) ||
