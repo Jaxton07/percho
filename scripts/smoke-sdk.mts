@@ -1,15 +1,38 @@
-// Pi SDK 1.7.0 安装与资源冒烟；在隔离 HOME/agent/TMPDIR、无正式凭证的环境执行。
-// 用法：node scripts/smoke-sdk.mts（全过 exit 0；任一失败 exit 1）。
+// Pi SDK 1.9.0 安装与资源冒烟；在隔离 HOME/agent/TMPDIR、无正式凭证的环境执行。
+// 启动前把 HOME、TMPDIR、PI_CODING_AGENT_DIR 指向 .local/tmp 下同一私有实例内的独立目录，
+// 设置 PI_OFFLINE=1，并清除继承的凭据，再执行 node scripts/smoke-sdk.mts。
 //
 // ❗ 不要用 mod.VERSION 判版本：Percho 打包态设了 PI_PACKAGE_DIR，SDK 的 VERSION = getPackageDir()
 //    读到的 package.json 版本（= 随包分发的 pi-package），不是真正 resolve 到的 SDK。
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Do not load the SDK at all if the process was not launched against a private instance.
+const temporaryRoot = resolve(import.meta.dirname, "../.local/tmp");
+assert.equal(realpathSync(temporaryRoot), temporaryRoot);
+function privatePath(key: string): string {
+	const path = process.env[key];
+	assert(path && isAbsolute(path), `Set ${key} before starting SDK smoke`);
+	assert.equal(realpathSync(path), path, `${key} must be a canonical path`);
+	const rel = relative(temporaryRoot, path);
+	assert(rel && !rel.startsWith("..") && !isAbsolute(rel), `${key} must be inside .local/tmp`);
+	return path;
+}
+const home = privatePath("HOME");
+const tmp = privatePath("TMPDIR");
+const agent = privatePath("PI_CODING_AGENT_DIR");
+assert.equal(dirname(home), dirname(agent));
+assert.equal(dirname(tmp), dirname(agent));
+assert.equal(new Set([home, tmp, agent]).size, 3);
+assert.equal(process.env.PI_OFFLINE, "1");
+assert(!process.env.PI_CODING_AGENT_SESSION_DIR, "Remove any inherited session override");
+const sessions = join(agent, "sessions");
+if (existsSync(sessions)) assert.equal(realpathSync(sessions), sessions);
 
 const require = createRequire(import.meta.url);
-const mod = await import("@earendil-works/pi-coding-agent");
 
 const ok: string[] = [];
 const bad: string[] = [];
@@ -28,8 +51,12 @@ while (!existsSync(join(pkgRoot, "package.json"))) {
 	pkgRoot = parent;
 }
 const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")) as { name: string; version: string };
+const { getAgentDir, getSessionsDir } = await import(pathToFileURL(join(pkgRoot, "dist/config.js")).href);
+assert.equal(getAgentDir(), agent);
+assert.equal(getSessionsDir(), sessions);
+const mod = await import("@earendil-works/pi-coding-agent");
 info.push(`resolve 到 ${pkg.name}@${pkg.version}（${pkgRoot}）；mod.VERSION 报 ${mod.VERSION}`);
-check("1 resolve 到的 SDK === 1.7.0", pkg.version === "1.7.0", `实际 ${pkg.version}`);
+check("1 resolve 到的 SDK === 1.9.0", pkg.version === "1.9.0", `实际 ${pkg.version}`);
 check("1b 手动重试补丁已应用", typeof mod.AgentSession.prototype.retryLastFailedTurn === "function");
 check("1c 独占空闲维护补丁已应用", typeof mod.AgentSession.prototype.tryAcquireIdleLease === "function");
 check("1g 请求前策略补丁已应用", typeof mod.AgentSession.prototype.setCompactionPolicy === "function");
@@ -67,29 +94,20 @@ check(
 		code = (e as { code?: string }).code ?? "";
 	}
 	check("3a 深路径被 exports map 拦", deepBlocked && code === "ERR_PACKAGE_PATH_NOT_EXPORTED", code);
-	// 官方若已导出 builtInExtensions，不是错误，是提示：可把 llama.cpp 一行补回（spec §4.4）
 	check("3b 根导出无 builtInExtensions", !("builtInExtensions" in mod));
-	if ("builtInExtensions" in mod) {
-		info.push("HINT: 官方已导出 builtInExtensions，可把 llama.cpp 一行补回（spec §4.4）");
-	}
+	if ("builtInExtensions" in mod) info.push("上游内置扩展导出已变化，需重核 llama.cpp 的接入边界");
 }
 
 // 4. 仅作事实记录：文件在、但拿不到 factory（本批不接 llama.cpp 的依据）
 check("4 dist/extensions/llama/index.js 文件存在", existsSync(join(pkgRoot, "dist/extensions/llama/index.js")));
 
-// 5. quickjs-wasi：codemode 沙箱的 wasm（阶段 6 打包风险的 dev 态前置信号）
+// 5. codemode 与图片处理的 WASM 依赖必须从 SDK 自身的依赖树解析。
 {
-	let wasm = "";
-	for (const resolveOne of [() => require.resolve("quickjs-wasi/quickjs.wasm"), () => fileURLToPath(import.meta.resolve("quickjs-wasi/quickjs.wasm"))]) {
-		try {
-			wasm = resolveOne();
-			break;
-		} catch {
-			wasm = "";
-		}
+	const sdkRequire = createRequire(entry);
+	for (const file of ["quickjs-wasi/quickjs.wasm", "@silvia-odwyer/photon-node/photon_rs_bg.wasm"]) {
+		const size = readFileSync(sdkRequire.resolve(file)).length;
+		check(`5 ${file} 可从 SDK 解析且非空`, size > 0, `${(size / 1048576).toFixed(1)}MB`);
 	}
-	const size = wasm ? readFileSync(wasm).length : 0;
-	check("5 quickjs.wasm 可解析且非空", size > 0, wasm ? `${(size / 1048576).toFixed(1)}MB` : "resolve 失败");
 }
 
 // 6. SessionManager 查询能力（findById 精确查表 + list/listAll 的增量回调与取消信号）

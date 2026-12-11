@@ -325,7 +325,7 @@ describe("session loader owns flights and data, not navigation", () => {
 		expect(useTranscriptStore.getState().bySession[id]?.agentActive).toBe(true);
 		expect(isHistoryReady(id)).toBe(true);
 	});
-	it("restores an existing instance pause on local history reload and clears it when that instance is gone", async () => {
+	it("reads an old snapshot pause and clears it when the new snapshot has no pause", async () => {
 		const f = fixture("paused");
 		pi.getLoadedSessions.mockResolvedValue([
 			{
@@ -354,6 +354,23 @@ describe("session loader owns flights and data, not navigation", () => {
 		expect(useTranscriptStore.getState().bySession.paused?.pendingMessages).toEqual([]);
 		expect(emptyTranscript().compactionPause).toBeNull();
 	});
+	it.each(["{}", '{"compactionPause":null}', '{"compactionPause":{}}'])(
+		"reads %s from an old snapshot as unpaused",
+		async (pauseFields) => {
+			const id = "legacy-snapshot";
+			const f = fixture(id);
+			const { compactionPause: _pause, ...transcript } = emptyTranscript();
+			pi.getSessionBaseline.mockResolvedValue({
+				hydrationToken: `open:${id}`,
+				meta: meta(id),
+				sequence: 0,
+				permissionMode: "default",
+				transcript: { ...transcript, ...JSON.parse(pauseFields) },
+			});
+			await f.loader.loadSessionBundle(id);
+			expect(useTranscriptStore.getState().bySession[id]?.compactionPause).toBeNull();
+		},
+	);
 	it("摘要里的引导项在装载后重建气泡（切走再切回、重载同一路径）", async () => {
 		const f = fixture("steer");
 		pi.getLoadedSessions.mockResolvedValue([

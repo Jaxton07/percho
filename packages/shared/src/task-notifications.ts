@@ -1,3 +1,4 @@
+import { readLegacyCompactionPause } from "./session";
 import { isLlmErrorRound } from "./transcript/llm-errors";
 
 /** Fixed native notification copy; never include conversation-derived content. */
@@ -36,7 +37,7 @@ export function reduceTaskRun(
 	if (event.type === "agent_start")
 		return {
 			state: state
-				? { ...state, result: undefined, ended: false }
+				? { ...state, result: undefined, ended: false, paused: false }
 				: { ended: false, paused: false, guardFailed: false },
 		};
 	if (!state) return {};
@@ -53,7 +54,8 @@ export function reduceTaskRun(
 		return {
 			state: { ...state, ended: !event.willRetry, ...(event.willRetry ? { result: undefined } : {}) },
 		};
-	if (event.type === "compaction_pause") return { state: { ...state, paused: !!event.pause } };
+	if (event.type === "compaction_pause")
+		return { state: { ...state, paused: readLegacyCompactionPause(event.pause) !== null } };
 	if (event.type === "stream_guard_tripped") return { state: { ...state, guardFailed: true } };
 	if (event.type === "agent_settled")
 		return {

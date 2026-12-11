@@ -1,7 +1,5 @@
 import type { AgentSessionEvent as PiAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
-export type { CompactionPause } from "@earendil-works/pi-coding-agent";
-
 import type { AskUserReceipt } from "./ask-user";
 import type { ChannelWakePause } from "./channel-wakeup";
 import type { ChartResult } from "./chart";
@@ -545,7 +543,38 @@ export interface StreamGuardTrippedEvent {
 	verdict: string;
 }
 
-/** pi 事件 + Percho UI 事件，跨 IPC 统一转发。 */
+/** 仅供读取旧远端快照和诊断回放；现行 SDK 不产生暂停。 */
+export interface LegacyCompactionPause {
+	reason: "failed" | "still-over-threshold" | "nothing-to-compact" | "context-changed";
+	errorMessage?: string;
+	tokens?: number;
+	contextWindow?: number;
+	thresholdTokens?: number;
+}
+
+/** 旧快照和事件可能省略字段、写 null，或只留下空对象。 */
+export function readLegacyCompactionPause(value: unknown): LegacyCompactionPause | null {
+	if (!value || typeof value !== "object" || !("reason" in value)) return null;
+	switch (value.reason) {
+		case "failed":
+		case "still-over-threshold":
+		case "nothing-to-compact":
+		case "context-changed": {
+			const pause: LegacyCompactionPause = { reason: value.reason };
+			if ("errorMessage" in value && typeof value.errorMessage === "string")
+				pause.errorMessage = value.errorMessage;
+			for (const key of ["tokens", "contextWindow", "thresholdTokens"] as const) {
+				const amount = (value as Record<string, unknown>)[key];
+				if (typeof amount === "number" && Number.isFinite(amount)) pause[key] = amount;
+			}
+			return pause;
+		}
+		default:
+			return null;
+	}
+}
+
+/** pi 事件 + Percho UI 事件 + 旧回放事件，跨 IPC 统一读取。 */
 export type { PiAgentSessionEvent as AgentSessionEvent };
 export type SessionEvent =
 	| Exclude<PiAgentSessionEvent, { type: "turn_end" }>
@@ -557,6 +586,7 @@ export type SessionEvent =
 	| StreamGuardTrippedEvent
 	| { type: "subagent_update"; runs: SubagentRunData[] }
 	| { type: "channel_wake_pause"; pause: ChannelWakePause | null }
+	| { type: "compaction_pause"; pause?: LegacyCompactionPause | null }
 	/** Percho 附加事件：带身份与附件的待发送列表（SDK 的 queue_update 仍原样转发，只作 SDK 侧事实）。 */
 	| { type: "pending_messages"; pendingMessages: PendingMessage[] };
 
@@ -598,7 +628,7 @@ export interface SessionBaseline {
 export interface LoadedSessionSummary {
 	subagents?: SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
-	compactionPause?: import("@earendil-works/pi-coding-agent").CompactionPause | null;
+	compactionPause?: LegacyCompactionPause | null;
 	sequence: number;
 	pendingMessages: PendingMessage[];
 	permissionMode: PermissionMode;

@@ -9,6 +9,7 @@ import {
 	LOCAL_ENVIRONMENT,
 	type PermissionMode,
 	REMOTE_DAILY_UNAVAILABLE,
+	readLegacyCompactionPause,
 	type SessionCloseIntent,
 	type SessionMeta,
 	sameEnvironment,
@@ -1299,7 +1300,7 @@ export async function synchronizeEnvironmentSessions(
 							agentActive: summary.streaming,
 							subagents: summary.subagents,
 							compacting: summary.compacting,
-							compactionPause: summary.compactionPause ?? null,
+							compactionPause: readLegacyCompactionPause(summary.compactionPause),
 							channelWakePause: summary.channelWakePause ?? null,
 							summarizationRetry: null,
 							phase: previous?.pendingPermissions.length

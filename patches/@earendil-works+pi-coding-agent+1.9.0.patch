@@ -1,29 +1,11 @@
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
-index f61225f..7a5b136 100644
+index ee7b3d9..032910c 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.d.ts
-@@ -55,6 +55,9 @@ export type AgentSessionEvent = WithParentToolCallId<Exclude<AgentEvent, {
- } | {
-     type: "agent_settled";
-     aborted: boolean;
-+} | {
-+    type: "compaction_pause";
-+    pause: CompactionPause | null;
- } | {
-     type: "queue_update";
-     steering: readonly string[];
-@@ -219,7 +222,29 @@ export interface SessionStats {
-     cost: number;
-     contextUsage?: ContextUsage;
- }
-+/** Legacy snapshot/event shape retained for reading existing host data; no new freeze is produced. */
-+export interface CompactionPause {
-+    reason: "failed" | "still-over-threshold" | "nothing-to-compact" | "context-changed";
-+    errorMessage?: string;
-+    tokens?: number;
-+    contextWindow?: number;
-+    thresholdTokens?: number;
-+}
+@@ -231,7 +231,19 @@ export interface TreeNavigationTarget {
+  * moves the leaf to its parent and returns its text for the editor; any other entry becomes the leaf.
+  */
+ export declare function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigationTarget;
 +export interface CompactionRequestPolicy {
 +    enabled(): boolean;
 +    evaluate(input: { tokens: number; contextWindow: number; settings: { enabled: boolean; reserveTokens: number; keepRecentTokens: number } }): { trigger: boolean; thresholdTokens: number };
@@ -37,12 +19,10 @@ index f61225f..7a5b136 100644
 +    /** cancelCacheWarming is reserved for an imminent real task; maintenance keeps the default. */
 +    tryAcquireIdleLease(options?: { cancelCacheWarming?: boolean }): SessionIdleLease | undefined;
 +    setCompactionPolicy(policy: CompactionRequestPolicy | undefined): void;
-+    /** Legacy compatibility field; always null. */
-+    readonly compactionPause: CompactionPause | null;
      readonly agent: Agent;
      readonly sessionManager: SessionManager;
      readonly settingsManager: SettingsManager;
-@@ -571,6 +596,10 @@ export declare class AgentSession {
+@@ -584,6 +596,10 @@ export declare class AgentSession {
       * @throws Error if no model selected or no API key available (when not streaming)
       */
      prompt(text: string, options?: PromptOptions): Promise<void>;
@@ -51,20 +31,13 @@ index f61225f..7a5b136 100644
 +        preflightResult?: (disposition: "started") => void;
 +    }): Promise<void>;
      /**
-      * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-      * Returns the run trigger, or undefined when the prompt was handled or queued.
+      * Run input hooks and expand skills and templates.
+      * Returns the expanded prompt, or undefined when an input handler handled it.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
-index fc41fb4..3f2fbd1 100644
+index 0be74a1..9f80845 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
-@@ -25,12 +25,13 @@ import { normalizeToolResultImages } from "../utils/tool-result-images.js";
- import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.js";
- import { executeBashWithOperations } from "./bash-executor.js";
- import { generateBugReportSummary } from "./bug-report.js";
--import { calculateContextTokens, collectEntriesForBranchSummary, compact, estimateContextTokens, estimateProjectedContextTokens, estimateTokens, generateBranchSummary, prepareCompaction, shouldCompact, } from "./compaction/index.js";
-+import { calculateContextTokens, collectEntriesForBranchSummary, compact, estimateProjectedContextTokens, estimateTokens, generateBranchSummary, prepareCompaction, shouldCompact, } from "./compaction/index.js";
- import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.js";
- import { exportSessionToHtml } from "./export-html/index.js";
+@@ -31,6 +31,7 @@ import { exportSessionToHtml } from "./export-html/index.js";
  import { createToolHtmlRenderer } from "./export-html/tool-renderer.js";
  import { ExtensionRunner, wrapRegisteredTools, } from "./extensions/index.js";
  import { emitSessionShutdownEvent } from "./extensions/runner.js";
@@ -72,7 +45,7 @@ index fc41fb4..3f2fbd1 100644
  import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.js";
  import { convertToLlm } from "./messages.js";
  import { ModelRegistry } from "./model-registry.js";
-@@ -112,6 +113,9 @@ export class AgentSession {
+@@ -125,7 +126,11 @@ export class AgentSession {
      _unsubscribeAgent;
      _eventListeners = [];
      _isAgentRunActive = false;
@@ -80,9 +53,11 @@ index fc41fb4..3f2fbd1 100644
 +    _idleOperationCount = 0;
 +    _idleDisposed = false;
      _promptPreflightCount = 0;
++    _hostStopGeneration = 0;
      _agentRunAbortRequested = false;
      _idleWaitPromise;
-@@ -244,6 +248,173 @@ export class AgentSession {
+     _resolveIdleWait;
+@@ -257,6 +262,174 @@ export class AgentSession {
          if (this._usesDefaultTools)
              this._restoreToolsFromTranscript(this._defaultToolModifiers);
      }
@@ -121,7 +96,7 @@ index fc41fb4..3f2fbd1 100644
 +            || this._isBeforeSettle || this._isEmittingAgentSettled || this._pendingNextTurnMessages.length
 +            || this._pendingCustomMessages.length || this._pendingBashMessages.length || this._deferredSettledActions.length
 +            || this.agent.hasQueuedMessages() || this._bashAbortControllers.size || this._retryAbortController
-+            || this._branchSummaryAbortController || this._hostAwaitingUser) return undefined;
++            || this._branchSummaryAbortController) return undefined;
 +        // An imminent real task may cancel warming, but must still wait for an in-flight refresh to settle.
 +        if (options?.cancelCacheWarming) this._cacheWarmer?.cancel();
 +        if (this._cacheWarmer?.hasPendingWork) return undefined;
@@ -188,8 +163,6 @@ index fc41fb4..3f2fbd1 100644
 +        this.agent.onPendingRetained = policy ? () => this._emitQueueUpdate() : undefined;
 +        this.agent.validatePendingMessages = policy ? (messages) => this._validateHostDispatch(messages) : undefined;
 +    }
-+    /** Legacy snapshot field; compaction failures no longer create a host freeze. */
-+    get compactionPause() { return null; }
 +    _hostEnabled() {
 +        return !!this._hostPolicy?.enabled() && this.settingsManager.getCompactionEnabled();
 +    }
@@ -226,10 +199,13 @@ index fc41fb4..3f2fbd1 100644
 +        return this._hostRequestRoute;
 +    }
 +    async _prepareHostPending(request, signal) {
-+        const raw = this.agent.orderPendingMessages([
++        const ordered = this.agent.orderPendingMessages([
 +            ...request.pendingMessages,
 +            ...(this._hostResumeBatch ? this.agent.getQueuedMessages() : []),
 +        ]);
++        // The SDK's prompt/tool declarations must precede the input they govern.
++        // Acceptance order is for inputs, not for the system patch assembled after before_agent_start.
++        const raw = [...ordered.filter((m) => m.role === "system"), ...ordered.filter((m) => m.role !== "system")];
 +        if (this._hostDisposed || (this._hostAwaitingUser && !this._hostResumeBatch))
 +            return { action: "end", pendingMessages: raw };
 +        if (this._hostResumeBatch) this._hostAwaitingUser = false;
@@ -256,7 +232,7 @@ index fc41fb4..3f2fbd1 100644
      get modelRuntime() {
          return this._modelRuntime;
      }
-@@ -443,7 +614,7 @@ export class AgentSession {
+@@ -456,7 +629,7 @@ export class AgentSession {
       * Run a call that the tool call `parentToolCallId` made through `ctx.executeTool()`. It goes
       * through the agent's tool pipeline with the session's hooks, against the callable tools.
       */
@@ -265,7 +241,7 @@ index fc41fb4..3f2fbd1 100644
          this._nestedToolCalls ??= new NestedToolCallRunner({
              getTools: () => this._getCallableTools(),
              isSequential: () => this.agent.toolExecution === "sequential",
-@@ -477,7 +648,11 @@ export class AgentSession {
+@@ -490,7 +663,11 @@ export class AgentSession {
      _exceedsCompactionThreshold(model, projection) {
          if (model.contextWindow <= 0)
              return false;
@@ -278,7 +254,7 @@ index fc41fb4..3f2fbd1 100644
      }
      async _compactBeforeNextAssistantResponse(context) {
          const projection = this.sessionManager.buildSessionProjection();
-@@ -513,8 +688,19 @@ export class AgentSession {
+@@ -526,8 +703,19 @@ export class AgentSession {
              let { previous, context, projection } = await prepare();
              const model = previous?.model ?? this.agent.state.model;
              const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
@@ -299,13 +275,14 @@ index fc41fb4..3f2fbd1 100644
              // The selection stays in agent state; only this request uses the routed model. A routing
              // failure rejects, which ends the run with an error response. Only messages the user wrote
              // start a turn; extension messages can follow them, e.g. from before_agent_start.
-@@ -536,10 +722,12 @@ export class AgentSession {
+@@ -549,10 +737,12 @@ export class AgentSession {
              }
              // The route stands: the router already decided this request. The state entry does not change
              // the projection.
-+            if (this._hostEnabled()) this._hostRequestRoute = { selection: model, route };
-             if (this._exceedsCompactionThreshold(route.model, projection)) {
+-            if (this._exceedsCompactionThreshold(route.model, projection)) {
 -                await this._runAutoCompaction("threshold", false);
++            if (this._hostEnabled()) this._hostRequestRoute = { selection: model, route };
++            if (!compactionChecked && this._exceedsCompactionThreshold(route.model, projection)) {
 +                await this._runAutoCompaction("threshold", false, route.model);
                  ({ previous, context } = await prepare());
              }
@@ -313,7 +290,7 @@ index fc41fb4..3f2fbd1 100644
              return { ...previous, context, model: route.model, thinkingLevel: route.thinkingLevel };
          };
      }
-@@ -713,8 +901,8 @@ export class AgentSession {
+@@ -726,8 +916,8 @@ export class AgentSession {
      _emitQueueUpdate() {
          this._emit({
              type: "queue_update",
@@ -324,7 +301,7 @@ index fc41fb4..3f2fbd1 100644
          });
      }
      async _emitSessionCompactFailed(event) {
-@@ -739,13 +927,14 @@ export class AgentSession {
+@@ -752,13 +942,14 @@ export class AgentSession {
          this._resolveIdleWait = undefined;
          resolve();
      }
@@ -341,7 +318,7 @@ index fc41fb4..3f2fbd1 100644
              this._emit({ type: "agent_settled", aborted });
          }
          finally {
-@@ -787,7 +976,7 @@ export class AgentSession {
+@@ -800,7 +991,7 @@ export class AgentSession {
          }
          // When a user message starts, check if it's from either queue and remove it BEFORE emitting
          // This ensures the UI sees the updated queue state
@@ -350,7 +327,7 @@ index fc41fb4..3f2fbd1 100644
              this._overflowRecoveryAttempted = false;
              const messageText = contentText(event.message.content, "");
              // Check steering queue first
-@@ -860,6 +1049,7 @@ export class AgentSession {
+@@ -873,6 +1064,7 @@ export class AgentSession {
          }
      };
      _willRetryAfterAgentEnd(event) {
@@ -358,7 +335,7 @@ index fc41fb4..3f2fbd1 100644
          if (this._agentRunAbortRequested)
              return false;
          const settings = this.settingsManager.getRetrySettings();
-@@ -1072,6 +1262,9 @@ export class AgentSession {
+@@ -1085,6 +1277,9 @@ export class AgentSession {
       * Call this when completely done with the session.
       */
      dispose() {
@@ -368,7 +345,7 @@ index fc41fb4..3f2fbd1 100644
          try {
              this.abortRetry();
              this.abortCompaction();
-@@ -1095,7 +1288,7 @@ export class AgentSession {
+@@ -1108,7 +1303,7 @@ export class AgentSession {
      // Read-only State Access
      // =========================================================================
      /** Refresh the public finalized transcript from the canonical session projection. */
@@ -377,7 +354,7 @@ index fc41fb4..3f2fbd1 100644
          this._refreshFinalizedContext();
      }
      /** Full agent state */
-@@ -1107,7 +1300,7 @@ export class AgentSession {
+@@ -1120,7 +1315,7 @@ export class AgentSession {
          return this._cacheWarmer?.status;
      }
      /** Persist the cache-warming mode and immediately reconcile active warming. */
@@ -386,7 +363,7 @@ index fc41fb4..3f2fbd1 100644
          this.settingsManager.setCacheWarmingMode(mode);
          this._cacheWarmer?.onModeChanged();
      }
-@@ -1179,7 +1372,7 @@ export class AgentSession {
+@@ -1193,7 +1388,7 @@ export class AgentSession {
       * Also rebuilds the system prompt to reflect the new tool set.
       * Changes take effect on the next agent turn.
       */
@@ -395,7 +372,7 @@ index fc41fb4..3f2fbd1 100644
          const previous = this.getActiveToolNames();
          this._setActiveTools(toolNames);
          // A loadout that deactivates a tool of the restored one replaces it, and its pending tools are
-@@ -1266,7 +1459,7 @@ export class AgentSession {
+@@ -1280,7 +1475,7 @@ export class AgentSession {
              const descriptions = new Map();
              for (const { definition, sourceInfo } of hooks) {
                  try {
@@ -404,7 +381,7 @@ index fc41fb4..3f2fbd1 100644
                      for (const [name, description] of Object.entries(changes?.descriptions ?? {})) {
                          descriptions.set(name, description);
                      }
-@@ -1326,7 +1519,7 @@ export class AgentSession {
+@@ -1340,7 +1535,7 @@ export class AgentSession {
          return this._scopedModels;
      }
      /** Update scoped models for cycling */
@@ -413,15 +390,30 @@ index fc41fb4..3f2fbd1 100644
          this._scopedModels = scopedModels;
      }
      /** File-based prompt templates */
-@@ -1494,6 +1687,7 @@ export class AgentSession {
+@@ -1508,13 +1703,21 @@ export class AgentSession {
       * @param onStarted Called once the run's messages are prepared, before the first request.
       */
      async _startRun(trigger, onStarted) {
 +        this._compactionCheckedBeforeRequest = false;
          this._isAgentRunActive = true;
          this._agentRunAbortRequested = false;
++        // Register the starting message before before_agent_start can enqueue more input.
++        const startingUser = trigger.messageType === "user"
++            ? { role: "user", content: [], timestamp: Date.now() }
++            : undefined;
++        if (this._hostPolicy && startingUser)
++            this.agent.orderPendingMessages([startingUser]);
          let messages;
-@@ -1511,14 +1705,18 @@ export class AgentSession {
+         try {
+-            messages = await this._prepareRun(trigger);
++            messages = await this._prepareRun(trigger, startingUser);
+         }
+         catch (error) {
++            this._hostResumeBatch = false;
+             this._isAgentRunActive = false;
+             this._flushPendingBashMessages();
+             this._flushPendingCustomMessages();
+@@ -1525,14 +1728,18 @@ export class AgentSession {
          // have while idle. No run exists yet, so they cannot split a tool call from its result.
          this._flushPendingBashMessages();
          this._flushPendingCustomMessages();
@@ -447,7 +439,11 @@ index fc41fb4..3f2fbd1 100644
              await this.agent.prompt(messages);
              while (!this._agentRunAbortRequested) {
                  if (await this._handlePostAgentRun()) {
-@@ -1541,7 +1739,53 @@ export class AgentSession {
+@@ -1552,10 +1759,57 @@ export class AgentSession {
+             if (this._agentRunAbortRequested)
+                 this._finishCancelledRetry();
+             this._failedResponse = undefined;
++            this._hostResumeBatch = false;
              this._runSystemPromptOptions = undefined;
              this._flushPendingBashMessages();
              this._flushPendingCustomMessages();
@@ -502,7 +498,30 @@ index fc41fb4..3f2fbd1 100644
          }
      }
      /**
-@@ -1602,6 +1846,7 @@ export class AgentSession {
+@@ -1564,7 +1818,7 @@ export class AgentSession {
+      * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+      * system patch first when the prompt changed.
+      */
+-    async _prepareRun(trigger) {
++    async _prepareRun(trigger, startingUser) {
+         // Check if we need to compact before sending (catches aborted responses).
+         // The starting message is sent below, so do not call agent.continue() here.
+         const lastAssistant = this._findLastAssistantMessage();
+@@ -1589,11 +1843,8 @@ export class AgentSession {
+             // determines the resize profile used for the request and history.
+             const normalized = await this._normalizePromptImages(trigger.images);
+             const text = normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
+-            messages.push({
+-                role: "user",
+-                content: [{ type: "text", text }, ...normalized.images],
+-                timestamp: Date.now(),
+-            });
++            startingUser.content = [{ type: "text", text }, ...normalized.images];
++            messages.push(startingUser);
+         }
+         // Inject any pending "nextTurn" messages as context alongside the starting message
+         messages.push(...this._pendingNextTurnMessages);
+@@ -1616,6 +1867,7 @@ export class AgentSession {
          return messages;
      }
      async _handlePostAgentRun() {
@@ -510,7 +529,7 @@ index fc41fb4..3f2fbd1 100644
          const message = this._lastAssistantMessage;
          this._lastAssistantMessage = undefined;
          if (this._agentRunAbortRequested) {
-@@ -1632,11 +1877,13 @@ export class AgentSession {
+@@ -1646,11 +1898,13 @@ export class AgentSession {
          if (await this._checkCompaction(message)) {
              return !this._agentRunAbortRequested;
          }
@@ -524,7 +543,7 @@ index fc41fb4..3f2fbd1 100644
          if (!this._extensionRunner.hasHandlers("agent_before_settle"))
              return this.agent.hasQueuedMessages();
          this._isBeforeSettle = true;
-@@ -1701,7 +1948,7 @@ export class AgentSession {
+@@ -1716,13 +1970,14 @@ export class AgentSession {
       * @throws Error if streaming and no streamingBehavior specified
       * @throws Error if no model selected or no API key available (when not streaming)
       */
@@ -533,22 +552,63 @@ index fc41fb4..3f2fbd1 100644
          if (this._isEmittingAgentSettled) {
              this._deferredSettledActions.push(async () => await this.prompt(text, options));
              return;
-@@ -1754,6 +2001,14 @@ export class AgentSession {
-             expandedText = this._expandSkillCommand(expandedText);
-             expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
          }
-+        if (this._hostPolicy && !this.isStreaming && (this._hostAwaitingUser || this.agent.hasQueuedMessages())) {
-+            if ((options?.source ?? "interactive") === "extension") {
-+                await this._queueFollowUp(expandedText, currentImages);
-+                preflightResult?.("queued");
-+                return;
-+            }
+         const expandPromptTemplates = options?.expandPromptTemplates ?? true;
+         const preflightResult = options?.preflightResult;
++        const stopGeneration = this._hostStopGeneration;
+         // Handle extension commands first (execute immediately, even during streaming)
+         // Extension commands manage their own LLM interaction via pi.sendMessage()
+         if (expandPromptTemplates && text.startsWith("/")) {
+@@ -1744,26 +1999,39 @@ export class AgentSession {
+             prepared = await this._preparePrompt(text, options);
+             if (!prepared)
+                 return;
+-            // A prompt sent while a run streams is queued into it, without requiring a model and auth.
+-            if (this.isStreaming) {
+-                await this._queuePrompt(prepared.text, prepared.images, options);
+-                return;
+-            }
++            this._assertPromptPreflightCurrent(stopGeneration);
++            // Queue before auth when possible; recheck after the last await below.
++            const queued = this._queuePreparedIfNeeded(prepared, options);
++            if (queued) return await queued;
+             await this._validateModelAndAuth();
+         }
+         finally {
+             this._promptPreflightCount--;
+         }
++        this._assertPromptPreflightCurrent(stopGeneration);
+         // Check again: validating auth and returning from the awaits above yield, so a prompt sent in
+         // the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
+         // agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
+         // separates this check from _startRun marking the run active, so only one prompt can start.
+-        if (this.isStreaming) {
+-            await this._queuePrompt(prepared.text, prepared.images, options);
+-            return;
+-        }
++        const queued = this._queuePreparedIfNeeded(prepared, options);
++        if (queued) return await queued;
++        if (this._hostPolicy && (this._hostAwaitingUser || this.agent.hasQueuedMessages()))
 +            this._hostResumeBatch = true;
-+        }
-         // If streaming, queue via steer() or followUp() based on option
-         if (this.isStreaming) {
-             if (!options?.streamingBehavior) {
-@@ -1868,7 +2123,7 @@ export class AgentSession {
+         await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () => preflightResult?.("started"));
+     }
++    // A synchronous decision: returning undefined must not yield before _startRun.
++    _queuePreparedIfNeeded(prepared, options) {
++        if (this.isStreaming) return this._queuePrompt(prepared.text, prepared.images, options);
++        if (this._hostPolicy && options?.source === "extension" &&
++            (this._hostAwaitingUser || this.agent.hasQueuedMessages()))
++            return this._queueFollowUp(prepared.text, prepared.images).then(() => { options.preflightResult?.("queued"); });
++        return undefined;
++    }
++    _assertPromptPreflightCurrent(stopGeneration) {
++        this._assertIdleOperationAllowed();
++        if (this._hostStopGeneration !== stopGeneration)
++            throw new Error("Prompt cancelled while preparing to send");
++    }
+     /**
+      * Run input hooks and expand skills and templates.
+      * Returns the expanded prompt, or undefined when an input handler handled it.
+@@ -1899,7 +2167,7 @@ export class AgentSession {
       * @param options Input source; defaults to interactive
       * @throws Error if text is an extension command
       */
@@ -557,7 +617,7 @@ index fc41fb4..3f2fbd1 100644
          return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
      }
      /**
-@@ -1879,15 +2134,14 @@ export class AgentSession {
+@@ -1910,15 +2178,14 @@ export class AgentSession {
       * @param options Input source; defaults to interactive
       * @throws Error if text is an extension command
       */
@@ -575,7 +635,7 @@ index fc41fb4..3f2fbd1 100644
          const content = [{ type: "text", text }];
          if (images) {
              content.push(...images);
-@@ -1896,13 +2150,13 @@ export class AgentSession {
+@@ -1927,13 +2194,13 @@ export class AgentSession {
          if (images?.length)
              this._queuedMessagesWithImages.add(message);
          this.agent.steer(message);
@@ -591,7 +651,7 @@ index fc41fb4..3f2fbd1 100644
          const content = [{ type: "text", text }];
          if (images) {
              content.push(...images);
-@@ -1911,6 +2165,7 @@ export class AgentSession {
+@@ -1942,6 +2209,7 @@ export class AgentSession {
          if (images?.length)
              this._queuedMessagesWithImages.add(message);
          this.agent.followUp(message);
@@ -599,7 +659,7 @@ index fc41fb4..3f2fbd1 100644
      }
      /** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
      async _normalizeQueuedMessageImages(message) {
-@@ -1952,7 +2207,7 @@ export class AgentSession {
+@@ -1983,7 +2251,7 @@ export class AgentSession {
       * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
       * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
       */
@@ -608,7 +668,7 @@ index fc41fb4..3f2fbd1 100644
          const appMessage = {
              role: "custom",
              customType: message.customType,
-@@ -1962,6 +2217,13 @@ export class AgentSession {
+@@ -1993,6 +2261,13 @@ export class AgentSession {
              details: message.details,
              timestamp: Date.now(),
          };
@@ -622,7 +682,7 @@ index fc41fb4..3f2fbd1 100644
          if (options?.deliverAs === "nextTurn") {
              this._pendingNextTurnMessages.push(appMessage);
          }
-@@ -2018,7 +2280,7 @@ export class AgentSession {
+@@ -2049,7 +2324,7 @@ export class AgentSession {
       * @param options.deliverAs Delivery mode when streaming: "steer" or "followUp"
       * @param options.expandPromptTemplates Whether to dispatch extension commands and expand skill commands and prompt templates. Default: false.
       */
@@ -631,7 +691,7 @@ index fc41fb4..3f2fbd1 100644
          // Normalize content to text string + optional images
          let text;
          let images;
-@@ -2052,26 +2314,28 @@ export class AgentSession {
+@@ -2083,26 +2358,28 @@ export class AgentSession {
       * Useful for restoring to editor when user aborts.
       * @returns Object with steering and followUp arrays
       */
@@ -666,11 +726,12 @@ index fc41fb4..3f2fbd1 100644
      }
      get resourceLoader() {
          return this._resourceLoader;
-@@ -2080,6 +2344,14 @@ export class AgentSession {
+@@ -2111,6 +2388,15 @@ export class AgentSession {
       * Abort current operation and wait for agent to become idle.
       */
      async abort() {
-+        if (this._hostEnabled()) {
++        if (this._hostPolicy) {
++            this._hostStopGeneration++;
 +            this._hostAwaitingUser = true;
 +            this._hostResumeBatch = false;
 +        }
@@ -681,7 +742,7 @@ index fc41fb4..3f2fbd1 100644
          if (this._isAgentRunActive) {
              this._agentRunAbortRequested = true;
          }
-@@ -2116,12 +2388,13 @@ export class AgentSession {
+@@ -2147,12 +2433,13 @@ export class AgentSession {
       * Persists to global defaults only when options.persist is true.
       * @throws Error if no auth is configured for the model
       */
@@ -696,7 +757,7 @@ index fc41fb4..3f2fbd1 100644
          this.agent.state.model = model;
          this.sessionManager.appendModelChange(model.provider, model.id);
          if (options.persist) {
-@@ -2154,7 +2427,7 @@ export class AgentSession {
+@@ -2185,7 +2472,7 @@ export class AgentSession {
       * @param direction - "forward" (default) or "backward"
       * @returns The new model info, or undefined if only one model available
       */
@@ -705,7 +766,7 @@ index fc41fb4..3f2fbd1 100644
          if (this._scopedModels.length > 0) {
              return this._cycleScopedModel(direction, options);
          }
-@@ -2216,7 +2489,7 @@ export class AgentSession {
+@@ -2247,7 +2534,7 @@ export class AgentSession {
       * Saves the clamped level to the session transcript only if the level actually changes.
       * Persists the requested level to global defaults only when options.persist is true.
       */
@@ -714,7 +775,7 @@ index fc41fb4..3f2fbd1 100644
          const availableLevels = this.getAvailableThinkingLevels();
          const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
          // Only persist if actually changing
-@@ -2240,7 +2513,7 @@ export class AgentSession {
+@@ -2271,7 +2558,7 @@ export class AgentSession {
       * Cycle to next thinking level.
       * @returns New level, or undefined if model doesn't support thinking
       */
@@ -723,7 +784,7 @@ index fc41fb4..3f2fbd1 100644
          if (!this.supportsThinking())
              return undefined;
          const levels = this.getAvailableThinkingLevels();
-@@ -2284,7 +2557,7 @@ export class AgentSession {
+@@ -2315,7 +2602,7 @@ export class AgentSession {
      // =========================================================================
      // Queue Mode Management
      // =========================================================================
@@ -732,7 +793,7 @@ index fc41fb4..3f2fbd1 100644
          this.agent.steeringMode = this.settingsManager.getSteeringMode();
          this.agent.followUpMode = this.settingsManager.getFollowUpMode();
      }
-@@ -2292,7 +2565,7 @@ export class AgentSession {
+@@ -2323,7 +2610,7 @@ export class AgentSession {
       * Set steering message mode.
       * Saves to settings.
       */
@@ -741,7 +802,7 @@ index fc41fb4..3f2fbd1 100644
          this.agent.steeringMode = mode;
          this.settingsManager.setSteeringMode(mode);
      }
-@@ -2300,7 +2573,7 @@ export class AgentSession {
+@@ -2331,7 +2618,7 @@ export class AgentSession {
       * Set follow-up message mode.
       * Saves to settings.
       */
@@ -750,7 +811,7 @@ index fc41fb4..3f2fbd1 100644
          this.agent.followUpMode = mode;
          this.settingsManager.setFollowUpMode(mode);
      }
-@@ -2332,8 +2605,8 @@ export class AgentSession {
+@@ -2363,8 +2650,8 @@ export class AgentSession {
       *
       * @param customInstructions Optional instructions for the compaction summary
       */
@@ -761,7 +822,15 @@ index fc41fb4..3f2fbd1 100644
          this._compactionAbortController = new AbortController();
          this._emit({ type: "compaction_start", reason: "manual" });
          let fromExtension = false;
-@@ -2545,7 +2818,7 @@ export class AgentSession {
+@@ -2390,6 +2677,7 @@ export class AgentSession {
+                 const result = (await this._extensionRunner.emit({
+                     type: "session_before_compact",
+                     preparation,
++                    model,
+                     branchEntries: pathEntries,
+                     customInstructions,
+                     reason: "manual",
+@@ -2576,7 +2864,7 @@ export class AgentSession {
              // Case 2: the response completed successfully. Compact, but do not retry because
              // agent.continue() cannot continue from a completed assistant response.
              if (!willRetry) {
@@ -770,7 +839,7 @@ index fc41fb4..3f2fbd1 100644
              }
              if (this._overflowRecoveryAttempted) {
                  const errorMessage = contextOverflow
-@@ -2571,7 +2844,7 @@ export class AgentSession {
+@@ -2602,47 +2890,51 @@ export class AgentSession {
              // Persistently omit the selected final attempt before post-run recovery compaction.
              this._overflowRecoveryAttempted = true;
              this._omitRecoveryAttempt(assistantMessage);
@@ -779,20 +848,42 @@ index fc41fb4..3f2fbd1 100644
              if (retry)
                  this._failedResponse = assistantMessage;
              return retry;
-@@ -2580,36 +2853,9 @@ export class AgentSession {
-         // For error messages or all-zero usage messages, estimate from the last valid response.
-         // This ensures sessions that hit persistent API errors (e.g. 529) or malformed zero-usage
-         // responses can still compact and do not reset context accounting.
--        let contextTokens;
+         }
++        // A new virtual request may choose a different provider/model. Leave its
++        // proactive threshold check to prepareRequest, once it has the route and input.
++        if (!skipAbortedCheck && isVirtualModel(this.model))
++            return false;
+         // Case 3: threshold compaction without retry.
+-        // For error messages or all-zero usage messages, estimate from the last valid response.
+-        // This ensures sessions that hit persistent API errors (e.g. 529) or malformed zero-usage
+-        // responses can still compact and do not reset context accounting.
++        const effectiveModel = messageModel ?? this._limitsModel();
++        if (!effectiveModel || effectiveModel.contextWindow <= 0)
++            return false;
++        if (this._hostEnabled()) {
++            return this._exceedsCompactionThreshold(effectiveModel, currentProjection)
++                ? await this._runAutoCompaction("threshold", false, effectiveModel)
++                : false;
++        }
++        // Preserve Pi's native response-usage check when the host guard is off.
++        // A real response records usage at dispatch; newer trailing entries are not part of it.
++        const directTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
+         let contextTokens;
 -        const projection = currentProjection;
 -        const hasContextEdits = projection.entries.some((entry) => entry.sourceEntry.type === "context_edit");
 -        const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
 -        if (hasContextEdits) {
 -            contextTokens = estimateProjectedContextTokens(projection, branch).tokens;
--        }
++        if (currentProjection.entries.some((entry) => entry.sourceEntry.type === "context_edit")) {
++            contextTokens = estimateProjectedContextTokens(currentProjection, branch, effectiveModel).tokens;
+         }
 -        else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
--            const messages = this.agent.state.messages;
--            const estimate = estimateContextTokens(messages);
++        else if (sameModel && assistantUsageMatchesProjection && assistantMessage.stopReason !== "error" && directTokens > 0) {
++            contextTokens = directTokens;
++        }
++        else {
+             const messages = this.agent.state.messages;
+             const estimate = estimateContextTokens(messages);
 -            // Without provider usage, estimate.tokens is the pure message-size estimate.
 -            // Only usage-backed estimates need the stale pre-compaction check.
 -            if (estimate.lastUsageIndex !== null) {
@@ -805,21 +896,32 @@ index fc41fb4..3f2fbd1 100644
 -                    usageMsg.timestamp <= new Date(compactionEntry.timestamp).getTime()) {
 -                    return false;
 -                }
--            }
++            const usageMessage = estimate.lastUsageIndex === null ? undefined : messages[estimate.lastUsageIndex];
++            if (usageMessage?.role === "assistant" && compactionEntry &&
++                usageMessage.timestamp <= new Date(compactionEntry.timestamp).getTime()) {
++                return false;
+             }
 -            contextTokens = estimate.tokens;
--        }
++            // Usage from another physical route does not describe the selected model's context.
++            contextTokens = usageMessage?.role === "assistant" &&
++                (usageMessage.provider !== effectiveModel.provider || usageMessage.model !== effectiveModel.id)
++                ? estimateProjectedContextTokens(currentProjection, branch, effectiveModel).tokens
++                : estimate.tokens;
+         }
 -        else {
 -            contextTokens = directContextTokens;
 -        }
 -        if (shouldCompact(contextTokens, contextWindow, settings)) {
 -            return await this._runAutoCompaction("threshold", false);
-+        const effectiveModel = messageModel ?? this._limitsModel();
-+        if (effectiveModel && this._exceedsCompactionThreshold(effectiveModel, currentProjection)) {
-+            return await this._runAutoCompaction("threshold", false, effectiveModel);
-         }
-         return false;
+-        }
+-        return false;
++        return shouldCompact(contextTokens, effectiveModel.contextWindow, this.settingsManager.getCompactionSettings(effectiveModel))
++            ? await this._runAutoCompaction("threshold", false, effectiveModel)
++            : false;
      }
-@@ -2623,9 +2869,9 @@ export class AgentSession {
+     /**
+      * Execute threshold or overflow compaction. Manual compaction uses
+@@ -2654,9 +2946,9 @@ export class AgentSession {
       * @param willRetry Whether to continue the interrupted turn after overflow compaction
       * @returns Whether the post-run loop should call `agent.continue()`
       */
@@ -831,7 +933,7 @@ index fc41fb4..3f2fbd1 100644
          let abortController;
          let started = false;
          let fromExtension = false;
-@@ -2639,6 +2885,7 @@ export class AgentSession {
+@@ -2670,6 +2962,7 @@ export class AgentSession {
              if (!preparation) {
                  return false;
              }
@@ -839,7 +941,7 @@ index fc41fb4..3f2fbd1 100644
              abortController = new AbortController();
              this._autoCompactionAbortController = abortController;
              started = true;
-@@ -2649,6 +2896,7 @@ export class AgentSession {
+@@ -2680,6 +2973,7 @@ export class AgentSession {
                  const extensionResult = (await this._extensionRunner.emit({
                      type: "session_before_compact",
                      preparation,
@@ -847,7 +949,7 @@ index fc41fb4..3f2fbd1 100644
                      branchEntries: pathEntries,
                      customInstructions: undefined,
                      reason,
-@@ -2755,14 +3003,14 @@ export class AgentSession {
+@@ -2786,14 +3080,14 @@ export class AgentSession {
      /**
       * Toggle auto-compaction setting.
       */
@@ -864,7 +966,7 @@ index fc41fb4..3f2fbd1 100644
          if (bindings.uiContext !== undefined) {
              this._extensionUIContext = bindings.uiContext;
          }
-@@ -2787,7 +3035,7 @@ export class AgentSession {
+@@ -2818,7 +3112,7 @@ export class AgentSession {
          this._extensionRunner.reportUnhandledMcpServers();
          await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
      }
@@ -873,7 +975,7 @@ index fc41fb4..3f2fbd1 100644
          if (!this._extensionRunner.hasHandlers("resources_discover")) {
              return;
          }
-@@ -2868,6 +3116,9 @@ export class AgentSession {
+@@ -2899,6 +3193,9 @@ export class AgentSession {
              return [...extensionCommands, ...templates, ...skills];
          };
          runner.bindCore({
@@ -883,7 +985,7 @@ index fc41fb4..3f2fbd1 100644
              sendMessage: (message, options) => {
                  this.sendCustomMessage(message, options).catch((err) => {
                      runner.emitError({
-@@ -2886,27 +3137,21 @@ export class AgentSession {
+@@ -2917,31 +3214,25 @@ export class AgentSession {
                      });
                  });
              },
@@ -894,7 +996,13 @@ index fc41fb4..3f2fbd1 100644
 -                    this._emit({ type: "entry_appended", entry });
 -                }
 -            },
+-            appendUsage: ({ kind, provider, model, usage, note }) => {
 +            appendEntry: (customType, data) => this._idleSync(() => { this._appendCustomEntry(customType, data); }),
++            appendUsage: ({ kind, provider, model, usage, note }) => this._idleSync(() => {
+                 const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
+                 this._emit({ type: "entry_appended", entry });
+-            },
++            }),
              setSessionName: (name) => {
                  this.setSessionName(name);
              },
@@ -915,7 +1023,7 @@ index fc41fb4..3f2fbd1 100644
              getCommands,
              setModel: async (model) => {
                  if (!this._modelRuntime.hasConfiguredAuth(model.provider))
-@@ -2951,26 +3196,26 @@ export class AgentSession {
+@@ -2986,26 +3277,26 @@ export class AgentSession {
              executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
              getCallableTools: () => this._getCallableTools(),
          }, {
@@ -952,7 +1060,7 @@ index fc41fb4..3f2fbd1 100644
          });
      }
      _refreshToolRegistry(options) {
-@@ -3101,13 +3346,14 @@ export class AgentSession {
+@@ -3136,13 +3427,14 @@ export class AgentSession {
              includeAllExtensionTools: options.includeAllExtensionTools,
          });
      }
@@ -968,7 +1076,7 @@ index fc41fb4..3f2fbd1 100644
          const oldRunner = this._extensionRunner;
          const previousFlagValues = oldRunner.getFlagValues();
          await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
-@@ -3249,7 +3495,7 @@ export class AgentSession {
+@@ -3284,7 +3576,7 @@ export class AgentSession {
      /**
       * Toggle auto-retry setting.
       */
@@ -977,7 +1085,7 @@ index fc41fb4..3f2fbd1 100644
          this.settingsManager.setRetryEnabled(enabled);
      }
      // =========================================================================
-@@ -3264,7 +3510,7 @@ export class AgentSession {
+@@ -3299,7 +3591,7 @@ export class AgentSession {
       * @param options.id Optional identifier included in bash execution update events
       * @param options.operations Custom BashOperations for remote execution
       */
@@ -986,7 +1094,7 @@ index fc41fb4..3f2fbd1 100644
          const abortController = new AbortController();
          this._bashAbortControllers.add(abortController);
          // Apply command prefix if configured (e.g., "shopt -s expand_aliases" for alias support)
-@@ -3290,7 +3536,7 @@ export class AgentSession {
+@@ -3325,7 +3617,7 @@ export class AgentSession {
       * Record a bash execution result in session history.
       * Used by executeBash and by extensions that handle bash execution themselves.
       */
@@ -995,7 +1103,7 @@ index fc41fb4..3f2fbd1 100644
          const bashMessage = {
              role: "bashExecution",
              command,
-@@ -3348,7 +3594,7 @@ export class AgentSession {
+@@ -3383,7 +3675,7 @@ export class AgentSession {
      /**
       * Set a display name for the current session.
       */
@@ -1004,7 +1112,7 @@ index fc41fb4..3f2fbd1 100644
          this.sessionManager.appendSessionInfo(name);
          const event = { type: "session_info_changed", name: this.sessionManager.getSessionName() };
          this._emit(event);
-@@ -3368,7 +3614,7 @@ export class AgentSession {
+@@ -3403,7 +3695,7 @@ export class AgentSession {
       * @param options.label Label to attach to the branch summary entry
       * @returns Result with editorText (if user message) and cancelled status
       */
@@ -1013,16 +1121,16 @@ index fc41fb4..3f2fbd1 100644
          if (this.isStreaming || this._promptPreflightCount > 0) {
              throw new Error("Wait for the current response to finish before navigating the session tree.");
          }
-@@ -3487,6 +3733,8 @@ export class AgentSession {
-                 // Non-user message: leaf = selected node
-                 newLeafId = targetId;
+@@ -3508,6 +3800,8 @@ export class AgentSession {
+                 summaryDetails = extensionSummary.details;
+                 summaryUsage = extensionSummary.usage;
              }
 +            // Navigation invalidates a request route even if the user later returns to its old leaf.
 +            this._hostRequestRoute = undefined;
              // Switch leaf (with or without summary)
              // Summary is attached at the navigation target position (newLeafId), not the old branch
              let summaryEntry;
-@@ -3613,7 +3861,7 @@ export class AgentSession {
+@@ -3634,7 +3928,7 @@ export class AgentSession {
          };
      }
      getContextUsage() {
@@ -1031,7 +1139,7 @@ index fc41fb4..3f2fbd1 100644
          if (!model)
              return undefined;
          const contextWindow = model.contextWindow ?? 0;
-@@ -3639,7 +3887,7 @@ export class AgentSession {
+@@ -3660,7 +3954,7 @@ export class AgentSession {
              if (!hasPostCompactionUsage)
                  return { tokens: null, contextWindow, percent: null };
          }
@@ -1040,7 +1148,7 @@ index fc41fb4..3f2fbd1 100644
          const percent = (estimate.tokens / contextWindow) * 100;
          return {
              tokens: estimate.tokens,
-@@ -3680,7 +3928,7 @@ export class AgentSession {
+@@ -3701,7 +3995,7 @@ export class AgentSession {
       * Ask the current model to describe what went wrong in this session for a bug report.
       * Used when the user declines to share the transcript itself.
       */
@@ -1154,7 +1262,7 @@ index 495f1ad..1befb9e 100644
      }
      const currentSystem = getCurrentSystemMessage(projection.messages);
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts
-index 10d4360..8e5dec9 100644
+index 612593c..dd4fb8e 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.d.ts
 @@ -3,7 +3,7 @@
@@ -1165,9 +1273,9 @@ index 10d4360..8e5dec9 100644
 +export { createExtensionRuntime, inheritExtensionTools, discoverAndLoadExtensions, loadExtensionFromFactory, loadExtensions, } from "./loader.ts";
  export type { ExtensionErrorListener, ForkHandler, NavigateTreeHandler, NewSessionHandler, ShutdownHandler, SwitchSessionHandler, } from "./runner.ts";
  export { ExtensionRunner } from "./runner.ts";
- export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppendEntryHandler, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BashToolResultEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, CustomToolResultEvent, EditorFactory, EditToolCallEvent, EditToolResultEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionMode, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, FindToolResultEvent, GetActiveToolsHandler, GetAllToolsHandler, GetCommandsHandler, GetThinkingLevelHandler, GrepToolCallEvent, GrepToolResultEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, LsToolResultEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PowerShellToolCallEvent, PowerShellToolResultEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, ReadToolResultEvent, RegisteredCommand, RegisteredTool, ReplacedSessionContext, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SendMessageHandler, SendUserMessageHandler, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SetActiveToolsHandler, SetLabelHandler, SetModelHandler, SetThinkingLevelHandler, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TreePreparation, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, WriteToolResultEvent, } from "./types.ts";
+ export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppendEntryHandler, AppendUsageHandler, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BashToolResultEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, CustomToolResultEvent, EditorFactory, EditToolCallEvent, EditToolResultEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionMode, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, FindToolResultEvent, GetActiveToolsHandler, GetAllToolsHandler, GetCommandsHandler, GetThinkingLevelHandler, GrepToolCallEvent, GrepToolResultEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, LsToolResultEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PowerShellToolCallEvent, PowerShellToolResultEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, ReadToolResultEvent, RegisteredCommand, RegisteredTool, ReplacedSessionContext, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SendMessageHandler, SendUserMessageHandler, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SetActiveToolsHandler, SetLabelHandler, SetModelHandler, SetThinkingLevelHandler, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TreePreparation, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UsageRecord, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, WriteToolResultEvent, } from "./types.ts";
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js
-index 44999c0..ab158d8 100644
+index 44999c0..625f21e 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/index.js
 @@ -1,7 +1,7 @@
@@ -1180,7 +1288,7 @@ index 44999c0..ab158d8 100644
  // Type guards
  export { defineTool, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, } from "./types.js";
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts
-index 2550734..1859f1c 100644
+index 2550734..6017cfc 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.d.ts
 @@ -3,7 +3,15 @@
@@ -1201,7 +1309,7 @@ index 2550734..1859f1c 100644
  /**
   * Create a runtime with throwing stubs for action methods.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
-index 7178a02..3559201 100644
+index d8f5ee1..eee5876 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
 @@ -2,6 +2,7 @@
@@ -1246,7 +1354,7 @@ index 7178a02..3559201 100644
          sendMessage: notInitialized,
          sendUserMessage: notInitialized,
          appendEntry: notInitialized,
-@@ -195,6 +216,7 @@ export function createExtensionRuntime() {
+@@ -196,6 +217,7 @@ export function createExtensionRuntime() {
   */
  const DEFAULT_MARKDOWN_MESSAGE_TYPES = ["user", "assistant", "assistant-thinking"];
  function createExtensionAPI(extension, runtime, cwd, eventBus) {
@@ -1254,7 +1362,7 @@ index 7178a02..3559201 100644
      const pendingFlagValues = new Map();
      const pendingRuntimeChanges = [];
      const loadingUnsubscribers = [];
-@@ -209,7 +231,7 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+@@ -210,7 +232,7 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          if (state === "loading")
              pendingRuntimeChanges.push(change);
          else
@@ -1263,7 +1371,7 @@ index 7178a02..3559201 100644
      };
      const clearPending = () => {
          pendingFlagValues.clear();
-@@ -220,32 +242,56 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+@@ -221,32 +243,56 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          // Registration methods - write to extension
          on(event, handler) {
              assertActive();
@@ -1339,7 +1447,7 @@ index 7178a02..3559201 100644
          },
          registerCommand(name, options) {
              assertActive();
-@@ -255,52 +301,56 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+@@ -256,52 +302,56 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
              if (typeof options?.handler !== "function") {
                  throw new Error(`Command "/${name}" registered by extension "${extension.path}" must define handler().`);
              }
@@ -1415,7 +1523,7 @@ index 7178a02..3559201 100644
          },
          // Flag access - checks extension registered it, reads from runtime
          getFlag(name) {
-@@ -336,7 +386,8 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+@@ -341,7 +391,8 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          },
          exec(command, args, options) {
              assertActive();
@@ -1425,8 +1533,36 @@ index 7178a02..3559201 100644
          },
          getActiveTools() {
              assertActive();
-@@ -450,12 +501,33 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
-                 const unsubscribe = runtime.trackEventBusSubscription(eventBus.on(channel, reportingHandler));
+@@ -433,15 +484,18 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+         events: {
+             emit(channel, data) {
+                 assertActive();
+-                eventBus.emit(channel, data);
++                runtime.runSessionOperationSync(() => eventBus.emit(channel, data));
+             },
+             on(channel, handler) {
+                 assertActive();
+-                // Report a throwing handler like other extension errors. The event bus would print it with
+-                // console.error, which draws over the interactive TUI (#11264).
++                // Subscribers belong to their own runtime even when the emitter is an inherited tool.
++                // An async listener keeps that runtime busy until it actually completes.
+                 const reportingHandler = async (data) => {
+                     try {
+-                        await handler(data);
++                        await runtime.runSessionOperation(() => withoutInheritedToolScope(async () => {
++                            assertActive();
++                            await handler(data);
++                        }));
+                     }
+                     catch (error) {
+                         runtime.reportError({
+@@ -452,15 +506,37 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+                         });
+                     }
+                 };
+-                const unsubscribe = runtime.trackEventBusSubscription(eventBus.on(channel, reportingHandler));
++                const unsubscribe = runtime.runSessionOperationSync(() =>
++                    runtime.trackEventBusSubscription(eventBus.on(channel, reportingHandler)));
                  if (state === "loading")
                      loadingUnsubscribers.push(unsubscribe);
 -                return unsubscribe;
@@ -1461,7 +1597,7 @@ index 7178a02..3559201 100644
          commit: () => {
              if (state !== "loading")
                  return;
-@@ -479,6 +551,52 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+@@ -484,6 +560,52 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
          },
      };
  }
@@ -1515,7 +1651,7 @@ index 7178a02..3559201 100644
      return (cacheToken !== undefined &&
          extensionCacheCwd === cacheToken.cwd &&
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
-index 4228ed2..9c6a288 100644
+index f1396e2..10402dc 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js
 @@ -213,6 +213,9 @@ export class ExtensionRunner {
@@ -1528,7 +1664,7 @@ index 4228ed2..9c6a288 100644
          this.runtime.sendMessage = actions.sendMessage;
          this.runtime.sendUserMessage = actions.sendUserMessage;
          this.runtime.appendEntry = actions.appendEntry;
-@@ -770,7 +773,8 @@ export class ExtensionRunner {
+@@ -771,7 +774,8 @@ export class ExtensionRunner {
          };
          return context;
      }
@@ -1538,7 +1674,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let entries = [];
          let shouldContinue = false;
-@@ -825,6 +829,10 @@ export class ExtensionRunner {
+@@ -826,6 +830,10 @@ export class ExtensionRunner {
              event.type === "session_before_tree");
      }
      async emit(event) {
@@ -1549,7 +1685,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let result;
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
-@@ -853,7 +861,8 @@ export class ExtensionRunner {
+@@ -854,7 +862,8 @@ export class ExtensionRunner {
          return result;
      }
      /** Returns the event's own action unless a handler overrides it; the last override wins. */
@@ -1559,7 +1695,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let action = event.action;
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
-@@ -875,7 +884,8 @@ export class ExtensionRunner {
+@@ -876,7 +885,8 @@ export class ExtensionRunner {
          }
          return action;
      }
@@ -1569,7 +1705,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let currentMessage = event.message;
          let modified = false;
-@@ -911,7 +921,8 @@ export class ExtensionRunner {
+@@ -912,7 +922,8 @@ export class ExtensionRunner {
          }
          return modified ? currentMessage : undefined;
      }
@@ -1579,7 +1715,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          const currentEvent = { ...event };
          let modified = false;
-@@ -968,7 +979,8 @@ export class ExtensionRunner {
+@@ -969,7 +980,8 @@ export class ExtensionRunner {
              usage: currentEvent.usage,
          };
      }
@@ -1589,7 +1725,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let result;
          for (const { handlers } of snapshotEventHandlers(this.extensions, "tool_call")) {
-@@ -984,7 +996,8 @@ export class ExtensionRunner {
+@@ -985,7 +997,8 @@ export class ExtensionRunner {
          }
          return result;
      }
@@ -1599,7 +1735,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "user_bash")) {
              for (const handler of handlers) {
-@@ -1017,7 +1030,8 @@ export class ExtensionRunner {
+@@ -1018,7 +1031,8 @@ export class ExtensionRunner {
       * only and Pi restores the prompt and tool state after each; `context_with_system`
       * handlers then see the full transcript and their output is used as returned.
       */
@@ -1609,7 +1745,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let currentMessages = structuredClone(messages);
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context")) {
-@@ -1077,7 +1091,8 @@ export class ExtensionRunner {
+@@ -1078,7 +1092,8 @@ export class ExtensionRunner {
          }
          return currentMessages;
      }
@@ -1619,7 +1755,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          let currentPayload = payload;
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_request")) {
-@@ -1106,7 +1121,8 @@ export class ExtensionRunner {
+@@ -1107,7 +1122,8 @@ export class ExtensionRunner {
          }
          return currentPayload;
      }
@@ -1629,7 +1765,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_headers")) {
              for (const handler of handlers) {
-@@ -1132,7 +1148,8 @@ export class ExtensionRunner {
+@@ -1133,7 +1149,8 @@ export class ExtensionRunner {
          }
          return headers;
      }
@@ -1639,7 +1775,7 @@ index 4228ed2..9c6a288 100644
          const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
          const renderCurrentSystemPrompt = () => buildSystemPrompt(currentOptions);
          const ctx = Object.defineProperties({}, Object.getOwnPropertyDescriptors(this.createContext()));
-@@ -1176,7 +1193,8 @@ export class ExtensionRunner {
+@@ -1177,7 +1194,8 @@ export class ExtensionRunner {
          }
          return { messages, systemPromptOptions: currentOptions };
      }
@@ -1649,7 +1785,7 @@ index 4228ed2..9c6a288 100644
          const ctx = this.createContext();
          const skillPaths = [];
          const promptPaths = [];
-@@ -1212,7 +1230,8 @@ export class ExtensionRunner {
+@@ -1213,7 +1231,8 @@ export class ExtensionRunner {
          return { skillPaths, promptPaths, themePaths };
      }
      /** Emit input event. Transforms chain, "handled" short-circuits. */
@@ -1660,10 +1796,10 @@ index 4228ed2..9c6a288 100644
          let currentText = text;
          let currentImages = images;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
-index 7ef5e92..4a5b841 100644
+index 0f5e4d7..f8f3f31 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
-@@ -624,6 +624,8 @@ export interface SessionBeforeForkEvent {
+@@ -625,6 +625,8 @@ export interface SessionBeforeForkEvent {
  }
  /** Fired before context compaction (can be cancelled or customized) */
  export interface SessionBeforeCompactEvent {
@@ -1672,7 +1808,7 @@ index 7ef5e92..4a5b841 100644
      type: "session_before_compact";
      preparation: CompactionPreparation;
      branchEntries: SessionEntry[];
-@@ -1647,6 +1649,9 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
+@@ -1607,6 +1609,9 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
   * Contains flag values (defaults set during registration, CLI values set after).
   */
  export interface ExtensionRuntimeState {
@@ -1682,7 +1818,7 @@ index 7ef5e92..4a5b841 100644
      flagValues: Map<string, boolean | string>;
      /** Legacy provider-config registrations queued during extension loading, processed when runner binds. */
      pendingProviderRegistrations: Array<{
-@@ -1696,6 +1701,9 @@ export interface ExtensionRuntimeState {
+@@ -1656,6 +1661,9 @@ export interface ExtensionRuntimeState {
   * Provided to runner.initialize(), copied into the shared runtime.
   */
  export interface ExtensionActions {
@@ -1693,10 +1829,10 @@ index 7ef5e92..4a5b841 100644
      sendUserMessage: SendUserMessageHandler;
      appendEntry: AppendEntryHandler;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
-index c042aaf..4dc3c23 100644
+index 36dd4d1..c947a03 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
-@@ -259,7 +259,7 @@ export declare class SessionManager {
+@@ -268,7 +268,7 @@ export declare class SessionManager {
       * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
       */
      private _hasConversation;
@@ -1705,7 +1841,7 @@ index c042aaf..4dc3c23 100644
      private _appendEntry;
      /** Append a message as child of current leaf, then advance leaf. Returns entry id.
       * Does not allow writing CompactionSummaryMessage and BranchSummaryMessage directly.
-@@ -277,7 +277,7 @@ export declare class SessionManager {
+@@ -286,7 +286,7 @@ export declare class SessionManager {
      /** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
      appendCompaction<T = unknown>(summary: string, firstKeptEntryId: string | null, tokensBefore: number, details?: T, fromHook?: boolean, usage?: Usage): string;
      /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
@@ -1715,7 +1851,7 @@ index c042aaf..4dc3c23 100644
      appendSessionInfo(name: string): string;
      /** Get the current session name from the latest session_info entry, if any. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
-index 129679c..6c08de6 100644
+index af9485d..ca16db9 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 @@ -1,6 +1,6 @@
@@ -1724,9 +1860,9 @@ index 129679c..6c08de6 100644
 -import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
 +import { appendFileSync, closeSync, constants, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
  import { readdir, stat } from "fs/promises";
- import { basename, join, resolve } from "path";
+ import { basename, dirname, join } from "path";
  import { createInterface } from "readline";
-@@ -805,7 +805,10 @@ export class SessionManager {
+@@ -820,7 +820,10 @@ export class SessionManager {
      _hasConversation() {
          return this.fileEntries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
      }
@@ -1738,7 +1874,7 @@ index 129679c..6c08de6 100644
          if (!this.persist || !this.sessionFile)
              return;
          if (!this.flushed) {
-@@ -823,16 +826,17 @@ export class SessionManager {
+@@ -839,16 +842,17 @@ export class SessionManager {
              this.flushed = true;
          }
          else {
@@ -1759,7 +1895,7 @@ index 129679c..6c08de6 100644
          }
          catch (error) {
              // Keep memory in line with the file: an entry that was not written must not become the
-@@ -923,7 +927,7 @@ export class SessionManager {
+@@ -939,7 +943,7 @@ export class SessionManager {
          return entry.id;
      }
      /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
@@ -1768,7 +1904,7 @@ index 129679c..6c08de6 100644
          const entry = {
              type: "custom",
              customType,
-@@ -932,7 +936,7 @@ export class SessionManager {
+@@ -948,7 +952,7 @@ export class SessionManager {
              parentId: this.leafId,
              timestamp: new Date().toISOString(),
          };
@@ -1778,7 +1914,7 @@ index 129679c..6c08de6 100644
      }
      /** Append a session info entry (e.g., display name). Returns entry id. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
-index 1acc34b..6dec179 100644
+index bafaa8b..7bd6ff7 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
 @@ -15,7 +15,7 @@ export declare const SETTINGS_DEFAULTS: {
@@ -1791,7 +1927,7 @@ index 1acc34b..6dec179 100644
          readonly maxAgentDelayMs: 60000;
          readonly provider: {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js
-index e6e458c..8709980 100644
+index 4ccca3b..455fd46 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.js
 @@ -16,7 +16,7 @@ export const SETTINGS_DEFAULTS = {
@@ -1804,7 +1940,7 @@ index e6e458c..8709980 100644
          maxAgentDelayMs: DEFAULT_MAX_AGENT_RETRY_DELAY_MS,
          provider: {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js
-index 6b9c06c..2819099 100644
+index 6b9c06c..e70d3d5 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/tool-definition-wrapper.js
 @@ -1,4 +1,5 @@
@@ -1826,7 +1962,7 @@ index 6b9c06c..2819099 100644
  }
  /** Wrap multiple ToolDefinitions into AgentTools for the core runtime. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
-index 2ee96fa..1bd50b7 100644
+index ba5ff5a..fb82ab5 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
 @@ -30,7 +30,23 @@ import { type LoadedMcpConfig, type McpServerConfigPatch, type McpServerEntry }
@@ -1854,10 +1990,10 @@ index 2ee96fa..1bd50b7 100644
      loadConfig?: (ctx: ExtensionContext) => LoadedMcpConfig;
      /** Defaults to stdio and streamable HTTP transports built from the server config. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-index 073dcb0..c43ce02 100644
+index cd92325..d150dd7 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-@@ -230,9 +230,33 @@ export function createMcpExtension(options = {}) {
+@@ -242,9 +242,33 @@ export function createMcpExtension(options = {}) {
              return work;
          };
          const listeners = new Set();
@@ -1891,7 +2027,7 @@ index 073dcb0..c43ce02 100644
          };
          const subscribe = (listener) => {
              listeners.add(listener);
-@@ -414,15 +438,23 @@ export function createMcpExtension(options = {}) {
+@@ -432,15 +456,23 @@ export function createMcpExtension(options = {}) {
              if (activate.length > 0)
                  pi.setActiveTools([...active, ...activate]);
              const reachable = [...active, ...activate];
@@ -1919,19 +2055,7 @@ index 073dcb0..c43ce02 100644
          };
          /**
           * Stored tokens of servers waiting for a sign-in, as they were when the sign-in was needed.
-@@ -463,8 +495,10 @@ export function createMcpExtension(options = {}) {
-                 providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
-                 log: getServerLog(runtime),
-                 onTools: (connection) => {
--                    if (isCurrent())
-+                    if (isCurrent()) {
-                         registerTools(connection);
-+                        emitChange();
-+                    }
-                 },
-                 onChange: (connection) => {
-                     if (isCurrent())
-@@ -486,6 +520,7 @@ export function createMcpExtension(options = {}) {
+@@ -504,6 +536,7 @@ export function createMcpExtension(options = {}) {
              const { signal } = session;
              const attempt = Symbol();
              server.attempt = attempt;
@@ -1939,7 +2063,7 @@ index 073dcb0..c43ce02 100644
              const isCurrent = () => !signal.aborted && server.attempt === attempt && isEnabled(server) && servers.includes(server);
              const ready = (async () => {
                  await after;
-@@ -496,7 +531,12 @@ export function createMcpExtension(options = {}) {
+@@ -514,7 +547,12 @@ export function createMcpExtension(options = {}) {
                      return;
                  await connection.getClient().catch(() => undefined);
              })();
@@ -1953,7 +2077,7 @@ index 073dcb0..c43ce02 100644
              return ready;
          };
          /** Wait for the latest connection attempts, including ones queued while waiting, or an abort. */
-@@ -967,7 +1007,22 @@ export function createMcpExtension(options = {}) {
+@@ -989,7 +1027,22 @@ export function createMcpExtension(options = {}) {
              ctx.ui.notify(`Signed in to MCP server "${name}" (${server.connection?.tools.length ?? 0} tools).`, "info");
          };
          pi.on("session_start", (_event, ctx) => {
@@ -1977,7 +2101,7 @@ index 073dcb0..c43ce02 100644
              configErrors = loaded.errors;
              projectConfig = loaded.projectConfig;
              autoEnableCodemode = loaded.autoEnableCodemode ?? true;
-@@ -981,6 +1036,7 @@ export function createMcpExtension(options = {}) {
+@@ -1003,6 +1056,7 @@ export function createMcpExtension(options = {}) {
              const registered = registeredServers();
              overridden = registered.overridden;
              servers = [...loaded.servers.map((entry) => ({ entry })), ...registered.servers];
@@ -1985,7 +2109,7 @@ index 073dcb0..c43ce02 100644
              emitChange();
              // Codemode or tool_search is activated from the config: the first prompt does not wait for
              // servers whose tools are not declared to the model, and scripts or searches wait for them.
-@@ -1110,6 +1166,8 @@ export function createMcpExtension(options = {}) {
+@@ -1144,6 +1198,8 @@ export function createMcpExtension(options = {}) {
              reportProblems(ctx, connecting);
          });
          pi.on("session_shutdown", async () => {
@@ -1995,43 +2119,69 @@ index 073dcb0..c43ce02 100644
              const closing = connections();
              servers = [];
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
-index bad9188..9bad6e0 100644
+index 2041fff..57bda18 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
-@@ -226,6 +226,11 @@ export class McpServerConnection {
+@@ -237,6 +237,8 @@ export class McpServerConnection {
      }
      /** Connect again with fresh credentials, for example after signing in. */
      async reconnect() {
-+        if (!this.closed) {
-+            this.state = "connecting";
-+            this.error = undefined;
-+            this.changed();
-+        }
++        if (!this.closed)
++            this.markConnecting();
          await this.opening?.catch(() => undefined);
          if (this.client)
              await this.dropClient(this.client);
-@@ -259,6 +264,7 @@ export class McpServerConnection {
+@@ -255,6 +257,13 @@ export class McpServerConnection {
+         return (error instanceof McpOAuthAuthorizationRequiredError ||
+             (this.authProvider !== undefined && error instanceof McpAuthRequiredError));
+     }
++    markConnecting() {
++        if (this.state === "connecting" && this.error === undefined)
++            return;
++        this.state = "connecting";
++        this.error = undefined;
++        this.changed();
++    }
+     markNeedsAuth() {
+         this.state = "needs-auth";
+         this.error = undefined;
+@@ -269,8 +278,7 @@ export class McpServerConnection {
+         await client.close().catch(() => undefined);
      }
      async open() {
-         this.state = "connecting";
-+        this.error = undefined;
-         this.changed();
+-        this.state = "connecting";
+-        this.changed();
++        this.markConnecting();
          const retries = "url" in this.entry.config ? CONNECT_RETRY_DELAYS_MS : [];
-         for (let attempt = 0;; attempt++) {
+         const configured = this.entry.config.protocol;
+         let protocol = configured ?? "auto";
+@@ -424,9 +432,12 @@ export class McpServerConnection {
+             if (this.client !== client || this.closed)
+                 return;
+             this.tools = tools;
++            this.error = undefined;
+             this.onTools(this);
+         }
+         catch (error) {
++            if (this.client !== client || this.closed)
++                return;
+             this.error = `Failed to refresh tools: ${errorMessage(error)}`;
+         }
+         this.changed();
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
-index bb8acdb..a2db66a 100644
+index 69cd52b..55da200 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 @@ -1,14 +1,14 @@
  export { type Args, parseArgs } from "./cli/args.ts";
  export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
 -export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
-+export { AgentSession, markRuntimeStreamFunction, type SessionIdleLease, type AgentSessionConfig, type CompactionPause, type CompactionRequestPolicy, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
++export { AgentSession, markRuntimeStreamFunction, type SessionIdleLease, type CompactionRequestPolicy, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
  export { readStoredCredential } from "./core/auth-storage.ts";
  export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
  export { type BranchPreparation, type BranchSummaryResult, type CollectEntriesResult, type CompactionResult, type CutPointResult, calculateContextTokens, collectEntriesForBranchSummary, compact, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type FileOperations, findCutPoint, findTurnStartIndex, type GenerateBranchSummaryOptions, generateBranchSummary, generateSummary, generateSummaryWithUsage, getLastAssistantUsage, prepareBranchEntries, serializeConversation, shouldCompact, } from "./core/compaction/index.ts";
  export { createEventBus, type EventBus, type EventBusController } from "./core/event-bus.ts";
- export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, EditToolCallEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, GrepToolCallEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PowerShellToolCallEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, RegisteredCommand, RegisteredTool, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SlashCommandInfo, SlashCommandSource, SourceInfo, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, } from "./core/extensions/index.ts";
+ export type { AfterProviderResponseEvent, AgentActivityOutcome, AgentBeforeSettleEvent, AgentBeforeSettleEventResult, AgentEndEvent, AgentSettledEvent, AgentStartEvent, AgentToolResult, AgentToolUpdateCallback, AppKeybinding, AutocompleteProviderFactory, BashToolCallEvent, BeforeAgentStartCustomEvent, BeforeAgentStartEvent, BeforeAgentStartEventResult, BeforeAgentStartUserEvent, BeforeProviderHeadersEvent, BeforeProviderRequestEvent, BeforeProviderRequestEventResult, BoundaryContextPreview, BoundaryResult, BoundaryState, BuildSystemPromptOptions, CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult, CompactionEntryDraft, CompactOptions, ContextEditEntryDraft, ContextEvent, ContextEventResult, ContextUsage, ContextWithSystemEvent, CustomEntryDraft, CustomMessageEntryDraft, CustomToolCallEvent, EditToolCallEvent, EntryRenderer, EntryRenderOptions, ExecOptions, ExecResult, ExecuteToolOptions, Extension, ExtensionActions, ExtensionAPI, ExtensionCommandContext, ExtensionCommandContextActions, ExtensionContext, ExtensionContextActions, ExtensionError, ExtensionEvent, ExtensionFactory, ExtensionFlag, ExtensionHandler, ExtensionRuntime, ExtensionShortcut, ExtensionToolContext, ExtensionUIContext, ExtensionUIDialogOptions, ExtensionVirtualModel, ExtensionWidgetOptions, FindToolCallEvent, GrepToolCallEvent, InlineExtension, InputEvent, InputEventResult, InputSource, KeybindingHints, KeybindingsManager, LoadExtensionsResult, LsToolCallEvent, MarkdownMessageType, MarkdownTransformContext, MarkdownTransformer, MarkdownTransformerOptions, MarkdownTransformerRegistration, McpServersChangeEvent, MessageEndEvent, MessageEndEventResult, MessageRenderer, MessageRenderOptions, MessageStartEvent, MessageUpdateEvent, ModelSelectEvent, ModelSelectSource, NormalizedBuildSystemPromptOptions, PowerShellToolCallEvent, ProjectTrustContext, ProjectTrustEvent, ProjectTrustEventDecision, ProjectTrustEventResult, ProjectTrustHandler, ProviderConfig, ProviderModelConfig, ProviderStreamEvent, ReadToolCallEvent, RegisteredCommand, RegisteredTool, ResolvedCommand, ResourcesDiscoverEvent, ResourcesDiscoverResult, SessionBeforeCompactEvent, SessionBeforeCompactResult, SessionBeforeForkEvent, SessionBeforeForkResult, SessionBeforeSwitchEvent, SessionBeforeSwitchResult, SessionBeforeTreeEvent, SessionBeforeTreeResult, SessionBoundaryDraft, SessionCompactEvent, SessionCompactFailedEvent, SessionInfoChangedEvent, SessionShutdownEvent, SessionStartEvent, SessionTreeEvent, SlashCommandInfo, SlashCommandSource, SourceInfo, TerminalInputHandler, ThinkingLevelSelectEvent, ToolAnnotations, ToolCallEvent, ToolCallEventResult, ToolDefinition, ToolExecutionEndEvent, ToolExecutionMode, ToolExecutionStartEvent, ToolExecutionUpdateEvent, ToolExposure, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace, ToolRendererResolver, ToolRenderers, ToolRenderResultOptions, ToolResultEvent, ToolResultEventResult, TurnEndEvent, TurnEndEventResult, TurnStartEvent, UIPromptEndEvent, UIPromptKind, UIPromptStartEvent, UsageRecord, UserBashEvent, UserBashEventResult, WidgetPlacement, WorkingIndicatorOptions, WriteToolCallEvent, } from "./core/extensions/index.ts";
 -export { createExtensionRuntime, defineTool, discoverAndLoadExtensions, ExtensionRunner, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, wrapRegisteredTool, wrapRegisteredTools, } from "./core/extensions/index.ts";
 +export { createExtensionRuntime, inheritExtensionTools, defineTool, discoverAndLoadExtensions, ExtensionRunner, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, wrapRegisteredTool, wrapRegisteredTools, } from "./core/extensions/index.ts";
  export type { ReadonlyFooterDataProvider } from "./core/footer-data-provider.ts";
@@ -2050,7 +2200,7 @@ index bb8acdb..a2db66a 100644
  export { type MainOptions, main } from "./main.ts";
  export { InteractiveMode, type InteractiveModeOptions, type JsonAgentSessionEvent, type ModelInfo, type PrintModeOptions, RpcClient, type RpcClientOptions, type RpcCommand, type RpcEventListener, type RpcExtensionUIRequest, type RpcExtensionUIResponse, type RpcResponse, type RpcSessionState, runPrintMode, runRpcMode, } from "./modes/index.ts";
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
-index ab5cfcc..2e2f105 100644
+index 592c645..5b1400e 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.js
 @@ -2,12 +2,12 @@

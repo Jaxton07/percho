@@ -34,7 +34,7 @@ function uniqueParams(params: URLSearchParams): boolean {
 	return new Set(params.keys()).size === [...params.keys()].length;
 }
 
-/** Pinned to pi-ai 1.7.0's built-in flows. Unknown flows must use manual input.
+/** Callbacks supported by Percho's loopback listener. Unknown flows must use manual input.
  * OpenRouter uses callback_url, no state, and a random UUID path as its challenge.
  * PKCE alone is NOT a callback correlation token; never accept a fixed path without state.
  */

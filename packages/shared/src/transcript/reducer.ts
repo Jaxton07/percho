@@ -4,7 +4,7 @@ import { readChartDetails } from "../chart";
 import { readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
 import { modelGenerationStats } from "../model-generation";
-import type { ImageInput, SessionEvent } from "../session";
+import { type ImageInput, readLegacyCompactionPause, type SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
 import { extractSubagentRuns, subagentUiStatus } from "../subagent";
 import { sameSubagentData, sameSubagentUi } from "../subagent-equality";
@@ -419,6 +419,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				}),
 				phase: "streaming",
 				agentActive: true,
+				compactionPause: null,
 				streaming: emptyStreaming(),
 				// 新 run 开工：上一 run 的定格戳作废（防旧戳被 max 到新轮）
 				runEndedAt: undefined,
@@ -897,11 +898,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			return state;
 		case "channel_wake_pause":
 			return { ...state, channelWakePause: event.pause };
-		case "compaction_pause":
-			return event.pause
+		case "compaction_pause": {
+			const pause = readLegacyCompactionPause(event.pause);
+			return pause
 				? {
 						...state,
-						compactionPause: event.pause,
+						compactionPause: pause,
 						compacting: false,
 						phase: "idle",
 						agentActive: false,
@@ -909,6 +911,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						summarizationRetry: null,
 					}
 				: { ...state, compactionPause: null };
+		}
 		case "summarization_retry_scheduled":
 			return {
 				...state,

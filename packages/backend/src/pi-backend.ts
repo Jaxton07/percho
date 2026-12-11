@@ -1815,7 +1815,6 @@ export class PiBackend {
 			permissionMode: entry.modeRef.current,
 			streaming: entry.session.isStreaming,
 			compacting: entry.session.isCompacting,
-			compactionPause: entry.session.compactionPause,
 			channelWakePause: this.wakePauses.get(entry.session.sessionId) ?? null,
 		}));
 	}
@@ -1875,7 +1874,6 @@ export class PiBackend {
 			sequence: live.sequence,
 			transcript: {
 				...transcript,
-				compactionPause: entry.session.compactionPause ?? null,
 				pendingMessages: this.projectPendingMessages(entry),
 				todos: this.readTodos(entry),
 			},

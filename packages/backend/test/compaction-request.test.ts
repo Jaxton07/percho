@@ -72,7 +72,9 @@ async function fixture(
 		compaction?: NonNullable<Parameters<typeof SettingsManager.inMemory>[0]>["compaction"];
 	} = {},
 ) {
-	const root = resolve(import.meta.dirname, "../../../.local/tmp/compaction-request-tests");
+	const root = process.env.PERCHO_TEST_TMP_DIR
+		? resolve(process.env.PERCHO_TEST_TMP_DIR, "compaction-request")
+		: resolve(import.meta.dirname, "../../../.local/tmp/compaction-request-tests");
 	mkdirSync(root, { recursive: true });
 	const dir = mkdtempSync(`${root}/case-`);
 	const sm = SessionManager.create(dir, dir);
@@ -159,6 +161,25 @@ async function fixture(
 			normal = fn;
 		},
 	};
+}
+
+// Watch for an actual pause signal, not the former SDK getter that always returned null.
+function expectNoLegacyPause(events: readonly { type: string }[]): void {
+	expect(events).not.toContainEqual(expect.objectContaining({ type: "compaction_pause" }));
+}
+
+function expectSingleSummaryBeforeDispatch(requests: Awaited<ReturnType<typeof fixture>>["requests"]) {
+	const parts = requests.map((request) => {
+		if (!request.summary) return "dispatch";
+		return JSON.stringify(request.messages).includes("Create a concise checkpoint of the user's request")
+			? "turn prefix"
+			: "history";
+	});
+	// A split turn can require two different requests, but never repeat either part.
+	expect([
+		["history", "dispatch"],
+		["history", "turn prefix", "dispatch"],
+	]).toContainEqual(parts);
 }
 
 function deferred<T>() {
@@ -294,7 +315,7 @@ describe("compaction cross-scenario regressions", () => {
 			f.requests.length = 0;
 			f.setNormal(async () => answer("continued", 100));
 			await f.session.prompt("continue after selection");
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(f.requests.map((request) => request.summary)).toEqual([false]);
 		},
 	);
@@ -320,7 +341,7 @@ describe("compaction cross-scenario regressions", () => {
 			f.requests.length = 0;
 			f.setNormal(async () => ({ ...answer("recovered", 100), model: selected.id }));
 			await f.session.prompt("manual continuation");
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(f.requests.map((request) => request.summary)).toEqual([false]);
 		},
 	);
@@ -341,8 +362,46 @@ describe("compaction cross-scenario regressions", () => {
 			f.requests.length = 0;
 			f.setNormal(async () => answer("continued", 100));
 			await f.session.prompt("virtual selection continuation");
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(f.requests.map((request) => request.summary)).toEqual([false]);
+		},
+	);
+
+	it.each(["disabled", "uninstalled"] as const)(
+		"uses actual response usage, not later appended context, at the native threshold (%s policy)",
+		async (policy) => {
+			const f = await fixture({ enabled: false, usage: 100, compaction: { reserveTokens: 40_000 } });
+			if (policy === "disabled") f.session.setCompactionPolicy({ ...f.policy, enabled: () => false });
+			f.setNormal(async () => answer("at the native boundary", 159_999));
+			f.session.subscribe((event) => {
+				if (event.type === "agent_end") {
+					f.sm.appendCustomMessageEntry("late-context", "Context for a future request".repeat(50), false);
+				}
+			});
+			await f.session.prompt("complete this request");
+			expect(f.requests.map((request) => request.summary)).toEqual([false]);
+			expect(f.events.some((event) => event.type === "compaction_start")).toBe(false);
+		},
+	);
+
+	it.each([false, true])(
+		"waits for the actual virtual route before evaluating a new request's context budget (guard: %s)",
+		async (enabled) => {
+			const f = await fixture({ enabled, usage: 190_000 });
+			const next = { ...model, id: "new-physical-model", provider: "other-provider" };
+			f.session.modelRuntime.resolveModel = async (_selection, _messages, { reason }) => ({
+				model: reason === "direct" ? model : next,
+				thinkingLevel: "off",
+			});
+			await f.session.setModel(virtualModel());
+			f.setNormal(async () => ({
+				...answer("new route reply", 100),
+				model: next.id,
+				provider: next.provider,
+			}));
+			await f.session.prompt("route this to the other provider");
+			expect(f.requests.map((request) => [request.summary, request.model.id])).toEqual([[false, next.id]]);
+			expect(f.events.some((event) => event.type === "compaction_start")).toBe(false);
 		},
 	);
 
@@ -368,7 +427,7 @@ describe("compaction cross-scenario regressions", () => {
 				return { ...answer("route reply", 100), model: nextModel.id };
 			});
 			await f.session.prompt("pending input ".repeat(3_000));
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(f.requests.map((request) => request.summary)).toEqual([false]);
 			const usage = f.session.getContextUsage();
 			expect(usageAtDispatch?.contextWindow).toBe(nextModel.contextWindow);
@@ -427,7 +486,7 @@ describe("compaction cross-scenario regressions", () => {
 				};
 			});
 			await f.session.prompt("request on new route");
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(usageAtDispatch?.contextWindow).toBe(nextModel.contextWindow);
 			expect(usageAtDispatch?.tokens).toBeLessThan(20_000);
 			expect(f.session.getContextUsage()?.contextWindow).toBe(nextModel.contextWindow);
@@ -446,7 +505,7 @@ describe("compaction cross-scenario regressions", () => {
 		expect(f.session.getContextUsage()?.tokens).toBeGreaterThan(160_000);
 		f.requests.length = 0;
 		await f.session.prompt("over threshold again");
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.requests.map((request) => request.summary)).toEqual([false]);
 	});
 
@@ -456,7 +515,7 @@ describe("compaction cross-scenario regressions", () => {
 		f.session.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 20_000 } });
 		await f.session.setModel({ ...model, id: "new-model" });
 		await f.session.prompt("new input ".repeat(100_000));
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.requests.filter((request) => !request.summary)).toHaveLength(1);
 	});
 
@@ -473,7 +532,7 @@ describe("compaction cross-scenario regressions", () => {
 		expect(f.requests).toEqual([]);
 		expect(f.session.agent.getQueuedMessages()).toEqual([]);
 		expect(f.session.isIdle).toBe(true);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(JSON.stringify(f.sm.buildSessionProjection().messages)).toContain("unique human requirement");
 		const terminal = f.sm.getBranch().at(-1);
 		if (terminal?.type !== "message" || terminal.message.role !== "assistant") throw Error("no failure");
@@ -549,7 +608,7 @@ describe("compaction cross-scenario regressions", () => {
 				expect(JSON.stringify(f.sm.buildSessionProjection().messages)).toContain("late route failure");
 				expect(f.session.getFollowUpMessages()).toEqual([]);
 			}
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(f.session.isIdle).toBe(true);
 		},
 	);
@@ -570,7 +629,7 @@ describe("compaction cross-scenario regressions", () => {
 				return update ?? undefined;
 			};
 			await f.session.prompt("withdraw this paused directive");
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(JSON.stringify(f.requests[0].messages)).toContain("withdraw this paused directive");
 			await f.session.abort();
 			await f.session.sendUserMessage("withdraw queued directive", { deliverAs: "followUp" });
@@ -598,7 +657,7 @@ describe("compaction cross-scenario regressions", () => {
 		const before = f.requests.filter((request) => !request.summary).length;
 		await f.session.retryLastFailedTurn({ timestamp: terminal.message.timestamp, entryId: terminal.id });
 		expect(f.requests.filter((request) => !request.summary)).toHaveLength(before + 1);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.session.isIdle).toBe(true);
 	});
 
@@ -666,7 +725,7 @@ describe("request boundary compaction", () => {
 		expect(f.events.findIndex((e) => e.type === "compaction_end")).toBeLessThan(
 			f.events.findIndex((e) => e.type === "agent_settled"),
 		);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.session.settingsManager.getSettings()).toEqual(settings);
 		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
@@ -675,7 +734,6 @@ describe("request boundary compaction", () => {
 		const f = await fixture();
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("modify configuration");
-		expect(f.session.compactionPause).toBeNull();
 		expect(f.sm.getBranch().some((e) => e.type === "compaction")).toBe(false);
 		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
 		expect(JSON.stringify(f.requests[1].messages).split("modify configuration")).toHaveLength(2);
@@ -683,7 +741,7 @@ describe("request boundary compaction", () => {
 			f.events.some((event) => event.type === "compaction_end" && event.errorMessage?.includes("401")),
 		).toBe(true);
 		expect(f.session.getFollowUpMessages()).toEqual([]);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.events.at(-1)?.type).toBe("agent_settled");
 		expect(f.session.isIdle).toBe(true);
 	});
@@ -714,23 +772,28 @@ describe("request boundary compaction", () => {
 			expect(attempts).toBe(1);
 			expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
 			expect(f.events.some((e) => e.type === "summarization_retry_scheduled")).toBe(false);
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 		},
 	);
 
 	it("attempts compaction before dispatching an oversized first input", async () => {
 		const f = await fixture({ usage: 100 });
-		await f.session.prompt("x".repeat(650_000));
-		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
-		expect(JSON.stringify(f.requests.at(-1)?.messages)).toContain("x".repeat(650_000));
-		expect(f.session.compactionPause).toBeNull();
+		const input = "x".repeat(650_000);
+		await f.session.prompt(input);
+		expectSingleSummaryBeforeDispatch(f.requests);
+		expect(
+			f.events.filter((e) => e.type === "compaction_start" || e.type === "compaction_end").map((e) => e.type),
+		).toEqual(["compaction_start", "compaction_end"]);
+		expect(f.sm.getBranch().filter((e) => e.type === "compaction")).toHaveLength(1);
+		expect(JSON.stringify(f.requests.at(-1)?.messages).split(input)).toHaveLength(2);
+		expectNoLegacyPause(f.events);
 	});
 
 	it("does not auto-compact or pause when the native switch is off", async () => {
 		const f = await fixture({ native: false });
 		await f.session.prompt("continue");
 		expect(f.requests.map((r) => r.summary)).toEqual([false]);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("does not retry the first split-summary part when retries are disabled", async () => {
@@ -805,10 +868,20 @@ describe("request boundary compaction", () => {
 			});
 			await f.session.prompt("use probe");
 			expect(execute).toHaveBeenCalledTimes(2);
-			expect(f.requests.map((r) => r.summary)).toEqual([false, false, true, false]);
-			const tools = f.events.flatMap((event, index) => (event.type === "tool_execution_end" ? [index] : []));
-			expect(tools).toHaveLength(2);
-			expect(f.events.findIndex((e) => e.type === "compaction_start")).toBeGreaterThan(tools[1]);
+			expect(f.requests.slice(0, 2).map((r) => r.summary)).toEqual([false, false]);
+			expectSingleSummaryBeforeDispatch(f.requests.slice(2));
+			const timeline = f.events.flatMap((e) =>
+				e.type === "tool_execution_end" || e.type === "compaction_start" || e.type === "compaction_end"
+					? [e.type]
+					: [],
+			);
+			expect(timeline).toEqual([
+				"tool_execution_end",
+				"tool_execution_end",
+				"compaction_start",
+				"compaction_end",
+			]);
+			expect(f.sm.getBranch().filter((e) => e.type === "compaction")).toHaveLength(1);
 		},
 	);
 
@@ -819,14 +892,14 @@ describe("request boundary compaction", () => {
 		await f.session.prompt("continue");
 		expect(parts).toBe(2);
 		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toEqual([]);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.requests.map((r) => r.summary)).toEqual([true, true, false]);
 	});
 
 	it("dispatches an oversized input after successful compaction without a host pause", async () => {
 		const f = await fixture();
 		await f.session.prompt("x".repeat(650_000));
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
 		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
 		expect(JSON.stringify(f.requests[1].messages)).toContain("x".repeat(650_000));
@@ -851,7 +924,7 @@ describe("request boundary compaction", () => {
 		expect(f.session.isIdle).toBe(true);
 		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
 		expect(f.requests.map((r) => r.summary)).toEqual([true]);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("consumes queued messages after overflow recovery failure without a host pause", async () => {
@@ -865,7 +938,7 @@ describe("request boundary compaction", () => {
 		});
 		f.setSummary(async () => answer("", 0, "401 Unauthorized"));
 		await f.session.prompt("continue");
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.requests.filter((r) => !r.summary)).toHaveLength(3);
 		expect(JSON.stringify(f.requests.at(-1)?.messages).split('queued"')).toHaveLength(2);
 		expect(f.session.getFollowUpMessages()).toEqual([]);
@@ -876,7 +949,7 @@ describe("request boundary compaction", () => {
 		f.setNormal(async () => answer("complete", 210_000));
 		await f.session.prompt("continue");
 		expect(f.requests.map((r) => r.summary)).toEqual([false, true]);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("commits a summary if the model changes before commit", async () => {
@@ -887,7 +960,7 @@ describe("request boundary compaction", () => {
 		});
 		await f.session.prompt("continue");
 		expect(f.sm.getBranch().some((e) => e.type === "compaction")).toBe(true);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.requests.map((r) => r.summary)).toEqual([true, false]);
 	});
 
@@ -912,7 +985,7 @@ describe("request boundary compaction", () => {
 		});
 		await f.session.prompt("continue");
 		expect(f.sm.getEntries().some((e) => e.type === "compaction")).toBe(true);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("reports no pause or queue after failure and allows idle GC", async () => {
@@ -930,7 +1003,10 @@ describe("request boundary compaction", () => {
 			dialogs: { dispose: () => {} },
 		} as never);
 		const count = f.requests.length;
-		expect(backend.getLoadedSessions()[0].compactionPause).toEqual(f.session.compactionPause);
+		expectNoLegacyPause(f.events);
+		const [summary] = backend.getLoadedSessions();
+		expect(summary).toMatchObject({ streaming: false, compacting: false, pendingMessages: [] });
+		expect(summary.compactionPause).toBeUndefined();
 		expect(backend.getSessionBaseline(f.session.sessionId).transcript).toMatchObject({
 			compactionPause: null,
 			pendingMessages: [],
@@ -990,7 +1066,7 @@ describe("request boundary compaction", () => {
 		await f.session.prompt("continue");
 		expect(f.requests.filter((r) => !r.summary)).toHaveLength(2);
 		expect(f.sm.getBranch().filter((e) => e.type === "compaction")).toHaveLength(1);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("keeps an already dispatched input after clearing the queue during preparation", async () => {
@@ -1026,7 +1102,7 @@ describe("request boundary compaction", () => {
 		await f.session.prompt("continue");
 		expect(f.requests).toHaveLength(1);
 		expect(JSON.stringify(f.requests[0].messages)).toContain("continue");
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.session.getFollowUpMessages()).toEqual([]);
 	});
 
@@ -1129,7 +1205,7 @@ describe("request boundary compaction", () => {
 				return update ?? undefined;
 			};
 			await f.session.prompt("retain this directive");
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			const image = { type: "image" as const, data: "isolated-image-data", mimeType: "image/png" };
 			f.session.agent.followUp({
 				role: "user",
@@ -1156,7 +1232,7 @@ describe("request boundary compaction", () => {
 		await f.session.setModel(virtualModel());
 		await f.session.prompt("first routed request");
 		await f.session.prompt("second routed request");
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.requests.map((request) => request.summary)).toEqual([false, false]);
 		expect(route).toHaveBeenCalledTimes(2);
 		expect(f.requests.every((request) => request.model.id === model.id)).toBe(true);
@@ -1224,7 +1300,7 @@ describe("request boundary compaction", () => {
 			await stopping;
 			expect(f.requests).toHaveLength(operation === "cancel" ? 0 : 1);
 			expect(f.session.isIdle).toBe(true);
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			if (operation === "cancel") expect(f.session.getFollowUpMessages()).toContain("pending routed input");
 			else expect(JSON.stringify(f.requests[0].messages)).toContain("pending routed input");
 		},
@@ -1253,10 +1329,18 @@ describe("request boundary compaction", () => {
 				await f.session.setModel(virtualModel());
 			}
 			await f.session.prompt("temporary summary preparation failure");
-			expect(preparations).toBe(2);
-			expect(f.events.filter((event) => event.type === "compaction_start")).toHaveLength(2);
+			// Missing normal-request auth leaves a failed response whose post-run
+			// budget is checked separately; the routed normal response succeeds.
+			const expected = phase === "auth" ? 2 : 1;
+			expect(preparations).toBe(expected);
+			expect(f.events.filter((event) => event.type === "compaction_start")).toHaveLength(expected);
+			expect(
+				f.events.filter(
+					(event) => event.type === "compaction_end" && event.errorMessage?.includes("fetch failed"),
+				),
+			).toHaveLength(expected);
 			expect(f.events.some((event) => event.type === "summarization_retry_scheduled")).toBe(false);
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 			expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
 		},
 	);
@@ -1273,7 +1357,7 @@ describe("request boundary compaction", () => {
 		expect(preparations).toBe(1);
 		expect(f.requests.map((request) => request.summary)).toEqual([true, true, false]);
 		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("reports permanent summary route failure and continues the normal request", async () => {
@@ -1288,10 +1372,16 @@ describe("request boundary compaction", () => {
 		};
 		await f.session.setModel(virtualModel());
 		await f.session.prompt("summary preparation should stop");
-		expect(preparations).toBe(2);
+		expect(preparations).toBe(1);
+		expect(f.events.filter((event) => event.type === "compaction_end")).toEqual([
+			expect.objectContaining({
+				errorMessage: expect.stringContaining("401 Unauthorized"),
+				willRetry: false,
+			}),
+		]);
 		expect(f.requests.map((request) => request.summary)).toEqual([false]);
 		expect(f.session.isIdle).toBe(true);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("checks the physical route after overflow recovery without a second compaction", async () => {
@@ -1312,7 +1402,7 @@ describe("request boundary compaction", () => {
 		expect(f.requests.map((request) => request.summary)).toEqual([false, true, false]);
 		expect(reasons).toEqual(["user", "direct", "retry"]);
 		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 	});
 
 	it("does not commit a summary after its slow route ignores cancellation and returns late", async () => {
@@ -1336,7 +1426,7 @@ describe("request boundary compaction", () => {
 		expect(f.requests.map((request) => request.summary)).toEqual([true]);
 		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
 		expect(f.events.some((event) => event.type === "summarization_retry_scheduled")).toBe(false);
-		expect(f.session.compactionPause).toBeNull();
+		expectNoLegacyPause(f.events);
 		expect(f.session.isIdle).toBe(true);
 	});
 	it.each(["sdk", "guard", "uninstalled"] as const)(
@@ -1350,7 +1440,7 @@ describe("request boundary compaction", () => {
 			await f.session.prompt("native routed request");
 			expect(route).toHaveBeenCalledTimes(1);
 			expect(f.requests.map((request) => request.summary)).toEqual([false]);
-			expect(f.session.compactionPause).toBeNull();
+			expectNoLegacyPause(f.events);
 		},
 	);
 });

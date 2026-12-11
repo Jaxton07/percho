@@ -82,7 +82,7 @@ async function withFixture(
 	}) => Promise<void>,
 	options: { nestedCwd?: boolean } = {},
 ) {
-	const base = resolve("../../.local/tmp/channel-wakeup");
+	const base = resolve(import.meta.dirname, "../../../.local/tmp/channel-wakeup");
 	mkdirSync(base, { recursive: true });
 	const dir = mkdtempSync(join(base, "case-"));
 	fixture.root = join(dir, "project");
