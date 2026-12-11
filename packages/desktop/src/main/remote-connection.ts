@@ -19,8 +19,8 @@ import {
 } from "@percho/backend";
 import {
 	compareRuntimeReleaseIds,
-	environmentEntityKey,
 	type EnvironmentRef,
+	environmentEntityKey,
 	isRemoteConnectionBusy,
 	isRemoteServiceStopped,
 	type LoadedSessionSummary,
