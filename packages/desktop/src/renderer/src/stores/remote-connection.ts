@@ -44,8 +44,15 @@ export interface RemoteProjectEntry {
 	cancelValidation: () => void;
 }
 
+/** Session recovery of the current SSH generation; null when no SSH link is connected. */
+export type RemoteSessionRecovery =
+	| { environment: EnvironmentRef; state: "recovering"; error?: string }
+	| { environment: EnvironmentRef; state: "ready" }
+	| { environment: EnvironmentRef; state: "failed"; error: string; retryAt: number };
+
 interface RemoteConnectionStore {
 	status: RemoteConnectionStatus;
+	sessionRecovery: RemoteSessionRecovery | null;
 	catalog: RemoteCatalogSnapshot;
 	lastChecks: Readonly<Record<string, SshPreflight>>;
 	getLastCheck: (connectionId: string) => SshPreflight | undefined;
@@ -96,19 +103,28 @@ function startSynchronization(
 	};
 	const attempt = async (token: number, retry: number): Promise<void> => {
 		try {
-			await synchronizeEnvironmentSessions(environment, token);
+			await synchronizeEnvironmentSessions(environment, token, () => {
+				if (current())
+					useRemoteConnectionStore.setState({ sessionRecovery: { environment, state: "ready" } });
+			});
 		} catch (error) {
 			if (!current()) return;
-			console.warn("Remote session synchronization failed", error);
-			if (retry === 0) pushToast("warning", "remote.syncFailed", errText(error));
 			// Keep mutations paused until a fresh summary succeeds. Disconnect cancels the retry.
-			synchronizationRetry = setTimeout(
-				() => {
-					synchronizationRetry = undefined;
-					if (current()) void attempt(invalidateEnvironmentSessions(environment), retry + 1);
-				},
-				Math.min(1000 * 2 ** Math.min(retry, 4), 10_000),
-			);
+			const detail = error instanceof Error ? error.message : String(error);
+			const delay = Math.min(1000 * 2 ** Math.min(retry, 4), 10_000);
+			if (retry === 0) console.warn("Remote session synchronization failed", { environment });
+			synchronizationRetry = setTimeout(() => {
+				synchronizationRetry = undefined;
+				if (!current()) return;
+				const next = invalidateEnvironmentSessions(environment);
+				useRemoteConnectionStore.setState({
+					sessionRecovery: { environment, state: "recovering", error: detail },
+				});
+				void attempt(next, retry + 1);
+			}, delay);
+			useRemoteConnectionStore.setState({
+				sessionRecovery: { environment, state: "failed", error: detail, retryAt: Date.now() + delay },
+			});
 		}
 	};
 	void attempt(generation, 0);
@@ -119,6 +135,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 	lastChecks: EMPTY_CHECKS,
 	getLastCheck: (id) => get().lastChecks[id],
 	status: { revision: -1, state: "disconnected" },
+	sessionRecovery: null,
 	catalog: { epoch: "", revision: -1, records: [], lastSuccessfulConnectionId: null },
 	acceptCatalog: (catalog) => {
 		const current = get().catalog;
@@ -195,23 +212,26 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		) {
 			lastChecks = { ...lastChecks, [id]: status.preflight };
 		}
-		set({ status, lastChecks });
-		if (environment && status.state === "connected") {
-			if (needsSynchronization) {
-				const update = status.runtimeUpdate ?? previous.runtimeUpdate;
-				const upgraded = update && update.fromReleaseId !== update.toReleaseId;
-				if (
-					!upgraded &&
-					previous.instanceId &&
-					status.instanceId &&
-					previous.instanceId !== status.instanceId
-				)
-					pushToast("warning", "remote.restarted");
-				const generation = invalidateEnvironmentSessions(environment);
-				startSynchronization(environment, generation);
-				void useProjectsStore.getState().load(environment);
-				void useSessionsStore.getState().loadModels(environment);
-			}
+		const recovery = needsSynchronization
+			? { environment, token: invalidateEnvironmentSessions(environment) }
+			: null;
+		set({
+			status,
+			lastChecks,
+			sessionRecovery: recovery
+				? { environment: recovery.environment, state: "recovering" }
+				: status.state === "connected" && environment
+					? get().sessionRecovery
+					: null,
+		});
+		if (recovery) {
+			const update = status.runtimeUpdate ?? previous.runtimeUpdate;
+			const upgraded = update && update.fromReleaseId !== update.toReleaseId;
+			if (!upgraded && previous.instanceId && status.instanceId && previous.instanceId !== status.instanceId)
+				pushToast("warning", "remote.restarted");
+			startSynchronization(recovery.environment, recovery.token);
+			void useProjectsStore.getState().load(recovery.environment);
+			void useSessionsStore.getState().loadModels(recovery.environment);
 		}
 	},
 	checkOperation: async (id) => {

@@ -142,6 +142,7 @@ it("uses independent local and remote retention budgets without subscription que
 	});
 	const results = await runEnvironmentSessionGc([LOCAL_ENVIRONMENT, remote], {
 		...deps,
+		availability: (environment) => environment,
 	});
 	expect(results[0]?.unloaded).toEqual(["a"]);
 	expect(results[1]?.unloaded).toEqual([key("a")]);
@@ -162,6 +163,7 @@ it("retains paused queues independently in local and remote environments", async
 	paused = reduceEvent(paused, { type: "compaction_pause", pause: { reason: "failed" } });
 	const results = await runEnvironmentSessionGc([LOCAL_ENVIRONMENT, remote], {
 		...deps,
+		availability: (environment) => environment,
 		entryOf: (id) =>
 			id === "idle"
 				? IDLE_ENTRY

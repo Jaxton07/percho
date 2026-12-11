@@ -108,27 +108,54 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	}
 
 	/** 按trim后的file单飞，失败一次提示且可重试；GC loadBundle:false保留现有transcript。 */
-	function ensureOpenSession(filePath: string, opts?: { loadBundle?: boolean }): Promise<SessionMeta | null> {
+	type OpenFlight = { promise: Promise<SessionMeta | null>; onBackgroundFailure?: () => void };
+	const openInFlight = new Map<string, OpenFlight>();
+	function ensureOpenSession(
+		filePath: string,
+		opts?: { loadBundle?: boolean; onBackgroundFailure?: () => void },
+	): Promise<SessionMeta | null> {
 		const key = filePath.trim();
 		const existing = openInFlight.get(key);
-		if (existing) return existing;
-		const promise: Promise<SessionMeta | null> = ensureOpenSessionInner(
-			key,
-			opts?.loadBundle !== false,
-			() => openInFlight.get(key) === promise,
-		).finally(() => {
-			if (openInFlight.get(key) === promise) openInFlight.delete(key);
-		});
-		openInFlight.set(key, promise);
-		return promise;
+		if (existing) {
+			// An explicit open joining background recovery still owns the normal user feedback.
+			if (!opts?.onBackgroundFailure) existing.onBackgroundFailure = undefined;
+			return existing.promise;
+		}
+		const notifyFailure = (error?: unknown, phase: "open" | "history" = "open") => {
+			if (flight.onBackgroundFailure) {
+				flight.onBackgroundFailure();
+				return;
+			}
+			const detail = errText(error);
+			if (error) console.error("打开或装载会话失败", error);
+			pushToast(
+				"warning",
+				phase === "open" && detail?.includes("CHANNEL_WAKE_PAUSED:")
+					? "toast.channelWakeOpenFailed"
+					: "toast.sessionOpenFailed",
+				detail,
+			);
+		};
+		const flight: OpenFlight = {
+			onBackgroundFailure: opts?.onBackgroundFailure,
+			promise: ensureOpenSessionInner(
+				key,
+				opts?.loadBundle !== false,
+				() => openInFlight.has(key) && openInFlight.get(key) === flight,
+				notifyFailure,
+			).finally(() => {
+				if (openInFlight.get(key) === flight) openInFlight.delete(key);
+			}),
+		};
+		openInFlight.set(key, flight);
+		return flight.promise;
 	}
-
-	const openInFlight = new Map<string, Promise<SessionMeta | null>>();
 
 	async function ensureOpenSessionInner(
 		filePath: string,
 		loadBundle: boolean,
 		isCurrent: () => boolean,
+		notifyFailure: (error?: unknown, phase?: "open" | "history") => void,
 	): Promise<SessionMeta | null> {
 		let meta: SessionMeta;
 		try {
@@ -145,7 +172,7 @@ export function createSessionLoader(ports: SessionDataPorts) {
 					if (!isCurrent()) return null;
 					const result = results[0];
 					if (result?.status !== "present" || !result.meta?.cwd) {
-						pushToast("warning", "toast.sessionOpenFailed");
+						notifyFailure();
 						return null;
 					}
 					known = result.meta;
@@ -158,15 +185,7 @@ export function createSessionLoader(ports: SessionDataPorts) {
 			}
 			meta = await getExecutionApi(filePath).openSession({ filePath });
 		} catch (error) {
-			console.error("打开会话失败", error);
-			if (!isCurrent()) return null;
-			pushToast(
-				"warning",
-				errText(error)?.includes("CHANNEL_WAKE_PAUSED:")
-					? "toast.channelWakeOpenFailed"
-					: "toast.sessionOpenFailed",
-				errText(error),
-			);
+			if (isCurrent()) notifyFailure(error);
 			return null;
 		}
 		// 数据先落：meta 进 tabs + LRU 打点 —— 这些与「谁抢到焦点」无关（由调用者的 token 决定）。
@@ -181,9 +200,7 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		} catch (error) {
 			// 会话已经打开了（后端在内存里、meta 在 tabs）：数据装载失败只能提示，
 			// 不能当成「打开失败」——否则用户点了行却什么都没发生。
-			console.error("装载会话数据失败", error);
-			if (!isCurrent()) return null;
-			pushToast("warning", "toast.sessionOpenFailed", errText(error));
+			if (isCurrent()) notifyFailure(error, "history");
 		}
 		return isCurrent() ? meta : null;
 	}

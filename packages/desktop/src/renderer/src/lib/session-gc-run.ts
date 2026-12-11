@@ -56,7 +56,6 @@ export async function runSessionGcRound(deps: SessionGcRoundDeps): Promise<Sessi
 			log("[session-gc] unload", sessionId, `reason=${reason}`);
 		} else {
 			refused.push(sessionId);
-			log("[session-gc] skipped", sessionId, `reason=${reason} refused-by-backend`);
 		}
 	}
 	return { skipped: null, unloaded, refused };
@@ -65,22 +64,30 @@ export async function runSessionGcRound(deps: SessionGcRoundDeps): Promise<Sessi
 /** The existing policy runs independently for each environment. */
 export async function runEnvironmentSessionGc(
 	environments: readonly EnvironmentRef[],
-	deps: SessionGcRoundDeps,
+	deps: SessionGcRoundDeps & {
+		/** Stable token for the current ready generation, or undefined while unavailable. */
+		availability: (environment: EnvironmentRef) => object | undefined;
+	},
 ): Promise<SessionGcRoundResult[]> {
 	return Promise.all(
-		environments.map((environment) =>
-			runSessionGcRound({
+		environments.flatMap((environment) => {
+			const token = deps.availability(environment);
+			if (!token) return [];
+			return runSessionGcRound({
 				...deps,
 				getOpen: () => {
 					const state = deps.getOpen();
 					return {
 						...state,
-						open: state.open.filter((session) =>
-							sameEnvironment(environmentEntityRef(session.sessionId).environment, environment),
-						),
+						open:
+							deps.availability(environment) !== token
+								? []
+								: state.open.filter((session) =>
+										sameEnvironment(environmentEntityRef(session.sessionId).environment, environment),
+									),
 					};
 				},
-			}),
-		),
+			});
+		}),
 	);
 }

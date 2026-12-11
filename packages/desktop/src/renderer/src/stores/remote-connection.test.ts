@@ -393,9 +393,9 @@ describe("remote synchronization recovery", () => {
 		useRemoteConnectionStore.setState({ status: { revision: 1, state: "disconnected" } });
 		useRemoteConnectionStore.getState().accept({ revision: 2, state: "connected", environment });
 		await Promise.resolve();
-		expect(synchronizeEnvironmentSessions).toHaveBeenCalledWith(environment, 1);
+		expect(synchronizeEnvironmentSessions).toHaveBeenCalledWith(environment, 1, expect.any(Function));
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(synchronizeEnvironmentSessions).toHaveBeenLastCalledWith(environment, 2);
+		expect(synchronizeEnvironmentSessions).toHaveBeenLastCalledWith(environment, 2, expect.any(Function));
 		expect(synchronizeEnvironmentSessions).toHaveBeenCalledTimes(2);
 	});
 	it("cancels a pending retry when the connection disappears without an environment", async () => {
