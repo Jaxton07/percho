@@ -145,6 +145,7 @@ jobs:
 
   windows-accept:
     needs: windows-build
+    if: ${{ !cancelled() && needs.windows-build.result == 'success' }}
     runs-on: windows-latest
     # Keep an in-step deadline so the failure-path upload can still run.
     timeout-minutes: 45

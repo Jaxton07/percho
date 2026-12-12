@@ -158,7 +158,7 @@ async function checkedDistributionFiles(buildOutput, platform, architectures, re
 	return files;
 }
 
-async function collectRelease(output, buildOutput, platform, release, files) {
+async function collectRelease(output, buildOutput, platform, architectures, release, files) {
 	if (platform === "darwin")
 		for (const file of files.filter((file) => file.endsWith(".dmg")))
 			await run("hdiutil", ["verify", join(buildOutput, file)]);
@@ -271,7 +271,7 @@ if (args.help) {
 			if (args.phase !== "verify") {
 				stage = "collect release artifacts";
 				files ??= await checkedDistributionFiles(buildOutput, platform, architectures, release);
-				await collectRelease(output, buildOutput, platform, release, files);
+				await collectRelease(output, buildOutput, platform, architectures, release, files);
 			}
 			accepted = true;
 		}
