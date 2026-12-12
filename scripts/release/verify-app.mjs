@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import { extractFile, listPackage } from "@electron/asar";
 import channels from "../../packages/desktop/build/app-channels.json" with { type: "json" };
 import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
@@ -26,7 +26,7 @@ export async function verifyApp(app, platform, release, runtimeManifest) {
 		const copies = entries.filter((entry) => entry === file || entry.endsWith(`/${file}`));
 		assert.ok(copies.length, `Missing packaged SDK dependency ${name}`);
 		for (const copy of copies) {
-			const pkg = JSON.parse(extractFile(archive, copy).toString("utf8"));
+			const pkg = JSON.parse(extractFile(archive, normalize(copy)).toString("utf8"));
 			assert.equal(pkg.version, PI_SDK_VERSION, `Packaged ${copy}`);
 		}
 	}
