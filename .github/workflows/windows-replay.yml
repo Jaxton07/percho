@@ -83,6 +83,7 @@ jobs:
         timeout-minutes: 15
         env:
           PERCHO_WINDOWS_PACKAGE_SHA: ${{ steps.compatible.outputs.packageSha256 }}
+          PERCHO_WINDOWS_BUILD_SHA: ${{ steps.compatible.outputs.buildSha }}
           PERCHO_WINDOWS_SCRIPT_SHA: ${{ steps.compatible.outputs.scriptSha }}
         run: npm run package:release -- --phase verify --arch x64 --candidate (Join-Path $env:RUNNER_TEMP windows-replay-candidate) --output .local/windows-replay-output
       - uses: actions/upload-artifact@v7
@@ -98,6 +99,7 @@ jobs:
         env:
           PERCHO_WINDOWS_SOURCE_RUN: ${{ steps.source.outputs.runId && format('{0}/{1}', steps.source.outputs.runId, steps.source.outputs.runAttempt) || 'unverified' }}
           PERCHO_WINDOWS_PACKAGE_SHA: ${{ steps.compatible.outputs.packageSha256 || 'unverified' }}
+          PERCHO_WINDOWS_BUILD_SHA: ${{ steps.compatible.outputs.buildSha || 'unverified' }}
           PERCHO_WINDOWS_SCRIPT_SHA: ${{ steps.compatible.outputs.scriptSha || 'unverified' }}
           PERCHO_WINDOWS_TIMELINE_URL: ${{ steps.timeline.outputs.artifact-url }}
         run: node scripts/ci/windows-summary.mjs

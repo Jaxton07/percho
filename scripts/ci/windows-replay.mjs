@@ -131,6 +131,7 @@ async function resolveSource() {
 // Package drivers, SDK versioning, build inputs, and workflow files are not on this list.
 const externalAcceptance = new Set([
 	"scripts/check-local-storage-startup.mjs",
+	"scripts/ci/windows-summary.mjs",
 	"scripts/ci/windows-timeline.mjs",
 	"scripts/fixtures/packaged-electron-cleanup.ps1",
 	"scripts/fixtures/packaged-mcp-identity.ps1",
@@ -274,7 +275,7 @@ async function verifyCandidate(dir) {
 				`- Source PR: #${pr}; CI run/attempt: ${runId}/${runAttempt}; artifact ID: ${source.artifactId}\n` +
 				`- Actions archive digest: \`${source.artifactDigest}\`\n` +
 				`- Frozen package SHA-256: \`${info.sha256}\`; build SHA: \`${buildSha}\`\n` +
-				`- Selected script SHA: \`${scriptSha}\`; replay merge base input: \`${currentBase}\`\n` +
+				`- Selected script SHA: \`${scriptSha}\`; pinned PR base SHA: \`${currentBase}\`\n` +
 				`- Input compatibility verified; acceptance must still run. This is not a full CI or release result.\n`,
 		);
 	}
