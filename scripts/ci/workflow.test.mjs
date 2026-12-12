@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
+import "./windows-replay.test.mjs";
 
 // Parse the actual Actions workflow; Ruby's standard YAML parser needs no npm install.
-const workflow = JSON.parse(
-	execFileSync(
-		"ruby",
-		["-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", ".github/workflows/ci.yml"],
-		{ encoding: "utf8" },
-	),
-);
+function readWorkflow(file) {
+	return JSON.parse(
+		execFileSync("ruby", ["-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", file], {
+			encoding: "utf8",
+		}),
+	);
+}
+const workflow = readWorkflow(".github/workflows/ci.yml");
 
 // Evaluate the workflow's actual expressions against representative Actions contexts.
 function evaluate(template, github) {
@@ -106,4 +108,42 @@ test("selected routes retain native checks, desktop build and complete full pack
 		assert.ok(jobs[name].needs.includes("route"));
 		assert.match(jobs[name].if, /route == 'full'/);
 	}
+});
+
+test("manual replay only verifies a pinned candidate on Windows and cannot provide full CI or publish", () => {
+	const replay = readWorkflow(".github/workflows/windows-replay.yml");
+	const events = replay.on ?? replay.true;
+	assert.deepEqual(Object.keys(events), ["workflow_dispatch"]);
+	assert.deepEqual(Object.keys(events.workflow_dispatch.inputs).sort(), [
+		"pr",
+		"run_attempt",
+		"run_id",
+		"script_sha",
+	]);
+	assert.deepEqual(replay.permissions, { actions: "read", contents: "read", "pull-requests": "read" });
+	assert.deepEqual(Object.keys(replay.jobs), ["windows-replay"]);
+	const job = replay.jobs["windows-replay"];
+	assert.equal(job["runs-on"], "windows-latest");
+	assert.match(job.if, /default_branch/);
+	assert.equal(job.permissions, undefined);
+	assert.equal(job.environment, undefined);
+	const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout"));
+	assert.equal(checkout.with["persist-credentials"], false);
+	const download = job.steps.find((step) => step.uses?.startsWith("actions/download-artifact"));
+	assert.match(download.with["artifact-ids"], /steps\.source\.outputs\.artifactId/);
+	assert.match(download.with["run-id"], /steps\.source\.outputs\.runId/);
+	assert.equal(download.with["digest-mismatch"], "error");
+	const gate = job.steps.find((step) => step.run?.includes("windows-replay.mjs verify"));
+	const run = job.steps.find((step) => step.run?.includes("--phase verify"));
+	assert.ok(job.steps.indexOf(download) < job.steps.indexOf(gate));
+	assert.ok(job.steps.indexOf(gate) < job.steps.indexOf(run));
+	assert.equal(run.if, undefined, "a failed gate must block acceptance");
+	assert.doesNotMatch(
+		JSON.stringify(replay),
+		/secrets\.|publish-release|--phase (?:accept|capture)|remote-runtime\.yml/,
+	);
+	assert.equal(workflow.jobs.desktop.uses, "./.github/workflows/desktop-package.yml");
+	assert.equal(workflow.jobs.runtime.uses, "./.github/workflows/remote-runtime.yml");
+	assert.ok(workflow.jobs["ci-summary"].needs.includes("release-bundle"));
+	assert.doesNotMatch(JSON.stringify(workflow), /windows-replay\.yml/);
 });

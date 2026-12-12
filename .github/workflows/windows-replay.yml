@@ -1,0 +1,103 @@
+name: Windows same-package replay (diagnostic)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number in this repository
+        required: true
+        type: string
+      run_id:
+        description: Source PR CI run ID
+        required: true
+        type: string
+      run_attempt:
+        description: Exact source run attempt that uploaded the candidate
+        required: true
+        type: string
+      script_sha:
+        description: Full commit SHA of the selected PR acceptance scripts
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  windows-replay:
+    name: Diagnose Windows candidate (not required CI)
+    # The provenance gate must come from the default branch, not the selected PR scripts.
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PERCHO_WINDOWS_TIMELINE: ${{ github.workspace }}/.local/windows-replay-evidence/timeline.jsonl
+      PERCHO_WINDOWS_TIMELINE_ARTIFACT: windows-replay-timeline-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Resolve source attempt and immutable artifact ID
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLAY_PR: ${{ inputs.pr }}
+          REPLAY_RUN_ID: ${{ inputs.run_id }}
+          REPLAY_RUN_ATTEMPT: ${{ inputs.run_attempt }}
+          REPLAY_SCRIPT_SHA: ${{ inputs.script_sha }}
+        run: node scripts/ci/windows-replay.mjs resolve
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.source.outputs.runId }}
+          artifact-ids: ${{ steps.source.outputs.artifactId }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ runner.temp }}/windows-replay-candidate
+      - name: Verify package identity, integrity and compatible merged inputs
+        id: compatible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLAY_SOURCE: ${{ toJSON(steps.source.outputs) }}
+        run: node scripts/ci/windows-replay.mjs verify (Join-Path $env:RUNNER_TEMP windows-replay-candidate)
+      - name: Select only the verified merged script tree
+        env:
+          REPLAY_TREE: ${{ steps.compatible.outputs.replayTree }}
+          REPLAY_BASE: ${{ steps.compatible.outputs.currentBase }}
+          REPLAY_SCRIPT: ${{ steps.compatible.outputs.scriptSha }}
+        run: |
+          $commit = git -c user.name=percho-replay -c user.email=percho-replay@example.invalid commit-tree $env:REPLAY_TREE -p $env:REPLAY_BASE -p $env:REPLAY_SCRIPT -m 'Local replay snapshot'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach $commit
+      - name: Install verifier dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify frozen Windows candidate (no build or release output)
+        timeout-minutes: 15
+        env:
+          PERCHO_WINDOWS_PACKAGE_SHA: ${{ steps.compatible.outputs.packageSha256 }}
+          PERCHO_WINDOWS_SCRIPT_SHA: ${{ steps.compatible.outputs.scriptSha }}
+        run: npm run package:release -- --phase verify --arch x64 --candidate (Join-Path $env:RUNNER_TEMP windows-replay-candidate) --output .local/windows-replay-output
+      - uses: actions/upload-artifact@v7
+        id: timeline
+        if: always()
+        with:
+          name: ${{ env.PERCHO_WINDOWS_TIMELINE_ARTIFACT }}
+          path: ${{ env.PERCHO_WINDOWS_TIMELINE }}
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Summarize diagnostic evidence
+        if: always() && steps.source.outcome != 'skipped'
+        env:
+          PERCHO_WINDOWS_SOURCE_RUN: ${{ steps.source.outputs.runId && format('{0}/{1}', steps.source.outputs.runId, steps.source.outputs.runAttempt) || 'unverified' }}
+          PERCHO_WINDOWS_PACKAGE_SHA: ${{ steps.compatible.outputs.packageSha256 || 'unverified' }}
+          PERCHO_WINDOWS_SCRIPT_SHA: ${{ steps.compatible.outputs.scriptSha || 'unverified' }}
+          PERCHO_WINDOWS_TIMELINE_URL: ${{ steps.timeline.outputs.artifact-url }}
+        run: node scripts/ci/windows-summary.mjs
