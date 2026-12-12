@@ -124,7 +124,7 @@ async function connect(port, child) {
 		if (message.error) call.reject(new Error(JSON.stringify(message.error)));
 		else call.resolve(message.result);
 	});
-	const send = (method, params = {}) =>
+	const send = (method, params = {}, sent) =>
 		new Promise((resolve, reject) => {
 			const key = ++id;
 			const timer = setTimeout(() => {
@@ -132,10 +132,22 @@ async function connect(port, child) {
 				reject(new Error(`CDP timeout: ${method}`));
 			}, 15000);
 			pending.set(key, { resolve, reject, timer });
-			socket.send(JSON.stringify({ id: key, method, params }));
+			try {
+				assert.equal(socket.readyState, WebSocket.OPEN, "Renderer CDP is not open");
+				socket.send(JSON.stringify({ id: key, method, params }));
+				sent?.();
+			} catch (error) {
+				pending.delete(key);
+				clearTimeout(timer);
+				reject(error);
+			}
 		});
-	const evaluate = async (expression) => {
-		const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+	const evaluate = async (expression, sent) => {
+		const result = await send(
+			"Runtime.evaluate",
+			{ expression, awaitPromise: true, returnByValue: true },
+			sent,
+		);
 		if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
 		return result.result.value;
 	};
@@ -551,10 +563,11 @@ async function runScenario(name, agent, action, timeline) {
 		child.stderr.destroy();
 		await cleanup("private log", () => writeFile(join(run, `${name}.log`), log));
 		timeline?.stderr(stderr, "native-stderr");
+		if (!failure && !cleanupError) timeline?.record("scenario-complete", "observed", "isolated-runner");
+		await cleanup("Windows acceptance evidence", () => timeline?.assertWritten());
 	}
 	if (failure) throw failure;
 	if (cleanupError) throw cleanupError;
-	timeline?.record("scenario-complete", "observed", "isolated-runner");
 }
 try {
 	const adopted = join(run, "agent-采用");

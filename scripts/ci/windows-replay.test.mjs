@@ -7,9 +7,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("windows-replay.mjs", import.meta.url));
-const sourceHead = "a".repeat(40);
-const script = "b".repeat(40);
-const currentBase = "c".repeat(40);
+const checkoutLogPath = "actions/jobs/321/steps/2/logs";
+const uploadLogPath = "actions/jobs/321/steps/8/logs";
+const checkoutUrl = "https://logs.example.invalid/checkout";
+const uploadUrl = "https://logs.example.invalid/upload";
 const repository = "example/project";
 const created = "2026-01-02T00:00:30Z";
 const candidate = {
@@ -21,7 +22,7 @@ const candidate = {
 	created_at: created,
 };
 
-function records() {
+function records({ sourceHead, buildSha, scriptSha: script, currentBase }) {
 	const repo = { full_name: repository };
 	const pr = { number: 42, base: { repo, sha: currentBase }, head: { repo, sha: script, ref: "fix" } };
 	return {
@@ -38,15 +39,22 @@ function records() {
 			conclusion: "failure",
 			head_sha: sourceHead,
 			pull_requests: [pr],
+			referenced_workflows: [
+				{ path: `${repository}/.github/workflows/desktop-package.yml@refs/pull/42/merge`, sha: buildSha },
+			],
 		},
 		"actions/runs/123/attempts/2/jobs?per_page=100&page=1": {
 			total_count: 1,
 			jobs: [
 				{
 					name: "desktop / windows-build",
+					id: 321,
+					run_id: 123,
 					steps: [
+						{ name: "Run actions/checkout@v7", conclusion: "success", number: 2 },
 						{
 							name: "Upload immutable candidate before acceptance",
+							number: 8,
 							conclusion: "success",
 							started_at: "2026-01-02T00:00:15Z",
 							completed_at: "2026-01-02T00:00:45Z",
@@ -57,51 +65,75 @@ function records() {
 		},
 		"actions/runs/123/artifacts?name=windows-candidate-123-2&per_page=100": {
 			total_count: 1,
-			artifacts: [structuredClone(candidate)],
+			artifacts: [{ ...candidate, workflow_run: { id: 123, head_sha: sourceHead } }],
 		},
+		[checkoutLogPath]: { redirect: checkoutUrl },
+		[uploadLogPath]: { redirect: uploadUrl },
+		[checkoutUrl]: [
+			`2026-01-02T00:00:10.1000000Z [command]"C:\\Program Files\\Git\\bin\\git.exe" -c protocol.version=2 fetch --depth=1 origin +${buildSha}:refs/remotes/pull/42/merge`,
+			'2026-01-02T00:00:10.1000001Z [command]"C:\\Program Files\\Git\\bin\\git.exe" log -1 --format=%H',
+			`2026-01-02T00:00:10.1000002Z ${buildSha}`,
+		].join("\n"),
+		[uploadUrl]: [
+			`SHA256 digest of uploaded artifact is ${candidate.digest.slice(7)}`,
+			`Artifact ${candidate.name} has been successfully uploaded! Final size is 1024 bytes. Artifact ID is ${candidate.id}`,
+		].join("\n"),
 	};
 }
 
-function resolveSource(fixture) {
+function resolveSource(gitFixture, fixture = records(gitFixture.source)) {
 	// Mock only the GitHub transport; every request must be scoped to this repository.
-	const preload = `globalThis.fetch = async (url) => {
+	const preload = `globalThis.fetch = async (url, options) => {
 		const records = ${JSON.stringify(fixture)};
 		const prefix = "https://api.github.com/repos/${repository}/";
-		if (!String(url).startsWith(prefix) || !(String(url).slice(prefix.length) in records)) {
-			throw new Error("Unexpected GitHub API request: " + url);
+		const key = String(url).replace(prefix, "");
+		if (!(key in records)) throw new Error("Unexpected GitHub API request");
+		const entry = records[key];
+		if (String(url).startsWith(prefix)) {
+			if (!options.headers.Authorization) throw new Error("Missing API authentication");
+			if (entry.redirect) return Response.redirect(entry.redirect, 302);
+			if (typeof entry.status === "number") return new Response(null, { status: entry.status });
+			return Response.json(entry);
 		}
-		return Response.json(records[String(url).slice(prefix.length)]);
+		if (options.headers?.Authorization) throw new Error("Leaked API authentication to storage");
+		return new Response(entry);
 	};`;
 	return spawnSync(
 		process.execPath,
 		["--import", `data:text/javascript,${encodeURIComponent(preload)}`, cli, "resolve"],
 		{
+			cwd: gitFixture.cwd,
 			encoding: "utf8",
 			env: {
+				...gitFixture.gitEnv,
+				GITHUB_OUTPUT: "",
+				GITHUB_STEP_SUMMARY: "",
+				GITHUB_SHA: gitFixture.source.scriptSha,
 				GITHUB_REPOSITORY: repository,
 				GITHUB_API_URL: "https://api.github.com",
 				GH_TOKEN: "synthetic-token",
 				REPLAY_PR: "42",
 				REPLAY_RUN_ID: "123",
 				REPLAY_RUN_ATTEMPT: "2",
-				REPLAY_SCRIPT_SHA: script,
+				REPLAY_SCRIPT_SHA: gitFixture.source.scriptSha,
 			},
 		},
 	);
 }
 
-test("a failed CI attempt resolves only its successfully captured immutable artifact", () => {
-	const result = resolveSource(records());
+test("a failed CI attempt resolves only its logged checkout and successfully uploaded immutable artifact", (t) => {
+	const fixture = verifyFixture(t);
+	const result = resolveSource(fixture);
 	assert.equal(result.status, 0, result.stderr);
 	const source = JSON.parse(result.stdout);
 	assert.equal(source.artifactId, "401");
 	assert.equal(source.artifactDigest, `sha256:${"d".repeat(64)}`);
-	assert.equal(source.sourceHead, sourceHead);
-	assert.equal(source.currentBase, currentBase);
-	assert.equal(source.scriptSha, script);
+	for (const key of ["sourceHead", "buildSha", "baseSha", "currentBase", "scriptSha"])
+		assert.equal(source[key], fixture.source[key]);
 });
 
-test("expired, mismatched and non-PR artifacts cannot be silently replaced", () => {
+test("expired, mismatched and non-PR artifacts cannot be silently replaced", (t) => {
+	const gitFixture = verifyFixture(t);
 	const path = "actions/runs/123/artifacts?name=windows-candidate-123-2&per_page=100";
 	const attempt = "actions/runs/123/attempts/2";
 	for (const [change, expected] of [
@@ -125,6 +157,18 @@ test("expired, mismatched and non-PR artifacts cannot be silently replaced", () 
 		],
 		[
 			(fixture) => {
+				delete fixture[path].artifacts[0].digest;
+			},
+			/no immutable ID or Actions SHA-256 digest/,
+		],
+		[
+			(fixture) => {
+				fixture[path].artifacts[0].workflow_run.id = 120;
+			},
+			/does not match the source run\/head/,
+		],
+		[
+			(fixture) => {
 				fixture[attempt].event = "push";
 			},
 			/not the requested PR CI/,
@@ -136,17 +180,53 @@ test("expired, mismatched and non-PR artifacts cannot be silently replaced", () 
 			/different PR/,
 		],
 	]) {
-		const fixture = records();
+		const fixture = records(gitFixture.source);
 		change(fixture);
-		const result = resolveSource(fixture);
+		const result = resolveSource(gitFixture, fixture);
 		assert.equal(result.status, 1, result.stderr);
 		assert.match(result.stderr, expected);
 		assert.equal(result.stdout, "");
 	}
 });
 
+test("missing or mismatched service evidence cannot be substituted by candidate metadata", (t) => {
+	const fixture = verifyFixture(t);
+	for (const [key, mutate, expected] of [
+		[checkoutLogPath, () => ({ status: 404 }), /checkout.*unavailable/],
+		[checkoutUrl, (log) => log.replace("pull/42/", "pull/43/"), /actual merge checkout/],
+		[uploadUrl, (log) => log.replace("401", "402"), /upload log does not match/],
+		[
+			uploadUrl,
+			(log) => log.replace(candidate.digest.slice(7), "e".repeat(64)),
+			/upload log does not match.*SHA-256/,
+		],
+		[
+			"actions/runs/123/attempts/2",
+			(run) => ({ ...run, referenced_workflows: [] }),
+			/reusable desktop workflow commit/,
+		],
+	]) {
+		const evidence = records(fixture.source);
+		evidence[key] = mutate(evidence[key]);
+		const result = resolveSource(fixture, evidence);
+		assert.equal(result.status, 1, result.stderr);
+		assert.match(result.stderr, expected);
+		assert.equal(result.stdout, "");
+	}
+});
+
+test("the source caller and reusable workflow must match the pinned trusted definitions", (t) => {
+	for (const file of ["ci.yml", "desktop-package.yml", "remote-runtime.yml", "windows-preflight.yml"]) {
+		const fixture = verifyFixture(t, file);
+		const result = resolveSource(fixture);
+		assert.equal(result.status, 1, result.stderr);
+		assert.match(result.stderr, /differs from the trusted default branch/);
+		assert.ok(result.stderr.includes(file));
+	}
+});
+
 const fixtureRoot = fileURLToPath(new URL("../../.local/tmp/windows-replay-test/", import.meta.url));
-const verifyFixture = (t) => {
+const verifyFixture = (t, changedWorkflow) => {
 	mkdirSync(fixtureRoot, { recursive: true });
 	const cwd = mkdtempSync(join(fixtureRoot, "case-"));
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -169,6 +249,9 @@ const verifyFixture = (t) => {
 	git("config", "user.name", "Replay fixture");
 	git("config", "user.email", "fixture@example.invalid");
 	mkdirSync(join(cwd, "scripts/release"), { recursive: true });
+	mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
+	for (const file of ["ci.yml", "desktop-package.yml", "remote-runtime.yml", "windows-preflight.yml"])
+		write(`.github/workflows/${file}`, "trusted workflow fixture");
 	write("package-lock.json", "base lock");
 	write("scripts/release/verify-app.mjs", "original assertion");
 	commit("common ancestor");
@@ -176,6 +259,7 @@ const verifyFixture = (t) => {
 	write("application.js", "application from original PR");
 	const head = commit("source PR head");
 	git("checkout", "main");
+	if (changedWorkflow) write(`.github/workflows/${changedWorkflow}`, "changed workflow fixture");
 	write("base-application.js", "application originally only on the CI base");
 	const base = commit("update the base before source CI builds");
 	git("merge", "--no-ff", "pr", "-m", "source CI merge");
@@ -191,6 +275,8 @@ const verifyFixture = (t) => {
 		artifactId: "401",
 		artifactDigest: candidate.digest,
 		sourceHead: head,
+		buildSha: built,
+		baseSha: base,
 		currentBase: base,
 		currentHead: scriptSha,
 		scriptSha,
@@ -215,6 +301,8 @@ const verifyFixture = (t) => {
 	mkdirSync(dir);
 	writeFileSync(join(dir, "candidate.tar"), bytes);
 	return {
+		cwd,
+		gitEnv,
 		git,
 		write,
 		commit,
@@ -256,6 +344,25 @@ test("the same package is accepted for a script-only PR update after comparing t
 		fixture.git("show", `${identity.replayTree}:scripts/release/verify-app.mjs`),
 		"fixed assertion",
 	);
+});
+
+test("a different real merge with identical base/head parents cannot replace the logged checkout", (t) => {
+	const fixture = verifyFixture(t);
+	const original = fixture.metadata.sourceCommit;
+	fixture.metadata.sourceCommit = fixture.git(
+		"commit-tree",
+		`${original}^{tree}`,
+		"-p",
+		fixture.metadata.baseSha,
+		"-p",
+		fixture.source.sourceHead,
+		"-m",
+		"a different merge",
+	);
+	const result = fixture.verify();
+	assert.notEqual(fixture.metadata.sourceCommit, original);
+	assert.equal(result.status, 1, result.stderr);
+	assert.match(result.stderr, /does not match the recorded checkout/);
 });
 
 test("lock file changes on the PR and later build input changes on the base each require rebuilding", (t) => {

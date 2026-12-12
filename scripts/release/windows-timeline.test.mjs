@@ -1,13 +1,61 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createWindowsTimeline } from "../ci/windows-timeline.mjs";
 import { closeDebuggerSocket, connect } from "../session-rendering-cdp.mjs";
-import { disconnectDebugger, expectNativeExit } from "./native-exit.mjs";
+import { disconnectDebugger, expectNativeExit, requestExitAndDisconnect } from "./native-exit.mjs";
+
+test("evidence I/O failure does not escape event callbacks, but fails acceptance after cleanup", (t) => {
+	const { file } = fixture(t, "io-failure");
+	// A directory cannot be appended to, even with elevated test permissions.
+	mkdirSync(file);
+	const timeline = createWindowsTimeline(file, "sdk-bounded");
+	const events = new EventEmitter();
+	let cleanupRan = false;
+	events.on("exit", () => timeline.record("host-exit", "observed", "native-child"));
+	events.on("exit", () => {
+		cleanupRan = true;
+	});
+	events.emit("exit");
+	assert.equal(cleanupRan, true);
+	assert.doesNotThrow(() => timeline.fail("host-exit", "native-child", "original failure"));
+	assert.doesNotThrow(() => timeline.cleanupFailure("native-child", "cleanup ran"));
+	assert.throws(() => timeline.assertWritten(), /Windows acceptance evidence could not be written/);
+	const parent = join(file, "ordinary-file");
+	appendFileSync(parent, "not a directory");
+	const blocked = createWindowsTimeline(join(parent, "timeline.jsonl"), "sdk-bounded");
+	assert.doesNotThrow(() => blocked.record("startup", "requested", "native-child"));
+	assert.throws(() => blocked.assertWritten(), /Windows acceptance evidence could not be written/);
+});
+
+test("a disconnected debugger cannot replace the original exit request failure", async () => {
+	const original = new Error("exit request failed");
+	const secondary = new Error("detaching failed");
+	await assert.rejects(
+		requestExitAndDisconnect(
+			async () => {
+				throw original;
+			},
+			async () => {
+				throw secondary;
+			},
+		),
+		(error) => error === original,
+	);
+	await assert.rejects(
+		requestExitAndDisconnect(
+			async () => {},
+			async () => {
+				throw secondary;
+			},
+		),
+		(error) => error === secondary,
+	);
+});
 
 const temp = fileURLToPath(new URL("../../.local/tmp/windows-timeline-tests/", import.meta.url));
 const cli = fileURLToPath(new URL("../ci/windows-summary.mjs", import.meta.url));
@@ -25,6 +73,7 @@ function fixture(t, name) {
 			execFileSync(process.execPath, [cli, "--timeline", file], {
 				encoding: "utf8",
 				env: {
+					PERCHO_WINDOWS_REPORT_KIND: "pr",
 					PERCHO_WINDOWS_SOURCE_RUN: "718/2",
 					PERCHO_WINDOWS_PACKAGE_SHA: "cafe",
 					PERCHO_WINDOWS_SCRIPT_SHA: "beef",
@@ -39,14 +88,27 @@ test("early leaf exit identifies the fixture as first failure before any SDK clo
 	timeline.record("wrapper-exit", "observed", "identity-probe");
 	assert.equal(JSON.parse(readFileSync(file, "utf8")).phase, "wrapper-exit");
 	timeline.fail("fixture-leaf-survival", "identity-probe", "Fixture leaf exited before the close request");
-	timeline.record("sdk-close", "not-run", "renderer-ipc");
+	timeline.record("sdk-close-ipc", "not-run", "renderer-ipc");
 	timeline.record("before-cleanup", "observed", "identity-probe", { wrapper: "missing", leaf: "missing" });
 	const report = summary();
+	assert.match(report, /PR self-reported/);
 	assert.match(report, /First failure:.*Fixture leaf exited before the close request/);
+	assert.match(report, /SDK close IPC dispatch: not run/);
 	assert.match(report, /Last success:.*wrapper-exit.*gap.*\d+ ms/);
 	assert.match(report, /Before cleanup:.*wrapper=missing.*leaf=missing/);
 	assert.match(report, /718\/2.*cafe.*beef/s);
 	assert.match(report, /https:\/\/github.com\/org\/repo\/actions\/runs\/718\/artifacts\/16/);
+});
+
+test("sending the renderer CDP command does not confirm an SDK IPC dispatch", (t) => {
+	const { timeline, summary } = fixture(t, "sdk-bounded");
+	timeline.record("sdk-close-cdp", "requested", "renderer-cdp");
+	timeline.record("sdk-close-ipc", "unknown", "renderer-ipc");
+	assert.match(summary(), /SDK close CDP: request sent.*SDK close IPC dispatch: unknown/s);
+	assert.doesNotMatch(summary(), /SDK close IPC: .* ms/);
+	timeline.record("sdk-close-ipc", "observed", "renderer-ipc");
+	timeline.record("sdk-close-return", "observed", "renderer-ipc", { durationMs: 30 });
+	assert.match(summary(), /SDK close IPC dispatch: confirmed by renderer reply.*SDK close IPC: 30 ms/s);
 });
 
 test("a close request without a debugger handshake does not prove debugger or host exit", async (t) => {

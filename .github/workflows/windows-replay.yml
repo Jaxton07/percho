@@ -35,12 +35,15 @@ jobs:
     env:
       PERCHO_WINDOWS_TIMELINE: ${{ github.workspace }}/.local/windows-replay-evidence/timeline.jsonl
       PERCHO_WINDOWS_TIMELINE_ARTIFACT: windows-replay-timeline-${{ github.run_attempt }}
+      PERCHO_WINDOWS_REPORT_KIND: pr
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
+        id: node
         with:
           node-version: 22
           package-manager-cache: false
@@ -53,7 +56,9 @@ jobs:
           REPLAY_RUN_ATTEMPT: ${{ inputs.run_attempt }}
           REPLAY_SCRIPT_SHA: ${{ inputs.script_sha }}
         run: node scripts/ci/windows-replay.mjs resolve
-      - uses: actions/download-artifact@v8
+      - name: Download frozen Windows candidate
+        id: download
+        uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -78,6 +83,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git checkout --detach $commit
       - name: Install verifier dependencies without lifecycle scripts
+        id: dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify frozen Windows candidate (no build or release output)
         timeout-minutes: 15
@@ -94,8 +100,23 @@ jobs:
           path: ${{ env.PERCHO_WINDOWS_TIMELINE }}
           include-hidden-files: true
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: media-worker-Windows-replay-${{ github.run_attempt }}
+          path: .local/tmp/session-media-package-check/**/report.json
+          retention-days: 14
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Report replay setup failure
+        if: always() && (steps.checkout.outcome == 'failure' || steps.node.outcome == 'failure' || steps.download.outcome == 'failure' || steps.dependencies.outcome == 'failure')
+        shell: bash
+        env:
+          FAILED_STEP: ${{ steps.checkout.outcome == 'failure' && 'Check out trusted verifier' || steps.node.outcome == 'failure' && 'Set up Node.js' || steps.download.outcome == 'failure' && 'Download frozen Windows candidate' || 'Install verifier dependencies' }}
+        run: |
+          printf '## Windows replay did not start\n\n- Failed step: %s. No runtime timeline was produced.\n' "$FAILED_STEP" >> "$GITHUB_STEP_SUMMARY"
       - name: Summarize diagnostic evidence
-        if: always() && steps.source.outcome != 'skipped'
+        if: always() && steps.checkout.outcome == 'success' && steps.node.outcome == 'success'
         env:
           PERCHO_WINDOWS_SOURCE_RUN: ${{ steps.source.outputs.runId && format('{0}/{1}', steps.source.outputs.runId, steps.source.outputs.runAttempt) || 'unverified' }}
           PERCHO_WINDOWS_PACKAGE_SHA: ${{ steps.compatible.outputs.packageSha256 || 'unverified' }}

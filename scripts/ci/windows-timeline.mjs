@@ -3,19 +3,34 @@ import { dirname } from "node:path";
 
 /** One writer per isolated scenario. Labels/messages are trusted literals, never raw errors or output. */
 export function createWindowsTimeline(file, scenario) {
-	mkdirSync(dirname(file), { recursive: true });
 	const started = performance.now();
 	let failed = false;
-	let lastStderr;
+	let lastStderr, writeError;
+	try {
+		mkdirSync(dirname(file), { recursive: true });
+	} catch (error) {
+		writeError = error;
+	}
 	const record = (phase, result, source, detail) => {
-		appendFileSync(
-			file,
-			`${JSON.stringify({ scenario, phase, elapsedMs: Math.round(performance.now() - started), result, source, detail })}\n`,
-			{ mode: 0o600 },
-		);
+		// Can run from native process listeners, including while unwinding a failure.
+		// Latch the error; only the caller's acceptance boundary can fail the run.
+		if (writeError) return;
+		try {
+			appendFileSync(
+				file,
+				`${JSON.stringify({ scenario, phase, elapsedMs: Math.round(performance.now() - started), result, source, detail })}\n`,
+				{ mode: 0o600 },
+			);
+		} catch (error) {
+			writeError = error;
+		}
 	};
 	return {
 		record,
+		assertWritten() {
+			if (writeError)
+				throw new Error("Windows acceptance evidence could not be written", { cause: writeError });
+		},
 		fail(phase, source, message) {
 			if (failed) return;
 			failed = true;

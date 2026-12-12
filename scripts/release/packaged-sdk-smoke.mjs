@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { connect } from "../session-rendering-cdp.mjs";
-import { disconnectDebugger, expectNativeExit } from "./native-exit.mjs";
+import { disconnectDebugger, expectNativeExit, requestExitAndDisconnect } from "./native-exit.mjs";
 
 const exec = promisify(execFile);
 const fixture = (name) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -123,7 +123,7 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 		);
 	return {
 		async run(child, output, ui) {
-			let main, detaching, mainOwned, closeRequested;
+			let main, detaching, mainOwned, closeCdpSent, closeIpcObserved;
 			const disconnect = () => {
 				if (!main) return;
 				detaching ??= disconnectDebugger(main, mainOwned ? timeline : undefined);
@@ -145,6 +145,7 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					const resources = await main.eval(evaluate("start", args));
 					const shutdownMs = await main.eval(evaluate("shutdown"));
 					success();
+					await disconnect();
 					return { ...resources, shutdownMs: Math.round(shutdownMs) };
 				}
 				at(
@@ -216,26 +217,54 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					// Direct non-zero exit from the actual Electron main process: no app.quit(),
 					// session_shutdown or fixture cleanup here. It exercises the SDK exit hook,
 					// not an OS force-kill (which cannot execute JavaScript exit hooks).
+					let requesting, requestReturned;
+					const failedHandshake = () => {
+						if (requestReturned)
+							timeline?.fail(
+								"debugger-disconnect",
+								"main-inspector",
+								"Debugger close handshake not confirmed",
+							);
+					};
 					await expectNativeExit(
 						child,
-						async () => {
+						() => {
 							timeline?.record("host-exit", "requested", "main-inspector", { expected: 79 });
-							try {
-								await main.eval("setImmediate(()=>process.exit(79));true");
-								timeline?.record("host-exit-request-return", "observed", "main-inspector");
-							} finally {
-								// Node waits for an attached inspector before completing process.exit().
-								if (!(await disconnect()))
-									timeline?.fail(
-										"debugger-disconnect",
-										"main-inspector",
-										"Debugger close handshake not confirmed",
-									);
-							}
+							requesting = requestExitAndDisconnect(
+								async () => {
+									try {
+										await main.eval("setImmediate(()=>process.exit(79));true");
+										requestReturned = true;
+										timeline?.record("host-exit-request-return", "observed", "main-inspector");
+									} catch (error) {
+										// The CDP reply can be lost when the host actually exits. Only
+										// classify this as a failure if the native exit also fails.
+										timeline?.record("host-exit-request-return", "unknown", "main-inspector");
+										throw error;
+									}
+								},
+								async () => {
+									// Node waits for the inspector before completing process.exit().
+									try {
+										if (!(await disconnect())) failedHandshake();
+									} catch (error) {
+										failedHandshake();
+										throw error;
+									}
+								},
+							);
+							return requesting;
 						},
 						{ exitCode: 79, timeoutMs: 10000 },
 					);
-					if (timeline) assert.ok(await detaching, "Debugger close handshake not confirmed");
+					if (timeline) {
+						at("debugger-disconnect", "main-inspector", "Debugger close handshake not confirmed");
+						const confirmed = await detaching?.catch(() => requesting);
+						if (!confirmed) {
+							await requesting; // Preserve a request rejection over an unknown handshake.
+							assert.fail(stage.message);
+						}
+					}
 					at(
 						"fixture-tree-exit",
 						"identity-probe",
@@ -266,18 +295,28 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					at("fixture-leaf-survival", "identity-probe", "Fixture leaf exited before the close request");
 					assert.ok(await alive("leaf"), "A live leaf must still hold inherited stdio pipes");
 					success(states());
-					at("sdk-close-return", "renderer-ipc", "Close session IPC did not return");
-					closeRequested = true;
-					timeline?.record("sdk-close", "requested", "renderer-cdp");
+					at("sdk-close-cdp", "renderer-cdp", "Could not send the close-session CDP command");
 					const started = performance.now();
-					const { closed, durationMs } = await ui.evaluate(`(async () => {
+					const { closed, durationMs } = await ui.evaluate(
+						`(async () => {
 						const ipc = window.pi.forEnvironment({kind:'local'});
 						const started = performance.now();
 						const closed = await ipc.closeSession(${JSON.stringify({ sessionId: session.sessionId, intent: "user" })});
 						return { closed, durationMs: Math.round(performance.now() - started) };
-					})()`);
+					})()`,
+						() => {
+							closeCdpSent = true;
+							timeline?.record("sdk-close-cdp", "requested", "renderer-cdp");
+							at("sdk-close-return", "renderer-cdp", "No renderer reply confirming close-session IPC");
+						},
+					);
+					closeIpcObserved = true;
+					timeline?.record("sdk-close-ipc", "observed", "renderer-ipc");
 					const shutdownMs = Math.round(performance.now() - started);
-					success({ durationMs, assertionMs: shutdownMs });
+					timeline?.record("sdk-close-return", "observed", "renderer-ipc", {
+						durationMs,
+						assertionMs: shutdownMs,
+					});
 					at("session-closed", "renderer-ipc", "Application did not close its active MCP session");
 					assert.equal(closed.closed, true, "Application must close its active MCP session");
 					at("sdk-close-bound", "renderer-ipc", "MCP session close exceeded its 6500 ms bound");
@@ -292,15 +331,17 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					success(states());
 					result = { shutdownMs, sessionClosed: true, survivingPipeFixture: true, identities };
 				}
-				return { sdkVersion: PI_SDK_VERSION, ...result };
 			} catch (error) {
 				timeline?.fail(stage.phase, stage.source, stage.message);
-				if (scenario === "bounded" && !closeRequested)
-					timeline?.record("sdk-close", "not-run", "renderer-cdp");
+				if (scenario === "bounded" && !closeIpcObserved)
+					timeline?.record("sdk-close-ipc", closeCdpSent ? "unknown" : "not-run", "renderer-ipc");
+				await disconnect()?.catch(() => {
+					timeline?.cleanupFailure("main-inspector", "Debugger disconnection failed during cleanup");
+				});
 				throw error;
-			} finally {
-				await disconnect();
 			}
+			await disconnect();
+			return { sdkVersion: PI_SDK_VERSION, ...result };
 		},
 		async beforeCleanup() {
 			// Use fresh checks, not the last successful observation from before the failure.

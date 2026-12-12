@@ -9,6 +9,14 @@ const sha = /^[0-9a-f]{40}$/;
 const positiveInteger = /^[1-9][0-9]{0,15}$/;
 const packageDigest = /^[0-9a-f]{64}$/;
 const ciWorkflow = ".github/workflows/ci.yml";
+const desktopWorkflow = ".github/workflows/desktop-package.yml";
+const buildWorkflows = [
+	ciWorkflow,
+	desktopWorkflow,
+	".github/workflows/remote-runtime.yml",
+	".github/workflows/windows-preflight.yml",
+];
+const checkoutStep = "Run actions/checkout@v7";
 const captureJob = "desktop / windows-build";
 const uploadStep = "Upload immutable candidate before acceptance";
 const env = process.env;
@@ -37,14 +45,55 @@ async function resolveSource() {
 	const runPath = `actions/runs/${runId}`;
 	const attemptPath = `${runPath}/attempts/${runAttempt}`;
 	const artifactName = `windows-candidate-${runId}-${runAttempt}`;
-	async function get(endpoint) {
-		const response = await fetch(`${api}${endpoint}`, {
-			headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${env.GH_TOKEN}` },
-			redirect: "error",
+	const pullRef = `refs/pull/${pr}/merge`;
+	const localRef = (path, file, commit) =>
+		path === file ||
+		path === `${repository}/${file}@${pullRef}` ||
+		(commit && path === `${repository}/${file}@${commit}`);
+	const request = (endpoint, redirect = "error") =>
+		fetch(`${api}${endpoint}`, {
+			headers: {
+				Accept: "application/vnd.github+json",
+				Authorization: `Bearer ${env.GH_TOKEN}`,
+				"X-GitHub-Api-Version": "2026-03-10",
+			},
+			redirect,
 			signal: AbortSignal.timeout(30_000),
 		});
+	async function get(endpoint) {
+		const response = await request(endpoint);
 		requireEvidence(response.ok, `GitHub could not read ${endpoint} (HTTP ${response.status})`);
 		return response.json();
+	}
+	async function stepLog(job, step) {
+		const label = `GitHub step log for ${step.name}`;
+		const response = await request(`actions/jobs/${job.id}/steps/${step.number}/logs`, "manual");
+		const location = URL.parse(response.headers.get("location") ?? "");
+		requireEvidence(
+			response.status === 302 && location?.protocol === "https:" && !location.username && !location.password,
+			`${label} is unavailable (HTTP ${response.status})`,
+		);
+		// The signed storage URL comes only from GitHub; never forward the token or print the URL/log.
+		const log = await fetch(location, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+		requireEvidence(log.ok && log.body, `${label} is unavailable (HTTP ${log.status})`);
+		const reader = log.body.getReader();
+		const chunks = [];
+		let bytes = 0;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				bytes += value.length;
+				requireEvidence(bytes <= 256 * 1024, `${label} exceeds the diagnostic limit`);
+				chunks.push(value);
+			}
+		} finally {
+			await reader.cancel();
+		}
+		return Buffer.concat(chunks)
+			.toString("utf8")
+			.replace(/^\d{4}-\d\d-\d\dT\S+Z /gm, "")
+			.split(/\r?\n/);
 	}
 	const [run, pull] = await Promise.all([get(attemptPath), get(`pulls/${pr}`)]);
 	requireEvidence(
@@ -52,12 +101,12 @@ async function resolveSource() {
 			String(run.run_attempt) === runAttempt &&
 			run.repository?.full_name === repository &&
 			run.event === "pull_request" &&
-			run.path === ciWorkflow,
+			localRef(run.path, ciWorkflow),
 		"Source is not the requested PR CI workflow attempt in this repository",
 	);
 	requireEvidence(run.status === "completed", "Source attempt has not completed");
-	// Actions may omit PR associations (e.g. forks). In that case verification still
-	// requires the original PR number from the identified upload and its commit ancestry.
+	// Actions may omit PR associations on fork runs. The checkout fetch ref below
+	// still has to name this exact PR; do not use the candidate's PR claim for that.
 	requireEvidence(
 		String(pull.number) === pr &&
 			pull.base?.repo?.full_name === repository &&
@@ -77,19 +126,37 @@ async function resolveSource() {
 
 	const jobs = [];
 	for (let page = 1; ; page++) {
+		requireEvidence(page <= 5, "Source attempt has too many jobs to identify its candidate");
 		const response = await get(`${attemptPath}/jobs?per_page=100&page=${page}`);
 		jobs.push(...response.jobs);
 		if (response.jobs.length < 100 || jobs.length >= response.total_count) break;
 	}
 	const builds = jobs.filter((job) => job.name === captureJob);
-	const uploads = builds[0]?.steps?.filter(
-		(step) => step.name === uploadStep && step.conclusion === "success",
-	);
+	const [build] = builds;
+	const successfulStep = (name) => {
+		const matches = build?.steps?.filter((step) => step.name === name);
+		const step = matches?.[0];
+		return matches?.length === 1 &&
+			step.conclusion === "success" &&
+			Number.isSafeInteger(step.number) &&
+			step.number > 0
+			? step
+			: undefined;
+	};
+	const checkout = successfulStep(checkoutStep);
+	const upload = successfulStep(uploadStep);
 	requireEvidence(
-		builds.length === 1 && uploads?.length === 1,
+		builds.length === 1 &&
+			build.run_id === run.id &&
+			Number.isSafeInteger(build.id) &&
+			build.id > 0 &&
+			upload,
 		"Source attempt did not successfully upload a Windows candidate",
 	);
-	const [upload] = uploads;
+	requireEvidence(
+		checkout?.number === 2 && upload.number > checkout.number,
+		"Missing first-action checkout record in the candidate job",
+	);
 	const { artifacts, total_count: count } = await get(
 		`${runPath}/artifacts?name=${artifactName}&per_page=100`,
 	);
@@ -107,6 +174,8 @@ async function resolveSource() {
 		created >= Date.parse(upload.started_at) && created <= Date.parse(upload.completed_at),
 		"Artifact creation timestamp does not match this attempt's candidate upload",
 	);
+	// The download action independently verifies this immutable ID's service digest
+	// against the ZIP bytes (digest-mismatch: error); candidate.json is not that digest.
 	requireEvidence(
 		Number.isSafeInteger(artifact.id) &&
 			artifact.id > 0 &&
@@ -114,11 +183,50 @@ async function resolveSource() {
 			packageDigest.test(artifact.digest.slice(7)),
 		"Source artifact has no immutable ID or Actions SHA-256 digest",
 	);
+	requireEvidence(
+		artifact.workflow_run?.id === run.id && artifact.workflow_run.head_sha === run.head_sha,
+		"Artifact service record does not match the source run/head",
+	);
+	const [checkoutLog, uploadLog] = await Promise.all([stepLog(build, checkout), stepLog(build, upload)]);
+	const checkoutCommands = checkoutLog.flatMap((line, i) =>
+		/^\[command\].+git(?:\.exe)?"? log -1 --format=%H$/i.test(line) ? [checkoutLog[i + 1]] : [],
+	);
+	const [buildSha] = checkoutCommands;
+	requireEvidence(
+		checkoutCommands.length === 1 &&
+			sha.test(buildSha) &&
+			checkoutLog.some(
+				(line) =>
+					/^\[command\].+git(?:\.exe)?"? .*\bfetch\b/i.test(line) &&
+					line.endsWith(` +${buildSha}:refs/remotes/pull/${pr}/merge`),
+			),
+		"GitHub checkout log did not identify the actual merge checkout for this PR",
+	);
+	const reused = run.referenced_workflows?.filter((entry) => localRef(entry.path, desktopWorkflow, buildSha));
+	requireEvidence(
+		reused?.length === 1 && reused[0].sha === buildSha,
+		"GitHub did not record the matching reusable desktop workflow commit",
+	);
+	const uploadReceipts = uploadLog.filter((line) =>
+		line.startsWith(`Artifact ${artifactName} has been successfully uploaded!`),
+	);
+	const digestPrefix = "SHA256 digest of uploaded artifact is ";
+	const uploadDigests = uploadLog.filter((line) => line.startsWith(digestPrefix));
+	requireEvidence(
+		uploadReceipts.length === 1 &&
+			uploadReceipts[0].endsWith(` Artifact ID is ${artifact.id}`) &&
+			uploadDigests.length === 1 &&
+			`sha256:${uploadDigests[0].slice(digestPrefix.length)}` === artifact.digest,
+		"Candidate upload log does not match the immutable artifact service record (ID or SHA-256)",
+	);
+	const baseSha = verifyBuildWorkflows(buildSha, run.head_sha);
 	return {
 		repository,
 		pr,
 		runId,
 		runAttempt,
+		buildSha,
+		baseSha,
 		artifactName,
 		artifactId: String(artifact.id),
 		artifactDigest: artifact.digest,
@@ -180,6 +288,32 @@ function ensureCommit(oid, label) {
 	throw new Error(`${label} ${oid} is unavailable; run a fresh full build`);
 }
 
+function verifyBuildWorkflows(buildSha, sourceHead) {
+	const trusted = env.GITHUB_SHA;
+	requireEvidence(
+		sha.test(trusted) && git(["rev-parse", "HEAD"]).trim() === trusted,
+		"Replay provenance verifier is not on its pinned default-branch checkout",
+	);
+	ensureCommit(buildSha, "Logged build commit");
+	const [baseSha, headSha, ...remaining] = git(["show", "--no-patch", "--format=%P", buildSha])
+		.trim()
+		.split(" ");
+	requireEvidence(
+		sha.test(baseSha) && headSha === sourceHead && !remaining.length,
+		"Logged checkout is not a two-parent merge of the GitHub source head",
+	);
+	for (const workflow of buildWorkflows) {
+		// Compare tree entries (including mode), not a line-ending-normalized worktree.
+		const entry = (commit) => git(["ls-tree", commit, "--", workflow]).trim();
+		const expected = entry(trusted);
+		requireEvidence(
+			expected.startsWith("100644 blob ") && entry(buildSha) === expected,
+			`Source workflow ${workflow} differs from the trusted default branch; run a fresh full build`,
+		);
+	}
+	return baseSha;
+}
+
 function requireAncestor(ancestor, descendant, message) {
 	try {
 		git(["merge-base", "--is-ancestor", ancestor, descendant]);
@@ -190,7 +324,18 @@ function requireAncestor(ancestor, descendant, message) {
 
 async function verifyCandidate(dir) {
 	const source = JSON.parse(env.REPLAY_SOURCE);
-	const { repository, pr, runId, runAttempt, sourceHead, currentHead, currentBase, scriptSha } = source;
+	const {
+		repository,
+		pr,
+		runId,
+		runAttempt,
+		buildSha,
+		baseSha,
+		sourceHead,
+		currentHead,
+		currentBase,
+		scriptSha,
+	} = source;
 	const entries = await readdir(dir, { withFileTypes: true });
 	requireEvidence(
 		entries.length === 2 &&
@@ -215,7 +360,11 @@ async function verifyCandidate(dir) {
 			metadata.headSha === sourceHead,
 		"Candidate repository, PR, run, attempt or head does not match GitHub source records",
 	);
-	const { sourceCommit: buildSha, baseSha, package: info } = metadata;
+	const { package: info } = metadata;
+	requireEvidence(
+		metadata.sourceCommit === buildSha && metadata.baseSha === baseSha,
+		"Candidate build or base SHA does not match the recorded checkout",
+	);
 	for (const oid of [buildSha, baseSha, sourceHead, currentHead, currentBase, scriptSha])
 		requireEvidence(sha.test(oid), "Candidate or replay has invalid commit identities");
 	const archive = join(dir, "candidate.tar");
@@ -273,12 +422,12 @@ async function verifyCandidate(dir) {
 	if (env.GITHUB_STEP_SUMMARY) {
 		appendFileSync(
 			env.GITHUB_STEP_SUMMARY,
-			`## Same-package provenance (diagnostic only)\n\n` +
+			`## Same-package provenance (GitHub records; diagnostic only)\n\n` +
 				`- Source PR: #${pr}; CI run/attempt: ${runId}/${runAttempt}; artifact ID: ${source.artifactId}\n` +
-				`- Actions archive digest: \`${source.artifactDigest}\`\n` +
-				`- Frozen package SHA-256: \`${info.sha256}\`; build SHA: \`${buildSha}\`\n` +
+				`- Actions archive digest: \`${source.artifactDigest}\`; checkout SHA: \`${buildSha}\`; original base: \`${baseSha}\`\n` +
+				`- Frozen package SHA-256 (verified against archive contents): \`${info.sha256}\`\n` +
 				`- Selected script SHA: \`${scriptSha}\`; pinned PR base SHA: \`${currentBase}\`\n` +
-				`- Input compatibility verified; acceptance must still run. This is not a full CI or release result.\n`,
+				`- Workflow definitions and input compatibility verified. The PR built this package and reports its own diagnostics below; this is not an attestation or release result.\n`,
 		);
 	}
 	return { buildSha, packageSha256: info.sha256, scriptSha, replayTree, currentBase };

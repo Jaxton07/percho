@@ -6,6 +6,11 @@ on:
       release_tag:
         required: true
         type: string
+      # Full CI already runs the gate in parallel with other jobs. Other callers
+      # (including Release) run the same gate here unless they ran it earlier.
+      windows_preflight_passed:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,7 +76,13 @@ jobs:
           path: .local/tmp/local-storage-startup-check/
           include-hidden-files: true
 
+  windows-preflight:
+    if: ${{ !inputs.windows_preflight_passed }}
+    uses: ./.github/workflows/windows-preflight.yml
+
   windows-build:
+    needs: windows-preflight
+    if: ${{ !cancelled() && (needs.windows-preflight.result == 'success' || (inputs.windows_preflight_passed && needs.windows-preflight.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -84,14 +95,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - id: dependencies
+      - name: Install candidate build dependencies
+        id: dependencies
         run: npm ci
-      - name: Preflight nested ASAR reading
-        run: node scripts/ci/windows-preflight.mjs asar
-      - name: Preflight inherited stdio
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: node scripts/ci/windows-preflight.mjs pipe
-      - uses: actions/download-artifact@v8
+      - name: Download remote runtime build inputs
+        id: runtime-inputs
+        uses: actions/download-artifact@v8
         with:
           pattern: remote-runtime-*
           path: .local/runtime-release
@@ -126,6 +135,13 @@ jobs:
             echo "- Package SHA-256: $PACKAGE_SHA"
             echo "- Actions artifact SHA-256: $ARTIFACT_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report candidate build setup failure
+        if: always() && (steps.dependencies.outcome == 'failure' || steps.runtime-inputs.outcome == 'failure')
+        shell: bash
+        env:
+          FAILED_STEP: ${{ steps.dependencies.outcome == 'failure' && 'Install candidate build dependencies' || 'Download remote runtime build inputs' }}
+        run: |
+          printf '## Windows candidate build did not start\n\n- Failed step: %s. No runtime timeline was produced.\n' "$FAILED_STEP" >> "$GITHUB_STEP_SUMMARY"
 
   windows-accept:
     needs: windows-build
@@ -140,13 +156,20 @@ jobs:
       PERCHO_WINDOWS_TIMELINE_ARTIFACT: windows-accept-timeline-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
       - uses: actions/setup-node@v7
+        id: node
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v8
+      - name: Install acceptance dependencies
+        id: dependencies
+        run: npm ci
+      - name: Download frozen Windows candidate
+        id: download
+        uses: actions/download-artifact@v8
         with:
+          digest-mismatch: error
           artifact-ids: ${{ needs.windows-build.outputs.artifact_id }}
           path: .local/windows-candidate
           merge-multiple: true
@@ -183,15 +206,23 @@ jobs:
           retention-days: 14
           include-hidden-files: true
           if-no-files-found: ignore
-      - name: Summarize Windows acceptance
-        if: always()
+      - name: Report acceptance setup failure
+        if: always() && (steps.checkout.outcome == 'failure' || steps.node.outcome == 'failure' || steps.dependencies.outcome == 'failure' || steps.download.outcome == 'failure')
+        shell: bash
         env:
+          FAILED_STEP: ${{ steps.checkout.outcome == 'failure' && 'Check out verifier' || steps.node.outcome == 'failure' && 'Set up Node.js' || steps.dependencies.outcome == 'failure' && 'Install acceptance dependencies' || 'Download frozen Windows candidate' }}
+        run: |
+          printf '## Windows acceptance did not start\n\n- Failed step: %s. No runtime timeline was produced.\n' "$FAILED_STEP" >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize Windows acceptance
+        if: always() && steps.checkout.outcome == 'success' && steps.node.outcome == 'success'
+        env:
+          PERCHO_WINDOWS_REPORT_KIND: ${{ github.event_name == 'pull_request' && 'pr' || '' }}
           PERCHO_WINDOWS_TIMELINE_URL: ${{ steps.timeline.outputs.artifact-url }}
         run: node scripts/ci/windows-summary.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: media-worker-Windows
+          name: media-worker-Windows-${{ github.run_attempt }}
           path: .local/tmp/session-media-package-check/**/report.json
           include-hidden-files: true
           if-no-files-found: ignore

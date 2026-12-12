@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { devNull } from "node:os";
 import { test } from "node:test";
-import "./windows-replay.test.mjs";
 
 // Parse the actual Actions workflow; Ruby's standard YAML parser needs no npm install.
 function readWorkflow(path) {
@@ -69,6 +68,7 @@ test("relevant PR events share cancellation; ignored edits and labels cannot can
 test("routing failure produces a failed check, while docs still get a real check", () => {
 	const { route, check } = workflow.jobs;
 	assert.ok(route.steps.some((step) => step.run?.includes("node scripts/ci/pr-route.mjs")));
+	assert.ok(route.steps.some((step) => step.run?.includes("scripts/ci/windows-replay.test.mjs")));
 	assert.equal(route.steps.find((step) => step.uses?.startsWith("actions/checkout")).with["fetch-depth"], 0);
 	assert.match(check.if, /always\(\)/);
 	assert.ok(check.needs.includes("route"));
@@ -122,13 +122,29 @@ test("Windows freezes its package before acceptance and only the accepted packag
 	const upload = build.steps.findIndex((step) => step.with?.name?.startsWith("windows-candidate-"));
 	assert.ok(capture >= 0 && upload > capture);
 	assert.equal(build.steps[upload].with["retention-days"], 14);
-	for (const preflight of ["asar", "pipe"]) {
-		const probe = build.steps.findIndex(
-			(step) => step.run === `node scripts/ci/windows-preflight.mjs ${preflight}`,
-		);
-		assert.ok(probe >= 0 && probe < capture);
-		assert.ok(!build.steps[probe]["continue-on-error"]);
-	}
+	const early = workflow.jobs["windows-preflight"];
+	assert.equal(early.needs, "route");
+	assert.match(early.if, /route == 'full'/);
+	assert.ok(workflow.jobs.desktop.needs.includes("windows-preflight"));
+	assert.match(
+		workflow.jobs.desktop.with.windows_preflight_passed,
+		/needs\.windows-preflight\.result == 'success'/,
+	);
+	const fallback = jobs["windows-preflight"];
+	assert.equal(fallback.uses, early.uses);
+	assert.match(fallback.if, /!inputs\.windows_preflight_passed/);
+	assert.equal(build.needs, "windows-preflight");
+	assert.match(build.if, /needs\.windows-preflight\.result == 'success'/);
+	assert.match(build.if, /inputs\.windows_preflight_passed && needs\.windows-preflight\.result == 'skipped'/);
+	const release = readWorkflow(".github/workflows/release.yml");
+	assert.equal(release.jobs.build.uses, workflow.jobs.desktop.uses);
+	assert.equal(release.jobs.build.with.windows_preflight_passed, undefined);
+	const native = readWorkflow(early.uses).jobs.preflight;
+	assert.equal(native["runs-on"], "windows-latest");
+	assert.ok(
+		native.steps.some((step) => step.run === "node --test scripts/release/windows-preflight.test.mjs"),
+	);
+	assert.ok(!build.steps.some((step) => step.run?.includes("windows-preflight")));
 	assert.equal(accept.needs, "windows-build");
 	assert.ok(
 		accept.steps.some((step) =>
@@ -143,7 +159,10 @@ test("Windows freezes its package before acceptance and only the accepted packag
 	const summary = accept.steps.findIndex((step) => step.run === "node scripts/ci/windows-summary.mjs");
 	assert.ok(verify < uploadEvidence && uploadEvidence < summary);
 	assert.equal(accept.steps[uploadEvidence].if, "always()");
-	assert.equal(accept.steps[summary].if, "always()");
+	assert.match(accept.steps[summary].if, /always\(\)/);
+	const setupFailure = accept.steps.find((step) => step.name === "Report acceptance setup failure");
+	assert.match(setupFailure.if, /steps\.dependencies\.outcome == 'failure'/);
+	assert.match(setupFailure.env.FAILED_STEP, /Download frozen Windows candidate/);
 	assert.match(
 		accept.steps[summary].env.PERCHO_WINDOWS_TIMELINE_URL,
 		/steps\.timeline\.outputs\.artifact-url/,
@@ -166,6 +185,7 @@ test("the full CI summary requires the ordinary same-run package matrix and comp
 	assert.equal(report({}), 0);
 	assert.equal(report({ DESKTOP_RESULT: "failure", BUNDLE_RESULT: "skipped" }), 1);
 	assert.equal(report({ RUNTIME_RESULT: "failure", DESKTOP_RESULT: "skipped", BUNDLE_RESULT: "skipped" }), 1);
+	assert.equal(report({ PREFLIGHT_RESULT: "failure" }), 1);
 	assert.equal(report({ ROUTE: "standard", DESKTOP_RESULT: "skipped", BUNDLE_RESULT: "skipped" }), 0);
 });
 
@@ -197,6 +217,13 @@ test("manual replay only verifies a pinned candidate on Windows and cannot provi
 	assert.ok(job.steps.indexOf(download) < job.steps.indexOf(gate));
 	assert.ok(job.steps.indexOf(gate) < job.steps.indexOf(run));
 	assert.equal(run.if, undefined, "a failed gate must block acceptance");
+	const setupFailure = job.steps.find((step) => step.name === "Report replay setup failure");
+	assert.match(
+		setupFailure.if,
+		/steps\.download\.outcome == 'failure'.*steps\.dependencies\.outcome == 'failure'/,
+	);
+	assert.match(setupFailure.run, /No runtime timeline was produced/);
+	assert.equal(job.env.PERCHO_WINDOWS_REPORT_KIND, "pr");
 	assert.doesNotMatch(
 		JSON.stringify(replay),
 		/secrets\.|publish-release|--phase (?:accept|capture)|remote-runtime\.yml/,

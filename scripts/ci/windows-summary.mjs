@@ -24,7 +24,9 @@ const clean = (value) =>
 		.replace(/[\r\n\t]/g, " ")
 		.replace(/[&<>`*_[\]\\]/g, (c) => `&#${c.charCodeAt(0)};`);
 const lines = [
-	"## Windows package acceptance evidence",
+	env.PERCHO_WINDOWS_REPORT_KIND === "pr"
+		? "## Windows package acceptance evidence (PR self-reported)"
+		: "## Windows package acceptance evidence",
 	`- Source run/attempt: ${clean(values["source-run"] ?? env.PERCHO_WINDOWS_SOURCE_RUN ?? (env.GITHUB_RUN_ID && `${env.GITHUB_RUN_ID}/${env.GITHUB_RUN_ATTEMPT ?? "?"}`))}`,
 	`- Package SHA-256: ${clean(values["package-sha"] ?? env.PERCHO_WINDOWS_PACKAGE_SHA)}`,
 	`- Build SHA: ${clean(values["build-sha"] ?? env.PERCHO_WINDOWS_BUILD_SHA)}`,
@@ -115,6 +117,13 @@ for (const [scenario, events] of [...scenarios].slice(0, 12)) {
 	if (detach)
 		lines.push(
 			`- Debugger disconnect: ${detach.result === "observed" ? "handshake confirmed" : "handshake not confirmed"}`,
+		);
+	const cdp = events.find((event) => event.phase === "sdk-close-cdp" && event.result === "requested");
+	const ipc = events.findLast((event) => event.phase === "sdk-close-ipc");
+	if (cdp) lines.push("- SDK close CDP: request sent to renderer.");
+	if (ipc)
+		lines.push(
+			`- SDK close IPC dispatch: ${ipc.result === "observed" ? "confirmed by renderer reply" : ipc.result === "not-run" ? "not run" : "unknown"}.`,
 		);
 	const close = events.find((event) => event.phase === "sdk-close-return" && event.result === "observed");
 	if (close) lines.push(`- SDK close IPC: ${clean(close.detail?.durationMs)} ms`);

@@ -29,7 +29,7 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - name: Test workflow contract
-        run: node --test scripts/ci/workflow.test.mjs
+        run: node --test scripts/ci/workflow.test.mjs scripts/ci/windows-replay.test.mjs
       - id: classify
         run: node scripts/ci/pr-route.mjs
       - name: Validate routing outputs
@@ -126,12 +126,18 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  windows-preflight:
+    needs: route
+    if: ${{ needs.route.outputs.route == 'full' }}
+    uses: ./.github/workflows/windows-preflight.yml
+
   desktop:
-    needs: [route, prepare, runtime, check]
+    needs: [route, prepare, runtime, check, windows-preflight]
     if: ${{ needs.route.outputs.route == 'full' }}
     uses: ./.github/workflows/desktop-package.yml
     with:
       release_tag: ${{ needs.prepare.outputs.tag }}
+      windows_preflight_passed: ${{ needs.windows-preflight.result == 'success' }}
 
   release-bundle:
     needs: [route, prepare, desktop]
@@ -160,7 +166,7 @@ jobs:
         run: node scripts/publish-release.mjs .local/release-bundle
 
   ci-summary:
-    needs: [route, check, download-server, local-storage, desktop-build, prepare, runtime, desktop, release-bundle]
+    needs: [route, check, download-server, local-storage, desktop-build, prepare, runtime, windows-preflight, desktop, release-bundle]
     if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
     runs-on: ubuntu-latest
     steps:
@@ -174,6 +180,7 @@ jobs:
           BUILD_RESULT: ${{ needs.desktop-build.result }}
           PREPARE_RESULT: ${{ needs.prepare.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
+          PREFLIGHT_RESULT: ${{ needs.windows-preflight.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           BUNDLE_RESULT: ${{ needs.release-bundle.result }}
         run: |
@@ -182,7 +189,7 @@ jobs:
             echo "- Classification: $ROUTE_RESULT ($ROUTE)"
             echo "- Check: $CHECK_RESULT; download server: $DOWNLOAD_RESULT; native storage: $STORAGE_RESULT"
             echo "- Desktop production build: $BUILD_RESULT"
-            echo "- Full validation: prepare=$PREPARE_RESULT, runtime=$RUNTIME_RESULT, desktop=$DESKTOP_RESULT, bundle=$BUNDLE_RESULT"
+            echo "- Full validation: prepare=$PREPARE_RESULT, runtime=$RUNTIME_RESULT, Windows preflight=$PREFLIGHT_RESULT, desktop=$DESKTOP_RESULT, bundle=$BUNDLE_RESULT"
             if [ "$ROUTE_RESULT" != success ]; then
               echo '- Installers: not verified (classification failed or was cancelled).'
             elif [ "$ROUTE" != full ]; then
@@ -195,7 +202,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           # A diagnostic replay is not a dependency and cannot satisfy this gate.
           if [ "$ROUTE" = full ]; then
-            for result in "$CHECK_RESULT" "$DOWNLOAD_RESULT" "$STORAGE_RESULT" "$PREPARE_RESULT" "$RUNTIME_RESULT" "$DESKTOP_RESULT" "$BUNDLE_RESULT"; do
+            for result in "$CHECK_RESULT" "$DOWNLOAD_RESULT" "$STORAGE_RESULT" "$PREPARE_RESULT" "$RUNTIME_RESULT" "$PREFLIGHT_RESULT" "$DESKTOP_RESULT" "$BUNDLE_RESULT"; do
               [ "$result" = success ] || exit 1
             done
           fi

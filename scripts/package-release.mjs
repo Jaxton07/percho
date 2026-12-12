@@ -106,12 +106,16 @@ async function githubCandidateIdentity() {
 async function verifyPackage({ buildOutput, platform, architectures, release, manifest, env, timeline }) {
 	const productName = channels[release.channel].name;
 	let phase = "static verification";
+	let assertion;
 	const record = (result) => timeline?.record(phase, result, "release-verifier");
 	try {
 		record("requested");
 		for (const arch of architectures) {
 			const app = nativeApp(buildOutput, platform, arch, productName);
-			await verifyApp(app, platform, release, manifest);
+			await verifyApp(app, platform, release, manifest, (label) => {
+				assertion = label;
+			});
+			assertion = undefined;
 			if (platform === "darwin") await run("codesign", ["--verify", "--deep", "--strict", app]);
 		}
 		record("observed");
@@ -125,7 +129,7 @@ async function verifyPackage({ buildOutput, platform, architectures, release, ma
 			{ cwd: root, env },
 		);
 		record("observed");
-		if (args.phase === "accept") {
+		if (args.phase === "accept" || args.phase === "verify") {
 			phase = "packaged media worker and recovery";
 			record("requested");
 			await run(
@@ -136,7 +140,11 @@ async function verifyPackage({ buildOutput, platform, architectures, release, ma
 			record("observed");
 		}
 	} catch (error) {
-		timeline?.fail(phase, "release-verifier", `${phase} failed; see the acceptance job log`);
+		timeline?.fail(
+			phase,
+			"release-verifier",
+			assertion ? `Assertion failed: ${assertion}` : `${phase} failed; see the acceptance job log`,
+		);
 		throw error;
 	}
 }
@@ -258,6 +266,8 @@ if (args.help) {
 		if (args.phase !== "capture") {
 			stage = "verify package";
 			await verifyPackage({ buildOutput, platform, architectures, release, manifest, env, timeline });
+			stage = "write acceptance evidence";
+			timeline?.assertWritten();
 			if (args.phase !== "verify") {
 				stage = "collect release artifacts";
 				files ??= await checkedDistributionFiles(buildOutput, platform, architectures, release);
