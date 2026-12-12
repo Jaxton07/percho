@@ -16,7 +16,9 @@ function record(name, pid) {
 }
 record(role, process.pid);
 // Last-resort fixture-only deadline if the external runner itself is interrupted.
-setTimeout(() => process.exit(92), 120000);
+// The hosted runner can spend minutes cold-starting the out-of-process identity probes.
+// Keep this watchdog separate from the measured SDK close deadline (6.5 seconds).
+setTimeout(() => process.exit(92), 600000);
 if (role === "wrapper") {
 	const leaf = spawn(process.execPath, [process.argv[1], "leaf", root, token], {
 		stdio: "inherit",
