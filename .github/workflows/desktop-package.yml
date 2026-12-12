@@ -6,9 +6,22 @@ on:
       release_tag:
         required: true
         type: string
+      # Full CI already runs the gate in parallel with other jobs. Other callers
+      # (including Release) run the same gate here unless they ran it earlier.
+      windows_preflight_passed:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+  # PR builds otherwise skip signing entirely; our mac identity is explicitly ad-hoc ("-").
+  CSC_FOR_PULL_REQUEST: "true"
+  NODE_OPTIONS: "--max-old-space-size=4096"
+  PERCHO_BUILD_RELEASE_TAG: ${{ inputs.release_tag }}
+  PERCHO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
 
 jobs:
   build-and-verify:
@@ -19,18 +32,9 @@ jobs:
         include:
           - os: macos-latest
             arch: all
-          - os: windows-latest
-            arch: x64
           - os: ubuntu-latest
             arch: x64
     runs-on: ${{ matrix.os }}
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      # PR builds otherwise skip signing entirely; our mac identity is explicitly ad-hoc ("-").
-      CSC_FOR_PULL_REQUEST: "true"
-      NODE_OPTIONS: "--max-old-space-size=4096"
-      PERCHO_BUILD_RELEASE_TAG: ${{ inputs.release_tag }}
-      PERCHO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -38,52 +42,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Verify Windows long-session rendering regressions
-        if: runner.os == 'Windows'
-        run: >-
-          npm run test -w packages/desktop --
-          src/renderer/src/components/chat/MetaGroup.lazy.test.tsx
-          src/renderer/src/components/chat/MetaGroup.status.test.tsx
-          src/renderer/src/components/chat/MetaGroup.playback.test.tsx
-          src/renderer/src/components/chat/turn-files.test.ts
-          src/renderer/src/components/composer/Composer.run-state.test.tsx
-          src/renderer/src/components/composer/use-composer-send.test.tsx
-          src/renderer/src/components/diff/DiffSidebar.test.tsx
-          src/renderer/src/components/ui/DeferredDetails.test.tsx
-          src/renderer/src/stores/session-view.test.ts
-          src/renderer/src/stores/ui-plugin-config-baseline.test.ts
-          src/main/ui-plugins/manifest.test.ts
       - uses: actions/download-artifact@v8
         with:
           pattern: remote-runtime-*
           path: .local/runtime-release
           merge-multiple: true
-      - name: Verify Windows installer hooks
-        if: runner.os == 'Windows'
-        run: node scripts/check-windows-update-diagnostics.mjs
       - name: Build and verify desktop package
         if: runner.os != 'Linux'
         run: npm run package:release -- --arch ${{ matrix.arch }} --output .local/release-output
       - name: Build and verify Linux desktop under a virtual display
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run package:release -- --arch x64 --output .local/release-output
-      - name: Verify Windows media filesystem contracts
-        if: runner.os == 'Windows'
-        # Native ACL checks launch PowerShell for each directory validation. This is
-        # an integration-test deadline, not a production worker/RPC timeout.
-        run: npm run test -w packages/backend -- file-operations.test.ts json-store-durable.test.ts json-store-rename.test.ts media-store.test.ts media-maintenance-preview.test.ts media-maintenance-transactions.test.ts --maxWorkers=2 --testTimeout=120000 --hookTimeout=30000
-      - name: Verify Windows packaged media worker and recovery
-        if: runner.os == 'Windows'
-        run: node scripts/check-session-media-package.mjs --build-output .local/release-output
-      - uses: actions/upload-artifact@v7
-        if: always() && runner.os == 'Windows'
-        with:
-          name: media-worker-${{ runner.os }}
-          path: |
-            .local/tmp/session-media-package-check/**/report.json
-            .local/tmp/session-media-package-check/**/native.log
-          include-hidden-files: true
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ runner.os }}
@@ -98,15 +67,170 @@ jobs:
           path: |
             .local/tmp/local-storage-startup-check/**/result.json
             .local/tmp/local-storage-startup-check/**/failure.txt
-            .local/tmp/local-storage-startup-check/**/windows-mcp-cleanup.json
           include-hidden-files: true
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: startup-logs-${{ runner.os }}
-          path: |
-            .local/tmp/local-storage-startup-check/
-            .local/tmp/windows-update-hook-check/
-            .local/tmp/session-media-package-check/
+          path: .local/tmp/local-storage-startup-check/
           include-hidden-files: true
+
+  windows-preflight:
+    if: ${{ !inputs.windows_preflight_passed }}
+    uses: ./.github/workflows/windows-preflight.yml
+
+  windows-build:
+    needs: windows-preflight
+    if: ${{ !cancelled() && (needs.windows-preflight.result == 'success' || (inputs.windows_preflight_passed && needs.windows-preflight.result == 'skipped')) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      artifact_id: ${{ steps.candidate.outputs.artifact-id }}
+      package_sha256: ${{ steps.capture.outputs.package_sha256 }}
+      source_run: ${{ steps.capture.outputs.source_run }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install candidate build dependencies
+        id: dependencies
+        run: npm ci
+      - name: Download remote runtime build inputs
+        id: runtime-inputs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: remote-runtime-*
+          path: .local/runtime-release
+          merge-multiple: true
+      - name: Build and freeze unverified Windows candidate
+        id: capture
+        run: npm run package:release -- --phase capture --arch x64 --output .local/release-output --candidate .local/windows-candidate
+      - name: Upload immutable candidate before acceptance
+        id: candidate
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .local/windows-candidate/candidate.json
+            .local/windows-candidate/candidate.tar
+          retention-days: 14
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+      - name: Report candidate identity (not a verified installer)
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.candidate.outputs.artifact-url }}
+          ARTIFACT_DIGEST: ${{ steps.candidate.outputs.artifact-digest }}
+          PACKAGE_SHA: ${{ steps.capture.outputs.package_sha256 }}
+        run: |
+          {
+            echo '## Frozen Windows candidate (unverified)'
+            echo "- [Artifact $ARTIFACT_ID]($ARTIFACT_URL), retained 14 days"
+            echo "- Run/attempt: $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT; build commit: $GITHUB_SHA"
+            echo "- Package SHA-256: $PACKAGE_SHA"
+            echo "- Actions artifact SHA-256: $ARTIFACT_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report candidate build setup failure
+        if: always() && (steps.dependencies.outcome == 'failure' || steps.runtime-inputs.outcome == 'failure')
+        shell: bash
+        env:
+          FAILED_STEP: ${{ steps.dependencies.outcome == 'failure' && 'Install candidate build dependencies' || 'Download remote runtime build inputs' }}
+        run: |
+          printf '## Windows candidate build did not start\n\n- Failed step: %s. No runtime timeline was produced.\n' "$FAILED_STEP" >> "$GITHUB_STEP_SUMMARY"
+
+  windows-accept:
+    needs: windows-build
+    if: ${{ !cancelled() && needs.windows-build.result == 'success' }}
+    runs-on: windows-latest
+    # Keep an in-step deadline so the failure-path upload can still run.
+    timeout-minutes: 45
+    env:
+      PERCHO_WINDOWS_TIMELINE: ${{ github.workspace }}/.local/windows-evidence/timeline.jsonl
+      PERCHO_WINDOWS_SOURCE_RUN: ${{ needs.windows-build.outputs.source_run }}
+      PERCHO_WINDOWS_PACKAGE_SHA: ${{ needs.windows-build.outputs.package_sha256 }}
+      PERCHO_WINDOWS_BUILD_SHA: ${{ github.sha }}
+      PERCHO_WINDOWS_TIMELINE_ARTIFACT: windows-accept-timeline-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        id: checkout
+      - uses: actions/setup-node@v7
+        id: node
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install acceptance dependencies
+        id: dependencies
+        run: npm ci
+      - name: Download frozen Windows candidate
+        id: download
+        uses: actions/download-artifact@v8
+        with:
+          digest-mismatch: error
+          artifact-ids: ${{ needs.windows-build.outputs.artifact_id }}
+          path: .local/windows-candidate
+          merge-multiple: true
+      - name: Verify Windows long-session rendering regressions
+        run: >-
+          npm run test -w packages/desktop --
+          src/renderer/src/components/chat/MetaGroup.lazy.test.tsx
+          src/renderer/src/components/chat/MetaGroup.status.test.tsx
+          src/renderer/src/components/chat/MetaGroup.playback.test.tsx
+          src/renderer/src/components/chat/turn-files.test.ts
+          src/renderer/src/components/composer/Composer.run-state.test.tsx
+          src/renderer/src/components/composer/use-composer-send.test.tsx
+          src/renderer/src/components/diff/DiffSidebar.test.tsx
+          src/renderer/src/components/ui/DeferredDetails.test.tsx
+          src/renderer/src/stores/session-view.test.ts
+          src/renderer/src/stores/ui-plugin-config-baseline.test.ts
+          src/main/ui-plugins/manifest.test.ts
+      - name: Verify Windows installer hooks
+        run: node scripts/check-windows-update-diagnostics.mjs
+      - name: Verify Windows media filesystem contracts
+        # Native ACL checks launch PowerShell for each directory validation. This is
+        # an integration-test deadline, not a production worker/RPC timeout.
+        run: npm run test -w packages/backend -- file-operations.test.ts json-store-durable.test.ts json-store-rename.test.ts media-store.test.ts media-maintenance-preview.test.ts media-maintenance-transactions.test.ts --maxWorkers=2 --testTimeout=120000 --hookTimeout=30000
+      - name: Verify frozen Windows package and prepare formal artifacts
+        timeout-minutes: 25
+        run: npm run package:release -- --phase accept --arch x64 --candidate .local/windows-candidate --output .local/release-output
+      - name: Upload Windows acceptance evidence
+        id: timeline
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PERCHO_WINDOWS_TIMELINE_ARTIFACT }}
+          path: .local/windows-evidence/timeline.jsonl
+          retention-days: 14
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - name: Report acceptance setup failure
+        if: always() && (steps.checkout.outcome == 'failure' || steps.node.outcome == 'failure' || steps.dependencies.outcome == 'failure' || steps.download.outcome == 'failure')
+        shell: bash
+        env:
+          FAILED_STEP: ${{ steps.checkout.outcome == 'failure' && 'Check out verifier' || steps.node.outcome == 'failure' && 'Set up Node.js' || steps.dependencies.outcome == 'failure' && 'Install acceptance dependencies' || 'Download frozen Windows candidate' }}
+        run: |
+          printf '## Windows acceptance did not start\n\n- Failed step: %s. No runtime timeline was produced.\n' "$FAILED_STEP" >> "$GITHUB_STEP_SUMMARY"
+      - name: Summarize Windows acceptance
+        if: always() && steps.checkout.outcome == 'success' && steps.node.outcome == 'success'
+        env:
+          PERCHO_WINDOWS_REPORT_KIND: ${{ github.event_name == 'pull_request' && 'pr' || '' }}
+          PERCHO_WINDOWS_TIMELINE_URL: ${{ steps.timeline.outputs.artifact-url }}
+        run: node scripts/ci/windows-summary.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: media-worker-Windows-${{ github.run_attempt }}
+          path: .local/tmp/session-media-package-check/**/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-Windows
+          path: .local/release-output/artifacts/*
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error

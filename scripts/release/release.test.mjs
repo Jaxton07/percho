@@ -222,10 +222,29 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	for (const file of ["template.html", "vendor/marked-cjk-friendly.min.js"])
 		await writeFile(join(resources, "pi-package/dist/core/export-html", file), "fixture");
 	await verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	let check;
 	await assert.rejects(
-		verifyApp(join(directory, "app"), "linux", { ...release, version: "0.6.6" }, { fixture: true }),
+		verifyApp(
+			join(directory, "app"),
+			"linux",
+			{ ...release, version: "0.6.6" },
+			{ fixture: true },
+			(label) => {
+				check = label;
+			},
+		),
 		/version/,
 	);
+	assert.equal(check, "Packaged application version matches the release");
+	const secret = "do-not-report-runtime-manifest-payload";
+	await assert.rejects(
+		verifyApp(join(directory, "app"), "linux", release, { secret }, (label) => {
+			check = label;
+		}),
+		/Packaged runtime manifest/,
+	);
+	assert.equal(check, "Packaged remote runtime manifest is readable and matches the frozen input");
+	assert.ok(!check.includes(secret));
 	const verify = () => verifyApp(join(directory, "app"), "linux", release, { fixture: true });
 	const template = join(resources, "pi-package/dist/core/export-html/template.html");
 	await rm(template);
