@@ -171,11 +171,13 @@ const verifyFixture = (t) => {
 	mkdirSync(join(cwd, "scripts/release"), { recursive: true });
 	write("package-lock.json", "base lock");
 	write("scripts/release/verify-app.mjs", "original assertion");
-	const base = commit("base");
+	commit("common ancestor");
 	git("checkout", "-b", "pr");
 	write("application.js", "application from original PR");
 	const head = commit("source PR head");
 	git("checkout", "main");
+	write("base-application.js", "application originally only on the CI base");
+	const base = commit("update the base before source CI builds");
 	git("merge", "--no-ff", "pr", "-m", "source CI merge");
 	const built = git("rev-parse", "HEAD");
 	git("checkout", "pr");
@@ -216,7 +218,6 @@ const verifyFixture = (t) => {
 		git,
 		write,
 		commit,
-		dir,
 		source,
 		metadata,
 		digest,
@@ -247,6 +248,10 @@ test("the same package is accepted for a script-only PR update after comparing t
 	assert.equal(identity.scriptSha, fixture.source.scriptSha);
 	assert.notEqual(identity.buildSha, identity.scriptSha);
 	assert.equal(fixture.git("show", `${identity.replayTree}:application.js`), "application from original PR");
+	assert.equal(
+		fixture.git("show", `${identity.replayTree}:base-application.js`),
+		"application originally only on the CI base",
+	);
 	assert.equal(
 		fixture.git("show", `${identity.replayTree}:scripts/release/verify-app.mjs`),
 		"fixed assertion",

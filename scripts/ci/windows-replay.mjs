@@ -56,6 +56,8 @@ async function resolveSource() {
 		"Source is not the requested PR CI workflow attempt in this repository",
 	);
 	requireEvidence(run.status === "completed", "Source attempt has not completed");
+	// Actions may omit PR associations (e.g. forks). In that case verification still
+	// requires the original PR number from the identified upload and its commit ancestry.
 	requireEvidence(
 		String(pull.number) === pr &&
 			pull.base?.repo?.full_name === repository &&
