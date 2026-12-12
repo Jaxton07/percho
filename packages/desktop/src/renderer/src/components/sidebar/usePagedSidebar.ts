@@ -1,21 +1,15 @@
-import { environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT, type SessionMeta } from "@percho/shared";
+import { environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
-import {
-	getDailyDirectoriesRevision,
-	getDailyDirsCached,
-	isExcludedDailyCwd as isDailyCwd,
-	onDailyDirectoriesChanged,
-} from "../../lib/daily";
-import { pathLastSegment } from "../../lib/path-display";
-import { compareLegacyProjects, type ProjectEntry } from "../../lib/project-list";
+import { getDailyDirectoriesRevision, getDailyDirsCached, onDailyDirectoriesChanged } from "../../lib/daily";
+import { deriveProjects } from "../../lib/project-list";
 import {
 	deriveSidebarGroups,
 	hideSidebarCatalogGroup,
-	isPrimaryNavigationSession,
 	projectSidebarCatalogSessions,
 	sidebarCatalogQuery,
 } from "../../lib/sidebar-groups";
+import { sidebarProjectCandidates, sidebarProjectSummaries } from "../../lib/sidebar-projects";
 import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
@@ -24,8 +18,6 @@ import {
 	catalogConnection,
 	catalogConnectionKey,
 	catalogQueryFacts,
-	indexedSidebarSessions,
-	isRejectedCatalogReference,
 	useSessionCatalogStore,
 } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
@@ -94,78 +86,19 @@ export function usePagedSidebar(input: {
 			for (const off of stop) off();
 		};
 	}, [watchedEnvironments, connection, input.pinnedSessions, referenceVersion, pending]);
-	const candidates = useMemo(() => {
-		const pins = new Set(input.pinnedSessions);
-		const entries = new Map<string, SessionMeta>();
-		const accept = (session: SessionMeta) => {
-			const id = session.sessionId;
-			const key = environmentKey(environmentEntityRef(id).environment);
-			if (
-				environmentKey(environmentEntityRef(session.cwd).environment) === key &&
-				!isRejectedCatalogReference(catalogs[key], id, pending[id])
-			)
-				entries.set(id, session);
-		};
-		for (const session of [...known, ...memory]) {
-			if (pins.has(session.sessionId) || !session.sessionFile) accept(session);
-		}
-		for (const catalog of Object.values(catalogs)) {
-			for (const session of indexedSidebarSessions(catalog)) {
-				if (pins.has(session.sessionId)) accept(session);
-			}
-			for (const [id, reference] of Object.entries(catalog.references ?? {})) {
-				if (reference.status === "present" && pins.has(id)) accept(reference.meta);
-			}
-		}
-		for (const session of Object.values(pending)) accept(session);
-		return [...entries.values()];
-	}, [catalogs, input.pinnedSessions, known, memory, pending]);
+	const candidates = useMemo(
+		() => sidebarProjectCandidates(catalogs, known, memory, pending, input.pinnedSessions),
+		[catalogs, input.pinnedSessions, known, memory, pending],
+	);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the daily cache revision invalidates this classification-dependent projection
 	const data = useMemo(() => {
-		const projects = new Map<string, ProjectEntry>();
-		const counts = new Map<string, number>();
-		for (const environment of environments)
-			for (const summary of catalogs[environmentKey(environment)]?.projects?.projects ?? []) {
-				counts.set(summary.cwd, summary.sessionCount);
-				if (!isDailyCwd(summary.cwd))
-					projects.set(summary.cwd, {
-						cwd: summary.cwd,
-						name: pathLastSegment(summary.cwd) ?? summary.cwd,
-						sessionCount: summary.sessionCount,
-						lastActive: summary.lastActive,
-						addedIndex: -1,
-					});
-			}
-		for (const session of candidates) {
-			if (
-				session.archivedAt ||
-				!isPrimaryNavigationSession(session) ||
-				isDailyCwd(session.cwd) ||
-				projects.has(session.cwd)
-			)
-				continue;
-			projects.set(session.cwd, {
-				cwd: session.cwd,
-				name: pathLastSegment(session.cwd) ?? session.cwd,
-				sessionCount: 0,
-				lastActive: session.modifiedAt ?? session.createdAt,
-				addedIndex: -1,
-			});
-		}
-		for (const [index, cwd] of input.addedProjects.entries()) {
-			if (isDailyCwd(cwd)) continue;
-			const project = projects.get(cwd);
-			projects.set(
-				cwd,
-				project
-					? { ...project, addedIndex: index }
-					: { cwd, name: pathLastSegment(cwd) ?? cwd, sessionCount: 0, lastActive: 0, addedIndex: index },
-			);
-		}
+		const summaries = sidebarProjectSummaries(environments, catalogs);
+		const counts = new Map(summaries.map((summary) => [summary.cwd, summary.sessionCount]));
 		const ranks = new Map(projectOrder.map((cwd, index) => [cwd, index]));
-		const sorted = [...projects.values()].sort(
-			(a, b) => (ranks.get(a.cwd) ?? -1) - (ranks.get(b.cwd) ?? -1) || compareLegacyProjects(a, b),
-		);
+		const sorted = deriveProjects(
+			{ addedProjects: input.addedProjects, allSessions: candidates },
+			summaries,
+		).sort((a, b) => (ranks.get(a.cwd) ?? -1) - (ranks.get(b.cwd) ?? -1));
 		const groups = deriveSidebarGroups({
 			sessions: [],
 			projects: sorted,

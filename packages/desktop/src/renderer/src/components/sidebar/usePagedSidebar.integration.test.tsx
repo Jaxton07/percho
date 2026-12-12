@@ -576,6 +576,51 @@ it("waits for the matching search page before hiding an empty project", async ()
 	await act(() => root.unmount());
 });
 
+it("only lets a current empty search page hide a project when summaries and pages race", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const query = { cwd: "/p", search: "needle", archived: false };
+	const summary = {
+		projects: [{ cwd: query.cwd, sessionCount: 1, lastActive: 1 }],
+		complete: true,
+		revision: "1",
+		errors: 0,
+	};
+	const empty = { sessions: [], complete: true, revision: "1", errors: 0 };
+	api.querySessionProjects.mockResolvedValue(summary);
+	useProjectsStore.setState({ search: query.search });
+	const root = createRoot(document.createElement("div"));
+	const catalog = () => useSessionCatalogStore.getState();
+	const visible = () => result.data.projects.map((project) => project.cwd);
+	try {
+		await act(async () => root.render(<Harness />));
+		const nextSummary = deferred<typeof summary>();
+		const oldPage = deferred<typeof empty>();
+		api.querySessionProjects.mockReturnValueOnce(nextSummary.promise);
+		api.querySessionCatalog.mockReturnValueOnce(oldPage.promise);
+		await act(() => {
+			void catalog().loadProjects(LOCAL_ENVIRONMENT);
+			void catalog().loadPage(LOCAL_ENVIRONMENT, query);
+		});
+		await act(async () => nextSummary.resolve({ ...summary, revision: "2" }));
+		await act(async () => oldPage.resolve(empty));
+		expect(visible()).toEqual([query.cwd]);
+		api.querySessionCatalog.mockResolvedValueOnce({ ...empty, revision: "3" });
+		await act(() => catalog().loadPage(LOCAL_ENVIRONMENT, query));
+		expect(visible()).toEqual([]); // A later page can be newer than the summary.
+		api.querySessionProjects.mockResolvedValueOnce({ ...summary, revision: "2" });
+		await act(() => catalog().loadProjects(LOCAL_ENVIRONMENT));
+		expect(visible()).toEqual([]); // Re-reading the same summary is not a newer index version.
+		api.querySessionProjects.mockResolvedValueOnce({ ...summary, revision: "4" });
+		await act(() => catalog().loadProjects(remote));
+		expect(visible()).toEqual([]); // Another environment cannot stale the local result.
+		api.querySessionProjects.mockResolvedValueOnce({ ...summary, revision: "4" });
+		await act(() => catalog().loadProjects(LOCAL_ENVIRONMENT));
+		expect(visible()).toEqual([query.cwd]);
+	} finally {
+		await act(() => root.unmount());
+	}
+});
+
 it("shows newest joins first across sources, retaining base positions through pinning, search and reconnect", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.useFakeTimers();
@@ -617,11 +662,13 @@ it("shows newest joins first across sources, retaining base positions through pi
 		const addedProjects = useProjectsStore((state) => state.addedProjects);
 		const search = useProjectsStore((state) => state.search);
 		const pinnedProjects = useUiPreferencesStore((state) => state.pinnedProjects);
+		const pinnedSessions = useUiPreferencesStore((state) => state.pinnedSessions);
 		const expandedGroups = useUiPreferencesStore((state) => state.expandedGroups);
 		const { data, verified } = usePagedSidebar({
 			...input,
 			addedProjects,
 			pinnedProjects,
+			pinnedSessions,
 			expandedGroups,
 			expandedGroupsTouched: true,
 		});
@@ -631,7 +678,7 @@ it("shows newest joins first across sources, retaining base positions through pi
 				projects={data.projects}
 				activeSessionId={null}
 				batching={batching}
-				paging={{ search, verified, pinnedSessions: input.pinnedSessions }}
+				paging={{ search, verified, pinnedSessions }}
 				onTogglePin={useUiPreferencesStore.getState().toggleProjectPin}
 				onRemoveProject={async (cwd) => {
 					await useProjectsStore.getState().removeProject(cwd);
@@ -721,7 +768,33 @@ it("shows newest joins first across sources, retaining base positions through pi
 		expect(show()).toEqual(["/c", "/b", "/d", "/a"]);
 		await add("/e");
 		await connect(3);
-		expect(show()).toEqual(["/e", remoteB, "/c", "/b", "/d", "/a"]);
+		const previous = ["/e", remoteB, "/c", "/b", "/d", "/a"];
+		expect(show()).toEqual(previous);
+
+		const pinned = {
+			...oldSession,
+			sessionId: "pinned-only",
+			cwd: "/pinned-only",
+			sessionFile: "/history/pin.jsonl",
+		};
+		api.verifySessionCatalog.mockImplementation(async ({ references }) =>
+			references.flatMap((reference: { sessionId: string }) =>
+				reference.sessionId === pinned.sessionId ? [{ reference, status: "present", meta: pinned }] : [],
+			),
+		);
+		await act(async () => useUiPreferencesStore.setState({ pinnedSessions: [pinned.sessionId] }));
+		expect(show()).toEqual([pinned.cwd, ...previous]);
+		const memory = { ...oldSession, sessionId: "memory-only", cwd: "/memory-only" };
+		await act(async () => useSessionsStore.setState({ sessions: [memory] }));
+		expect(show()).toEqual([memory.cwd, pinned.cwd, ...previous]);
+		await act(async () => {
+			api.querySessionProjects.mockResolvedValue(
+				summary("3", [pinned.cwd, 200], [memory.cwd, 100], ["/b", 4], ["/d", 2]),
+			);
+			await useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT);
+			useUiPreferencesStore.getState().unpin(pinned.sessionId);
+		});
+		expect(show()).toEqual([memory.cwd, pinned.cwd, ...previous]);
 	} finally {
 		await act(() => root.unmount());
 		vi.useRealTimers();

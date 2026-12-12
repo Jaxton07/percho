@@ -4,10 +4,12 @@ import {
 	environmentKey,
 	LOCAL_ENVIRONMENT,
 	parseEnvironmentUiState,
+	type SessionCatalogProject,
 	type SessionCatalogReference,
 } from "@percho/shared";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
+import { getEnvironments, onEnvironmentsChanged } from "../environment-registry";
 import { selectActiveCwd } from "../lib/active-cwd";
 import {
 	getDailyDirsCached,
@@ -19,6 +21,7 @@ import {
 } from "../lib/daily";
 import { markMixedWorkspaceState } from "../lib/mixed-workspace-state";
 import { deriveProjects } from "../lib/project-list";
+import { sidebarProjectCandidates, sidebarProjectSummaries } from "../lib/sidebar-projects";
 import { useLocalSessionsStore } from "./local-sessions";
 import { useNavigationPersistenceStatus } from "./navigation-persistence-status";
 import { configureProjectVisibilityPersistence, useProjectVisibilityStore } from "./project-visibility";
@@ -41,7 +44,9 @@ let version = 0;
 let acknowledgedVersion = 0;
 let lastSaved: EnvironmentUiState | null = null;
 let projectOrderDirty = true;
-function project(projectOrder: string[]): EnvironmentUiState {
+let migratingProjectOrder = false;
+let dailyReady = false;
+function project(projectOrder: string[] | undefined): EnvironmentUiState {
 	const projects = useProjectsStore.getState(),
 		prefs = useUiPreferencesStore.getState(),
 		workspace = useSessionWorkspaceStore.getState();
@@ -81,9 +86,16 @@ export async function flushEnvironmentUiState(): Promise<EnvironmentUiState> {
 	let state: EnvironmentUiState;
 	try {
 		const current = useSidebarProjectOrderStore.getState().order;
-		const order = projectOrderDirty ? withProjectJoins(current) : current;
+		const order = projectOrderDirty
+			? projectOrderWithJoins(current)
+			: migratingProjectOrder
+				? undefined
+				: current;
 		state = project(order);
-		if (order !== current) useSidebarProjectOrderStore.setState({ order });
+		if (order && order !== current) {
+			migratingProjectOrder = false;
+			useSidebarProjectOrderStore.setState({ order });
+		}
 		projectOrderDirty = false;
 		projectionInvalid = false;
 	} catch (error) {
@@ -190,7 +202,7 @@ export async function initEnvironmentUiState(): Promise<void> {
 		}
 	}
 	if (saved) {
-		await restoreProjectOrder(saved.projectOrder);
+		restoreProjectOrder(saved.projectOrder);
 		startEnvironmentUiPersistence();
 		if (useSessionWorkspaceStore.getState().epoch === epoch) void verifyMixedWorkspace(saved);
 	}
@@ -202,8 +214,8 @@ export async function finishNavigationRestore(): Promise<void> {
 	if (!readSucceeded || observing) return;
 	workspaceRestore ??= restoreSessionWorkspace()
 		.then(
-			async () => {
-				await restoreProjectOrder(undefined);
+			() => {
+				restoreProjectOrder(undefined);
 				useNavigationPersistenceStatus.setState({ read: "ready" });
 				startEnvironmentUiPersistence();
 			},
@@ -286,41 +298,58 @@ async function verifyMixedWorkspace(saved: EnvironmentUiState): Promise<void> {
 		}
 	}
 }
-function sidebarProjectIdentities(migrating: boolean): string[] {
+function sidebarProjectIdentities(legacyLocalProjects?: readonly SessionCatalogProject[]): string[] {
 	const { addedProjects, allSessions } = useProjectsStore.getState();
-	const pending = Object.values(useLocalSessionsStore.getState().pending);
-	const summaries = Object.values(useSessionCatalogStore.getState().byEnvironment).flatMap(
-		(entry) => entry.projects?.projects ?? [],
+	const { byEnvironment } = useSessionCatalogStore.getState();
+	const environments = getEnvironments();
+	const candidates = sidebarProjectCandidates(
+		byEnvironment,
+		allSessions,
+		useSessionsStore.getState().sessions,
+		useLocalSessionsStore.getState().pending,
+		useUiPreferencesStore.getState().pinnedSessions,
 	);
 	return deriveProjects(
 		{
 			addedProjects,
-			// The old navigation cache recovers legacy locations, but after migration only
-			// live candidates without an indexed file (or pending indexing) can join on their own.
-			allSessions: [
-				...(migrating ? allSessions : allSessions.filter((meta) => !meta.sessionFile)),
-				...pending,
-			],
-			hiddenProjects: migrating ? undefined : useProjectVisibilityStore.getState().hiddenProjects,
+			// Recover cached legacy locations only at migration; they do not make live groups visible.
+			allSessions: legacyLocalProjects ? [...allSessions, ...candidates] : candidates,
+			hiddenProjects: legacyLocalProjects ? undefined : useProjectVisibilityStore.getState().hiddenProjects,
 		},
-		summaries,
+		legacyLocalProjects
+			? [
+					...legacyLocalProjects,
+					...sidebarProjectSummaries(
+						environments.filter((ref) => ref.kind !== "local"),
+						byEnvironment,
+					),
+				]
+			: sidebarProjectSummaries(environments, byEnvironment),
 	).map((project) => project.cwd);
 }
 
-async function restoreProjectOrder(savedOrder: string[] | undefined): Promise<void> {
+function restoreProjectOrder(savedOrder: string[] | undefined): void {
 	if (savedOrder !== undefined) {
 		useSidebarProjectOrderStore.setState({ order: savedOrder });
 		return;
 	}
-	// Mixed navigation only caches selected session metadata, not the full project index.
-	// Read the initial unfiltered local index before freezing the legacy base order.
-	await Promise.all([initDailyDir(), useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT)]);
-	useSidebarProjectOrderStore.setState({ order: sidebarProjectIdentities(true) });
+	migratingProjectOrder = true;
+	void initDailyDir().then(() => {
+		dailyReady = true;
+		projectOrderDirty = true;
+		if (observing) void persist();
+	});
+	void useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT);
 }
 
-function withProjectJoins(order: string[]): string[] {
+function projectOrderWithJoins(order: string[]): string[] | undefined {
+	if (migratingProjectOrder) {
+		const local = useSessionCatalogStore.getState().byEnvironment[environmentKey(LOCAL_ENVIRONMENT)];
+		if (!dailyReady || !local?.projectBaseline || local.projects?.scan) return undefined;
+		return sidebarProjectIdentities(local.projectBaseline);
+	}
 	const known = new Set(order);
-	const joined = sidebarProjectIdentities(false).filter((cwd) => !known.has(cwd));
+	const joined = sidebarProjectIdentities().filter((cwd) => !known.has(cwd));
 	return joined.length ? [...joined, ...order] : order;
 }
 
@@ -339,9 +368,16 @@ function startEnvironmentUiPersistence(): void {
 	});
 	useSessionCatalogStore.subscribe((state, previous) => {
 		if (
-			Object.entries(state.byEnvironment).some(
-				([key, entry]) => entry.projects?.projects !== previous.byEnvironment[key]?.projects?.projects,
-			)
+			Object.entries(state.byEnvironment).some(([key, entry]) => {
+				const old = previous.byEnvironment[key];
+				return (
+					entry.projects?.projects !== old?.projects?.projects ||
+					entry.references !== old?.references ||
+					(entry.pages !== old?.pages && useUiPreferencesStore.getState().pinnedSessions.length > 0) ||
+					(migratingProjectOrder &&
+						(entry.projectBaseline !== old?.projectBaseline || entry.projects?.scan !== old?.projects?.scan))
+				);
+			})
 		) {
 			projectOrderDirty = true;
 			return persist();
@@ -353,10 +389,21 @@ function startEnvironmentUiPersistence(): void {
 			return persist();
 		}
 	});
-	useUiPreferencesStore.subscribe(persist);
+	useUiPreferencesStore.subscribe((state, previous) => {
+		if (state.pinnedSessions !== previous.pinnedSessions) projectOrderDirty = true;
+		return persist();
+	});
 	useSessionWorkspaceStore.subscribe(persist);
-	useSessionsStore.subscribe(persist);
+	useSessionsStore.subscribe((state, previous) => {
+		if (state.sessions !== previous.sessions) projectOrderDirty = true;
+		return persist();
+	});
+	onEnvironmentsChanged(() => {
+		projectOrderDirty = true;
+		void persist();
+	});
 	onDailyDirectoriesChanged(() => {
+		projectOrderDirty = true;
 		if (isRetiredRemoteDailyCwd(useUiPreferencesStore.getState().lastCwd))
 			useUiPreferencesStore.setState({ lastCwd: null });
 		return persist();

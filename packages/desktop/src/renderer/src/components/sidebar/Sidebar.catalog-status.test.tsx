@@ -661,6 +661,36 @@ it.each([
 	expectStableSidebar();
 });
 
+it.each([false, true])("目录通知后迟到的旧页不清空已显示行（有新增行=%s）", async (withNewRow) => {
+	const row = (sessionId: string) => ({ sessionId, cwd, active: false, createdAt: 1, messageCount: 1 });
+	const summary = { projects: [], revision: "1", complete: true, errors: 0, scan: null };
+	const cached = result({ sessions: [row("cached")], complete: true, errors: 0, diagnostics: undefined });
+	api.querySessionProjects.mockResolvedValue(summary);
+	api.querySessionCatalog.mockResolvedValue(cached);
+	await render(true);
+	let finish!: (page: SessionCatalogPage) => void;
+	api.querySessionCatalog.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(() => {
+		void useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, { cwd, archived: false });
+	});
+	const updated = { ...summary, revision: "2" };
+	await act(() => notify(updated));
+	await act(() => finish({ ...cached, sessions: withNewRow ? [row("added")] : [] }));
+	expect(host.querySelector('[data-session-id="cached"]')).not.toBeNull();
+	expect(!!host.querySelector('[data-session-id="added"]')).toBe(withNewRow);
+	expect(host.textContent).not.toMatch(/sidebar\.(catalog(?:Partial|Retry)|noSessions)/);
+
+	api.querySessionProjects.mockResolvedValue(updated);
+	api.querySessionCatalog.mockResolvedValue({ ...cached, revision: "2", sessions: [] });
+	await act(() => vi.advanceTimersByTimeAsync(150));
+	expect(host.querySelector('[data-session-id="cached"]')).toBeNull();
+	expect(host.textContent).toContain("sidebar.noSessions");
+});
+
 it("收起的项目不显示目录状态，侧栏底部也不泄漏全局整理提示", async () => {
 	await render(false);
 	expect(host.textContent).not.toContain("sidebar.catalogPartial");

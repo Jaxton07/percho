@@ -5,7 +5,7 @@ import type { SessionMeta } from "./session";
 export interface EnvironmentUiState {
 	version: 1;
 	projects: string[];
-	/** Newest join first. Omitted only in snapshots written before stable sidebar ordering. */
+	/** Newest join first. Absent until the legacy project baseline is recovered. */
 	projectOrder?: string[];
 	/** Navigation-only suppression; older records omit it. */
 	hiddenProjects?: string[];
@@ -34,9 +34,11 @@ function identity(value: unknown): string {
 	environmentEntityRef(value);
 	return value;
 }
-function identities(value: unknown): string[] {
-	if (!Array.isArray(value) || value.length > 10000) throw new Error("Invalid navigation list");
-	return [...new Set(value.map(identity))];
+function identities(value: unknown, limit = 10000): string[] {
+	if (!Array.isArray(value) || value.length > limit) throw new Error("Invalid navigation list");
+	const validated = new Set<string>();
+	for (const entry of value) validated.add(identity(entry));
+	return [...validated];
 }
 function nullableIdentity(value: unknown): string | null {
 	return value === null ? null : identity(value);
@@ -119,7 +121,8 @@ export function parseEnvironmentUiState(value: unknown): EnvironmentUiState | nu
 		return {
 			version: 1,
 			projects: identities(raw.projects),
-			...(raw.projectOrder === undefined ? {} : { projectOrder: identities(raw.projectOrder) }),
+			// Lifetime join history can outgrow any one navigation list, without evicting old ranks.
+			...(raw.projectOrder === undefined ? {} : { projectOrder: identities(raw.projectOrder, Infinity) }),
 			hiddenProjects: identities(raw.hiddenProjects === undefined ? [] : raw.hiddenProjects),
 			dailyDirs: identities(raw.dailyDirs ?? []),
 			pinnedSessions: identities(raw.pinnedSessions),

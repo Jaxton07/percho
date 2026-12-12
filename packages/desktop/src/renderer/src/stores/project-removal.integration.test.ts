@@ -147,6 +147,66 @@ it("writes the unpinned legacy order on cold start and restores it before later 
 	});
 });
 
+it("saves preferences while waiting for a trustworthy legacy order, then migrates only once", async () => {
+	fixture.queryProjects.mockRejectedValueOnce(new Error("first read failed"));
+	const app = await boot();
+	expect(fixture.stored).not.toHaveProperty("projectOrder");
+	app.prefs.getState().setExpandedGroups(["/other"]);
+	await app.navigation.flushEnvironmentUiState();
+	expect(fixture.stored).toMatchObject({ expandedGroups: ["/other"] });
+	expect(fixture.stored).not.toHaveProperty("projectOrder");
+
+	const summary = (cwd: string, lastActive: number) => ({
+		cwd,
+		lastActive,
+		sessionCount: 1,
+		archivedCount: 0,
+	});
+	fixture.queryProjects.mockResolvedValueOnce({
+		projects: [summary("/partial", 99)],
+		revision: "scanning",
+		complete: false,
+		errors: 0,
+		scan: { id: "scan", startedAt: 1 },
+	});
+	await app.catalog.getState().loadProjects(LOCAL_ENVIRONMENT);
+	await app.navigation.flushEnvironmentUiState();
+	expect(fixture.stored).not.toHaveProperty("projectOrder");
+
+	fixture.queryProjects.mockResolvedValueOnce({
+		projects: [],
+		revision: "discovery-failure",
+		complete: false,
+		errors: 1,
+		diagnostics: { errors: 1, reasons: { discovery: 1 } },
+	});
+	await app.catalog.getState().loadProjects(LOCAL_ENVIRONMENT);
+	await app.navigation.flushEnvironmentUiState();
+	expect(fixture.stored).not.toHaveProperty("projectOrder");
+
+	fixture.queryProjects.mockResolvedValueOnce({
+		projects: [summary("/earlier", 1), summary("/later", 9)],
+		revision: "settled",
+		complete: false,
+		errors: 1,
+		diagnostics: { errors: 1, reasons: { unreadable: 1 } },
+	});
+	await app.catalog.getState().loadProjects(LOCAL_ENVIRONMENT);
+	await app.navigation.flushEnvironmentUiState();
+	expect(fixture.stored).toMatchObject({ projectOrder: ["/other", "/project", "/later", "/earlier"] });
+	fixture.queryProjects.mockResolvedValueOnce({
+		projects: [summary("/earlier", 100), summary("/later", 9), summary("/new", 1)],
+		revision: "next",
+		complete: true,
+		errors: 0,
+	});
+	await app.catalog.getState().loadProjects(LOCAL_ENVIRONMENT);
+	await app.navigation.flushEnvironmentUiState();
+	expect(fixture.stored).toMatchObject({
+		projectOrder: ["/new", "/other", "/project", "/later", "/earlier"],
+	});
+});
+
 it("removal keeps history, archives, workspace and preferences, survives reboot and explicit local add restores it", async () => {
 	const app = await boot();
 	expect(app.prefs.getState().pinnedProjects).toEqual(["/project"]);

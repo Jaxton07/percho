@@ -43,6 +43,18 @@ beforeEach(async () => {
 afterEach(async () => {
 	await rm(fixture.root, { recursive: true, force: true });
 });
+it("saves navigation preferences after more than 10,000 lifetime project joins", async () => {
+	const projectOrder = Array.from({ length: 10_001 }, (_, index) => `/project-${index}`);
+	const snapshot = { ...state(), projects: [], projectOrder, expandedGroups: ["/project-10000"] };
+	await saveEnvironmentUiState(snapshot);
+	await saveEnvironmentUiState({ ...snapshot, hiddenProjects: ["/project-10000"] });
+	expect(await loadEnvironmentUiState()).toMatchObject({
+		projectOrder,
+		expandedGroups: ["/project-10000"],
+		hiddenProjects: ["/project-10000"],
+	});
+});
+
 describe("remote navigation data exposure", () => {
 	it("persists a remote location remembered only for ordering, with the same authorization as visible locations", async () => {
 		const remote = environmentEntityKey(env, "/renamed/project");
@@ -58,6 +70,14 @@ describe("remote navigation data exposure", () => {
 		);
 		expect(await loadEnvironmentUiState()).toMatchObject({ projectOrder: [remote, "/project"] });
 		expect(authorize).toHaveBeenCalledTimes(2);
+		const path = join(fixture.root, "environment-ui-state.json");
+		const original = await readFile(path, "utf8");
+		authorize.mockRejectedValue(new Error("declined"));
+		await expect(loadEnvironmentUiState()).rejects.toThrow("declined");
+		await expect(saveEnvironmentUiState({ ...ordered, projectOrder: ["/project"] })).rejects.toThrow(
+			"declined",
+		);
+		expect(await readFile(path, "utf8")).toBe(original);
 	});
 	it("requires authorization for a record containing only a hidden remote identity, without overwriting it on refusal", async () => {
 		const path = join(fixture.root, "environment-ui-state.json");
