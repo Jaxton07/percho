@@ -123,7 +123,7 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 		);
 	return {
 		async run(child, output, ui) {
-			let main, detaching, mainOwned;
+			let main, detaching, mainOwned, closeRequested;
 			const disconnect = () => {
 				if (!main) return;
 				detaching ??= disconnectDebugger(main, mainOwned ? timeline : undefined);
@@ -267,7 +267,8 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					assert.ok(await alive("leaf"), "A live leaf must still hold inherited stdio pipes");
 					success(states());
 					at("sdk-close-return", "renderer-ipc", "Close session IPC did not return");
-					timeline?.record("sdk-close", "requested", "renderer-ipc");
+					closeRequested = true;
+					timeline?.record("sdk-close", "requested", "renderer-cdp");
 					const started = performance.now();
 					const { closed, durationMs } = await ui.evaluate(`(async () => {
 						const ipc = window.pi.forEnvironment({kind:'local'});
@@ -294,6 +295,8 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 				return { sdkVersion: PI_SDK_VERSION, ...result };
 			} catch (error) {
 				timeline?.fail(stage.phase, stage.source, stage.message);
+				if (scenario === "bounded" && !closeRequested)
+					timeline?.record("sdk-close", "not-run", "renderer-cdp");
 				throw error;
 			} finally {
 				await disconnect();
