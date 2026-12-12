@@ -14,20 +14,31 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { isExcludedDailyCwd } from "../../lib/daily";
+import { initEnvironmentUiState } from "../../stores/environment-ui-restore";
 import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
+import { useUiPreferencesStore } from "../../stores/ui-preferences";
+import { ProjectSection } from "./ProjectSection";
 import { usePagedSidebar } from "./usePagedSidebar";
+import { useSidebarBatching } from "./useSidebarBatching";
 
 const api = vi.hoisted(() => ({
 	querySessionProjects: vi.fn(),
 	querySessionCatalog: vi.fn(),
 	onSessionCatalogChanged: vi.fn((_notify: (event: SessionCatalogChange) => void) => () => {}),
 	verifySessionCatalog: vi.fn(),
+	loadEnvironmentUiState: vi.fn(),
+	saveEnvironmentUiState: async () => {},
+	saveUiState: async () => {},
+	pickDirectory: vi.fn(),
+	ensureProjectTrust: async () => {},
 }));
+vi.mock("../../api", () => ({ getPi: () => api }));
+vi.mock("./SessionMenu", () => ({ useSessionMenu: () => ({ open: vi.fn(), element: null }) }));
 vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
 vi.mock("../../environment-registry", () => ({
 	getEnvironments: () => environments,
@@ -563,4 +574,156 @@ it("waits for the matching search page before hiding an empty project", async ()
 	});
 	expect(result.data.projects).toHaveLength(0);
 	await act(() => root.unmount());
+});
+
+it("shows newest joins first across sources, retaining base positions through pinning, search and reconnect", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.useFakeTimers();
+	api.loadEnvironmentUiState.mockResolvedValue({
+		projects: [],
+		projectOrder: [],
+		dailyDirs: [],
+		pinnedSessions: [],
+		pinnedProjects: [],
+		expandedGroups: [],
+		expandedGroupsTouched: true,
+		lastCwd: null,
+		workspace: { members: [], activeFile: null, recentFile: null },
+		catalog: [],
+	});
+	const summary = (revision: string, ...entries: [string, number][]) => ({
+		revision,
+		projects: entries.map(([cwd, lastActive]) => ({ cwd, lastActive, sessionCount: 1 })),
+		complete: true,
+		errors: 0,
+	});
+	api.querySessionProjects.mockResolvedValue(summary("0"));
+	api.verifySessionCatalog.mockResolvedValue([]);
+	const oldSession: SessionMeta = {
+		sessionId: "a-old",
+		cwd: "/a",
+		createdAt: 1,
+		messageCount: 2,
+		active: false,
+	};
+	api.querySessionCatalog.mockResolvedValue({
+		sessions: [oldSession],
+		revision: "1",
+		complete: true,
+		errors: 0,
+	});
+	await initEnvironmentUiState();
+	function Navigation() {
+		const addedProjects = useProjectsStore((state) => state.addedProjects);
+		const search = useProjectsStore((state) => state.search);
+		const pinnedProjects = useUiPreferencesStore((state) => state.pinnedProjects);
+		const expandedGroups = useUiPreferencesStore((state) => state.expandedGroups);
+		const { data, verified } = usePagedSidebar({
+			...input,
+			addedProjects,
+			pinnedProjects,
+			expandedGroups,
+			expandedGroupsTouched: true,
+		});
+		const batching = useSidebarBatching({ search, defaults: data.defaultExpandedKeys });
+		return (
+			<ProjectSection
+				projects={data.projects}
+				activeSessionId={null}
+				batching={batching}
+				paging={{ search, verified, pinnedSessions: input.pinnedSessions }}
+				onTogglePin={useUiPreferencesStore.getState().toggleProjectPin}
+				onRemoveProject={async (cwd) => {
+					await useProjectsStore.getState().removeProject(cwd);
+				}}
+			/>
+		);
+	}
+	const host = document.createElement("div");
+	const root = createRoot(host);
+	const show = () =>
+		[...host.querySelectorAll("[data-sidebar-group-key]")].map((el) =>
+			el.getAttribute("data-sidebar-group-key"),
+		);
+	const sessionsInA = () =>
+		[...host.querySelectorAll('[data-sidebar-group-key="/a"] [data-session-id]')].map((el) =>
+			el.getAttribute("data-session-id"),
+		);
+	const add = async (cwd: string) => {
+		api.pickDirectory.mockResolvedValueOnce(cwd);
+		await act(() => useProjectsStore.getState().addProject());
+	};
+	const pin = (cwd: string) => act(() => useUiPreferencesStore.getState().toggleProjectPin(cwd));
+	try {
+		await act(async () => root.render(<Navigation />));
+		await add("/a");
+		await act(async () => {
+			api.querySessionProjects.mockResolvedValue(summary("1", ["/b", 4], ["/d", 2]));
+			api.onSessionCatalogChanged.mock.calls[0]?.[0]({ revision: "1", complete: true, scan: null });
+			await vi.runOnlyPendingTimersAsync();
+		});
+		expect(show()).toEqual(["/b", "/d", "/a"]);
+		await pin("/d");
+		await pin("/a");
+		await add("/c");
+		expect(show()).toEqual(["/a", "/d", "/c", "/b"]);
+		await pin("/a");
+		await pin("/d");
+		expect(show()).toEqual(["/c", "/b", "/d", "/a"]);
+
+		await act(async () => useUiPreferencesStore.getState().setExpandedGroups(["/a"]));
+		expect(sessionsInA()).toEqual(["a-old"]);
+		await act(async () => {
+			useLocalSessionsStore.getState().record({ ...oldSession, sessionId: "a-new", modifiedAt: 120 });
+			api.querySessionProjects.mockResolvedValue(summary("2", ["/a", 120], ["/d", 40], ["/b", 4]));
+			await useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT);
+		});
+		expect(show()).toEqual(["/c", "/b", "/d", "/a"]);
+		expect(sessionsInA()).toEqual(["a-new", "a-old"]);
+		await act(() =>
+			useProjectsStore
+				.getState()
+				.removeProject("/b")
+				.then(() => {}),
+		);
+		expect(show()).toEqual(["/c", "/d", "/a"]);
+		await add("/b");
+		expect(show()).toEqual(["/c", "/b", "/d", "/a"]);
+
+		api.querySessionCatalog.mockResolvedValue({ sessions: [], revision: "2", complete: true, errors: 0 });
+		await act(async () => useProjectsStore.getState().setSearch("no match"));
+		await act(() =>
+			useSessionCatalogStore
+				.getState()
+				.loadPage(LOCAL_ENVIRONMENT, { cwd: "/c", search: "no match", archived: false }),
+		);
+		expect(show()).not.toContain("/c");
+		await act(async () => {
+			useProjectsStore.getState().setSearch("");
+			useUiPreferencesStore.getState().setExpandedGroups(["/b"]);
+		});
+		expect(show()).toEqual(["/c", "/b", "/d", "/a"]);
+
+		const remoteB = environmentEntityKey(remote, "/b");
+		const connect = (generation: number) =>
+			act(async () =>
+				useRemoteConnectionStore.setState({
+					status: { revision: generation, state: "connected", environment: remote, generation },
+				}),
+			);
+		api.querySessionProjects.mockResolvedValue(summary("remote", [remoteB, 1]));
+		await connect(1);
+		expect(show()).toEqual([remoteB, "/c", "/b", "/d", "/a"]);
+		await act(() => {
+			useRemoteConnectionStore.setState({ status: { revision: 2, state: "disconnected" } });
+			useSessionCatalogStore.getState().clear(remote);
+		});
+		expect(show()).toEqual(["/c", "/b", "/d", "/a"]);
+		await add("/e");
+		await connect(3);
+		expect(show()).toEqual(["/e", remoteB, "/c", "/b", "/d", "/a"]);
+	} finally {
+		await act(() => root.unmount());
+		vi.useRealTimers();
+	}
 });

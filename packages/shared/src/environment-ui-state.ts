@@ -5,6 +5,8 @@ import type { SessionMeta } from "./session";
 export interface EnvironmentUiState {
 	version: 1;
 	projects: string[];
+	/** Newest join first. Omitted only in snapshots written before stable sidebar ordering. */
+	projectOrder?: string[];
 	/** Navigation-only suppression; older records omit it. */
 	hiddenProjects?: string[];
 	/** Local daily space plus retired remote references used only to hide legacy navigation. */
@@ -117,6 +119,7 @@ export function parseEnvironmentUiState(value: unknown): EnvironmentUiState | nu
 		return {
 			version: 1,
 			projects: identities(raw.projects),
+			...(raw.projectOrder === undefined ? {} : { projectOrder: identities(raw.projectOrder) }),
 			hiddenProjects: identities(raw.hiddenProjects === undefined ? [] : raw.hiddenProjects),
 			dailyDirs: identities(raw.dailyDirs ?? []),
 			pinnedSessions: identities(raw.pinnedSessions),

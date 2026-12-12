@@ -2,6 +2,7 @@ import {
 	type EnvironmentUiState,
 	environmentEntityRef,
 	environmentKey,
+	LOCAL_ENVIRONMENT,
 	parseEnvironmentUiState,
 	type SessionCatalogReference,
 } from "@percho/shared";
@@ -11,17 +12,22 @@ import { selectActiveCwd } from "../lib/active-cwd";
 import {
 	getDailyDirsCached,
 	getLegacyRemoteDailyDirs,
+	initDailyDir,
 	isRetiredRemoteDailyCwd,
 	onDailyDirectoriesChanged,
 	rememberDailyDirectory,
 } from "../lib/daily";
 import { markMixedWorkspaceState } from "../lib/mixed-workspace-state";
+import { deriveProjects } from "../lib/project-list";
+import { useLocalSessionsStore } from "./local-sessions";
 import { useNavigationPersistenceStatus } from "./navigation-persistence-status";
 import { configureProjectVisibilityPersistence, useProjectVisibilityStore } from "./project-visibility";
 import { useProjectsStore } from "./projects";
+import { useSessionCatalogStore } from "./session-catalog";
 import { isWorkspaceRecording, useSessionWorkspaceStore } from "./session-workspace";
 import { restoreSessionWorkspace } from "./session-workspace-restore";
 import { useSessionsStore } from "./sessions";
+import { useSidebarProjectOrderStore } from "./sidebar-project-order";
 import { useUiPreferencesStore } from "./ui-preferences";
 
 let initialized = false;
@@ -34,7 +40,8 @@ let projectionInvalid = false;
 let version = 0;
 let acknowledgedVersion = 0;
 let lastSaved: EnvironmentUiState | null = null;
-function project(): EnvironmentUiState {
+let projectOrderDirty = true;
+function project(projectOrder: string[]): EnvironmentUiState {
 	const projects = useProjectsStore.getState(),
 		prefs = useUiPreferencesStore.getState(),
 		workspace = useSessionWorkspaceStore.getState();
@@ -43,6 +50,7 @@ function project(): EnvironmentUiState {
 	const state = parseEnvironmentUiState({
 		version: 1,
 		projects: projects.addedProjects,
+		projectOrder,
 		hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects,
 		// Retired remote references classify hidden legacy data, never active daily spaces.
 		dailyDirs: [...getDailyDirsCached(), ...getLegacyRemoteDailyDirs()],
@@ -72,7 +80,11 @@ export async function flushEnvironmentUiState(): Promise<EnvironmentUiState> {
 	if (!readSucceeded || !observing) throw new Error("Navigation preferences are not ready");
 	let state: EnvironmentUiState;
 	try {
-		state = project();
+		const current = useSidebarProjectOrderStore.getState().order;
+		const order = projectOrderDirty ? withProjectJoins(current) : current;
+		state = project(order);
+		if (order !== current) useSidebarProjectOrderStore.setState({ order });
+		projectOrderDirty = false;
 		projectionInvalid = false;
 	} catch (error) {
 		projectionInvalid = true;
@@ -144,7 +156,6 @@ export async function initEnvironmentUiState(): Promise<void> {
 	}
 	readSucceeded = true;
 	lastSaved = saved;
-	useNavigationPersistenceStatus.setState({ read: "ready" });
 	if (saved) {
 		markMixedWorkspaceState();
 		for (const cwd of saved.dailyDirs) rememberDailyDirectory(cwd);
@@ -179,9 +190,11 @@ export async function initEnvironmentUiState(): Promise<void> {
 		}
 	}
 	if (saved) {
+		await restoreProjectOrder(saved.projectOrder);
 		startEnvironmentUiPersistence();
 		if (useSessionWorkspaceStore.getState().epoch === epoch) void verifyMixedWorkspace(saved);
 	}
+	useNavigationPersistenceStatus.setState({ read: "ready" });
 }
 /** A missing mixed snapshot can only be converted after legacy workspace restoration. */
 let workspaceRestore: Promise<void> | undefined;
@@ -189,7 +202,8 @@ export async function finishNavigationRestore(): Promise<void> {
 	if (!readSucceeded || observing) return;
 	workspaceRestore ??= restoreSessionWorkspace()
 		.then(
-			() => {
+			async () => {
+				await restoreProjectOrder(undefined);
 				useNavigationPersistenceStatus.setState({ read: "ready" });
 				startEnvironmentUiPersistence();
 			},
@@ -272,12 +286,73 @@ async function verifyMixedWorkspace(saved: EnvironmentUiState): Promise<void> {
 		}
 	}
 }
+function sidebarProjectIdentities(migrating: boolean): string[] {
+	const { addedProjects, allSessions } = useProjectsStore.getState();
+	const pending = Object.values(useLocalSessionsStore.getState().pending);
+	const summaries = Object.values(useSessionCatalogStore.getState().byEnvironment).flatMap(
+		(entry) => entry.projects?.projects ?? [],
+	);
+	return deriveProjects(
+		{
+			addedProjects,
+			// The old navigation cache recovers legacy locations, but after migration only
+			// live candidates without an indexed file (or pending indexing) can join on their own.
+			allSessions: [
+				...(migrating ? allSessions : allSessions.filter((meta) => !meta.sessionFile)),
+				...pending,
+			],
+			hiddenProjects: migrating ? undefined : useProjectVisibilityStore.getState().hiddenProjects,
+		},
+		summaries,
+	).map((project) => project.cwd);
+}
+
+async function restoreProjectOrder(savedOrder: string[] | undefined): Promise<void> {
+	if (savedOrder !== undefined) {
+		useSidebarProjectOrderStore.setState({ order: savedOrder });
+		return;
+	}
+	// Mixed navigation only caches selected session metadata, not the full project index.
+	// Read the initial unfiltered local index before freezing the legacy base order.
+	await Promise.all([initDailyDir(), useSessionCatalogStore.getState().loadProjects(LOCAL_ENVIRONMENT)]);
+	useSidebarProjectOrderStore.setState({ order: sidebarProjectIdentities(true) });
+}
+
+function withProjectJoins(order: string[]): string[] {
+	const known = new Set(order);
+	const joined = sidebarProjectIdentities(false).filter((cwd) => !known.has(cwd));
+	return joined.length ? [...joined, ...order] : order;
+}
+
 let observing = false;
 function startEnvironmentUiPersistence(): void {
 	if (observing || !readSucceeded) return;
 	observing = true;
-	useProjectsStore.subscribe(persist);
-	useProjectVisibilityStore.subscribe(persist);
+	useProjectsStore.subscribe((state, previous) => {
+		if (state.addedProjects !== previous.addedProjects || state.allSessions !== previous.allSessions)
+			projectOrderDirty = true;
+		return persist();
+	});
+	useProjectVisibilityStore.subscribe(() => {
+		projectOrderDirty = true;
+		return persist();
+	});
+	useSessionCatalogStore.subscribe((state, previous) => {
+		if (
+			Object.entries(state.byEnvironment).some(
+				([key, entry]) => entry.projects?.projects !== previous.byEnvironment[key]?.projects?.projects,
+			)
+		) {
+			projectOrderDirty = true;
+			return persist();
+		}
+	});
+	useLocalSessionsStore.subscribe((state, previous) => {
+		if (state.pending !== previous.pending) {
+			projectOrderDirty = true;
+			return persist();
+		}
+	});
 	useUiPreferencesStore.subscribe(persist);
 	useSessionWorkspaceStore.subscribe(persist);
 	useSessionsStore.subscribe(persist);

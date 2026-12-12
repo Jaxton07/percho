@@ -1,6 +1,7 @@
 import {
 	type EnvironmentUiState,
 	environmentEntityKey,
+	LOCAL_ENVIRONMENT,
 	parseEnvironmentUiState,
 	type SessionMeta,
 } from "@percho/shared";
@@ -13,6 +14,7 @@ const fixture = vi.hoisted(() => ({
 	pick: vi.fn(),
 	trust: vi.fn(),
 	verify: vi.fn(),
+	queryProjects: vi.fn(),
 	deleted: vi.fn(),
 	stopped: vi.fn(),
 	closed: vi.fn(),
@@ -29,6 +31,8 @@ vi.mock("../environment-api", () => ({
 	getExecutionApi: () => ({
 		ensureProjectTrust: fixture.trust,
 		verifySessionCatalog: fixture.verify,
+		querySessionProjects: fixture.queryProjects,
+		getDailyDir: async () => null,
 		deleteSessionProject: fixture.deleted,
 		deleteSession: fixture.deleted,
 		closeSession: fixture.closed,
@@ -78,11 +82,13 @@ function deferred<T>() {
 }
 async function boot() {
 	const navigation = await import("./environment-ui-restore");
+	const catalog = (await import("./session-catalog")).useSessionCatalogStore;
 	await navigation.initEnvironmentUiState();
 	await navigation.finishNavigationRestore();
 	await navigation.flushEnvironmentUiState();
 	return {
 		navigation,
+		catalog,
 		projects: (await import("./projects")).useProjectsStore,
 		visibility: await import("./project-visibility"),
 		workspace: (await import("./session-workspace")).useSessionWorkspaceStore,
@@ -107,7 +113,40 @@ beforeEach(() => {
 	fixture.pick.mockResolvedValue("/project");
 	fixture.trust.mockResolvedValue(false);
 	fixture.verify.mockResolvedValue([]);
+	fixture.queryProjects.mockResolvedValue({ projects: [], complete: true, revision: "empty", errors: 0 });
 });
+
+it("writes the unpinned legacy order on cold start and restores it before later discoveries", async () => {
+	fixture.stored = { ...original(), hiddenProjects: ["/hidden"], pinnedProjects: ["/older", "/project"] };
+	const projects = (...entries: [string, number][]) => ({
+		projects: entries.map(([cwd, lastActive]) => ({ cwd, lastActive, sessionCount: 1 })),
+		complete: true,
+		revision: JSON.stringify(entries),
+		errors: 0,
+	});
+	fixture.queryProjects.mockResolvedValue(projects(["/older", 1], ["/hidden", 5], ["/recent", 4]));
+	await boot();
+	expect(fixture.stored).toMatchObject({
+		projectOrder: ["/other", "/project", "/hidden", "/recent", "/older"],
+	});
+
+	vi.resetModules();
+	const restarted = await boot();
+	fixture.queryProjects.mockResolvedValue(projects(["/older", 100], ["/recent", 4], ["/new", 7]));
+	await restarted.catalog.getState().loadProjects(LOCAL_ENVIRONMENT);
+	await restarted.navigation.flushEnvironmentUiState();
+	expect(fixture.stored).toMatchObject({
+		projectOrder: ["/new", "/other", "/project", "/hidden", "/recent", "/older"],
+	});
+
+	fixture.pick.mockResolvedValueOnce("/hidden");
+	await restarted.projects.getState().addProject();
+	expect(fixture.stored).toMatchObject({
+		hiddenProjects: [],
+		projectOrder: ["/new", "/other", "/project", "/hidden", "/recent", "/older"],
+	});
+});
+
 it("removal keeps history, archives, workspace and preferences, survives reboot and explicit local add restores it", async () => {
 	const app = await boot();
 	expect(app.prefs.getState().pinnedProjects).toEqual(["/project"]);

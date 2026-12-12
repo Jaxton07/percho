@@ -8,6 +8,7 @@ import {
 	onDailyDirectoriesChanged,
 } from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
+import { compareLegacyProjects, type ProjectEntry } from "../../lib/project-list";
 import {
 	deriveSidebarGroups,
 	hideSidebarCatalogGroup,
@@ -17,7 +18,7 @@ import {
 } from "../../lib/sidebar-groups";
 import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
-import { type ProjectEntry, useProjectsStore } from "../../stores/projects";
+import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import {
 	catalogConnection,
@@ -28,6 +29,7 @@ import {
 	useSessionCatalogStore,
 } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
+import { useSidebarProjectOrderStore } from "../../stores/sidebar-project-order";
 
 export function usePagedSidebar(input: {
 	addedProjects: string[];
@@ -55,6 +57,7 @@ export function usePagedSidebar(input: {
 		[environments, connectedEnvironment],
 	);
 	const hiddenProjects = useProjectVisibilityStore((s) => s.hiddenProjects);
+	const projectOrder = useSidebarProjectOrderStore((s) => s.order);
 	const catalogs = useSessionCatalogStore((s) => s.byEnvironment);
 	const memory = useSessionsStore((s) => s.sessions);
 	const known = useProjectsStore((s) => s.allSessions);
@@ -159,8 +162,9 @@ export function usePagedSidebar(input: {
 					: { cwd, name: pathLastSegment(cwd) ?? cwd, sessionCount: 0, lastActive: 0, addedIndex: index },
 			);
 		}
+		const ranks = new Map(projectOrder.map((cwd, index) => [cwd, index]));
 		const sorted = [...projects.values()].sort(
-			(a, b) => b.addedIndex - a.addedIndex || b.lastActive - a.lastActive,
+			(a, b) => (ranks.get(a.cwd) ?? -1) - (ranks.get(b.cwd) ?? -1) || compareLegacyProjects(a, b),
 		);
 		const groups = deriveSidebarGroups({
 			sessions: [],
@@ -204,6 +208,7 @@ export function usePagedSidebar(input: {
 		catalogs,
 		environments,
 		hiddenProjects,
+		projectOrder,
 		dailyRevision,
 		connectedEnvironment,
 		connection,

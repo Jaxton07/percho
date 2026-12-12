@@ -1,7 +1,7 @@
 import { environmentEntityRef, type SessionMeta } from "@percho/shared";
-import { deriveProjects, type ProjectEntry } from "../stores/projects";
 import { partitionSessionsByPin } from "../stores/sessions";
 import { getDailyDirCached, getDailyDirsCached } from "./daily";
+import { deriveProjects, type ProjectEntry } from "./project-list";
 import { isPrimaryNavigationSession } from "./session-visibility";
 
 export { isPrimaryNavigationSession };
@@ -131,7 +131,7 @@ export function projectSidebarCatalogSessions(
 export type SidebarGroupsInput = {
 	/** 会话目录（`projects.allSessions`：磁盘历史 ∪ 本进程经手过的会话）；**调用方应先过 `isPrimaryNavigationSession`**（见 `deriveSidebarNavigation`） */
 	sessions: readonly SessionMeta[];
-	/** 项目表：**复用 `deriveProjects(projectsStore)` 的输出**（已排除日常目录、已含「只有会话」与「手动添加」两类） */
+	/** 已按基础顺序排列的项目表（排除日常，包含历史会话发现及手动添加的项目）。 */
 	projects: readonly ProjectEntry[];
 	/** 搜索词（命中名称或 sessionId，空串不过滤） */
 	search: string;
@@ -182,9 +182,7 @@ function groupSessions(list: readonly SessionMeta[], pinned: ReadonlySet<string>
 /**
  * 左侧栏分组派生。
  *
- * 排序：项目区 = 置顶项目在前（按 `pinnedProjects` 顺序），**其余保持 `deriveProjects` 的既有顺序**
- * （手动添加的按添加时间倒排 → 刚添加的项目仍排最上面，不会因 0 会话沉底；spec §5.2 写的是
- * 「其余按 lastActive 倒序」，与同段「直接用 deriveProjects 的输出」互斥，取后者）。
+ * 项目区先按 `pinnedProjects` 置顶，其余保持调用方提供的基础顺序。
  * 组内 = 置顶会话在前，其余按最后活动倒序。
  *
  * 展开推断：`expandedGroupsTouched === false`（用户从没手动开合过）→ 只展开当前会话所在组；
