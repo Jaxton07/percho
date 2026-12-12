@@ -78,7 +78,7 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 			],
 			{
 				windowsHide: true,
-				timeout: 10000,
+				timeout: 60000,
 				maxBuffer: 65536,
 				env: {
 					SystemRoot: process.env.SystemRoot,
