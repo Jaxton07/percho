@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { test } from "node:test";
-import { nativeApp } from "./plan.mjs";
 
-test("Windows media probe uses the actual packaging output, not the macOS build.noindex directory", async () => {
+test("Windows makes packaged media evidence available without including it in formal release assets", async () => {
 	const workflow = await readFile(
 		new URL("../../.github/workflows/desktop-package.yml", import.meta.url),
 		"utf8",
 	);
-	const output = workflow.match(/npm run package:release[^\n]*--output (\S+)/)?.[1];
-	const probe = workflow.match(/check-session-media-package\.mjs --build-output (\S+)/)?.[1];
-	assert(output && probe, "Packaging and media probe commands must both be present");
-	assert.equal(resolve(probe, "win-unpacked"), nativeApp(output, "win32", "x64", "Percho"));
+	const acceptance = workflow.split("\n  windows-accept:")[1];
+	assert.match(acceptance, /--phase accept\b/);
+	assert.match(
+		acceptance,
+		/if: always\(\)\s+with:\s+name: media-worker-Windows\s+path: \.local\/tmp\/session-media-package-check\/\*\*\/report\.json/,
+	);
+	assert.match(acceptance, /name: desktop-Windows\s+path: \.local\/release-output\/artifacts\/\*/);
 });

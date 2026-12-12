@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { devNull } from "node:os";
 import { test } from "node:test";
 
 // Parse the actual Actions workflow; Ruby's standard YAML parser needs no npm install.
-const workflow = JSON.parse(
-	execFileSync(
-		"ruby",
-		["-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", ".github/workflows/ci.yml"],
-		{ encoding: "utf8" },
-	),
-);
+function readWorkflow(path) {
+	return JSON.parse(
+		execFileSync("ruby", ["-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", path], {
+			encoding: "utf8",
+		}),
+	);
+}
+
+const workflow = readWorkflow(".github/workflows/ci.yml");
 
 // Evaluate the workflow's actual expressions against representative Actions contexts.
 function evaluate(template, github) {
@@ -106,4 +109,52 @@ test("selected routes retain native checks, desktop build and complete full pack
 		assert.ok(jobs[name].needs.includes("route"));
 		assert.match(jobs[name].if, /route == 'full'/);
 	}
+});
+
+test("Windows freezes its package before acceptance and only the accepted package enters the bundle", () => {
+	const { jobs } = readWorkflow(".github/workflows/desktop-package.yml");
+	const build = jobs["windows-build"];
+	const accept = jobs["windows-accept"];
+	assert.equal(build["runs-on"], "windows-latest");
+	assert.equal(accept["runs-on"], "windows-latest");
+	const capture = build.steps.findIndex((step) => step.run?.includes("--phase capture"));
+	const upload = build.steps.findIndex((step) => step.with?.name?.startsWith("windows-candidate-"));
+	assert.ok(capture >= 0 && upload > capture);
+	assert.equal(build.steps[upload].with["retention-days"], 14);
+	for (const preflight of ["asar", "pipe"]) {
+		const probe = build.steps.findIndex(
+			(step) => step.run === `node scripts/ci/windows-preflight.mjs ${preflight}`,
+		);
+		assert.ok(probe >= 0 && probe < capture);
+		assert.ok(!build.steps[probe]["continue-on-error"]);
+	}
+	assert.equal(accept.needs, "windows-build");
+	assert.ok(
+		accept.steps.some((step) =>
+			step.with?.["artifact-ids"]?.includes("needs.windows-build.outputs.artifact_id"),
+		),
+	);
+	const verify = accept.steps.findIndex((step) => step.run?.includes("--phase accept"));
+	const publish = accept.steps.findIndex((step) => step.with?.name === "desktop-Windows");
+	assert.ok(verify >= 0 && publish > verify);
+	assert.ok(!accept.steps[publish].if);
+	assert.ok(!build.steps.some((step) => step.with?.name?.startsWith("desktop-")));
+	assert.deepEqual(
+		jobs["build-and-verify"].strategy.matrix.include.map(({ os }) => os),
+		["macos-latest", "ubuntu-latest"],
+	);
+	assert.ok(workflow.jobs["release-bundle"].needs.includes("desktop"));
+});
+
+test("the full CI summary requires the ordinary same-run package matrix and complete bundle", () => {
+	const summary = workflow.jobs["ci-summary"].steps[0];
+	const allPassed = Object.fromEntries(Object.keys(summary.env).map((key) => [key, "success"]));
+	const report = (overrides) =>
+		spawnSync("bash", ["-e", "-c", summary.run], {
+			env: { ...allPassed, GITHUB_STEP_SUMMARY: devNull, ROUTE: "full", ...overrides },
+		}).status;
+	assert.equal(report({}), 0);
+	assert.equal(report({ DESKTOP_RESULT: "failure", BUNDLE_RESULT: "skipped" }), 1);
+	assert.equal(report({ RUNTIME_RESULT: "failure", DESKTOP_RESULT: "skipped", BUNDLE_RESULT: "skipped" }), 1);
+	assert.equal(report({ ROUTE: "standard", DESKTOP_RESULT: "skipped", BUNDLE_RESULT: "skipped" }), 0);
 });

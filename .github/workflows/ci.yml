@@ -193,6 +193,12 @@ jobs:
               echo '- Installers: requested, but complete Beta bundle not verified; individual artifacts may be incomplete.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          # A diagnostic replay is not a dependency and cannot satisfy this gate.
+          if [ "$ROUTE" = full ]; then
+            for result in "$CHECK_RESULT" "$DOWNLOAD_RESULT" "$STORAGE_RESULT" "$PREPARE_RESULT" "$RUNTIME_RESULT" "$DESKTOP_RESULT" "$BUNDLE_RESULT"; do
+              [ "$result" = success ] || exit 1
+            done
+          fi
 
   local-storage:
     needs: [route]
