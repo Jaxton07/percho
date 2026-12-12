@@ -1,5 +1,25 @@
 /** Bounded CDP client used only by isolated diagnostic runners. */
 import assert from "node:assert/strict";
+
+/** A close frame request is not proof of a completed WebSocket handshake. */
+export function closeDebuggerSocket(socket, timeoutMs = 3000) {
+	return new Promise((resolve) => {
+		const finish = (clean) => {
+			clearTimeout(timer);
+			socket.removeEventListener("close", closed);
+			resolve(clean);
+		};
+		const closed = (event) => finish(event.wasClean === true);
+		const timer = setTimeout(() => finish(false), timeoutMs);
+		socket.addEventListener("close", closed, { once: true });
+		try {
+			socket.close();
+		} catch {
+			finish(false);
+		}
+	});
+}
+
 export async function connect(port, { select, timeoutMs = 45000 } = {}) {
 	const targets = await (
 		await fetch(`http://127.0.0.1:${port}/json/list`, {
@@ -69,6 +89,7 @@ export async function connect(port, { select, timeoutMs = 45000 } = {}) {
 			return () => ws.removeEventListener("message", listener);
 		},
 		close: () => ws.close(),
+		closeAndWait: () => closeDebuggerSocket(ws),
 		eval: async (expression) => {
 			const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
 			if (r.exceptionDetails)

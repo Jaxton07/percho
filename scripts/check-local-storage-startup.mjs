@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { build } from "esbuild";
+import { createWindowsTimeline } from "./ci/windows-timeline.mjs";
 import { expectNativeAppQuit, expectNativeExit } from "./release/native-exit.mjs";
 import { packagedSdkSmoke } from "./release/packaged-sdk-smoke.mjs";
 
@@ -37,6 +38,11 @@ const evidence = join(root, ".local/tmp/local-storage-startup-check");
 await mkdir(evidence, { recursive: true });
 assert.equal(await realpath(evidence), evidence, "Evidence root cannot be a symlink");
 const run = await mkdtemp(join(evidence, "native-"));
+const timelinePath =
+	sdkCheck && process.platform === "win32"
+		? process.env.PERCHO_WINDOWS_TIMELINE || join(run, "windows-timeline.jsonl")
+		: null;
+if (timelinePath) assert.ok(isAbsolute(timelinePath), "Pass an absolute PERCHO_WINDOWS_TIMELINE path");
 const helper = join(run, "private-directory.mjs");
 await build({
 	entryPoints: [join(root, "packages/backend/src/storage/private-directory.ts")],
@@ -252,6 +258,11 @@ async function stopOwnedApp(child, exited, { profile, tmp }) {
 	}
 }
 async function scenario(name, agent, action) {
+	const timeline = timelinePath && createWindowsTimeline(timelinePath, name);
+	return runScenario(name, agent, action, timeline);
+}
+async function runScenario(name, agent, action, timeline) {
+	timeline?.record("startup", "requested", "isolated-runner");
 	const port = await unusedPort();
 	const privateRoot = join(run, `instance-${name}`);
 	const profile = join(privateRoot, "profile");
@@ -298,7 +309,12 @@ async function scenario(name, agent, action) {
 	const bounded = name === "sdk-bounded";
 	const sdk =
 		sdkCheck && (name === "fresh" || abnormal || bounded)
-			? packagedSdkSmoke(paths, privateRoot, abnormal ? "abnormal" : bounded ? "bounded" : "resources")
+			? packagedSdkSmoke(
+					paths,
+					privateRoot,
+					abnormal ? "abnormal" : bounded ? "bounded" : "resources",
+					timeline,
+				)
 			: null;
 	delete env.PI_CODING_AGENT_DIR;
 	delete env.ELECTRON_RUN_AS_NODE;
@@ -322,27 +338,80 @@ async function scenario(name, agent, action) {
 			stdio: ["ignore", "pipe", "pipe"],
 		},
 	);
+	const expected = abnormal ? 79 : 0;
 	let log = "",
-		failure;
+		stderr = "",
+		failure,
+		cleanupError,
+		beforeCleanupWritten = false,
+		hostCleanup = false,
+		stderrEvents = 0;
+	let phase = "startup";
+	let message = "Packaged application did not reach the expected startup view";
 	const appendLog = (data) => {
 		log = `${log}${data}`.slice(-1024 * 1024);
 	};
 	child.stdout.on("data", appendLog);
-	child.stderr.on("data", appendLog);
+	child.stderr.on("data", (data) => {
+		appendLog(data);
+		if (timeline) {
+			stderr = `${stderr}${data}`.slice(-8192);
+			// Preserve early diagnostics even if the runner kills the process before finally.
+			if (stderrEvents++ < 20) timeline.stderr(stderr, "native-stderr");
+		}
+	});
 	const interrupt = (signal) => {
-		failure = new Error(`Interrupted by ${signal}`);
+		failure ??= new Error(`Interrupted by ${signal}`);
+		timeline?.fail(phase, "isolated-runner", `Acceptance interrupted by ${signal}`);
 		if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null)
 			child.kill("SIGKILL");
 	};
 	process.on("SIGINT", interrupt);
 	process.on("SIGTERM", interrupt);
 	const exited = new Promise((resolve) => {
+		child.once("spawn", () => timeline?.record("host-spawn", "observed", "native-child", { pid: child.pid }));
 		child.once("error", (error) => {
-			failure = error;
+			failure ??= error;
+			timeline?.fail(phase, "native-child", "Could not start or observe the owned application process");
 			resolve();
 		});
-		child.once("exit", resolve);
+		child.once("exit", (actual, signal) => {
+			timeline?.record(hostCleanup ? "host-exit-during-cleanup" : "host-exit", "observed", "native-child", {
+				expected,
+				actual,
+				signal,
+			});
+			resolve();
+		});
 	});
+	async function beforeCleanup() {
+		if (!timeline || beforeCleanupWritten) return;
+		beforeCleanupWritten = true;
+		timeline.stderr(stderr, "native-stderr");
+		if (child.exitCode === null && child.signalCode === null)
+			timeline.record("host-exit", "unknown", "native-child", { expected });
+		const fixtureStates = await sdk?.beforeCleanup();
+		const host =
+			child.exitCode !== null || child.signalCode !== null ? "exited" : child.pid ? "not-exited" : "unknown";
+		timeline.record("before-cleanup", "observed", "native-child-and-identity-probe", {
+			host,
+			...fixtureStates,
+		});
+	}
+	async function cleanup(source, action) {
+		try {
+			await action();
+		} catch (error) {
+			cleanupError ??= error;
+			timeline?.cleanupFailure(source, `Could not complete or verify ${source} cleanup`);
+		}
+	}
+	let fixtureCleaned = false;
+	async function cleanupFixture() {
+		if (fixtureCleaned) return;
+		fixtureCleaned = true;
+		await cleanup("MCP fixture", () => sdk?.cleanup());
+	}
 	let ui;
 	try {
 		ui = await connect(port, child);
@@ -364,6 +433,9 @@ async function scenario(name, agent, action) {
 				),
 			expectsSetup ? "interactive storage setup" : "interactive workbench",
 		);
+		timeline?.record("startup-ready", "observed", "renderer-cdp");
+		phase = "startup-assertions";
+		message = "Packaged application did not meet the startup assertions";
 		if (name === "legacy-env") {
 			await wait(
 				() =>
@@ -373,6 +445,9 @@ async function scenario(name, agent, action) {
 				"legacy override rejection",
 			);
 			await assert.rejects(stat(agent), { code: "ENOENT" });
+			phase = "host-exit";
+			message = "Native application exit after startup rejection was not confirmed";
+			timeline?.record("host-exit", "requested", "renderer-action", { expected });
 			await ui.click(".startup-footer > div:first-child button", { exitsApp: true });
 		} else {
 			if (action === "adopt") {
@@ -421,19 +496,28 @@ async function scenario(name, agent, action) {
 				// Reproduce an old saved preference; restart must ignore it as well as the current open UI.
 				await ui.evaluate("window.pi.saveUiState({state:{sidebarCollapsed:false}}).then(()=>true)");
 			}
+			timeline?.record("startup-assertions", "observed", "renderer-cdp");
+			phase = "sdk-smoke";
+			message = "Packaged SDK acceptance did not complete";
 			const sdkResult = sdk ? await sdk.run(child, log, ui) : undefined;
 			if (bounded) {
+				phase = "sdk-close-stderr";
+				message = "Application logged an MCP session shutdown failure";
 				assert.doesNotMatch(
 					log,
 					/session_shutdown (?:派发失败|failed)/,
 					"App must not swallow an MCP shutdown error",
 				);
-				await sdk.cleanup();
+				await beforeCleanup();
+				await cleanupFixture();
+				if (cleanupError) throw cleanupError;
 			}
 			if (!abnormal) {
+				phase = "host-exit";
+				message = "Normal native application exit was not confirmed";
 				await ui.close();
 				ui = undefined;
-				await expectNativeAppQuit(child, log);
+				await expectNativeAppQuit(child, log, timeline);
 			}
 			results.push({
 				sdk: sdkResult,
@@ -446,23 +530,31 @@ async function scenario(name, agent, action) {
 		}
 		if (failure) throw failure;
 		if (name === "legacy-env") results.push({ name, rejectedBeforeMkdir: true });
+	} catch (error) {
+		failure ??= error;
+		if (error !== cleanupError) timeline?.fail(phase, "isolated-runner", message);
 	} finally {
-		try {
-			await ui?.close();
+		await cleanup("pre-cleanup evidence", beforeCleanup);
+		await cleanup("renderer debugger", () => ui?.close());
+		hostCleanup = true;
+		timeline?.record("cleanup", "requested", "owned-electron-cleanup");
+		await cleanup("Electron process", async () => {
 			await stopOwnedApp(child, exited, paths);
-		} finally {
-			try {
-				await sdk?.cleanup();
-			} finally {
-				process.off("SIGINT", interrupt);
-				process.off("SIGTERM", interrupt);
-				child.stdout.destroy();
-				child.stderr.destroy();
-				await writeFile(join(run, `${name}.log`), log);
-			}
-		}
+			timeline?.record("after-cleanup", "observed", "owned-electron-cleanup", {
+				host: child.pid ? "exited" : "unknown",
+			});
+		});
+		await cleanupFixture();
+		process.off("SIGINT", interrupt);
+		process.off("SIGTERM", interrupt);
+		child.stdout.destroy();
+		child.stderr.destroy();
+		await cleanup("private log", () => writeFile(join(run, `${name}.log`), log));
+		timeline?.stderr(stderr, "native-stderr");
 	}
 	if (failure) throw failure;
+	if (cleanupError) throw cleanupError;
+	timeline?.record("scenario-complete", "observed", "isolated-runner");
 }
 try {
 	const adopted = join(run, "agent-采用");

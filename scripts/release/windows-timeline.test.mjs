@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createWindowsTimeline } from "../ci/windows-timeline.mjs";
+import { closeDebuggerSocket, connect } from "../session-rendering-cdp.mjs";
+import { disconnectDebugger, expectNativeExit } from "./native-exit.mjs";
+
+const temp = fileURLToPath(new URL("../../.local/tmp/windows-timeline-tests/", import.meta.url));
+const cli = fileURLToPath(new URL("../ci/windows-summary.mjs", import.meta.url));
+
+function fixture(t, name) {
+	mkdirSync(temp, { recursive: true });
+	const dir = mkdtempSync(join(temp, "case-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "timeline.jsonl");
+	return {
+		dir,
+		file,
+		timeline: createWindowsTimeline(file, name),
+		summary: () =>
+			execFileSync(process.execPath, [cli, "--timeline", file], {
+				encoding: "utf8",
+				env: {
+					PERCHO_WINDOWS_SOURCE_RUN: "718/2",
+					PERCHO_WINDOWS_PACKAGE_SHA: "cafe",
+					PERCHO_WINDOWS_SCRIPT_SHA: "beef",
+					PERCHO_WINDOWS_TIMELINE_URL: "https://github.com/org/repo/actions/runs/718/artifacts/16",
+				},
+			}),
+	};
+}
+
+test("early leaf exit identifies the fixture as first failure before any SDK close", (t) => {
+	const { file, timeline, summary } = fixture(t, "sdk-bounded");
+	timeline.record("wrapper-exit", "observed", "identity-probe");
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).phase, "wrapper-exit");
+	timeline.fail("fixture-leaf-survival", "identity-probe", "Fixture leaf exited before the close request");
+	timeline.record("sdk-close", "not-run", "renderer-ipc");
+	timeline.record("before-cleanup", "observed", "identity-probe", { wrapper: "missing", leaf: "missing" });
+	const report = summary();
+	assert.match(report, /First failure:.*Fixture leaf exited before the close request/);
+	assert.match(report, /Last success:.*wrapper-exit.*gap.*\d+ ms/);
+	assert.match(report, /Before cleanup:.*wrapper=missing.*leaf=missing/);
+	assert.match(report, /718\/2.*cafe.*beef/s);
+	assert.match(report, /https:\/\/github.com\/org\/repo\/actions\/runs\/718\/artifacts\/16/);
+});
+
+test("a close request without a debugger handshake does not prove debugger or host exit", async (t) => {
+	const { timeline, summary } = fixture(t, "sdk-abnormal");
+	const socket = new EventTarget();
+	socket.close = () => {};
+	assert.equal(
+		await disconnectDebugger({ closeAndWait: () => closeDebuggerSocket(socket, 10) }, timeline),
+		false,
+	);
+	timeline.fail("debugger-disconnect", "main-inspector", "Debugger close handshake not confirmed");
+	timeline.record("host-exit", "unknown", "native-child", { expected: 79 });
+	const report = summary();
+	assert.match(report, /First failure:.*Debugger close handshake not confirmed/);
+	assert.match(report, /Native exit: expected=79; actual=unknown/);
+	assert.doesNotMatch(report, /Last success:.*debugger-disconnect/);
+});
+
+test("identity timeout with interrupted evidence does not imply the tree is gone", (t) => {
+	const { file, timeline, summary } = fixture(t, "sdk-abnormal");
+	timeline.record("fixture-identity", "requested", "identity-probe");
+	timeline.fail("fixture-identity", "identity-probe", "Windows identity probe timed out");
+	appendFileSync(file, '{"scenario":"sdk-abnormal","phase":"before-cleanu');
+	const report = summary();
+	assert.match(report, /First failure:.*Windows identity probe timed out/);
+	assert.match(report, /Before cleanup: unknown \(not recorded\)/);
+	assert.match(report, /Timeline incomplete/);
+	assert.doesNotMatch(report, /leaf=missing|wrapper=missing/);
+});
+
+test("cleanup failure cannot replace the first cause or overwrite earlier state or leak stderr", (t) => {
+	const { file, timeline, summary } = fixture(t, "sdk-bounded");
+	timeline.record("sdk-close-return", "observed", "renderer-ipc", { durationMs: 42 });
+	timeline.fail("session-closed", "renderer-ipc", "Closed session remained active");
+	timeline.fail("host-exit", "native-child", "Secondary failure");
+	timeline.record("before-cleanup", "observed", "identity-probe", { wrapper: "missing", leaf: "owned" });
+	timeline.record("cleanup", "requested", "identity-probe");
+	timeline.cleanupFailure("identity-probe", "Owned fixture cleanup could not be verified");
+	timeline.record("after-cleanup", "unknown", "identity-probe", { leaf: "unknown" });
+	timeline.stderr(
+		"Debugger listening on ws://127.0.0.1:789/private-marker\nTOKEN=secret-marker\nWaiting for the debugger to disconnect...",
+		"native-stderr",
+	);
+	const report = summary();
+	assert.match(report, /First failure:.*Closed session remained active/);
+	assert.match(report, /Cleanup error:.*Owned fixture cleanup could not be verified/);
+	assert.match(report, /Before cleanup:.*wrapper=missing.*leaf=owned/);
+	assert.match(report, /SDK close IPC: 42 ms/);
+	assert.match(report, /stderr tail:.*Debugger listening.*redacted.*Waiting for the debugger to disconnect/);
+	assert.doesNotMatch(report, /Secondary failure|private-marker|secret-marker/);
+	assert.doesNotMatch(readFileSync(file, "utf8"), /private-marker|secret-marker/);
+});
+
+test("an owned Node inspector confirms its close handshake and the separate native exit", {
+	timeout: 6000,
+}, async (t) => {
+	const { dir, timeline, summary } = fixture(t, "sdk-abnormal");
+	const child = spawn(process.execPath, ["--inspect=127.0.0.1:0", "-e", "process.stdin.resume()"], {
+		cwd: dir,
+		env: {},
+		stdio: ["pipe", "ignore", "pipe"],
+	});
+	const exited = once(child, "exit");
+	try {
+		const [data] = await once(child.stderr, "data", { signal: AbortSignal.timeout(3000) });
+		const port = Number(String(data).match(/Debugger listening on ws:\/\/127\.0\.0\.1:(\d+)/)?.[1]);
+		assert.ok(port);
+		const main = await connect(port, { select: (target) => target.type === "node", timeoutMs: 3000 });
+		try {
+			assert.equal(await main.eval("process.pid"), child.pid);
+			child.once("exit", (actual) =>
+				timeline.record("host-exit", "observed", "native-child", { expected: 79, actual }),
+			);
+			let detaching;
+			await expectNativeExit(
+				child,
+				async () => {
+					await main.eval("setImmediate(()=>process.exit(79));true");
+					detaching = disconnectDebugger(main, timeline);
+				},
+				{ exitCode: 79, timeoutMs: 4000 },
+			);
+			assert.equal(await detaching, true);
+		} finally {
+			main.close();
+		}
+		assert.match(summary(), /Debugger disconnect: handshake confirmed/);
+		assert.match(summary(), /Native exit: expected=79; actual=79/);
+	} finally {
+		if (child.exitCode === null && child.signalCode === null) child.kill();
+		await exited;
+	}
+});

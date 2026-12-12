@@ -2,23 +2,39 @@ import assert from "node:assert/strict";
 import { connect } from "../session-rendering-cdp.mjs";
 
 /** Request normal Electron shutdown through this test child's main-process inspector. */
-export async function expectNativeAppQuit(child, output) {
+export async function expectNativeAppQuit(child, output, timeline) {
 	const inspectorUrl = output.match(/Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1];
 	assert(inspectorUrl, "Test application main inspector did not start");
+	let detaching;
 	await expectNativeExit(child, async () => {
 		const main = await connect(Number(new URL(inspectorUrl).port), {
 			select: (target) => target.type === "node",
 			timeoutMs: 3000,
 		});
+		let owned = false;
 		try {
 			assert.equal(await main.eval("process.pid"), child.pid, "Main inspector must belong to test child");
+			owned = true;
+			timeline?.record("host-identity", "observed", "main-inspector", { pid: child.pid });
+			timeline?.record("host-exit", "requested", "main-inspector", { expected: 0 });
 			await main.eval(
 				"setImmediate(()=>process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')('electron').app.quit());true",
 			);
+			timeline?.record("host-exit-request-return", "observed", "main-inspector");
 		} finally {
-			main.close();
+			detaching = disconnectDebugger(main, owned ? timeline : undefined);
+			await detaching;
 		}
 	});
+	await detaching;
+}
+
+export async function disconnectDebugger(main, timeline) {
+	if (!timeline) return main.close();
+	timeline.record("debugger-disconnect", "requested", "main-inspector");
+	const confirmed = await main.closeAndWait();
+	timeline.record("debugger-disconnect", confirmed ? "observed" : "unknown", "main-inspector");
+	return confirmed;
 }
 
 /** A quit request may destroy CDP before its reply; the native process is the receipt. */

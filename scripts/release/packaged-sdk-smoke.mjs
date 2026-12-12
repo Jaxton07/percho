@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { connect } from "../session-rendering-cdp.mjs";
-import { expectNativeExit } from "./native-exit.mjs";
+import { disconnectDebugger, expectNativeExit } from "./native-exit.mjs";
 
 const exec = promisify(execFile);
 const fixture = (name) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -24,13 +24,18 @@ async function until(check, deadline, description) {
 	}
 }
 
-export function packagedSdkSmoke(paths, evidence, scenario) {
+export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 	const windows = scenario !== "resources";
 	const abnormal = scenario === "abnormal";
 	if (windows) assert.equal(process.platform, "win32");
 	const token = randomUUID();
 	const identities = {},
 		observed = {};
+	let stage;
+	const at = (phase, source, message) => {
+		stage = { phase, source, message };
+	};
+	const success = (detail) => timeline?.record(stage.phase, "observed", stage.source, detail);
 	const args = {
 		paths,
 		sdkVersion: PI_SDK_VERSION,
@@ -39,7 +44,8 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 	};
 	const evaluate = (method, input) =>
 		`process.getBuiltinModule('module').createRequire(${JSON.stringify(host)})(${JSON.stringify(host)})[${JSON.stringify(method)}](${JSON.stringify(input)})`;
-	async function inspect(role, { stop = false } = {}) {
+	async function inspect(role, { stop = false, recordTimeout = true } = {}) {
+		observed[role] = "unknown";
 		let pid = identities[role]?.pid;
 		if (!pid) {
 			for (const tag of role === "leaf" ? ["leaf", "leaf-launch"] : [role]) {
@@ -88,7 +94,15 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 					USERPROFILE: paths.home,
 				},
 			},
-		);
+		).catch((error) => {
+			if (
+				recordTimeout &&
+				!cleaning &&
+				((error.killed && error.signal === "SIGTERM") || error.code === "ETIMEDOUT")
+			)
+				timeline?.fail(stage.phase, "identity-probe", `Windows identity probe timed out (${role})`);
+			throw error;
+		});
 		const status = JSON.parse(stdout);
 		assert.ok(
 			["owned", "missing", "reused", "foreign"].includes(status.state),
@@ -103,22 +117,44 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 	}
 	let result, cleaning;
 	let launchAttempted = false;
+	const states = () =>
+		Object.fromEntries(
+			roles.map((role) => [role, identities[role] ? (observed[role] ?? "unknown") : "unknown"]),
+		);
 	return {
 		async run(child, output, ui) {
-			const inspector = output.match(/Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1];
-			assert.ok(inspector, "Packaged main inspector did not start");
-			const main = await connect(Number(new URL(inspector).port), {
-				select: (target) => target.type === "node",
-				timeoutMs: 45000,
-			});
+			let main, detaching, mainOwned;
+			const disconnect = () => {
+				if (!main) return;
+				detaching ??= disconnectDebugger(main, mainOwned ? timeline : undefined);
+				return detaching;
+			};
 			try {
+				at("host-identity", "main-inspector", "Could not verify the owned application inspector");
+				const inspector = output.match(/Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1];
+				assert.ok(inspector, "Packaged main inspector did not start");
+				main = await connect(Number(new URL(inspector).port), {
+					select: (target) => target.type === "node",
+					timeoutMs: 45000,
+				});
 				assert.equal(await main.eval("process.pid"), child.pid, "Inspector belongs to the owned application");
+				mainOwned = true;
+				success({ pid: child.pid });
 				if (!windows) {
+					at("sdk-resources", "main-inspector", "Packaged SDK runtime resource check failed");
 					const resources = await main.eval(evaluate("start", args));
 					const shutdownMs = await main.eval(evaluate("shutdown"));
+					success();
 					return { ...resources, shutdownMs: Math.round(shutdownMs) };
 				}
+				at(
+					"isolated-environment",
+					"main-inspector",
+					"Packaged application did not verify its isolated environment",
+				);
 				assert.equal(await main.eval(evaluate("verifyEnvironment", args)), true);
+				success();
+				at("mcp-ready", "renderer-ipc", "MCP session or echo transport did not become ready");
 				const invoke = (method, input) =>
 					ui.evaluate(
 						`window.pi.forEnvironment({kind:'local'})[${JSON.stringify(method)}](${JSON.stringify(input)})`,
@@ -156,52 +192,122 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 					Date.now() + 15000,
 					"application's MCP transport to connect and register echo",
 				);
+				success();
 				for (const role of roles) {
+					at("fixture-identity", "identity-probe", `Could not establish ${role} process identity`);
 					identities[role] = await until(() => inspect(role), Date.now() + 10000, `${role} identity`);
+					const { pid, parentPid } = identities[role];
+					success({ role, pid, parentPid });
 				}
+				at(
+					"fixture-tree",
+					"identity-probe",
+					"Fixture process parentage or liveness did not match the scenario",
+				);
 				assert.equal(identities.wrapper.parentPid, child.pid, "Owned wrapper parent");
 				assert.equal(identities.leaf.parentPid, identities.wrapper.pid, "Owned leaf parent");
 				assert.ok(
 					(await alive("wrapper")) && (await alive("leaf")),
 					"Fixture tree must be alive before test",
 				);
+				success(states());
 				if (abnormal) {
+					at("host-exit", "native-child", "Expected abnormal native exit (79) was not observed");
 					// Direct non-zero exit from the actual Electron main process: no app.quit(),
 					// session_shutdown or fixture cleanup here. It exercises the SDK exit hook,
 					// not an OS force-kill (which cannot execute JavaScript exit hooks).
 					await expectNativeExit(
 						child,
 						async () => {
-							await main.eval("setImmediate(()=>process.exit(79));true");
-							// Node waits for an attached inspector before completing process.exit().
-							main.close();
+							timeline?.record("host-exit", "requested", "main-inspector", { expected: 79 });
+							try {
+								await main.eval("setImmediate(()=>process.exit(79));true");
+								timeline?.record("host-exit-request-return", "observed", "main-inspector");
+							} finally {
+								// Node waits for an attached inspector before completing process.exit().
+								if (!(await disconnect()))
+									timeline?.fail(
+										"debugger-disconnect",
+										"main-inspector",
+										"Debugger close handshake not confirmed",
+									);
+							}
 						},
 						{ exitCode: 79, timeoutMs: 10000 },
 					);
+					if (timeline) assert.ok(await detaching, "Debugger close handshake not confirmed");
+					at(
+						"fixture-tree-exit",
+						"identity-probe",
+						"Native exit did not remove both owned fixture processes before cleanup",
+					);
+					const gone = new Set();
 					await until(
-						async () => !(await alive("wrapper")) && !(await alive("leaf")),
+						async () => {
+							for (const role of roles) {
+								if (!gone.has(role) && !(await alive(role))) {
+									gone.add(role);
+									timeline?.record(`${role}-exit`, "observed", "identity-probe", states());
+								}
+							}
+							return gone.size === roles.length;
+						},
 						Date.now() + 8000,
 						"abnormal Electron exit to remove both identified processes without fixture cleanup",
 					);
+					success(states());
 					result = { abnormalExitCode: 79, treeGoneBeforeCleanup: true, identities };
 				} else {
+					at("wrapper-exit", "identity-probe", "Wrapper did not exit when released");
+					timeline?.record("wrapper-exit", "requested", "fixture-release-file");
 					await writeFile(join(evidence, `release-${token}`), "exit wrapper only", { flag: "wx" });
 					await until(async () => !(await alive("wrapper")), Date.now() + 8000, "wrapper to exit");
+					success(states());
+					at("fixture-leaf-survival", "identity-probe", "Fixture leaf exited before the close request");
 					assert.ok(await alive("leaf"), "A live leaf must still hold inherited stdio pipes");
+					success(states());
+					at("sdk-close-return", "renderer-ipc", "Close session IPC did not return");
+					timeline?.record("sdk-close", "requested", "renderer-ipc");
 					const started = performance.now();
-					const closed = await invoke("closeSession", { sessionId: session.sessionId, intent: "user" });
+					const { closed, durationMs } = await ui.evaluate(`(async () => {
+						const ipc = window.pi.forEnvironment({kind:'local'});
+						const started = performance.now();
+						const closed = await ipc.closeSession(${JSON.stringify({ sessionId: session.sessionId, intent: "user" })});
+						return { closed, durationMs: Math.round(performance.now() - started) };
+					})()`);
 					const shutdownMs = Math.round(performance.now() - started);
+					success({ durationMs, assertionMs: shutdownMs });
+					at("session-closed", "renderer-ipc", "Application did not close its active MCP session");
 					assert.equal(closed.closed, true, "Application must close its active MCP session");
+					at("sdk-close-bound", "renderer-ipc", "MCP session close exceeded its 6500 ms bound");
 					assert.ok(shutdownMs < 6500, `MCP session close was not bounded: ${shutdownMs} ms`);
+					success();
+					at("session-unloaded", "renderer-ipc", "Closed session remained active or could not be verified");
 					const loaded = await invoke("getLoadedSessions");
 					assert.ok(!loaded.some(isOurSession), "Closed session must not remain active");
+					success();
+					at("fixture-leaf-survival", "identity-probe", "Fixture leaf did not outlast session close");
 					assert.ok(await alive("leaf"), "The leaf must outlast session close, not release its pipes first");
+					success(states());
 					result = { shutdownMs, sessionClosed: true, survivingPipeFixture: true, identities };
 				}
 				return { sdkVersion: PI_SDK_VERSION, ...result };
+			} catch (error) {
+				timeline?.fail(stage.phase, stage.source, stage.message);
+				throw error;
 			} finally {
-				main.close();
+				await disconnect();
 			}
+		},
+		async beforeCleanup() {
+			// Use fresh checks, not the last successful observation from before the failure.
+			// A timed-out probe cannot establish absence; never probe unverified PIDs here.
+			await Promise.allSettled(
+				roles.map(async (role) => {
+					if (identities[role] && observed[role] !== "unknown") await inspect(role, { recordTimeout: false });
+				}),
+			);
+			return states();
 		},
 		cleanup() {
 			if (!windows) return;
@@ -210,19 +316,27 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 		},
 	};
 	async function cleanupFixtures() {
+		timeline?.record("cleanup", "requested", "fixture-cleanup");
 		const outcomes = await Promise.allSettled(
 			[...roles].reverse().map(async (role) => {
 				identities[role] ??= await inspect(role);
 				if (!identities[role] && launchAttempted) {
 					assert.equal(observed[role], "missing", `Cannot verify cleanup of attempted MCP ${role}`);
 				}
-				if (identities[role] && (await alive(role))) await inspect(role, { stop: true });
-				if (identities[role]) assert.ok(!(await alive(role)), `Fixture ${role} survived cleanup`);
+				if (identities[role] && (await alive(role))) {
+					timeline?.record("fixture-stop", "requested", "identity-probe", { role });
+					await inspect(role, { stop: true });
+				}
+				if (identities[role]) {
+					observed[role] = "unknown";
+					assert.ok(!(await alive(role)), `Fixture ${role} survived cleanup`);
+				}
 			}),
 		);
 		const errors = outcomes
 			.filter((outcome) => outcome.status === "rejected")
 			.map((outcome) => String(outcome.reason));
+		timeline?.record("after-cleanup", errors.length ? "unknown" : "observed", "fixture-cleanup", states());
 		await writeFile(
 			join(evidence, "windows-mcp-cleanup.json"),
 			JSON.stringify(
