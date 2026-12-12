@@ -19,6 +19,8 @@ export interface CatalogPageState extends SessionCatalogPage {
 	loading: boolean;
 	loadingStartedAt?: number;
 	error?: string;
+	/** A read or finished scan confirmed incompleteness, rather than just reporting work in progress. */
+	confirmedIncomplete?: boolean;
 	invalidated?: boolean;
 	connection?: string;
 }
@@ -136,7 +138,10 @@ export function catalogQueryFacts(
 	const errors =
 		(diagnostics?.errors ?? page?.errors ?? 0) + (catalog?.projects?.environmentDiagnostics?.errors ?? 0);
 	const loading = online && (!page || !current || page.loading);
-	const partial = !online || !!(page && (!page.complete || page.error || errors || scan || page.invalidated));
+	const incomplete = !!(page && (page.confirmedIncomplete || errors));
+	const stale = !!page?.invalidated;
+	// Search must not use stale or in-progress results as evidence that no match exists.
+	const partial = !online || !!(page && (!page.complete || page.error || errors || scan || stale));
 	const hasMore = !!page?.nextCursor;
 	return {
 		page,
@@ -144,6 +149,8 @@ export function catalogQueryFacts(
 		scan,
 		diagnostics,
 		loading,
+		incomplete,
+		stale,
 		partial,
 		hasMore,
 		exhausted: current && !loading && !partial && !hasMore,
@@ -436,6 +443,8 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 							...state.pages,
 							[pageKey]: {
 								...result,
+								confirmedIncomplete:
+									!result.complete && (!result.scan || result.errors > 0 || initial.confirmedIncomplete),
 								scan: localScan(key, result.scan),
 								...(newer
 									? {
@@ -670,6 +679,9 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 									{
 										...page,
 										...(environment.kind === "local" ? { scan } : {}),
+										confirmedIncomplete:
+											page.confirmedIncomplete ||
+											(!scan && !change.complete && !page.complete && page.revision === change.revision),
 										invalidated: page.invalidated || changed,
 									},
 								]),
