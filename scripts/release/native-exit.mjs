@@ -22,7 +22,7 @@ export async function expectNativeAppQuit(child, output) {
 }
 
 /** A quit request may destroy CDP before its reply; the native process is the receipt. */
-export function expectNativeExit(child, request, { timeoutMs = 15000 } = {}) {
+export function expectNativeExit(child, request, { timeoutMs = 15000, exitCode = 0 } = {}) {
 	return new Promise((resolve, reject) => {
 		if (child.exitCode !== null || child.signalCode !== null) {
 			reject(new Error("Application exited before quit was requested"));
@@ -37,7 +37,7 @@ export function expectNativeExit(child, request, { timeoutMs = 15000 } = {}) {
 			else resolve();
 		};
 		const exited = (code, signal) =>
-			finish(code === 0 ? undefined : new Error(`Application exited with ${signal ?? code}`));
+			finish(code === exitCode ? undefined : new Error(`Application exited with ${signal ?? code}`));
 		const failed = (error) => finish(error);
 		const timer = setTimeout(
 			() => finish(new Error("Timed out: native process exit", { cause: requestError })),

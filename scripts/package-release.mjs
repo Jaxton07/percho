@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import channels from "../packages/desktop/build/app-channels.json" with { type: "json" };
 import { retireMacApplication } from "./macos-app-cleanup.mjs";
+import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 import { verifyManagedNodeDistribution } from "./release/managed-node.mjs";
 import {
 	appExecutable,
@@ -101,6 +102,7 @@ if (args.help) {
 			process.execPath,
 			[
 				resolve(root, "scripts/check-local-storage-startup.mjs"),
+				"--packaged-sdk",
 				"--app",
 				appExecutable(app, platform, channels[release.channel].name, release.channel),
 			],
@@ -135,6 +137,7 @@ if (args.help) {
 			architectures,
 			mode: args.dir ? "unpacked" : "release",
 			startupArchitecture: process.arch,
+			sdkVersion: PI_SDK_VERSION,
 			passed: true,
 			artifacts,
 		};

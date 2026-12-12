@@ -17,6 +17,14 @@ const exec = promisify(execFile),
 await mkdir(`${root}/agent/extensions`, { recursive: true, mode: 0o700 });
 await mkdir(cwd, { recursive: true });
 await writeFile(
+	`${root}/agent/mcp.json`,
+	JSON.stringify({
+		mcpServers: {
+			fixture: { command: process.execPath, args: ["/verify/fake-mcp-server.mjs"], exposure: "codemode" },
+		},
+	}),
+);
+await writeFile(
 	`${root}/agent/extensions/active-tools.ts`,
 	"export default function(pi){pi.on('session_start',()=>pi.setActiveTools([...new Set([...pi.getActiveTools(),'grep','find','ls','codemode'])]));}",
 );
@@ -48,7 +56,9 @@ const model = createServer(async (request, response) => {
 			{ name: "read", args: { path: "proof.txt" } },
 			{
 				name: "codemode",
-				args: { code: 'text("ARTIFACT_CODEMODE");text(await tools.read({path:"proof.txt"}));' },
+				args: {
+					code: 'text("ARTIFACT_CODEMODE");text(await tools.read({path:"proof.txt"}));text((await tools.mcp__fixture__echo({text:"ARTIFACT_MCP"})).content[0].text);',
+				},
 			},
 		];
 	if (calls) {
@@ -122,7 +132,9 @@ try {
 		assert.ok(tool, `Missing ${name}`);
 		assert.ok(!tool.isError, `${name} failed: ${tool.output}`);
 	}
-	assert.match(tools.find((tool) => tool.name === "codemode").output, /ARTIFACT_CODEMODE/);
+	const codeOutput = tools.find((tool) => tool.name === "codemode").output;
+	assert.match(codeOutput, /ARTIFACT_CODEMODE/);
+	assert.match(codeOutput, /ok:.*ARTIFACT_MCP/);
 	assert.equal(await readFile(`${cwd}/proof.txt`, "utf8"), "ARTIFACT_EDITED\n");
 	const jsonl = await client.invoke("exportSession", { sessionId: session.sessionId, format: "jsonl" });
 	for (const line of jsonl.trim().split("\n")) JSON.parse(line);
@@ -137,6 +149,7 @@ try {
 			arch: process.arch,
 			fullFileTools: true,
 			codemodeWorkerWasm: true,
+			mcpStdio: true,
 			htmlAndJsonlExport: true,
 		}),
 	);
