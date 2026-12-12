@@ -21,6 +21,10 @@ record(role, process.pid);
 setTimeout(() => process.exit(92), 600000);
 if (role === "wrapper") {
 	const leaf = spawn(process.execPath, [process.argv[1], "leaf", root, token], {
+		// A non-detached child belongs to libuv's kill-on-close Windows job;
+		// that would close the pipes as soon as the wrapper exits. Keep the
+		// real parent PID and inherited pipes, but not that job lifetime.
+		detached: true,
 		stdio: "inherit",
 		windowsHide: true,
 	});
