@@ -3,6 +3,7 @@ import {
 	environmentEntityKey,
 	environmentKey,
 	LOCAL_ENVIRONMENT,
+	type SessionCatalogChange,
 	type SessionCatalogPage,
 	type SessionMeta,
 } from "@percho/shared";
@@ -23,7 +24,7 @@ const api = vi.hoisted(() => ({
 	querySessionCatalog: vi.fn(),
 	querySessionProjects: vi.fn(),
 	verifySessionCatalog: vi.fn(),
-	onSessionCatalogChanged: vi.fn(() => () => {}),
+	onSessionCatalogChanged: vi.fn((_notify: (change: SessionCatalogChange) => void) => () => {}),
 	saveUiState: vi.fn(async () => {}),
 }));
 vi.mock("../../environment-api", () => ({ getExecutionApi: () => api }));
@@ -62,6 +63,11 @@ const current = () =>
 	useSessionCatalogStore.getState().byEnvironment[key]?.pages[
 		sessionCatalogPageKey({ cwd, archived: false })
 	];
+function notify(change: SessionCatalogChange) {
+	const handler = api.onSessionCatalogChanged.mock.calls[0]?.[0];
+	if (!handler) throw new Error("Missing catalog subscription");
+	handler(change);
+}
 async function render(expanded: boolean) {
 	await act(async () => {
 		useUiPreferencesStore.setState({ expandedGroups: expanded ? [cwd] : [] });
@@ -578,6 +584,113 @@ it.each(["issues", "error"])("%s 的重试在途时禁用按钮，避免重复�
 	expect(host.textContent).not.toContain(label);
 });
 
+it.each([
+	[0, false],
+	[25, false],
+	[25, true],
+])("后台刷新保留缓存会话（版本提前 %i 毫秒通知，慢请求=%s）", async (earlyRevisionMs, slow) => {
+	const other = "/other";
+	const projects = [cwd, other];
+	const page = (project: string, revision: string) =>
+		result({
+			sessions: [{ sessionId: project, cwd: project, active: false, createdAt: 1, messageCount: 1 }],
+			revision,
+			complete: true,
+			errors: 0,
+			diagnostics: undefined,
+		});
+	const summary = { projects: [], revision: "1", complete: true, errors: 0, scan: null };
+	useProjectsStore.setState({ addedProjects: projects });
+	api.querySessionProjects.mockResolvedValue(summary);
+	api.querySessionCatalog.mockImplementation(async ({ query }) => page(query.cwd, "1"));
+	await act(async () => {
+		useUiPreferencesStore.setState({ expandedGroups: projects });
+		root.render(<Sidebar />);
+	});
+	await act(async () => notify(summary));
+	await act(async () => vi.advanceTimersByTimeAsync(150));
+
+	const expectStableSidebar = (showLoading = false) => {
+		for (const project of projects) {
+			const group = host.querySelector(`[data-sidebar-group-key="${project}"]`);
+			expect(group?.querySelector(`[data-session-id="${project}"]`)).toBeTruthy();
+			expect(group?.textContent).not.toMatch(
+				/sidebar\.(catalog(?:Partial|Retry|Issues|Updating)|noSessions)/,
+			);
+			expect(group?.textContent?.includes("sidebar.catalogLoading")).toBe(showLoading);
+		}
+	};
+	expectStableSidebar();
+	const unchangedScan = { id: "unchanged", startedAt: Date.now() };
+	await act(async () => notify({ ...summary, scan: unchangedScan }));
+	expectStableSidebar();
+	await act(async () => notify(summary));
+	await act(async () => vi.advanceTimersByTimeAsync(150));
+	expectStableSidebar();
+
+	let finish!: () => void;
+	const pending = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	api.querySessionCatalog.mockImplementation(async ({ query }) => {
+		await pending;
+		return page(query.cwd, "2");
+	});
+	const updated = { ...summary, revision: "2" };
+	api.querySessionProjects.mockResolvedValue(updated);
+	const scan = { id: "updated", startedAt: Date.now() };
+	await act(async () => notify({ ...summary, scan }));
+	if (earlyRevisionMs) {
+		await act(async () => notify({ ...updated, scan }));
+		expectStableSidebar();
+		await act(async () => vi.advanceTimersByTimeAsync(earlyRevisionMs));
+	}
+	await act(async () => notify(updated));
+	expectStableSidebar();
+	await act(async () => vi.advanceTimersByTimeAsync(149 - earlyRevisionMs));
+	expectStableSidebar();
+	await act(async () => vi.advanceTimersByTimeAsync(1));
+	expectStableSidebar();
+	if (slow) {
+		await act(async () => vi.advanceTimersByTimeAsync(1999));
+		expectStableSidebar();
+		await act(async () => vi.advanceTimersByTimeAsync(1));
+		expectStableSidebar(true);
+	}
+	await act(async () => finish());
+	expectStableSidebar();
+});
+
+it.each([false, true])("目录通知后迟到的旧页不清空已显示行（有新增行=%s）", async (withNewRow) => {
+	const row = (sessionId: string) => ({ sessionId, cwd, active: false, createdAt: 1, messageCount: 1 });
+	const summary = { projects: [], revision: "1", complete: true, errors: 0, scan: null };
+	const cached = result({ sessions: [row("cached")], complete: true, errors: 0, diagnostics: undefined });
+	api.querySessionProjects.mockResolvedValue(summary);
+	api.querySessionCatalog.mockResolvedValue(cached);
+	await render(true);
+	let finish!: (page: SessionCatalogPage) => void;
+	api.querySessionCatalog.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await act(() => {
+		void useSessionCatalogStore.getState().loadPage(LOCAL_ENVIRONMENT, { cwd, archived: false });
+	});
+	const updated = { ...summary, revision: "2" };
+	await act(() => notify(updated));
+	await act(() => finish({ ...cached, sessions: withNewRow ? [row("added")] : [] }));
+	expect(host.querySelector('[data-session-id="cached"]')).not.toBeNull();
+	expect(!!host.querySelector('[data-session-id="added"]')).toBe(withNewRow);
+	expect(host.textContent).not.toMatch(/sidebar\.(catalog(?:Partial|Retry)|noSessions)/);
+
+	api.querySessionProjects.mockResolvedValue(updated);
+	api.querySessionCatalog.mockResolvedValue({ ...cached, revision: "2", sessions: [] });
+	await act(() => vi.advanceTimersByTimeAsync(150));
+	expect(host.querySelector('[data-session-id="cached"]')).toBeNull();
+	expect(host.textContent).toContain("sidebar.noSessions");
+});
+
 it("收起的项目不显示目录状态，侧栏底部也不泄漏全局整理提示", async () => {
 	await render(false);
 	expect(host.textContent).not.toContain("sidebar.catalogPartial");
@@ -603,6 +716,50 @@ it("其他项目或未知归属的异常不复制为本项目异常，只说明�
 	expect(host.textContent).not.toContain("sidebar.catalogIssues");
 	expect(host.textContent).toContain("sidebar.catalogPartial");
 	expect(host.textContent).not.toContain("sidebar.noSessions");
+});
+
+it("快照已确认不完整时，后台重查不撤下重试提示，失败后仍可重试", async () => {
+	const cached = [{ sessionId: "cached", cwd, active: false, createdAt: 1, messageCount: 1 }];
+	const incomplete = result({ sessions: cached, diagnostics: { errors: 0, reasons: {} } });
+	api.querySessionCatalog.mockResolvedValue(incomplete);
+	await render(true);
+	const retry = (label: string) =>
+		[...host.querySelectorAll("button")].find((button) => button.textContent === label);
+	const expectCached = () => expect(host.querySelector('[data-session-id="cached"]')).not.toBeNull();
+	expectCached();
+	expect(retry("sidebar.catalogPartial")).toBeDefined();
+
+	let fail!: (reason: Error) => void;
+	api.querySessionCatalog.mockReturnValueOnce(
+		new Promise((_resolve, reject) => {
+			fail = reject;
+		}),
+	);
+	const scan = { id: "checking", startedAt: Date.now() };
+	await act(async () => notify({ revision: "1", complete: false, scan }));
+	expect(retry("sidebar.catalogPartial")).toBeDefined();
+	await act(async () => notify({ revision: "2", complete: true, scan: null }));
+	await act(async () => vi.advanceTimersByTimeAsync(150));
+	expectCached();
+	expect(retry("sidebar.catalogPartial")?.disabled).toBe(true);
+	await act(async () => fail(new Error("read failed")));
+	expectCached();
+	expect(retry("sidebar.catalogPartial")).toBeUndefined();
+	const retryFailedRead = retry("sidebar.catalogRetry");
+	if (!retryFailedRead) throw new Error("Missing retry action");
+	api.querySessionCatalog.mockResolvedValue(
+		result({
+			sessions: cached,
+			revision: "2",
+			complete: true,
+			errors: 0,
+			diagnostics: undefined,
+		}),
+	);
+	await act(async () => retryFailedRead.click());
+	expectCached();
+	expect(retry("sidebar.catalogRetry")).toBeUndefined();
+	expect(retry("sidebar.catalogPartial")).toBeUndefined();
 });
 
 it("处理中超过两秒才提示，收起即隐藏，再次展开不重置活动时间", async () => {

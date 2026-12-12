@@ -19,6 +19,7 @@ function hasRemote(state: EnvironmentUiState | null): boolean {
 	if (!state) return false;
 	return [
 		...state.projects,
+		...(state.projectOrder ?? []),
 		...(state.hiddenProjects ?? []),
 		...state.dailyDirs,
 		...state.pinnedSessions,

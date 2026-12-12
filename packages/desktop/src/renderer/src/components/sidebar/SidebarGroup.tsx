@@ -133,7 +133,8 @@ export function SidebarGroup({
 				partial:
 					facts.current &&
 					!!page &&
-					(environment.kind === "local" ? facts.partial : !page.complete || !!page.scan),
+					(environment.kind === "local" ? facts.incomplete : !page.complete || !!page.scan),
+				stale: environment.kind === "local" && facts.stale,
 				onRetry: () =>
 					void useSessionCatalogStore.getState().loadPage(
 						environment,
