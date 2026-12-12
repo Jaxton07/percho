@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   build-and-verify:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +91,16 @@ jobs:
           include-hidden-files: true
           compression-level: 0
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: packaged-sdk-${{ runner.os }}
+          path: |
+            .local/tmp/local-storage-startup-check/**/result.json
+            .local/tmp/local-storage-startup-check/**/failure.txt
+            .local/tmp/local-storage-startup-check/**/windows-mcp-cleanup.json
+          include-hidden-files: true
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

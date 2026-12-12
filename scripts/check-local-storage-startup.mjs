@@ -4,19 +4,29 @@
  * Requires a fresh production build/package; never starts the user's installed application.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { build } from "esbuild";
 import { expectNativeAppQuit, expectNativeExit } from "./release/native-exit.mjs";
+import { packagedSdkSmoke } from "./release/packaged-sdk-smoke.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const { values } = parseArgs({ options: { app: { type: "string" }, host: { type: "string" } } });
+const exec = promisify(execFile);
+const { values } = parseArgs({
+	options: {
+		app: { type: "string" },
+		host: { type: "string" },
+		"packaged-sdk": { type: "boolean" },
+	},
+});
 const executable = values.app;
 const host = values.host;
+const sdkCheck = values["packaged-sdk"];
+assert.ok(!sdkCheck || !host, "SDK acceptance requires a packaged app, not a built DEV host");
 if (host) {
 	assert.ok(isAbsolute(host), "Pass the built host's absolute directory");
 	assert.ok((await stat(join(host, "out/main/index.js"))).isFile());
@@ -25,6 +35,7 @@ assert.ok(executable && isAbsolute(executable), "Pass the packaged executable's 
 assert.ok((await stat(executable)).isFile());
 const evidence = join(root, ".local/tmp/local-storage-startup-check");
 await mkdir(evidence, { recursive: true });
+assert.equal(await realpath(evidence), evidence, "Evidence root cannot be a symlink");
 const run = await mkdtemp(join(evidence, "native-"));
 const helper = join(run, "private-directory.mjs");
 await build({
@@ -58,7 +69,10 @@ async function unusedPort() {
 async function connect(port, child) {
 	let page;
 	await wait(async () => {
-		assert.equal(child.exitCode, null, "Application exited before renderer connected");
+		assert.ok(
+			child.exitCode === null && child.signalCode === null,
+			"Application exited before renderer connected",
+		);
 		try {
 			const response = await fetch(`http://127.0.0.1:${port}/json`, {
 				signal: AbortSignal.timeout(1000),
@@ -69,10 +83,29 @@ async function connect(port, child) {
 			return false;
 		}
 	}, "native renderer");
+	assert.equal(new URL(page.webSocketDebuggerUrl).origin, `ws://127.0.0.1:${port}`);
 	const socket = new WebSocket(page.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
-		socket.addEventListener("open", resolve, { once: true });
-		socket.addEventListener("error", reject, { once: true });
+		const timer = setTimeout(() => {
+			socket.close();
+			reject(new Error("Renderer CDP connection timed out"));
+		}, 5000);
+		socket.addEventListener(
+			"open",
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			{ once: true },
+		);
+		socket.addEventListener(
+			"error",
+			(error) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+			{ once: true },
+		);
 	});
 	let id = 0;
 	const pending = new Map();
@@ -161,10 +194,112 @@ async function connect(port, child) {
 		},
 	};
 }
+async function stopOwnedApp(child, exited, { profile, tmp }) {
+	let cleanupError;
+	try {
+		if (process.platform === "win32" && child.pid)
+			await exec(
+				join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+				[
+					"-NoLogo",
+					"-NoProfile",
+					"-NonInteractive",
+					"-ExecutionPolicy",
+					"Bypass",
+					"-File",
+					join(root, "scripts/fixtures/packaged-electron-cleanup.ps1"),
+					"-TargetPid",
+					String(child.pid),
+					"-Executable",
+					executable,
+					"-Profile",
+					profile,
+					...(child.exitCode !== null || child.signalCode !== null ? ["-RootExited"] : []),
+				],
+				{
+					windowsHide: true,
+					// Cold PowerShell/CIM initialization is outside the SDK close-time measurement.
+					timeout: 60000,
+					maxBuffer: 65536,
+					env: {
+						SystemRoot: process.env.SystemRoot,
+						PATH: process.env.PATH,
+						TEMP: tmp,
+						TMP: tmp,
+					},
+				},
+			);
+	} catch (error) {
+		cleanupError = error;
+	} finally {
+		if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+	}
+	if (cleanupError) {
+		child.unref();
+		throw cleanupError;
+	}
+	let timer;
+	try {
+		await Promise.race([
+			exited,
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error("Owned Electron child did not exit")), 5000);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 async function scenario(name, agent, action) {
 	const port = await unusedPort();
-	const profile = join(run, `profile-${name}`);
+	const privateRoot = join(run, `instance-${name}`);
+	const profile = join(privateRoot, "profile");
+	const paths = {
+		agent,
+		profile,
+		home: join(privateRoot, "home"),
+		tmp: join(privateRoot, "tmp"),
+		project: join(privateRoot, "project"),
+	};
 	const env = { ...process.env, PERCHO_AGENT_DIR: agent, SHELL: "/usr/bin/false" };
+	if (process.platform === "win32") await mkdir(paths.tmp, { recursive: true });
+	if (sdkCheck) {
+		for (const key of Object.keys(env)) {
+			if (
+				!/^(path|systemroot|windir|comspec|pathext|systemdrive|display|wayland_display|xauthority|ci)$/i.test(
+					key,
+				)
+			)
+				delete env[key];
+		}
+		const config = join(privateRoot, "config");
+		const data = join(privateRoot, "data");
+		const cache = join(privateRoot, "cache");
+		for (const directory of [paths.home, paths.tmp, paths.project, profile, config, data, cache])
+			await mkdir(directory, { recursive: true, mode: 0o700 });
+		Object.assign(env, {
+			PERCHO_AGENT_DIR: agent,
+			PI_OFFLINE: "1",
+			SHELL: "/usr/bin/false",
+			HOME: paths.home,
+			USERPROFILE: paths.home,
+			TMPDIR: paths.tmp,
+			TEMP: paths.tmp,
+			TMP: paths.tmp,
+			APPDATA: config,
+			LOCALAPPDATA: data,
+			XDG_CONFIG_HOME: config,
+			XDG_DATA_HOME: data,
+			XDG_CACHE_HOME: cache,
+		});
+	}
+	const abnormal = name === "sdk-abnormal";
+	const bounded = name === "sdk-bounded";
+	const sdk =
+		sdkCheck && (name === "fresh" || abnormal || bounded)
+			? packagedSdkSmoke(paths, privateRoot, abnormal ? "abnormal" : bounded ? "bounded" : "resources")
+			: null;
 	delete env.PI_CODING_AGENT_DIR;
 	delete env.ELECTRON_RUN_AS_NODE;
 	delete env.ELECTRON_RENDERER_URL;
@@ -182,25 +317,31 @@ async function scenario(name, agent, action) {
 			...(process.platform === "linux" && process.env.CI ? ["--no-sandbox"] : []),
 		],
 		{
-			cwd: root,
+			cwd: sdkCheck ? paths.project : root,
 			env,
 			stdio: ["ignore", "pipe", "pipe"],
 		},
 	);
 	let log = "",
-		closed = false,
 		failure;
-	child.stdout.on("data", (data) => {
-		log += data;
-	});
-	child.stderr.on("data", (data) => {
-		log += data;
-	});
-	child.once("error", (error) => {
-		failure = error;
-	});
-	child.once("exit", () => {
-		closed = true;
+	const appendLog = (data) => {
+		log = `${log}${data}`.slice(-1024 * 1024);
+	};
+	child.stdout.on("data", appendLog);
+	child.stderr.on("data", appendLog);
+	const interrupt = (signal) => {
+		failure = new Error(`Interrupted by ${signal}`);
+		if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+	};
+	process.on("SIGINT", interrupt);
+	process.on("SIGTERM", interrupt);
+	const exited = new Promise((resolve) => {
+		child.once("error", (error) => {
+			failure = error;
+			resolve();
+		});
+		child.once("exit", resolve);
 	});
 	let ui;
 	try {
@@ -280,8 +421,22 @@ async function scenario(name, agent, action) {
 				// Reproduce an old saved preference; restart must ignore it as well as the current open UI.
 				await ui.evaluate("window.pi.saveUiState({state:{sidebarCollapsed:false}}).then(()=>true)");
 			}
-			await expectNativeAppQuit(child, log);
+			const sdkResult = sdk ? await sdk.run(child, log, ui) : undefined;
+			if (bounded) {
+				assert.doesNotMatch(
+					log,
+					/session_shutdown (?:派发失败|failed)/,
+					"App must not swallow an MCP shutdown error",
+				);
+				await sdk.cleanup();
+			}
+			if (!abnormal) {
+				await ui.close();
+				ui = undefined;
+				await expectNativeAppQuit(child, log);
+			}
 			results.push({
+				sdk: sdkResult,
 				name,
 				recordId: record.id,
 				kind: record.kind,
@@ -292,16 +447,22 @@ async function scenario(name, agent, action) {
 		if (failure) throw failure;
 		if (name === "legacy-env") results.push({ name, rejectedBeforeMkdir: true });
 	} finally {
-		await ui?.close();
-		if (!closed && child.pid) {
-			if (process.platform === "win32") {
-				await new Promise((resolve) =>
-					spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"]).once("exit", resolve),
-				);
-			} else child.kill("SIGTERM");
+		try {
+			await ui?.close();
+			await stopOwnedApp(child, exited, paths);
+		} finally {
+			try {
+				await sdk?.cleanup();
+			} finally {
+				process.off("SIGINT", interrupt);
+				process.off("SIGTERM", interrupt);
+				child.stdout.destroy();
+				child.stderr.destroy();
+				await writeFile(join(run, `${name}.log`), log);
+			}
 		}
-		await writeFile(join(run, `${name}.log`), log);
 	}
+	if (failure) throw failure;
 }
 try {
 	const adopted = join(run, "agent-采用");
@@ -318,6 +479,10 @@ try {
 		results.find((r) => r.name === "restart").recordId,
 	);
 	await scenario("legacy-env", join(run, "must-not-be-created"));
+	if (sdkCheck && process.platform === "win32") {
+		await scenario("sdk-bounded", join(run, "agent-bounded"), "empty");
+		await scenario("sdk-abnormal", join(run, "agent-abnormal"), "empty");
+	}
 	await writeFile(
 		join(run, "result.json"),
 		`${JSON.stringify({ passed: true, platform: process.platform, mode: host ? "built-host" : "packaged", results }, null, 2)}\n`,

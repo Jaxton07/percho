@@ -9,8 +9,9 @@ import { INSTALL_SCRIPT } from "/bootstrap.mjs";
 if (process.platform !== "linux" || !["arm64", "x64"].includes(process.arch))
 	throw new Error("Target Linux fixture required");
 const home = "/state/install-home",
+	tmp = "/state/install-tmp",
 	root = `${home}/.percho`;
-await mkdir(home, { recursive: true, mode: 0o700 });
+await Promise.all([home, tmp].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
 const manifest = JSON.parse(await readFile(`/artifacts/runtime-linux-${process.arch}.json`, "utf8"));
 const archive = await readFile(`/artifacts/percho-runtime-linux-${process.arch}.tar.gz`);
 const metadata = (body) => ({
@@ -23,8 +24,16 @@ const metadata = (body) => ({
 function run(body, meta = metadata(body), hold = false) {
 	const child = spawn(
 		process.execPath,
-		["-e", `require('node:os').homedir=()=>${JSON.stringify(home)};${INSTALL_SCRIPT}`, JSON.stringify(meta)],
-		{ stdio: ["pipe", "pipe", "pipe"] },
+		[
+			"-e",
+			`if(require('node:os').homedir()!==${JSON.stringify(home)}||require('node:os').tmpdir()!==${JSON.stringify(tmp)})throw Error("Non-isolated installer");${INSTALL_SCRIPT}`,
+			JSON.stringify(meta),
+		],
+		{
+			env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp },
+			stdio: ["pipe", "pipe", "pipe"],
+			timeout: 120000,
+		},
 	);
 	let stderr = "";
 	child.stdout.resume();
@@ -34,12 +43,16 @@ function run(body, meta = metadata(body), hold = false) {
 	child.stdin.on("error", () => {});
 	const done = new Promise((resolve, reject) => {
 		child.once("error", reject);
-		child.once("exit", (code) => resolve({ code, stderr }));
+		child.once("exit", (code, signal) => {
+			if (signal) reject(new Error(`Installer interrupted: ${signal}`));
+			else resolve({ code, stderr });
+		});
 	});
 	if (!hold) child.stdin.end(body);
 	return { child, done };
 }
-assert.equal((await run(archive).done).code, 0);
+const installed = await run(archive).done;
+assert.equal(installed.code, 0, installed.stderr);
 const original = await readFile(`${root}/installed.json`, "utf8"),
 	inode = (await stat(`${root}/releases/${manifest.releaseId}`)).ino;
 await assert.rejects(access(`${root}/agent`), { code: "ENOENT" });
@@ -74,13 +87,13 @@ for (const body of [tar("../../escape"), tar("/outside"), tar("link", 50), tar("
 	assert.match(result.stderr, /Unsafe/);
 }
 const held = run(archive, metadata(archive), true);
-held.child.stdin.write(archive.subarray(0, 1024));
-const deadline = Date.now() + 10000;
-while (!(await readdir(`${root}/staging`)).length) {
-	if (Date.now() > deadline) throw Error("Installer did not enter staging");
-	await new Promise((resolve) => setTimeout(resolve, 20));
-}
 try {
+	held.child.stdin.write(archive.subarray(0, 1024));
+	const deadline = Date.now() + 10000;
+	while (!(await readdir(`${root}/staging`)).length) {
+		if (Date.now() > deadline) throw Error("Installer did not enter staging");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
 	const competing = await run(archive).done;
 	assert.notEqual(competing.code, 0);
 	assert.match(competing.stderr, /INSTALL_BUSY/);

@@ -1,6 +1,6 @@
 # pi SDK 集成
 
-适用于生命周期、上下文和升级。以下边界以钉住的 **1.9.0** 及本仓库补丁为准；升级按[清单](#sdk-升级清单)重新核验。包与数据归属见 [架构](architecture.md)，源码入口见 [开发导航](INDEX.md)。
+适用于生命周期、上下文和升级。以下边界以钉住的 **1.10.0** 及本仓库补丁为准；升级按[清单](#sdk-升级清单)重新核验。包与数据归属见 [架构](architecture.md)，源码入口见 [开发导航](INDEX.md)。
 
 ## 接入与关闭
 
@@ -66,6 +66,25 @@
 ## 1.9 升级兼容
 
 OpenRouter 旧聊天图像模型的目录缓存由 SDK 加载时迁移。若手写配置用 `openrouter-images` 调用原聊天端点，需改为 `openrouter-chat-images`；1.9 的 `openrouter-images` 指新的 `/images` 端点。不要批量改写用户配置。
+
+## 1.10 扩展迁移：延迟注册工具
+
+Codemode 不再用 `reachesTools` 预判脚本会调用哪些工具。如果扩展过去在 `tool_call` 中根据脚本提到的名字才连接服务或注册工具，应在启动后台连接时先用 `pi.registerPendingNamespace(namespace, ready)` 声明命名空间，例如在 `session_start` 中：
+
+```ts
+const namespace = { name: "docs", description: "项目文档" };
+const ready = Promise.resolve().then(async () => {
+  const tools = await connectAndListTools();
+  for (const tool of tools) {
+    pi.registerTool({ ...tool, name: `${namespace.name}__${tool.name}`, namespace, exposure: "codemode" });
+  }
+});
+pi.registerPendingNamespace(namespace, ready);
+```
+
+`ready` 应在工具全部注册后才完成；失败或需登录时保持拒绝并给出原因，不要转成成功。SDK 会在承诺结算时撤掉待决声明；同名重连可注册新的承诺，扩展仍需自行取消旧任务或丢弃它的迟到结果。`pi.getPendingNamespaces()` 只读当前运行时尚未结算的声明，不是工具授权。保留真实调用上的权限与参数检查。
+
+脚本中的全局 `api({ query: "…" })` 搜索不等待，结果会标出仍在连接的命名空间；点名 `api("docs")` 或实际调用尚未就绪的工具才等待（最多约一分钟，也可主动停止）。这是脚本内的搜索，不是模型工具 `tool_search`；直接暴露的 MCP 工具仍遵守首轮启动等待，`deferred` 工具仍可经 `tool_search` 暴露给模型。
 
 ## SDK 升级清单
 
