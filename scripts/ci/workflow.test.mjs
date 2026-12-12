@@ -138,6 +138,15 @@ test("Windows freezes its package before acceptance and only the accepted packag
 	const publish = accept.steps.findIndex((step) => step.with?.name === "desktop-Windows");
 	assert.ok(verify >= 0 && publish > verify);
 	assert.ok(!accept.steps[publish].if);
+	const uploadEvidence = accept.steps.findIndex((step) => step.id === "timeline");
+	const summary = accept.steps.findIndex((step) => step.run === "node scripts/ci/windows-summary.mjs");
+	assert.ok(verify < uploadEvidence && uploadEvidence < summary);
+	assert.equal(accept.steps[uploadEvidence].if, "always()");
+	assert.equal(accept.steps[summary].if, "always()");
+	assert.match(
+		accept.steps[summary].env.PERCHO_WINDOWS_TIMELINE_URL,
+		/steps\.timeline\.outputs\.artifact-url/,
+	);
 	assert.ok(!build.steps.some((step) => step.with?.name?.startsWith("desktop-")));
 	assert.deepEqual(
 		jobs["build-and-verify"].strategy.matrix.include.map(({ os }) => os),

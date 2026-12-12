@@ -136,6 +136,7 @@ jobs:
       PERCHO_WINDOWS_TIMELINE: ${{ github.workspace }}/.local/windows-evidence/timeline.jsonl
       PERCHO_WINDOWS_SOURCE_RUN: ${{ needs.windows-build.outputs.source_run }}
       PERCHO_WINDOWS_PACKAGE_SHA: ${{ needs.windows-build.outputs.package_sha256 }}
+      PERCHO_WINDOWS_BUILD_SHA: ${{ github.sha }}
       PERCHO_WINDOWS_TIMELINE_ARTIFACT: windows-accept-timeline-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7

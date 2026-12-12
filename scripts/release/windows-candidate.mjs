@@ -34,6 +34,7 @@ export async function captureWindowsCandidate({ output, candidate, release, runt
 		path,
 		"-C",
 		output,
+		"--",
 		"win-unpacked",
 		manifestFile,
 		...(await distributionFiles(output)),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { releasePlan, root } from "./plan.mjs";
@@ -87,7 +87,10 @@ test("a frozen unverified Windows candidate restores the complete package and or
 test("a corrupted Windows candidate is rejected before its files are extracted", async (t) => {
 	const { capture, candidate, restored } = await fixture(t);
 	await captureWindowsCandidate(capture);
-	await appendFile(join(candidate, "candidate.tar"), "corrupted contents");
+	const archive = join(candidate, "candidate.tar");
+	const contents = await readFile(archive);
+	contents[0] ^= 1; // Keep the size unchanged; the digest must detect tampering.
+	await writeFile(archive, contents);
 	await assert.rejects(restoreWindowsCandidate(candidate, restored), /candidate package integrity/i);
 	await assert.rejects(readFile(join(restored, "win-unpacked/Percho Beta.exe")), { code: "ENOENT" });
 });

@@ -89,10 +89,10 @@ async function githubCandidateIdentity() {
 		process.env;
 	if (!GITHUB_REPOSITORY || !GITHUB_RUN_ID || !GITHUB_RUN_ATTEMPT)
 		throw new Error("Candidate capture requires GitHub Actions repository/run/attempt provenance");
-	const pr =
-		GITHUB_EVENT_NAME === "pull_request"
-			? JSON.parse(await readFile(GITHUB_EVENT_PATH, "utf8")).pull_request
-			: null;
+	const isPr = GITHUB_EVENT_NAME === "pull_request";
+	const pr = isPr ? JSON.parse(await readFile(GITHUB_EVENT_PATH, "utf8")).pull_request : null;
+	if (isPr && (!Number.isSafeInteger(pr?.number) || !pr.head?.sha || !pr.base?.sha))
+		throw new Error("Candidate capture is missing PR number, head or base SHA");
 	return {
 		repository: GITHUB_REPOSITORY,
 		runId: GITHUB_RUN_ID,
@@ -105,30 +105,39 @@ async function githubCandidateIdentity() {
 
 async function verifyPackage({ buildOutput, platform, architectures, release, manifest, env, timeline }) {
 	const productName = channels[release.channel].name;
-	for (const arch of architectures) {
-		const app = nativeApp(buildOutput, platform, arch, productName);
-		await verifyApp(app, platform, release, manifest);
-		if (platform === "darwin") await run("codesign", ["--verify", "--deep", "--strict", app]);
-	}
-	timeline?.record("static verification", "observed", "release-verifier");
-	const app = nativeApp(buildOutput, platform, process.arch, productName);
-	const executable = appExecutable(app, platform, productName, release.channel);
-	await run(
-		process.execPath,
-		[resolve(root, "scripts/check-local-storage-startup.mjs"), "--packaged-sdk", "--app", executable],
-		{ cwd: root, env },
-	);
-	timeline?.record("packaged SDK startup and cleanup", "observed", "release-verifier");
-	if (args.phase === "accept") {
+	let phase = "static verification";
+	const record = (result) => timeline?.record(phase, result, "release-verifier");
+	try {
+		record("requested");
+		for (const arch of architectures) {
+			const app = nativeApp(buildOutput, platform, arch, productName);
+			await verifyApp(app, platform, release, manifest);
+			if (platform === "darwin") await run("codesign", ["--verify", "--deep", "--strict", app]);
+		}
+		record("observed");
+		phase = "packaged SDK startup and cleanup";
+		record("requested");
+		const app = nativeApp(buildOutput, platform, process.arch, productName);
+		const executable = appExecutable(app, platform, productName, release.channel);
 		await run(
 			process.execPath,
-			[resolve(root, "scripts/check-session-media-package.mjs"), "--app", executable],
-			{
-				cwd: root,
-				env,
-			},
+			[resolve(root, "scripts/check-local-storage-startup.mjs"), "--packaged-sdk", "--app", executable],
+			{ cwd: root, env },
 		);
-		timeline?.record("packaged media worker and recovery", "observed", "release-verifier");
+		record("observed");
+		if (args.phase === "accept") {
+			phase = "packaged media worker and recovery";
+			record("requested");
+			await run(
+				process.execPath,
+				[resolve(root, "scripts/check-session-media-package.mjs"), "--app", executable],
+				{ cwd: root, env },
+			);
+			record("observed");
+		}
+	} catch (error) {
+		timeline?.fail(phase, "release-verifier", `${phase} failed; see the acceptance job log`);
+		throw error;
 	}
 }
 
