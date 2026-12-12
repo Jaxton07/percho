@@ -7,6 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $marker = '--user-data-dir=' + $Profile
 $exeName = [IO.Path]::GetFileName($Executable).Replace("'", "''")
+# If the observed root has exited and no same-image process exists, there is
+# nothing to identify. Avoid compiling interop or cold-starting WMI on this path.
+if ($RootExited -and !(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Executable)) -ErrorAction SilentlyContinue)) { return }
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;

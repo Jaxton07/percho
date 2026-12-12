@@ -29,6 +29,12 @@ try {
     }
     if ($process.HasExited) { Status 'missing'; return }
     if ($ExpectedStartedAt -and $ExpectedStartedAt -ne $startedAt) { Status 'reused'; return }
+    # A live handle with the same PID and creation time identifies the previously
+    # attested instance. Query its command again only before a destructive action.
+    if ($ExpectedStartedAt -and !$Stop) {
+        @{ state = 'owned'; pid = $TargetPid; startedAt = $startedAt } | ConvertTo-Json -Compress
+        return
+    }
     $entry = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $TargetPid"
     if ($process.HasExited) { Status 'missing'; return }
     if (!$entry -or !$entry.CommandLine) { throw "Cannot verify the identity of live PID $TargetPid" }

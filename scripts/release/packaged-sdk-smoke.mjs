@@ -78,7 +78,7 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 			],
 			{
 				windowsHide: true,
-				timeout: 10000,
+				timeout: 60000,
 				maxBuffer: 65536,
 				env: {
 					SystemRoot: process.env.SystemRoot,
@@ -169,10 +169,15 @@ export function packagedSdkSmoke(paths, evidence, scenario) {
 					// Direct non-zero exit from the actual Electron main process: no app.quit(),
 					// session_shutdown or fixture cleanup here. It exercises the SDK exit hook,
 					// not an OS force-kill (which cannot execute JavaScript exit hooks).
-					await expectNativeExit(child, () => main.eval("setImmediate(()=>process.exit(79));true"), {
-						exitCode: 79,
-						timeoutMs: 10000,
-					});
+					await expectNativeExit(
+						child,
+						async () => {
+							await main.eval("setImmediate(()=>process.exit(79));true");
+							// Node waits for an attached inspector before completing process.exit().
+							main.close();
+						},
+						{ exitCode: 79, timeoutMs: 10000 },
+					);
 					await until(
 						async () => !(await alive("wrapper")) && !(await alive("leaf")),
 						Date.now() + 8000,

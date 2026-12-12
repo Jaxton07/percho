@@ -218,7 +218,8 @@ async function stopOwnedApp(child, exited, { profile, tmp }) {
 				],
 				{
 					windowsHide: true,
-					timeout: 15000,
+					// Cold PowerShell/CIM initialization is outside the SDK close-time measurement.
+					timeout: 60000,
 					maxBuffer: 65536,
 					env: {
 						SystemRoot: process.env.SystemRoot,

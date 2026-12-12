@@ -16,9 +16,15 @@ function record(name, pid) {
 }
 record(role, process.pid);
 // Last-resort fixture-only deadline if the external runner itself is interrupted.
-setTimeout(() => process.exit(92), 120000);
+// The hosted runner can spend minutes cold-starting the out-of-process identity probes.
+// Keep this watchdog separate from the measured SDK close deadline (6.5 seconds).
+setTimeout(() => process.exit(92), 600000);
 if (role === "wrapper") {
 	const leaf = spawn(process.execPath, [process.argv[1], "leaf", root, token], {
+		// A non-detached child belongs to libuv's kill-on-close Windows job;
+		// that would close the pipes as soon as the wrapper exits. Keep the
+		// real parent PID and inherited pipes, but not that job lifetime.
+		detached: true,
 		stdio: "inherit",
 		windowsHide: true,
 	});
