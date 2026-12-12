@@ -2,7 +2,17 @@ import type { SlashCommandInfo } from "@percho/shared";
 import type { Translate } from "../../i18n";
 import { slashPresentation } from "./slash-label";
 
-export const SOURCE_ORDER: SlashCommandInfo["source"][] = ["builtin", "template", "skill", "extension"];
+// 穷举来源：新增来源时必须显式决定菜单分组顺序。
+export const SOURCE_ORDER = Object.keys({
+	builtin: true,
+	template: true,
+	skill: true,
+	extension: true,
+} satisfies Record<SlashCommandInfo["source"], true>) as SlashCommandInfo["source"][];
+
+function inMenuOrder(commands: SlashCommandInfo[]): SlashCommandInfo[] {
+	return SOURCE_ORDER.flatMap((source) => commands.filter((c) => c.source === source));
+}
 
 const SKILL_PREFIX = "skill:";
 
@@ -44,7 +54,7 @@ export function filterCommands(
 	query: string,
 	t?: Translate,
 ): SlashCommandInfo[] {
-	if (!query) return commands;
+	if (!query) return inMenuOrder(commands);
 	const rest = commands.filter(
 		(c) =>
 			c.source !== "skill" &&
@@ -64,5 +74,5 @@ export function filterCommands(
 	}
 	const matched = [...rest, ...prefixSkills, ...substringSkills];
 	// SlashMenu 按 SOURCE_ORDER 分组渲染，Enter/Tab 按下标取这里的结果：两边顺序必须一致
-	return SOURCE_ORDER.flatMap((source) => matched.filter((c) => c.source === source));
+	return inMenuOrder(matched);
 }
