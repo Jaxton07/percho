@@ -102,6 +102,9 @@ function syncMarkstreamI18n(language: Language): void {
 export function MermaidBlock(props: MermaidBlockNodeProps) {
 	const t = useT();
 	const code = props.node.code ?? "";
+	// YAML 前置配置和 init 指令都可能指定 Mermaid 自己的主题或文字颜色。
+	const hasAuthoredConfig =
+		/^---[ \t]*\r?\n/.test(code.trimStart()) || /%%\{\s*init(?:ialize)?\s*:/i.test(code);
 	const streaming = Boolean(props.node.loading);
 	const [failure, setFailure] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
@@ -150,10 +153,21 @@ export function MermaidBlock(props: MermaidBlockNodeProps) {
 		<div
 			className="md-mermaid"
 			data-failed={failure ? "1" : undefined}
+			data-mermaid-authored-config={hasAuthoredConfig || undefined}
 			// 库里「Rendering diagram…」是硬编码英文，用 CSS 变量把我们的文案传给 ::after（见 globals.css）
 			style={{ "--md-mermaid-rendering": `"${t("mermaid.rendering")}"` } as CSSProperties}
 		>
-			<MermaidBlockNode {...props} {...MERMAID_PROPS} onRenderError={handleRenderError} />
+			{/* Markstream 只按源码复用 SVG；换主题时重绘，让文字和线条也跟随主题。 */}
+			<MermaidBlockNode
+				key={props.isDark ? "dark" : "light"}
+				{...props}
+				{...MERMAID_PROPS}
+				// 放大预览只克隆图，不会带上外层卡片的属性。
+				onOpenModal={({ svgElement }) =>
+					svgElement?.toggleAttribute("data-mermaid-authored-config", hasAuthoredConfig)
+				}
+				onRenderError={handleRenderError}
+			/>
 			{failure && (
 				<div className="md-mermaid-fail">
 					<ErrorCard
