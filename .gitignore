@@ -12,6 +12,7 @@ dist/
 dist-electron/
 out/
 *.tsbuildinfo
+/packages/desktop/resources/package-catalog/
 
 # 日志
 *.log

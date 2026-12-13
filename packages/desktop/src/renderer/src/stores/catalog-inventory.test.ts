@@ -8,8 +8,12 @@ const api = vi.hoisted(() => ({
 	removePackage: vi.fn(),
 	installPackage: vi.fn(),
 	checkPackageUpdates: vi.fn(),
-	searchCatalog: vi.fn(),
 }));
+const desktop = vi.hoisted(() => ({
+	getPackageCatalog: vi.fn(),
+	refreshPackageCatalog: vi.fn(),
+}));
+vi.mock("../api", () => ({ getPi: () => desktop }));
 vi.mock("./settings", () => ({
 	useLocalSettingsStore: { getState: () => ({ openRemoteManagement: vi.fn() }) },
 	getSettingsStore: () => ({ getState: () => ({ refreshAfterMutation: vi.fn() }) }),
@@ -372,7 +376,7 @@ it("associates concurrent unknown writes with their own receipts without replayi
 	}
 });
 
-it("rejects old inventory, builtins, catalog and version responses after a connection generation changes", async () => {
+it("rejects old environment responses but accepts the desktop catalog after a connection generation changes", async () => {
 	const environment = { kind: "ssh" as const, connectionId: "server", environmentId: "agent" };
 	const release = (await import("../environment-registry")).registerEnvironment(environment);
 	const connection = (await import("./remote-connection")).useRemoteConnectionStore;
@@ -380,30 +384,33 @@ it("rejects old inventory, builtins, catalog and version responses after a conne
 	const remote = (await import("./catalog")).getCatalogStore(environment);
 	const inventory = deferred<PackageInventory>();
 	const builtins = deferred<import("@percho/shared").BuiltinCapabilityInfo[]>();
-	const search = deferred<import("@percho/shared").CatalogSearchResult>();
+	const catalog = (await import("./package-catalog")).usePackageCatalogStore;
+	const refresh = deferred<import("@percho/shared").CatalogSnapshot>();
 	const versions = deferred<import("@percho/shared").PackageUpdateInfo[]>();
 	api.getPackageInventory.mockReturnValueOnce(inventory.promise);
 	api.getBuiltinCapabilities.mockReturnValueOnce(builtins.promise);
-	api.searchCatalog.mockReturnValueOnce(search.promise);
+	desktop.getPackageCatalog.mockResolvedValueOnce(null);
+	desktop.refreshPackageCatalog.mockReturnValueOnce(refresh.promise);
 	api.checkPackageUpdates.mockReturnValueOnce(versions.promise);
 	remote.setState({ inventory: { packages: [pkg] } });
 	try {
 		const pending = [
 			remote.getState().refreshInventory(),
 			remote.getState().refreshBuiltins(),
-			remote.getState().searchCatalog(),
+			catalog.getState().load(),
 			remote.getState().checkUpdates(),
 		];
-		await Promise.resolve();
+		await vi.waitFor(() => expect(desktop.refreshPackageCatalog).toHaveBeenCalledOnce());
 		connection.setState({ status: { revision: 2, state: "connected", environment, generation: 2 } });
 		inventory.resolve({ packages: [] });
 		builtins.resolve([{ id: "old", name: "old", description: "", available: true }]);
-		search.resolve({ packages: [], total: 17, page: 1, pageSize: 50 });
+		const snapshot = { generatedAt: "2026-06-02T00:00:00Z", packages: [] };
+		refresh.resolve(snapshot);
 		versions.resolve([{ name: "demo", latest: "9.0.0" }]);
 		await Promise.all(pending);
 		expect(remote.getState().inventory?.packages).toEqual([pkg]);
 		expect(remote.getState().builtins).toBeNull();
-		expect(remote.getState().catalogTotal).toBe(0);
+		expect(catalog.getState().snapshot).toBe(snapshot);
 		expect(remote.getState().packageUpdates.demo).toBeUndefined();
 	} finally {
 		release();

@@ -41,6 +41,18 @@ npm run package:beta -- --version 0.6.8-beta.1
 
 应用身份以 `packages/desktop/build/app-channels.json` 为准。Beta、Dev 与正式版隔离，不连接正式更新源；数据归属见[用户级数据隔离](local-agent-storage.md)。更新 `packages/desktop/build/icon.svg` 后，运行 `npm run icons -w packages/desktop` 同步图标；生成器需要可启动 Electron 的桌面环境，CI 打包使用仓库中的生成结果。
 
+## 软件包目录的离线种子
+
+`package:release`（含 Beta）会准备软件包目录的离线种子，并在验包时核对各架构产物内的 `package-catalog/catalog-v1.json`（位于 `process.resourcesPath` 下，不在 asar 内）的 SHA-256。构建以 `packages/desktop/build/package-catalog-pin.json` 为准：复用摘要匹配的暂存文件，否则下载固定提交上的原始文件；不在构建时抓取目录，也不把可变的 `main` 分支打进包。下载或摘要校验失败会停止打包。
+
+开发态需要离线种子，或固定提交尚未发布时，可先从本地副本准备：
+
+```bash
+node scripts/prepare-package-catalog.mjs ../pi-package-catalog/catalog-v1.json
+```
+
+显式传入的文件优先，摘要必须匹配；不传路径时同样优先复用已验证的暂存文件。生成文件位于 `packages/desktop/resources/package-catalog/catalog-v1.json`，不提交到 Percho。首次远程下载和 clean CI 打包前，维护者须手动将 pin 中的提交推送到独立的 `Jaxton07/pi-package-catalog` 仓库并使其公开可读；本地暂存不能替代这一步。
+
 ## 验包看实际产物
 
 一般由打包入口自动验包。需要手动检查时先用 `--dir` 保留解包应用，再在仓库根目录用一个新的任务子目录提取 asar：

@@ -1,5 +1,11 @@
 // @vitest-environment happy-dom
-import { environmentEntityKey, NPM_NOT_FOUND_SENTINEL, type PackageInventory } from "@percho/shared";
+import {
+	type CatalogPackage,
+	type CatalogSnapshot,
+	environmentEntityKey,
+	NPM_NOT_FOUND_SENTINEL,
+	type PackageInventory,
+} from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -50,10 +56,14 @@ const api = vi.hoisted(() => ({
 	listModels: vi.fn(async () => []),
 	updatePackage: vi.fn(() => new Promise(() => {})),
 	removePackage: vi.fn(async () => {}),
-	searchCatalog: vi.fn(async () => ({ packages: [], total: 0, page: 1, pageSize: 20 })),
+}));
+const desktopCatalog = vi.hoisted(() => ({
+	getPackageCatalog: vi.fn(async (): Promise<CatalogSnapshot | null> => null),
+	refreshPackageCatalog: vi.fn(async (): Promise<CatalogSnapshot | null> => null),
 }));
 vi.mock("../../../environment-api", () => ({ getExecutionApi: () => api }));
 vi.mock("../../../i18n", () => ({
+	useI18nStore: (select: (state: { language: string }) => unknown) => select({ language: "en" }),
 	useT: () => (key: string, args?: { count?: number }) =>
 		`${key}${args?.count === undefined ? "" : ` ${args.count}`}`,
 }));
@@ -62,6 +72,7 @@ import { EnvironmentContext } from "../../../environment-context";
 import { registerEnvironment } from "../../../environment-registry";
 import { PACKAGE_CONNECTION_UNAVAILABLE, packageUpdateKey } from "../../../lib/package-updates";
 import { getCatalogStore } from "../../../stores/catalog";
+import { usePackageCatalogStore } from "../../../stores/package-catalog";
 import { useProjectVisibilityStore } from "../../../stores/project-visibility";
 import { useProjectsStore } from "../../../stores/projects";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
@@ -76,7 +87,8 @@ beforeEach(() => {
 	useProjectsStore.setState({ allSessions: [], addedProjects: [] });
 	useProjectVisibilityStore.setState({ hiddenProjects: [] });
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-	vi.stubGlobal("pi", { loadUiState: vi.fn(async () => ({})) });
+	vi.stubGlobal("pi", { ...desktopCatalog, loadUiState: vi.fn(async () => ({})) });
+	usePackageCatalogStore.setState({ snapshot: null, status: "idle" });
 	getCatalogStore().setState({
 		extensionsTab: "loaded",
 		selectedProjectPath: null,
@@ -90,9 +102,6 @@ beforeEach(() => {
 		installingNames: {},
 		removeErrors: {},
 		removingSources: {},
-		catalogPackages: [],
-		catalogPage: 0,
-		catalogLoading: false,
 		inventoryLoading: false,
 		inventoryError: null,
 	});
@@ -125,22 +134,148 @@ async function choose(label: string, optionLabel: string) {
 	expect(trigger.textContent).toContain(optionLabel);
 }
 
-it("localizes known resource types in cards and details while preserving unknown types", async () => {
-	getCatalogStore().setState({
-		extensionsTab: "browse",
-		catalogPage: 1,
-		catalogPackages: [
-			{
-				name: "demo",
-				description: "Community",
-				author: "Author",
-				types: ["extension", "skill", "custom-kind"],
-				downloads: 10,
-				updatedAt: 0,
-				installSource: "npm:demo",
-			},
-		],
+const communityPackage: CatalogPackage = {
+	name: "demo",
+	description: "Community",
+	author: "Author",
+	types: ["skill"],
+	downloads: 10,
+	updatedAt: 0,
+};
+
+function showCommunity(packages: CatalogPackage[], generatedAt = "2026-06-01T00:00:00Z") {
+	getCatalogStore().setState({ extensionsTab: "browse" });
+	desktopCatalog.getPackageCatalog.mockResolvedValueOnce({ generatedAt, packages });
+}
+
+it("searches and pages locally while replacing an in-flight snapshot without mixing revisions", async () => {
+	const makePackages = (prefix: string, count: number, types: string[]) =>
+		Array.from({ length: count }, (_, index) => ({
+			...communityPackage,
+			name: `${prefix}-tool-${index}`,
+			description: "Search the web",
+			author: "ALICE",
+			types,
+		}));
+	showCommunity([
+		...makePackages("theme", 55, ["theme"]),
+		...makePackages("old", 55, ["skill"]),
+		{ ...communityPackage, name: "unclassified-tool", types: [] },
+	]);
+	let finish!: (snapshot: CatalogSnapshot) => void;
+	const refresh = new Promise<CatalogSnapshot>((resolve) => {
+		finish = resolve;
 	});
+	desktopCatalog.refreshPackageCatalog.mockReturnValueOnce(refresh);
+	await act(async () => root.render(<ExtensionsPanel />));
+	const cards = () =>
+		[...host.querySelectorAll("li")].map((item) => item.querySelector("button span")?.textContent);
+	const click = (label: string) =>
+		act(async () => {
+			const button = [...host.querySelectorAll("button")].find((item) => item.textContent === label);
+			if (!button) throw new Error(`Missing button: ${label}`);
+			button.click();
+		});
+	const search = (value: string) =>
+		act(() => {
+			const input = host.querySelector("input");
+			if (!input) throw new Error("Missing search input");
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	expect(cards()).toEqual(makePackages("theme", 50, ["theme"]).map((pkg) => pkg.name));
+	expect(host.querySelector("time")?.dateTime).toBe("2026-06-01T00:00:00Z");
+	expect(
+		host.querySelector('button[aria-label="settings.extensions.catalogRefreshing"]:disabled'),
+	).not.toBeNull();
+	await search("unclassified");
+	expect(cards()).toEqual(["unclassified-tool"]);
+	expect(host.querySelector("li")?.textContent).toContain("settings.extensions.type.unclassified");
+	await search("  WEB\t alice   TOOL ");
+	await choose("settings.extensions.card.type", "settings.extensions.type.skill");
+	expect(cards()).toEqual(makePackages("old", 50, ["skill"]).map((pkg) => pkg.name));
+	await click("settings.extensions.loadMore 5");
+	expect(cards()).toEqual(makePackages("old", 55, ["skill"]).map((pkg) => pkg.name));
+	const next = makePackages("new", 60, ["skill"]);
+	await act(async () =>
+		finish({
+			generatedAt: "2026-06-02T00:00:00Z",
+			packages: [
+				...makePackages("new-theme", 50, ["theme"]),
+				{ ...communityPackage, name: "not-a-match", description: "Nope", author: "Alice" },
+				...next,
+			],
+		}),
+	);
+	expect(cards()).toEqual(next.map((pkg) => pkg.name));
+	expect(host.querySelector("time")?.dateTime).toBe("2026-06-02T00:00:00Z");
+	const refreshButton = host.querySelector('button[aria-label="settings.extensions.catalogRefresh"]');
+	expect(refreshButton?.textContent).toBe("");
+	expect(refreshButton?.querySelector("svg")).not.toBeNull();
+	expect(refreshButton?.parentElement?.querySelector('[role="tooltip"]')?.textContent).toBe(
+		"settings.extensions.catalogRefresh",
+	);
+	await search("not in the catalog");
+	expect(host.textContent).toContain("settings.extensions.noResults");
+	expect(cards()).toHaveLength(0);
+	await search("   ");
+	await choose("settings.extensions.card.type", "settings.extensions.type.all");
+	expect(cards()).toHaveLength(50);
+	await click("settings.extensions.loadMore 61");
+	expect(cards()).toHaveLength(100);
+	await click("settings.extensions.tab.loaded");
+	await click("settings.extensions.tab.browse");
+	expect(desktopCatalog.getPackageCatalog).toHaveBeenCalledOnce();
+	expect(desktopCatalog.refreshPackageCatalog).toHaveBeenCalledOnce();
+	await act(async () => root.render(null));
+	await act(async () => root.render(<ExtensionsPanel />));
+	expect(cards()).toHaveLength(50);
+	expect(desktopCatalog.getPackageCatalog).toHaveBeenCalledTimes(2);
+	expect(desktopCatalog.refreshPackageCatalog).toHaveBeenCalledTimes(2);
+});
+
+it("puts a full package name on the first page ahead of more popular substring matches", async () => {
+	const pkg = { ...communityPackage, name: "pi-demo" };
+	showCommunity([
+		...Array.from({ length: 51 }, (_, i) => ({ ...pkg, name: `pi-demo-extra-${i}`, downloads: 1_000 })),
+		pkg,
+	]);
+	await act(async () => root.render(<ExtensionsPanel />));
+	expect(host.querySelector("li button span")?.textContent).toBe("pi-demo-extra-0");
+	const input = host.querySelector("input");
+	if (!input) throw new Error("Missing search input");
+	await act(() => {
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "  PI-DEMO  ");
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	expect(host.querySelector("li button span")?.textContent).toBe("pi-demo");
+	expect(host.querySelectorAll("li")).toHaveLength(50);
+});
+
+it("distinguishes an unavailable catalog from a stale saved snapshot after retry", async () => {
+	getCatalogStore().setState({ extensionsTab: "browse" });
+	desktopCatalog.refreshPackageCatalog.mockRejectedValueOnce(new Error("network failure"));
+	await act(async () => root.render(<ExtensionsPanel />));
+	expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+		"settings.extensions.catalogUnavailable",
+	);
+	expect(host.textContent).not.toContain("settings.extensions.noResults");
+	desktopCatalog.getPackageCatalog.mockResolvedValueOnce({
+		generatedAt: "2026-06-01T00:00:00Z",
+		packages: [communityPackage],
+	});
+	desktopCatalog.refreshPackageCatalog.mockRejectedValueOnce(new Error("network failure"));
+	const retry = host.querySelector<HTMLButtonElement>('button[aria-label="settings.extensions.retry"]');
+	expect(retry).not.toBeNull();
+	await act(async () => retry?.click());
+	expect(host.querySelector("li")?.textContent).toContain(communityPackage.name);
+	expect(host.textContent).toContain("settings.extensions.catalogStale");
+	expect(host.textContent).not.toContain("settings.extensions.catalogUnavailable");
+	expect(desktopCatalog.refreshPackageCatalog).toHaveBeenCalledTimes(2);
+});
+
+it("localizes known resource types in cards and details while preserving unknown types", async () => {
+	showCommunity([{ ...communityPackage, types: ["extension", "skill", "custom-kind"] }]);
 	await act(async () => root.render(<ExtensionsPanel />));
 	expect(host.querySelector("li")?.textContent).toContain("settings.extensions.type.extension");
 	expect(host.querySelector("li")?.textContent).toContain("settings.extensions.type.skill");
@@ -168,21 +303,7 @@ it("does not offer an executable community install while inventory is pending or
 				reject = fail;
 			}),
 	);
-	getCatalogStore().setState({
-		extensionsTab: "browse",
-		catalogPage: 1,
-		catalogPackages: [
-			{
-				name: "demo",
-				description: "Community",
-				author: "Author",
-				types: ["skill"],
-				downloads: 10,
-				updatedAt: 0,
-				installSource: "npm:demo",
-			},
-		],
-	});
+	showCommunity([communityPackage]);
 	await act(async () => root.render(<ExtensionsPanel />));
 	const install = () =>
 		[...host.querySelectorAll("button")].find((x) => x.textContent === "settings.extensions.install");
@@ -193,21 +314,7 @@ it("does not offer an executable community install while inventory is pending or
 });
 
 it("opens the management details directly when the community package has one installation", async () => {
-	getCatalogStore().setState({
-		extensionsTab: "browse",
-		catalogPage: 1,
-		catalogPackages: [
-			{
-				name: "demo",
-				description: "Community",
-				author: "Author",
-				types: ["skill"],
-				downloads: 10,
-				updatedAt: 0,
-				installSource: "npm:demo",
-			},
-		],
-	});
+	showCommunity([communityPackage]);
 	await act(async () => root.render(<ExtensionsPanel />));
 	const manage = [...host.querySelectorAll("button")].find(
 		(x) => x.textContent === "settings.extensions.installed",
@@ -220,21 +327,7 @@ it("opens the management details directly when the community package has one ins
 });
 
 it("asks which scope to manage for a community package installed twice", async () => {
-	getCatalogStore().setState({
-		extensionsTab: "browse",
-		catalogPage: 1,
-		catalogPackages: [
-			{
-				name: "demo",
-				description: "Community",
-				author: "Author",
-				types: ["skill"],
-				downloads: 10,
-				updatedAt: 0,
-				installSource: "npm:demo",
-			},
-		],
-	});
+	showCommunity([communityPackage]);
 	await act(async () => root.render(<ExtensionsPanel />));
 	const store = getCatalogStore();
 	const user = store.getState().inventory?.packages[0];
@@ -711,20 +804,10 @@ it("shows project resource overrides on the reused user installation", async () 
 });
 
 it("keeps install failure visible on the card and explains missing npm in details", async () => {
+	showCommunity([
+		{ ...communityPackage, name: "new-package", description: "New package", types: ["extension"] },
+	]);
 	getCatalogStore().setState({
-		extensionsTab: "browse",
-		catalogPage: 1,
-		catalogPackages: [
-			{
-				name: "new-package",
-				description: "New package",
-				author: "Author",
-				types: ["extension"],
-				downloads: 1,
-				updatedAt: 0,
-				installSource: "npm:new-package",
-			},
-		],
 		installErrors: { "new-package": `${NPM_NOT_FOUND_SENTINEL}: spawn npm ENOENT` },
 	});
 	await act(async () => root.render(<ExtensionsPanel />));
