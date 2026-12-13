@@ -25,7 +25,8 @@
 | 创建、打开、卸载、归档会话 | backend `pi-backend.ts`、`session/`；renderer `stores/session-loading.ts`、`session-navigation.ts` |
 | 目录、工作区、历史回放 | renderer `stores/session-catalog.ts`、`session-workspace.ts`、`transcript.ts`；回放来源在 backend `session/messages.ts` |
 | 输入与消息展示 | renderer `components/composer/`、`components/chat/`；消息派生共用 shared `transcript/` |
-| 权限、信任、工具与协作 | backend `permissions/`、`project/`、`tools/`；调度看 `session/automatic-delivery.ts` |
+| 权限、信任、工具与协作 | backend `permissions/`、`project/`、`tools/`；频道及子代理自动投递看 `session/automatic-delivery.ts` |
+| 本机定时任务、运行历史 | shared `schedule-time.ts`、`scheduled-tasks.ts`；backend `schedule/`；renderer `stores/scheduled-tasks.ts`、`components/scheduled/`；桌面电源和通知看 `main/index.ts`、`main/task-notifications.ts` |
 | 模型、登录、MCP 与设置 | backend `settings/`、`mcp/`；renderer `components/settings/` |
 | 窗口、更新、界面插件 | desktop `main/window.ts`、`main/updater.ts`、`main/ui-plugins/`；插件渲染在 renderer `plugins/` |
 | SSH 环境路由、局域网访问 | backend `runtime/`、`lan/`；desktop `main/environment-router.ts`、`main/lan.ts` |

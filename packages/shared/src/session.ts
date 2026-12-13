@@ -47,6 +47,8 @@ export interface UiState {
 	background: BackgroundSettings;
 	/** Desktop-only system task notifications; missing/invalid values default to true. */
 	taskNotificationsEnabled?: boolean;
+	/** Desktop-only opt-in to request idle sleep prevention while Percho is running. */
+	preventIdleSleep?: boolean;
 	/** 置顶会话 id（新置顶在前；只存 app 本地 ui-state.json，不写会话文件、不跨设备同步；已删除的会话 id 由写侧清理） */
 	pinnedSessions: string[];
 	/**
@@ -350,6 +352,8 @@ export interface QuotaInfo {
 export interface PendingMessage {
 	id: string;
 	kind: "queue" | "steer";
+	/** 定时任务保留在 SDK 队列中，但不能以人工消息取回或引导。 */
+	source?: "scheduled";
 	text: string;
 	document?: ComposerDocument;
 	images: ImageInput[];

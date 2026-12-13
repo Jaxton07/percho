@@ -30,6 +30,7 @@ export function usePagedSidebar(input: {
 	pinnedProjects: string[];
 	expandedGroups: string[];
 	expandedGroupsTouched: boolean;
+	excludedSessions?: ReadonlySet<string>;
 }) {
 	const environments = useSyncExternalStore(onEnvironmentsChanged, getEnvironments);
 	const dailyRevision = useSyncExternalStore(
@@ -86,10 +87,11 @@ export function usePagedSidebar(input: {
 			for (const off of stop) off();
 		};
 	}, [watchedEnvironments, connection, input.pinnedSessions, referenceVersion, pending]);
-	const candidates = useMemo(
-		() => sidebarProjectCandidates(catalogs, known, memory, pending, input.pinnedSessions),
-		[catalogs, input.pinnedSessions, known, memory, pending],
-	);
+	const candidates = useMemo(() => {
+		const sessions = sidebarProjectCandidates(catalogs, known, memory, pending, input.pinnedSessions);
+		const excluded = input.excludedSessions;
+		return excluded?.size ? sessions.filter((session) => !excluded.has(session.sessionId)) : sessions;
+	}, [catalogs, input.pinnedSessions, input.excludedSessions, known, memory, pending]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the daily cache revision invalidates this classification-dependent projection
 	const data = useMemo(() => {
 		const summaries = sidebarProjectSummaries(environments, catalogs);
@@ -124,8 +126,14 @@ export function usePagedSidebar(input: {
 				search,
 				facts.exhausted,
 				() =>
-					projectSidebarCatalogSessions(facts.page?.sessions ?? [], candidates, memory, cwd, search).length >
-					0,
+					projectSidebarCatalogSessions(
+						facts.page?.sessions ?? [],
+						candidates,
+						memory,
+						cwd,
+						search,
+						input.excludedSessions,
+					).length > 0,
 			);
 		};
 		return {
@@ -154,6 +162,7 @@ export function usePagedSidebar(input: {
 		input.pinnedProjects,
 		input.expandedGroups,
 		input.expandedGroupsTouched,
+		input.excludedSessions,
 	]);
 	return {
 		data,

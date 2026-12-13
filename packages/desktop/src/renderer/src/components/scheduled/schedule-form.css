@@ -1,0 +1,459 @@
+.sf-dialog {
+	--sf-pad: 20px;
+	--sf-row-height: 40px;
+	--sf-advanced-summary: 29px;
+	--sf-spring: cubic-bezier(0.22, 1, 0.36, 1);
+	position: fixed;
+	inset: 0;
+	box-sizing: border-box;
+	width: min(530px, calc(100% - 32px));
+	max-height: calc(100dvh - 32px);
+	margin: auto;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--color-border);
+	border-radius: 20px;
+	background: var(--color-surface);
+	color: var(--color-ink);
+	box-shadow: var(--shadow-soft);
+	line-height: 1.5;
+}
+.sf-dialog::backdrop {
+	background: color-mix(in srgb, var(--color-overlay) 14%, transparent);
+	backdrop-filter: blur(1.5px);
+}
+.sf-form {
+	display: flex;
+	flex-direction: column;
+	max-height: calc(100dvh - 34px);
+}
+.sf-header,
+.sf-footer {
+	flex: none;
+}
+.sf-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 17px var(--sf-pad) 10px;
+}
+.sf-header h2,
+.sf-dialog h3 {
+	font-weight: 600;
+}
+.sf-header h2:focus {
+	outline: none;
+}
+.sf-body {
+	--edge-fade-size: 12px;
+	--sf-scrollbar: 4px;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	/* Keep the scrollbar inside the end padding, aligned with the header and footer. */
+	scrollbar-gutter: stable;
+	padding: 0 calc(var(--sf-pad) - var(--sf-scrollbar)) 2px var(--sf-pad);
+}
+.sf-body::-webkit-scrollbar {
+	width: var(--sf-scrollbar);
+}
+/* Prompt + 9 collapsed rows + Advanced toggle + borders, spacing and body padding.
+   The measured prompt can be resized; opening any child never affects the shell. */
+.sf-editor-body {
+	--sf-open-height: calc(
+		var(--sf-prompt-height, 108px) +
+		9 *
+		var(--sf-row-height) +
+		var(--sf-advanced-summary) +
+		37px
+	);
+}
+.sf-editor-body[data-expanded] {
+	height: var(--sf-open-height);
+}
+.sf-dialog :focus-visible {
+	outline: 2px solid var(--color-ink-faint);
+	outline-offset: -2px;
+}
+.sf-dialog :is(button, summary):not(:disabled) {
+	cursor: pointer;
+}
+.sf-dialog button:disabled {
+	opacity: 0.46;
+	cursor: not-allowed;
+}
+.sf-icon {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border-radius: 8px;
+	color: var(--color-ink-dim);
+}
+.sf-icon:hover {
+	background: var(--color-hover);
+	color: var(--color-ink);
+}
+.sf-prompt-field {
+	display: block;
+}
+.sf-prompt {
+	display: block;
+	width: 100%;
+	min-height: 108px;
+	max-height: 32dvh;
+	padding: 11px 12px;
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
+	background: var(--color-surface);
+	color: var(--color-ink);
+	resize: vertical;
+}
+.sf-dialog :is(input, textarea)::placeholder {
+	color: var(--color-ink-dim);
+}
+.sf-group {
+	margin-top: 12px;
+	border: 1px solid var(--color-border);
+	border-radius: 11px;
+}
+.sf-row + .sf-row {
+	border-top: 1px solid var(--color-border);
+}
+.sf-dialog summary {
+	list-style: none;
+}
+.sf-dialog summary::-webkit-details-marker {
+	display: none;
+}
+.sf-dialog :is(summary, .sf-row-trigger) svg {
+	flex: none;
+	color: var(--color-ink-dim);
+}
+.sf-dialog details[open] > summary svg,
+.sf-row-trigger[aria-expanded="true"] svg {
+	transform: rotate(180deg);
+}
+@supports selector(details::details-content) {
+	.sf-dialog details::details-content {
+		display: flow-root;
+		overflow: clip;
+	}
+	.sf-dialog details:not([open])::details-content {
+		block-size: 0;
+		/* biome-ignore lint/correctness/noUnknownProperty: Chromium supports CSS interactivity; closed disclosures must not receive focus during their exit animation. */
+		interactivity: inert;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	@supports (interpolate-size: allow-keywords) {
+		.sf-editor-body:not([data-reveal]) {
+			interpolate-size: allow-keywords;
+			transition: height 280ms var(--sf-spring);
+		}
+		.sf-body:not([data-reveal]) details::details-content {
+			interpolate-size: allow-keywords;
+			transition:
+				block-size 280ms var(--sf-spring),
+				content-visibility 280ms allow-discrete;
+		}
+	}
+	.sf-body :is(summary, .sf-row-trigger) svg {
+		transition: transform 220ms ease-out;
+	}
+}
+.sf-row > :is(summary, .sf-row-trigger) {
+	display: flex;
+	width: 100%;
+	min-width: 0;
+	align-items: center;
+	gap: 8px;
+	height: var(--sf-row-height);
+	padding: 0 11px;
+	border-radius: 9px;
+	font-weight: 500;
+}
+.sf-row > :is(summary, .sf-row-trigger) > span:first-child {
+	flex: none;
+}
+.sf-dialog summary:hover,
+.sf-row-trigger:hover:not(:disabled),
+.sf-row-trigger[aria-expanded="true"] {
+	background: var(--color-hover);
+}
+.sf-row-value {
+	min-width: 0;
+	margin-inline-start: auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--color-ink-2);
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+.sf-model-fields {
+	display: flex;
+	flex-wrap: wrap;
+}
+.sf-model-fields > button {
+	flex: 1 1 205px;
+}
+.sf-row-panel {
+	display: grid;
+	gap: 8px;
+	padding: 5px 11px 11px;
+}
+.sf-advanced {
+	margin-top: 8px;
+}
+.sf-advanced > summary {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: fit-content;
+	height: var(--sf-advanced-summary);
+	margin-inline-start: -6px;
+	padding: 0 6px;
+	border-radius: 6px;
+	color: var(--color-ink-2);
+}
+.sf-advanced > .sf-group {
+	margin-top: 4px;
+}
+.sf-local-notes > p + p {
+	margin-top: 5px;
+}
+.sf-fields {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+}
+.sf-span-two {
+	grid-column: 1 / -1;
+}
+.sf-field {
+	display: grid;
+	min-width: 0;
+	gap: 5px;
+}
+.sf-field > span,
+.sf-weekdays > legend {
+	color: var(--color-ink-2);
+	font-weight: 500;
+}
+.sf-row-panel :is(input:not([type="checkbox"])) {
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	min-height: 34px;
+	padding: 6px 9px;
+	border: 1px solid var(--color-border-strong);
+	border-radius: 8px;
+	background: var(--color-surface);
+	color: var(--color-ink);
+}
+.sf-hint {
+	color: var(--color-ink-dim);
+	overflow-wrap: anywhere;
+}
+.sf-row[data-warning] .sf-row-value,
+.sf-warning {
+	color: var(--color-warn);
+}
+.sf-invalid {
+	color: var(--color-err);
+}
+.sf-preview {
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--color-hover);
+}
+.sf-preview h3 {
+	margin-bottom: 3px;
+}
+.sf-preview strong {
+	font-weight: 600;
+}
+.sf-later {
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--color-border);
+}
+.sf-later > summary {
+	width: fit-content;
+	border-radius: 5px;
+}
+.sf-later ol {
+	padding-top: 4px;
+	font-variant-numeric: tabular-nums;
+}
+.sf-weekdays legend {
+	margin-bottom: 5px;
+}
+.sf-weekdays > div {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex-wrap: wrap;
+}
+.sf-weekdays label {
+	position: relative;
+}
+.sf-weekdays input {
+	appearance: none;
+	position: absolute;
+	inset: 0;
+	margin: 0;
+	border-radius: 7px;
+	cursor: pointer;
+}
+.sf-weekdays span {
+	display: grid;
+	place-items: center;
+	min-width: 30px;
+	height: 29px;
+	padding-inline: 3px;
+	border: 1px solid var(--color-border-strong);
+	border-radius: 7px;
+}
+.sf-weekdays input:hover + span {
+	background: var(--color-hover);
+}
+.sf-weekdays input:checked + span {
+	border-color: var(--color-ink);
+	background: var(--color-ink);
+	color: var(--color-on-ink);
+}
+.sf-text-button {
+	border-radius: 5px;
+	color: var(--color-link);
+	padding: 4px;
+}
+.sf-text-button:hover {
+	text-decoration: underline;
+}
+.sf-footer {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 14px;
+	padding: 11px var(--sf-pad) 17px;
+}
+.sf-footer [role="alert"] {
+	flex: 1;
+	min-width: min(100%, 175px);
+	overflow-wrap: anywhere;
+}
+.sf-actions {
+	display: flex;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-inline-start: auto;
+}
+.sf-button {
+	min-height: 34px;
+	padding: 6px 15px;
+	border-radius: 999px;
+	background: var(--color-hover);
+	color: var(--color-ink);
+	font-weight: 500;
+}
+.sf-button:not(:disabled):hover {
+	background: color-mix(in srgb, var(--color-hover), var(--color-ink) 8%);
+}
+.sf-primary {
+	background: var(--color-ink);
+	color: var(--color-on-ink);
+}
+.sf-primary:not(:disabled):hover {
+	background: var(--color-ink-2);
+}
+.sf-intro {
+	margin-bottom: 12px;
+	color: var(--color-ink-2);
+}
+.sf-receipt {
+	padding: 13px;
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
+}
+.sf-receipt-head {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	overflow-wrap: anywhere;
+}
+.sf-mark {
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	background: var(--color-hover);
+	color: var(--color-ink-2);
+	border-radius: 10px;
+	flex: none;
+}
+.sf-badge {
+	margin-inline-start: auto;
+	flex: none;
+	border: 1px solid var(--color-border);
+	border-radius: 999px;
+	padding: 2px 7px;
+	color: var(--color-ink-2);
+	background: var(--color-hover);
+}
+.sf-prompt-summary {
+	margin: 10px 0;
+	padding: 8px 10px;
+	background: var(--color-hover);
+	border-radius: 7px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.sf-summary-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px 12px;
+}
+.sf-summary-grid > div {
+	padding-top: 7px;
+	border-top: 1px solid var(--color-border);
+	min-width: 0;
+}
+.sf-summary-grid dt {
+	color: var(--color-ink-dim);
+}
+.sf-summary-grid dd {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.sf-summary-grid small {
+	display: block;
+	color: var(--color-ink-dim);
+	font-weight: 400;
+}
+.sf-receipt + .sf-invalid {
+	margin-top: 7px;
+}
+@media (max-width: 570px) {
+	.sf-dialog {
+		--sf-pad: 16px;
+	}
+}
+@media (max-width: 370px) {
+	.sf-dialog {
+		--sf-pad: 12px;
+		width: calc(100% - 16px);
+	}
+	.sf-summary-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+@media (max-height: 430px) {
+	.sf-header,
+	.sf-footer {
+		padding-block: 7px;
+	}
+}

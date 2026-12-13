@@ -25,6 +25,8 @@ export * from "./remote-diagnostics";
 export * from "./remote-runtime";
 export * from "./runtime-node-policy";
 export * from "./runtime-release-policy";
+export * from "./schedule-time";
+export * from "./scheduled-tasks";
 export * from "./session";
 export * from "./session-catalog";
 export * from "./session-history";

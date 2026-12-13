@@ -109,6 +109,7 @@ export function projectSidebarCatalogSessions(
 	memory: readonly SessionMeta[],
 	cwd: string,
 	search: string,
+	excludedSessions?: ReadonlySet<string>,
 ) {
 	const query = search.toLowerCase();
 	const history = [
@@ -125,7 +126,10 @@ export function projectSidebarCatalogSessions(
 	return mergeSidebarSessions(
 		history,
 		memory.filter((session) => session.cwd === cwd && ids.has(session.sessionId)),
-	).filter((session) => !session.archivedAt && isPrimaryNavigationSession(session));
+	).filter(
+		(session) =>
+			!session.archivedAt && !excludedSessions?.has(session.sessionId) && isPrimaryNavigationSession(session),
+	);
 }
 
 export type SidebarGroupsInput = {

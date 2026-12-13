@@ -11,6 +11,8 @@ export function createExecutionHandlers(
 	options: { getDailyDir?: () => Promise<string | null> } = {},
 ): EnvironmentHandlers {
 	return {
+		getSchedule: () => backend.getSchedule(),
+		scheduleCommand: ({ command }) => backend.scheduleCommand(command),
 		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
 		listProjectDirectories: ({ path }) => listProjectDirectories(path),
 		createSession: ({ options }) => backend.createSession(options),

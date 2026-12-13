@@ -6,7 +6,7 @@ import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 
 /** Installed after workbench bootstrap, never gated by a particular session's history ACK. */
-export function initTaskNotificationNavigation() {
+export function initTaskNotificationNavigation(openScheduledRun: (planId: string, runId: string) => unknown) {
 	const intentAtReady = currentUserIntentToken();
 	let disposed = false;
 	let attempt = 0;
@@ -16,6 +16,10 @@ export function initTaskNotificationNavigation() {
 		if (queued && currentUserIntentToken() !== intentAtReady) return;
 		if (!target) {
 			pushToast("warning", "notifications.targetUnavailable");
+			return;
+		}
+		if ("planId" in target) {
+			await openScheduledRun(target.planId, target.runId);
 			return;
 		}
 		const id = environmentEntityKey(target.environment, target.sessionId);

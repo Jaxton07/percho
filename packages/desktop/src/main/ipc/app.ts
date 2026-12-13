@@ -8,6 +8,7 @@ import { cancelComposerEditMenu, showComposerEditMenu } from "../composer-edit-m
 import { ensureDailyDir } from "../daily";
 import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-ui-state";
 import { checkoutBranch, getGitBranch, listGitBranches } from "../git";
+import { setIdleSleepPrevention } from "../idle-sleep-prevention";
 import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
 import { resolveExistingPath } from "../path-target";
@@ -118,12 +119,13 @@ export function registerAppIpc(backend: PiBackend): void {
 		// 日常空间目录下发（懒创建；会话创建由 renderer 走新会话页 → promotion 流程）
 		getDailyDir: () => ensureDailyDir(),
 		loadUiState: () => loadUiState(),
-		saveUiState: ({ state }) => {
+		saveUiState: async ({ state }) => {
 			if (typeof state.taskNotificationsEnabled === "boolean")
 				nativeNotifications.setEnabled(state.taskNotificationsEnabled);
 			// 主题变更 → 对齐 main 原生主题（themeSource 赋值触发 updated 事件，窗口底色/Windows 按钮覆盖层随之刷新）
 			if (state.theme) nativeTheme.themeSource = state.theme;
-			return saveUiState(state);
+			await saveUiState(state);
+			if (typeof state.preventIdleSleep === "boolean") setIdleSleepPrevention(state.preventIdleSleep);
 		},
 		pickBackgroundImage: () => pickBackgroundImage(BrowserWindow.getAllWindows()[0]),
 		checkForUpdates: () => checkForUpdates(),
