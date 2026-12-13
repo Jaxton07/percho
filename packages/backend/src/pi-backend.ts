@@ -260,6 +260,8 @@ export interface PiBackendOptions {
 	disabledDailyAgentDir?: string;
 	/** SDK 工具选择；缺省继承配置，普通名称为允许清单，纯 +name/-name 在默认集合上增删。 */
 	tools?: string[];
+	/** 当前宿主随版本分发的 Percho 手册绝对目录。 */
+	agentDocsDir?: string;
 	/** 额外自定义工具 */
 	customTools?: ToolDefinition[];
 	/** 是否启用权限确认门控（false 时 confirm 直接通过） */
@@ -1525,6 +1527,7 @@ export class PiBackend {
 			canAsk: () => this.trustEmitter.size > 0,
 			buildExtensions: (cwd, confirm, modeRef) => this.buildExtensionFactories(cwd, confirm, modeRef),
 			projectTrust: options.projectTrust,
+			agentDocsDir: options.agentDocsDir,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
 		});
@@ -1621,6 +1624,7 @@ export class PiBackend {
 					return "Subagent project trust was revoked; explicit authorization is required";
 			};
 			const deps = {
+				agentDocsDir: this.options.agentDocsDir,
 				getModelRuntime: () => this.getModelRuntime(),
 				checkParent: (parent: AgentSession) => {
 					const problem = parentProblem(parent);

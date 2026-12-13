@@ -28,6 +28,7 @@ import {
 	subagentInputContent,
 	type ThinkingLevel,
 } from "@percho/shared";
+import { agentDocsPrompt } from "../../agent-docs";
 import { makePermissionGateExtension } from "../../permissions/extension";
 import type { PermissionGate, PermissionRequestMeta } from "../../permissions/gate";
 import type { ExtensionDialogHost } from "../../session/extension-dialog-host";
@@ -115,6 +116,7 @@ function parentMessage(message: SubagentInputMessage) {
 }
 
 export interface RunSubagentDeps {
+	agentDocsDir?: string;
 	checkParent?: (parent: AgentSession) => void;
 	getModelRuntime: () => Promise<ModelRuntime>;
 	/** 设置页的 per-agent 覆盖；无配置时返回 undefined 并继续走 frontmatter / 父模型。 */
@@ -376,6 +378,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			SUBAGENT_CORE,
 			describeBoundaries(policy),
 			REPORT_GUIDE,
+			...agentDocsPrompt(deps.agentDocsDir),
 			...base,
 		],
 		extensionFactories: [

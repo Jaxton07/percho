@@ -1,6 +1,6 @@
 /** Disposable target container: actual archive in /artifacts; desktop bootstrap mounted as /bootstrap.mjs. */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
@@ -8,7 +8,7 @@ import { INSTALL_SCRIPT } from "/bootstrap.mjs";
 
 if (process.platform !== "linux" || !["arm64", "x64"].includes(process.arch))
 	throw new Error("Target Linux fixture required");
-const home = "/state/install-home",
+const home = "/state/安装 包",
 	tmp = "/state/install-tmp",
 	root = `${home}/.percho`;
 await Promise.all([home, tmp].map((path) => mkdir(path, { recursive: true, mode: 0o700 })));
@@ -105,11 +105,30 @@ assert.equal(await readFile(`${root}/installed.json`, "utf8"), original);
 assert.equal((await stat(`${root}/releases/${manifest.releaseId}`)).ino, inode);
 assert.deepEqual(await readdir(`${root}/staging`), []);
 await assert.rejects(access(`${root}/escape`), { code: "ENOENT" });
+const release = `${root}/releases/${manifest.releaseId}`;
+const toolProof = JSON.parse(
+	execFileSync(process.execPath, ["/verify/verify-remote-runtime-artifact-tools.mjs"], {
+		cwd: tmp,
+		encoding: "utf8",
+		env: {
+			PATH: process.env.PATH,
+			HOME: home,
+			TMPDIR: tmp,
+			PI_OFFLINE: "1",
+			PI_CODING_AGENT_DIR: "/state/a/agent",
+			PI_PACKAGE_DIR: `${release}/node_modules/@earendil-works/pi-coding-agent`,
+			PERCHO_RUNTIME_TEST_ENTRY: `${release}/entry.mjs`,
+		},
+		timeout: 240000,
+	}),
+);
+assert.equal(toolProof.passed, true);
 console.log(
 	JSON.stringify({
 		passed: true,
 		arch: process.arch,
 		actualArchiveInstalled: true,
+		agentDocsReadFromNonAsciiPathWithSpace: toolProof.agentDocsReadBySession,
 		noAgentInitialized: true,
 		wrongDigest: true,
 		truncatedUpload: true,

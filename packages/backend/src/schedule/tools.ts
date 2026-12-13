@@ -33,7 +33,8 @@ const rule = Type.Union([
 const proposal = Type.Object({
 	prompt: Type.String({
 		minLength: 1,
-		description: "Complete instructions for each run, including stop conditions if applicable.",
+		description:
+			"Self-contained instructions for each run: identify targets, expected output and any stop conditions.",
 	}),
 	name: Type.Optional(Type.String()),
 	timeZone: Type.Optional(Type.String({ description: "IANA zone such as Asia/Shanghai" })),
@@ -55,7 +56,7 @@ export function scheduleTools(
 			name: "propose_schedule",
 			label: "Propose a scheduled task",
 			description:
-				"Propose a local recurring task or one-time reminder. The user must review and confirm the editable draft in Percho; this tool NEVER enables a task. Default: dedicated reusable chat, daily at 09:00 in the local time zone. Use fresh for independent chats. Use wake ONLY when explicitly asked to return to this very conversation. Never claim a proposal has been enabled.",
+				"Propose a local recurring task or one-time reminder. The user must review and confirm the editable draft in Percho; this tool NEVER enables a task. Default: dedicated reusable chat, daily at 09:00 in the local time zone. Use fresh for independent chats. Use wake ONLY when explicitly asked to return to this very conversation. Never claim a proposal has been enabled. delay runs once after N minutes; interval repeats every N minutes. For time windows, bounds, cron, RRULE or uncertain rules, consult Percho docs, tools/schedule.md. Never silently approximate or extend the schedule.",
 			parameters: proposal,
 			execute: async (_id, params, _signal, _update, ctx) => {
 				const sessionId = ctx.sessionManager.getSessionId();
