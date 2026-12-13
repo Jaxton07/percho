@@ -17,11 +17,18 @@
 .sf-pick-trigger:hover:not(:disabled) {
 	background: var(--color-hover);
 }
-.sf-pick-trigger > span,
-.sf-pick-option > span {
+.sf-pick-trigger > span {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.sf-pick-option > span {
+	overflow-wrap: anywhere;
+}
+.sf-pick-option small {
+	display: block;
+	color: var(--color-ink-dim);
+	font-weight: 400;
 }
 .sf-pick-trigger svg,
 .sf-pick-option svg {

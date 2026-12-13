@@ -37,6 +37,7 @@ let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
 beforeEach(() => {
+	pickDirectory.mockReset();
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	useI18nStore.setState({ language: "en" });
 	host = document.createElement("div");
@@ -87,6 +88,98 @@ it("saves a daily task from only the instructions when its project and default m
 	});
 });
 
+function openAdvanced() {
+	act(() => required(document.querySelector<HTMLElement>("dialog .sf-advanced > summary")).click());
+}
+
+function picker(label: string) {
+	return required(
+		[...document.querySelectorAll<HTMLButtonElement>("dialog button[aria-haspopup='listbox']")].find(
+			(node) => node.getAttribute("aria-label") === label && !node.closest("details:not([open])"),
+		),
+	);
+}
+
+it("opens notification choices directly on the settings row and returns focus after selection", async () => {
+	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
+	act(() => root.render(<ScheduleForm {...defaults} onSave={onSave} />));
+	instructions("Write the daily brief");
+	openAdvanced();
+	const trigger = picker("Notifications");
+	expect(trigger.textContent).toContain("When each run ends");
+	act(() => trigger.click());
+	expect(document.activeElement?.textContent).toBe("When each run ends");
+	act(() => button("No end notification").click());
+	expect(trigger.textContent).toContain("No end notification");
+	expect(document.activeElement).toBe(trigger);
+	expect(document.querySelector("[role='listbox']")).toBeNull();
+	await act(async () => button("Create task").click());
+	expect(onSave.mock.lastCall?.[0].notify).toBe(false);
+});
+
+it("selects the repeat rule directly and shows weekday inputs only for a weekly task", async () => {
+	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
+	act(() => root.render(<ScheduleForm {...defaults} onSave={onSave} />));
+	instructions("Plan the week");
+	expect(document.querySelector("fieldset")).toBeNull();
+	act(() => picker("Repeat").click());
+	act(() => button("Weekly / weekdays").click());
+	const saturday = required(document.querySelector<HTMLInputElement>("input[aria-label='Sat']"));
+	act(() => saturday.click());
+	expect(saturday.checked).toBe(true);
+	act(() => picker("Repeat").click());
+	act(() => button("Every day").click());
+	expect(document.querySelector("fieldset")).toBeNull();
+	act(() => picker("Repeat").click());
+	act(() => button("Weekly / weekdays").click());
+	await act(async () => button("Create task").click());
+	expect(onSave.mock.lastCall?.[0].rule).toEqual({ type: "weekly", days: [1, 2, 3, 4, 5, 6], time: "09:00" });
+});
+
+it("shows session and permission consequences in the menu before the user chooses", async () => {
+	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
+	act(() => root.render(<ScheduleForm {...defaults} onSave={onSave} />));
+	instructions("Summarize changes");
+	openAdvanced();
+	act(() => picker("Session").click());
+	const choice = (text: string) =>
+		required(
+			[...document.querySelectorAll<HTMLButtonElement>("[role='option']")].find((item) =>
+				item.textContent?.startsWith(text),
+			),
+		);
+	expect(choice("New chat each run").textContent).toContain("without bringing in previous context");
+	act(() => choice("New chat each run").click());
+	act(() => picker("Permissions").click());
+	expect(choice("Full access").textContent).toContain("without tool approval");
+	act(() => choice("Full access").click());
+	expect(picker("Permissions").textContent).toContain("Full access");
+	await act(async () => button("Create task").click());
+	expect(onSave.mock.lastCall?.[0]).toMatchObject({ mode: "fresh", settings: { permission: "fullAccess" } });
+});
+
+it("can change project, model and effort on their rows without opening another section", async () => {
+	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
+	const other = { ...model, id: "second", label: "Second" };
+	pickDirectory.mockResolvedValue("/isolated/another");
+	act(() => root.render(<ScheduleForm {...defaults} models={[model, other]} onSave={onSave} />));
+	instructions("Summarize changes");
+	openAdvanced();
+	act(() => picker("Project directory").click());
+	expect(button(project).getAttribute("aria-selected")).toBe("true");
+	await act(async () => button("Choose local folder…").click());
+	expect(picker("Project directory").textContent).toContain("another");
+	act(() => picker("Task model").click());
+	act(() => button("Second · Test").click());
+	act(() => picker("Reasoning effort").click());
+	act(() => button("High").click());
+	await act(async () => button("Create task").click());
+	expect(onSave.mock.lastCall?.[0]).toMatchObject({
+		cwd: "/isolated/another",
+		settings: { provider: "test", modelId: "second", thinkingLevel: "high" },
+	});
+});
+
 it("does not silently use another model or invent a project when defaults are missing", async () => {
 	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
 	act(() =>
@@ -119,7 +212,11 @@ it("can choose a local folder without a previously added project", async () => {
 	pickDirectory.mockResolvedValue(project);
 	act(() => root.render(<ScheduleForm {...defaults} defaultCwd={undefined} projects={[]} onSave={onSave} />));
 	instructions("Write the daily brief");
-	await act(async () => button("Choose local folder…").click());
+	const choose = required(
+		document.querySelector<HTMLButtonElement>("button[aria-label='Project directory']"),
+	);
+	expect(choose.textContent).toContain("Choose local folder…");
+	await act(async () => choose.click());
 	expect(pickDirectory).toHaveBeenCalledOnce();
 	expect(onSave).not.toHaveBeenCalled();
 	await act(async () => button("Create task").click());
@@ -175,17 +272,8 @@ it("lets an existing task clear its explicit reasoning override with Model defau
 	};
 	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
 	act(() => root.render(<ScheduleForm {...defaults} plan={plan} onSave={onSave} />));
-	const section = (name: string) =>
-		required(
-			[...document.querySelectorAll<HTMLElement>("dialog summary")].find((node) =>
-				node.textContent?.startsWith(name),
-			),
-		);
-	act(() => section("Advanced").click());
-	act(() => section("Task model").click());
-	act(() =>
-		required(document.querySelector<HTMLButtonElement>("button[aria-label='Reasoning effort']")).click(),
-	);
+	openAdvanced();
+	act(() => picker("Reasoning effort").click());
 	act(() => button("Model default").click());
 	await act(async () => button("Save changes").click());
 	expect(onSave).toHaveBeenCalledWith(

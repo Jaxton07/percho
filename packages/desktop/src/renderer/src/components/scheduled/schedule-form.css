@@ -47,10 +47,16 @@
 }
 .sf-body {
 	--edge-fade-size: 12px;
+	--sf-scrollbar: 4px;
 	min-height: 0;
 	overflow: auto;
 	overscroll-behavior: contain;
-	padding: 0 var(--sf-pad) 2px;
+	/* Keep the scrollbar inside the end padding, aligned with the header and footer. */
+	scrollbar-gutter: stable;
+	padding: 0 calc(var(--sf-pad) - var(--sf-scrollbar)) 2px var(--sf-pad);
+}
+.sf-body::-webkit-scrollbar {
+	width: var(--sf-scrollbar);
 }
 /* Prompt + 9 collapsed rows + Advanced toggle + borders, spacing and body padding.
    The measured prompt can be resized; opening any child never affects the shell. */
@@ -121,11 +127,12 @@
 .sf-dialog summary::-webkit-details-marker {
 	display: none;
 }
-.sf-dialog summary svg {
+.sf-dialog :is(summary, .sf-row-trigger) svg {
 	flex: none;
 	color: var(--color-ink-dim);
 }
-.sf-dialog details[open] > summary svg {
+.sf-dialog details[open] > summary svg,
+.sf-row-trigger[aria-expanded="true"] svg {
 	transform: rotate(180deg);
 }
 @supports selector(details::details-content) {
@@ -152,12 +159,14 @@
 				content-visibility 280ms allow-discrete;
 		}
 	}
-	.sf-body details > summary svg {
+	.sf-body :is(summary, .sf-row-trigger) svg {
 		transition: transform 220ms ease-out;
 	}
 }
-.sf-row > summary {
+.sf-row > :is(summary, .sf-row-trigger) {
 	display: flex;
+	width: 100%;
+	min-width: 0;
 	align-items: center;
 	gap: 8px;
 	height: var(--sf-row-height);
@@ -165,10 +174,12 @@
 	border-radius: 9px;
 	font-weight: 500;
 }
-.sf-row > summary > span:first-child {
+.sf-row > :is(summary, .sf-row-trigger) > span:first-child {
 	flex: none;
 }
-.sf-dialog summary:hover {
+.sf-dialog summary:hover,
+.sf-row-trigger:hover:not(:disabled),
+.sf-row-trigger[aria-expanded="true"] {
 	background: var(--color-hover);
 }
 .sf-row-value {
@@ -180,6 +191,13 @@
 	color: var(--color-ink-2);
 	font-weight: 400;
 	font-variant-numeric: tabular-nums;
+}
+.sf-model-fields {
+	display: flex;
+	flex-wrap: wrap;
+}
+.sf-model-fields > button {
+	flex: 1 1 205px;
 }
 .sf-row-panel {
 	display: grid;
@@ -239,6 +257,7 @@
 	color: var(--color-ink-dim);
 	overflow-wrap: anywhere;
 }
+.sf-row[data-warning] .sf-row-value,
 .sf-warning {
 	color: var(--color-warn);
 }

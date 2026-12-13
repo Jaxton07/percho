@@ -14,11 +14,10 @@ import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { scheduleDiagnostic } from "../../lib/scheduled-display";
 import { syncEdgeFade, useEdgeFade } from "../../lib/use-edge-fade";
-import { ChevronDownIcon, ClockIcon, CloseIcon } from "../icons";
+import { ChevronDownIcon, ClockIcon, CloseIcon, FolderOpenIcon } from "../icons";
 import { ScheduleSelect } from "./schedule-form-pickers";
 import {
 	buildRule,
-	Field,
 	initRule,
 	previewRule,
 	RepeatFields,
@@ -40,7 +39,7 @@ interface ScheduleFormProps {
 }
 
 type Mode = ScheduleDraft["mode"];
-type RowName = "repeat" | "time" | "local" | "notify" | "project" | "mode" | "model" | "permission" | "name";
+type RowName = "time" | "local" | "project" | "mode" | "model" | "permission" | "name";
 type FocusField = "prompt" | "project" | "model" | "repeat" | "time" | "zone";
 const NO_MODEL = "";
 const modelKey = (model?: SessionModelRef) =>
@@ -182,11 +181,9 @@ export function ScheduleForm({
 			: t("scheduleForm.standard");
 	const notifyLabel = t(notify ? "scheduleForm.onFinish" : "scheduleForm.off");
 	const [advanced, setAdvanced] = useState(() => !proposal && (!cwd || (!wake && !currentModel)));
-	const [advancedRow, setAdvancedRow] = useState<RowName | undefined>(() =>
-		advanced ? (!cwd ? "project" : "model") : undefined,
-	);
-	const [primaryRow, setPrimaryRow] = useState<RowName>();
-	const initialFocus = useRef(advanced ? advancedRow : undefined);
+	const [advancedRow, setAdvancedRow] = useState<RowName>();
+	const [timeOpen, setTimeOpen] = useState(false);
+	const initialFocus = useRef<FocusField | undefined>(advanced ? (!cwd ? "project" : "model") : undefined);
 	const built = buildRule(inputs, now, zone);
 	const preview = previewRule(built, zone, now, plan);
 
@@ -266,7 +263,6 @@ export function ScheduleForm({
 		setInputs((current) => ({ ...current, ...patch }));
 		cleanError();
 	};
-	const togglePrimary = (row: RowName) => setPrimaryRow((current) => (current === row ? undefined : row));
 	const toggleAdvanced = (row: RowName) => setAdvancedRow((current) => (current === row ? undefined : row));
 	const reveal = (field: FocusField, message: string) => {
 		setConfirming(false);
@@ -274,8 +270,8 @@ export function ScheduleForm({
 		setAttention({ field });
 		if (field === "project" || field === "model") {
 			setAdvanced(true);
-			setAdvancedRow(field);
-		} else if (field !== "prompt") setPrimaryRow(field === "repeat" ? "repeat" : "time");
+			setAdvancedRow(undefined);
+		} else if (field === "time" || field === "zone") setTimeOpen(true);
 	};
 
 	async function submit(event: FormEvent) {
@@ -325,6 +321,17 @@ export function ScheduleForm({
 	}
 
 	const localProjects = [...new Set([cwd, ...projects])].filter(Boolean);
+	const hintRow = (row: "project" | "mode" | "model" | "permission", value: string, hint: string) => (
+		<Row
+			row={row}
+			label={t(`scheduleForm.${row}`)}
+			value={value}
+			expanded={advancedRow === row}
+			toggle={toggleAdvanced}
+		>
+			<p className="sf-hint">{hint}</p>
+		</Row>
+	);
 	const summary = (label: string, value: string, detail?: string) => (
 		<div>
 			<dt>{label}</dt>
@@ -460,21 +467,13 @@ export function ScheduleForm({
 							/>
 						</label>
 						<div className="sf-group">
-							<Row
-								row="repeat"
-								label={t("scheduleForm.repeat")}
-								value={repeat(built)}
-								expanded={primaryRow === "repeat"}
-								toggle={togglePrimary}
-							>
-								<RepeatFields inputs={inputs} change={updateRule} />
-							</Row>
+							<RepeatFields inputs={inputs} change={updateRule} />
 							<Row
 								row="time"
 								label={t("scheduleForm.timing")}
 								value={`${zone} · ${timing(built)}`}
-								expanded={primaryRow === "time"}
-								toggle={togglePrimary}
+								expanded={timeOpen}
+								toggle={() => setTimeOpen((open) => !open)}
 							>
 								<TimeFields
 									inputs={inputs}
@@ -511,14 +510,9 @@ export function ScheduleForm({
 								>
 									<LocalNotes />
 								</Row>
-								<Row
-									row="notify"
-									label={t("scheduleForm.notify")}
-									value={notifyLabel}
-									expanded={advancedRow === "notify"}
-									toggle={toggleAdvanced}
-								>
+								<div className="sf-row">
 									<ScheduleSelect
+										row
 										label={t("scheduleForm.notify")}
 										options={[
 											{ value: "yes", label: t("scheduleForm.onFinish") },
@@ -527,131 +521,128 @@ export function ScheduleForm({
 										value={notify ? "yes" : "no"}
 										onChange={(value) => setNotify(value === "yes")}
 									/>
-								</Row>
-								<Row
-									row="project"
-									label={t("scheduleForm.project")}
-									value={cwd ? projectName(cwd) : t("scheduleForm.projectPlaceholder")}
-									expanded={advancedRow === "project"}
-									toggle={toggleAdvanced}
-								>
-									{localProjects.length > 0 && (
-										<ScheduleSelect
-											label={t("scheduleForm.project")}
-											placeholder={t("scheduleForm.projectPlaceholder")}
-											options={localProjects.map((value) => ({ value, label: value }))}
-											value={cwd}
-											disabled={projectLocked}
-											onChange={(value) => {
-												setProject(value);
-												cleanError();
-											}}
-										/>
-									)}
-									{!projectLocked && (
-										<button
-											className="sf-text-button justify-self-start"
-											type="button"
-											disabled={choosingFolder || saving}
-											onClick={() => void chooseFolder()}
-										>
-											{t("scheduleForm.chooseFolder")}
-										</button>
-									)}
-								</Row>
-								<Row
-									row="mode"
-									label={t("scheduleForm.mode")}
-									value={t(`scheduleForm.${mode}`)}
-									expanded={advancedRow === "mode"}
-									toggle={toggleAdvanced}
-								>
-									<ScheduleSelect
-										label={t("scheduleForm.mode")}
-										options={(initial?.mode === "wake"
-											? (["dedicated", "fresh", "wake"] as const)
-											: (["dedicated", "fresh"] as const)
-										).map((value) => ({ value, label: t(`scheduleForm.${value}`) }))}
-										value={mode}
-										disabled={modeLocked}
-										onChange={(value) => {
-											setMode(value as Mode);
-											cleanError();
-										}}
-									/>
-									<p className="sf-hint">{t(`scheduleForm.${mode}Hint`)}</p>
-								</Row>
-								<Row
-									row="model"
-									label={t("scheduleForm.model")}
-									value={
-										shownSettings?.thinkingLevel
-											? `${modelLabel} · ${thinkingLabel(shownSettings.thinkingLevel)}`
-											: modelLabel
-									}
-									expanded={advancedRow === "model"}
-									toggle={toggleAdvanced}
-								>
-									{wake ? (
-										<p className="sf-hint">{t("scheduleForm.followModel")}</p>
-									) : (
-										<>
+								</div>
+								{projectLocked ? (
+									hintRow("project", projectName(cwd), cwd)
+								) : (
+									<div className="sf-row" data-sf-field="project">
+										{localProjects.length ? (
 											<ScheduleSelect
-												label={t("scheduleForm.model")}
-												value={modelId}
-												placeholder={modelLabel}
-												options={available.map((model) => ({
-													value: keyOfModel(model),
-													label: `${model.label} · ${model.providerName}`,
-												}))}
-												searchable={t("scheduleForm.search")}
+												row
+												width={380}
+												label={t("scheduleForm.project")}
+												displayValue={cwd ? projectName(cwd) : t("scheduleForm.projectPlaceholder")}
+												options={localProjects.map((value) => ({ value, label: value }))}
+												value={cwd}
+												disabled={choosingFolder || saving}
+												action={{ label: t("scheduleForm.chooseFolder"), onClick: chooseFolder }}
 												onChange={(value) => {
-													setModel(value);
-													if (value !== modelId) setThinking(undefined);
+													setProject(value);
 													cleanError();
 												}}
 											/>
-											{currentModel && levels.length > 0 && (
-												<Field label={t("scheduleForm.thinking")}>
-													<ScheduleSelect
-														label={t("scheduleForm.thinking")}
-														options={["", ...levels].map((value) => ({ value, label: thinkingLabel(value) }))}
-														value={thinking ?? ""}
-														onChange={(value) => setThinking(value || undefined)}
-													/>
-												</Field>
-											)}
-										</>
-									)}
-								</Row>
-								<Row
-									row="permission"
-									label={t("scheduleForm.permission")}
-									value={permissionLabel}
-									expanded={advancedRow === "permission"}
-									toggle={toggleAdvanced}
-								>
-									{!wake && (
+										) : (
+											<button
+												className="sf-row-trigger"
+												type="button"
+												aria-label={t("scheduleForm.project")}
+												disabled={choosingFolder || saving}
+												onClick={() => void chooseFolder()}
+											>
+												<span>{t("scheduleForm.project")}</span>
+												<span className="sf-row-value">{t("scheduleForm.chooseFolder")}</span>
+												<FolderOpenIcon />
+											</button>
+										)}
+									</div>
+								)}
+								{modeLocked ? (
+									hintRow("mode", t(`scheduleForm.${mode}`), t(`scheduleForm.${mode}Hint`))
+								) : (
+									<div className="sf-row">
 										<ScheduleSelect
+											row
+											width={310}
+											label={t("scheduleForm.mode")}
+											options={(initial?.mode === "wake"
+												? (["dedicated", "fresh", "wake"] as const)
+												: (["dedicated", "fresh"] as const)
+											).map((value) => ({
+												value,
+												label: t(`scheduleForm.${value}`),
+												description: t(`scheduleForm.${value}Hint`),
+											}))}
+											value={mode}
+											onChange={(value) => {
+												setMode(value as Mode);
+												cleanError();
+											}}
+										/>
+									</div>
+								)}
+								{wake ? (
+									hintRow(
+										"model",
+										shownSettings?.thinkingLevel
+											? `${modelLabel} · ${thinkingLabel(shownSettings.thinkingLevel)}`
+											: modelLabel,
+										t("scheduleForm.followModel"),
+									)
+								) : (
+									<div className="sf-row sf-model-fields" data-sf-field="model">
+										<ScheduleSelect
+											row
+											width={340}
+											label={t("scheduleForm.model")}
+											value={modelId}
+											displayValue={modelLabel}
+											options={available.map((model) => ({
+												value: keyOfModel(model),
+												label: `${model.label} · ${model.providerName}`,
+											}))}
+											searchable={t("scheduleForm.search")}
+											onChange={(value) => {
+												setModel(value);
+												if (value !== modelId) setThinking(undefined);
+												cleanError();
+											}}
+										/>
+										{currentModel && levels.length > 0 && (
+											<ScheduleSelect
+												row
+												label={t("scheduleForm.thinking")}
+												options={["", ...levels].map((value) => ({ value, label: thinkingLabel(value) }))}
+												value={thinking ?? ""}
+												onChange={(value) => setThinking(value || undefined)}
+											/>
+										)}
+									</div>
+								)}
+								{wake ? (
+									hintRow("permission", permissionLabel, t("scheduleForm.followPermission"))
+								) : (
+									<div className="sf-row" data-warning={permission === "fullAccess" || undefined}>
+										<ScheduleSelect
+											row
+											width={310}
 											label={t("scheduleForm.permission")}
 											options={[
-												{ value: "default", label: t("scheduleForm.standard") },
-												{ value: "fullAccess", label: t("scheduleForm.full") },
+												{
+													value: "default",
+													label: t("scheduleForm.standard"),
+													description: t("scheduleForm.standardHint"),
+												},
+												{
+													value: "fullAccess",
+													label: t("scheduleForm.full"),
+													description: <span className="sf-warning">{t("scheduleForm.fullHint")}</span>,
+												},
 											]}
 											value={permission}
 											onChange={(value) => setPermission(value as ScheduleSettings["permission"])}
 										/>
-									)}
-									<p className={permission === "fullAccess" && !wake ? "sf-warning" : "sf-hint"}>
-										{t(
-											wake
-												? "scheduleForm.followPermission"
-												: permission === "fullAccess"
-													? "scheduleForm.fullHint"
-													: "scheduleForm.standardHint",
-										)}
-									</p>
-								</Row>
+									</div>
+								)}
 								<Row
 									row="name"
 									label={t("scheduleForm.name")}

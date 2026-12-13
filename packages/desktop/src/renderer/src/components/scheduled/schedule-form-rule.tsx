@@ -166,7 +166,7 @@ export function useRuleCopy() {
 	return { repeat, timing, formatTime, offset, weekday };
 }
 
-export function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ label, children }: { label: string; children: ReactNode }) {
 	return (
 		<div className="sf-field">
 			<span>{label}</span>
@@ -185,43 +185,44 @@ export function RepeatFields({
 	const t = useT();
 	const { weekday } = useRuleCopy();
 	return (
-		<>
-			<Field label={t("scheduleForm.repeat")}>
-				<ScheduleSelect
-					label={t("scheduleForm.repeat")}
-					value={inputs.type}
-					options={TYPES.map((value) => ({ value, label: t(`scheduleForm.${value}`) }))}
-					onChange={(type) => change({ type: type as RuleInputs["type"] })}
-				/>
-			</Field>
+		<div className="sf-row">
+			<ScheduleSelect
+				row
+				label={t("scheduleForm.repeat")}
+				value={inputs.type}
+				options={TYPES.map((value) => ({ value, label: t(`scheduleForm.${value}`) }))}
+				onChange={(type) => change({ type: type as RuleInputs["type"] })}
+			/>
 			{inputs.type === "weekly" && (
-				<fieldset className="sf-weekdays">
-					<legend>{t("scheduleForm.weekdays")}</legend>
-					<div>
-						{DAYS.map((day) => (
-							<label key={day}>
-								<input
-									aria-label={weekday(day)}
-									type="checkbox"
-									checked={inputs.days.includes(day)}
-									onChange={(event) =>
-										change({
-											days: event.currentTarget.checked
-												? [...inputs.days, day].sort((a, b) => a - b)
-												: inputs.days.filter((value) => value !== day),
-										})
-									}
-								/>
-								<span>{weekday(day)}</span>
-							</label>
-						))}
-						<button type="button" className="sf-text-button" onClick={() => change({ days: WORKDAYS })}>
-							{t("scheduleForm.selectWeekdays")}
-						</button>
-					</div>
-				</fieldset>
+				<div className="sf-row-panel" data-sf-field="repeat">
+					<fieldset className="sf-weekdays">
+						<legend>{t("scheduleForm.weekdays")}</legend>
+						<div>
+							{DAYS.map((day) => (
+								<label key={day}>
+									<input
+										aria-label={weekday(day)}
+										type="checkbox"
+										checked={inputs.days.includes(day)}
+										onChange={(event) =>
+											change({
+												days: event.currentTarget.checked
+													? [...inputs.days, day].sort((a, b) => a - b)
+													: inputs.days.filter((value) => value !== day),
+											})
+										}
+									/>
+									<span>{weekday(day)}</span>
+								</label>
+							))}
+							<button type="button" className="sf-text-button" onClick={() => change({ days: WORKDAYS })}>
+								{t("scheduleForm.selectWeekdays")}
+							</button>
+						</div>
+					</fieldset>
+				</div>
 			)}
-		</>
+		</div>
 	);
 }
 

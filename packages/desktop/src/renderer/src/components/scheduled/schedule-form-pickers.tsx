@@ -18,6 +18,7 @@ export function Picker({
 	label,
 	value,
 	kind = "list",
+	row = false,
 	width = 210,
 	children,
 	icon,
@@ -27,6 +28,7 @@ export function Picker({
 	label: string;
 	value: string;
 	kind?: "list" | "date" | "time";
+	row?: boolean;
 	width?: number;
 	children: (close: () => void) => ReactNode;
 	icon?: ReactNode;
@@ -49,8 +51,15 @@ export function Picker({
 		function position() {
 			if (!anchor || !panel) return;
 			const rect = anchorOfElement(anchor);
-			panel.style.width = `${Math.min(window.innerWidth - 12, kind === "list" ? Math.max(rect.width, width) : width)}px`;
-			const { x, y } = placeMenu(rect, panel.getBoundingClientRect(), {
+			const group = row ? anchor.closest(".sf-group")?.getBoundingClientRect() : undefined;
+			const preferred = kind === "list" && !row ? Math.max(rect.width, width) : width;
+			panel.style.width = `${Math.min(window.innerWidth - 12, group?.width ?? preferred, preferred)}px`;
+			const size = panel.getBoundingClientRect();
+			// A row is clickable across its full width, but its value sits at the right edge.
+			const origin = group
+				? { ...rect, left: Math.max(group.left, rect.left + rect.width - size.width), width: size.width }
+				: rect;
+			const { x, y } = placeMenu(origin, size, {
 				width: window.innerWidth,
 				height: window.innerHeight,
 			});
@@ -83,14 +92,14 @@ export function Picker({
 			window.removeEventListener("scroll", followScroll, true);
 			window.removeEventListener("resize", position);
 		};
-	}, [open, kind, width, close]);
+	}, [open, kind, row, width, close]);
 	return (
 		<>
 			<button
 				ref={trigger}
 				id={id}
 				type="button"
-				className="sf-pick-trigger"
+				className={row ? "sf-row-trigger" : "sf-pick-trigger"}
 				aria-label={label}
 				aria-describedby={`${popupId}-value`}
 				aria-haspopup={kind === "list" ? "listbox" : "dialog"}
@@ -105,7 +114,10 @@ export function Picker({
 					}
 				}}
 			>
-				<span id={`${popupId}-value`}>{value}</span>
+				{row && <span>{label}</span>}
+				<span className={row ? "sf-row-value" : undefined} id={`${popupId}-value`}>
+					{value}
+				</span>
 				{icon ?? <ChevronDownIcon />}
 			</button>
 			{open && (
@@ -129,6 +141,7 @@ export function Picker({
 export interface PickOption {
 	value: string;
 	label: string;
+	description?: ReactNode;
 	disabled?: boolean;
 }
 
@@ -204,7 +217,10 @@ function Options({
 						onClick={() => onChange(option.value)}
 						onKeyDown={navigate}
 					>
-						<span>{option.label}</span>
+						<span>
+							{option.label}
+							{option.description && <small className="text-ui-12">{option.description}</small>}
+						</span>
 						{option.value === value && <CheckIcon />}
 					</button>
 				))}
@@ -215,6 +231,9 @@ function Options({
 }
 
 export function ScheduleSelect({
+	row,
+	displayValue,
+	action,
 	id,
 	label,
 	value,
@@ -225,6 +244,9 @@ export function ScheduleSelect({
 	disabled,
 	width,
 }: {
+	row?: boolean;
+	displayValue?: string;
+	action?: { label: string; onClick: () => void };
 	id?: string;
 	label: string;
 	value: string;
@@ -237,23 +259,38 @@ export function ScheduleSelect({
 }) {
 	return (
 		<Picker
+			row={row}
 			id={id}
 			label={label}
-			value={options.find((option) => option.value === value)?.label ?? placeholder ?? value}
+			value={displayValue ?? options.find((option) => option.value === value)?.label ?? placeholder ?? value}
 			disabled={disabled}
 			width={width}
 		>
 			{(close) => (
-				<Options
-					options={options}
-					value={value}
-					onChange={(selected) => {
-						onChange(selected);
-						close();
-					}}
-					label={label}
-					searchable={searchable}
-				/>
+				<>
+					<Options
+						options={options}
+						value={value}
+						onChange={(selected) => {
+							onChange(selected);
+							close();
+						}}
+						label={label}
+						searchable={searchable}
+					/>
+					{action && (
+						<button
+							type="button"
+							className="sf-pick-option"
+							onClick={() => {
+								close();
+								action.onClick();
+							}}
+						>
+							{action.label}
+						</button>
+					)}
+				</>
 			)}
 		</Picker>
 	);
