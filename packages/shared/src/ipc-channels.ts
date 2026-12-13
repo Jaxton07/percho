@@ -206,12 +206,12 @@ export const SESSION_CHANNELS = {
 	)<{ cwd?: string }, SessionMeta[]>({ cwd: input.optional(input.id) }),
 	/** opencode-go 套餐额度（全局；无 key/无订阅 null） */
 	getQuota: ch("session:getQuota", "environment", "read")<void, QuotaInfo | null>(),
-	/** 设置当前会话模型（同步 SDK；失败 renderer 回滚） */
+	/** 切换模型并返回实际档位；旧 SSH 运行时没有返回值。 */
 	setModel: ch(
 		"session:setModel",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; provider: string; modelId: string }, void>({
+	)<{ sessionId: string; provider: string; modelId: string }, { thinkingLevel: string } | undefined>({
 		sessionId: input.id,
 		provider: input.id,
 		modelId: input.id,
@@ -337,7 +337,10 @@ export const SESSION_CHANNELS = {
 		"session:setThinkingLevel",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; level: string }, void>({ sessionId: input.id, level: input.text }),
+	)<{ sessionId: string; level: string }, { thinkingLevel: string } | undefined>({
+		sessionId: input.id,
+		level: input.text,
+	}),
 	/** 读取会话历史消息（打开历史会话时回放） */
 	getPendingInteractions: ch("session:getPendingInteractions", "environment", "read")<
 		void,

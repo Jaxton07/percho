@@ -980,6 +980,34 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 		});
 	});
 
+	it("切模型后以执行端的实际档位更新会话和跟随值", async () => {
+		useSessionsStore.setState({
+			sessions: [{ ...realMeta("s1", "/p"), thinkingLevel: "medium" }],
+			activeSessionId: "s1",
+		});
+		piMock.setModel.mockResolvedValueOnce({ thinkingLevel: "off" });
+		await useSessionsStore.getState().setCurrentModel("deepseek", "v4");
+		expect(useSessionsStore.getState().sessions[0]?.thinkingLevel).toBe("off");
+		expect(useSessionsStore.getState().lastUsedThinkingLevel).toBe("off");
+		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { lastUsedThinkingLevel: "off" } });
+	});
+
+	it("切模型答复迟到时不覆盖随后选择的思考档位", async () => {
+		useSessionsStore.setState({
+			sessions: [{ ...realMeta("s1", "/p"), thinkingLevel: "medium" }],
+			activeSessionId: "s1",
+		});
+		const pending = deferred<{ thinkingLevel: string }>();
+		piMock.setModel.mockReturnValueOnce(pending.promise);
+		const switching = useSessionsStore.getState().setCurrentModel("deepseek", "v4");
+		await useSessionsStore.getState().setThinkingLevel("high");
+		pending.resolve({ thinkingLevel: "off" });
+		await switching;
+		expect(useSessionsStore.getState().sessions[0]?.thinkingLevel).toBe("high");
+		expect(useSessionsStore.getState().lastUsedThinkingLevel).toBe("high");
+		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { lastUsedThinkingLevel: "high" } });
+	});
+
 	it("切模型失败：跟随值 + 会话条目整体回滚，ui-state 以旧值重新持久化", async () => {
 		const previousModel = { provider: "deepseek", modelId: "v4" };
 		useSessionsStore.setState({

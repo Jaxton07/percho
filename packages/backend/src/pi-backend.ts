@@ -597,6 +597,7 @@ export class PiBackend {
 			snapshotId: string;
 		}
 	>();
+	private readonly modelSettingWrites = new WeakMap<WritableRegisteredSession, Promise<unknown>>();
 	private readonly permissionWrites = new WeakMap<RegisteredSession, Promise<void>>();
 	private readonly permissionRevisions = new WeakMap<RegisteredSession, symbol>();
 	private readonly foregroundSessions = new WeakSet<RegisteredSession>();
@@ -3658,25 +3659,47 @@ export class PiBackend {
 		return entry.session.getFollowUpMessages().map(composerQueueText);
 	}
 
-	async setModel(sessionId: string, provider: string, modelId: string): Promise<void> {
+	/** 鉴权可能异步等待，调档必须用先前模型切换完成后的能力。 */
+	private async writeModelSetting(
+		sessionId: string,
+		apply: (entry: WritableRegisteredSession) => Promise<void>,
+	): Promise<{ thinkingLevel: string }> {
 		const entry = this.requireWritable(sessionId);
-		const runtime = await this.getModelRuntime();
-		this.assertRunning();
-		const model = runtime.getModel(provider, modelId);
-		if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
-		await entry.session.setModel(model);
-		entry.modelFallbackMessage = undefined;
-		await this.schedules?.settingsChanged(entry, {
-			provider,
-			modelId,
-			thinkingLevel: entry.session.thinkingLevel,
+		const pending = this.modelSettingWrites.get(entry);
+		const write = (pending ? pending.catch(() => {}) : Promise.resolve()).then(async () => {
+			if (this.requireWritable(sessionId) !== entry) throw new Error("Session changed");
+			await apply(entry);
+			return { thinkingLevel: entry.session.thinkingLevel };
+		});
+		this.modelSettingWrites.set(entry, write);
+		try {
+			return await write;
+		} finally {
+			if (this.modelSettingWrites.get(entry) === write) this.modelSettingWrites.delete(entry);
+		}
+	}
+
+	async setModel(sessionId: string, provider: string, modelId: string): Promise<{ thinkingLevel: string }> {
+		return this.writeModelSetting(sessionId, async (entry) => {
+			const runtime = await this.getModelRuntime();
+			this.assertRunning();
+			const model = runtime.getModel(provider, modelId);
+			if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+			await entry.session.setModel(model, { preserveThinkingLevel: true });
+			entry.modelFallbackMessage = undefined;
+			await this.schedules?.settingsChanged(entry, {
+				provider,
+				modelId,
+				thinkingLevel: entry.session.thinkingLevel,
+			});
 		});
 	}
 
-	async setThinkingLevel(sessionId: string, level: string): Promise<void> {
-		const entry = this.requireWritable(sessionId);
-		entry.session.setThinkingLevel(level as ThinkingLevel);
-		await this.schedules?.settingsChanged(entry, { thinkingLevel: entry.session.thinkingLevel });
+	async setThinkingLevel(sessionId: string, level: string): Promise<{ thinkingLevel: string }> {
+		return this.writeModelSetting(sessionId, async (entry) => {
+			entry.session.setThinkingLevel(level as ThinkingLevel);
+			await this.schedules?.settingsChanged(entry, { thinkingLevel: entry.session.thinkingLevel });
+		});
 	}
 
 	async compact(sessionId: string, customInstructions?: string): Promise<void> {

@@ -244,8 +244,8 @@ async function optimisticSessionSetting(
 		draftPatch: Partial<
 			Pick<NewSessionDraftConfig, "model" | "thinkingLevel" | "modelResolved" | "thinkingResolved">
 		>;
-		/** 真实会话的 SDK 同步 */
-		sync: (sessionId: string) => Promise<void>;
+		/** 真实会话的 SDK 同步；当前运行时返回实际档位，旧远端无返回值。 */
+		sync: (sessionId: string) => Promise<{ thinkingLevel: string } | undefined>;
 	},
 ): Promise<void> {
 	const s = useSessionsStore.getState();
@@ -291,20 +291,33 @@ async function optimisticSessionSetting(
 			? { newSessionDraft: { ...state.newSessionDraft, ...draftPatch } }
 			: {}),
 	}));
-	persist(preference, (error) => {
+	const reportSaveError = (error: unknown) => {
 		console.error("ui-state 持久化失败", error);
 		pushToast("warning", "toast.uiStateSaveFailed", errText(error));
-	});
+	};
+	persist(preference, reportSaveError);
 	// 新会话页（activeSessionId === null）没有后端会话：选择只写 draft 配置 + 跟随值，不调 SDK
 	if (onDraftPage) return;
 	try {
-		await sync(activeSessionId);
-		if (sessionSettingOwners.get(activeSessionId)?.model === operation)
+		const result = await sync(activeSessionId);
+		const owners = sessionSettingOwners.get(activeSessionId);
+		const level = result?.thinkingLevel;
+		const appliedSession = {
+			...(owners?.model === operation ? { modelFallbackMessage: undefined } : {}),
+			...(owners?.thinkingLevel === operation && level !== undefined ? { thinkingLevel: level } : {}),
+		};
+		const appliedPreference =
+			preferenceOwners.get(key)?.thinkingLevel === operation &&
+			level !== undefined &&
+			level !== preference.lastUsedThinkingLevel
+				? { lastUsedThinkingLevel: level }
+				: {};
+		if (Object.keys(appliedSession).length > 0 || Object.keys(appliedPreference).length > 0)
 			commitSessionState((state) => ({
-				sessions: patchSessionModelSettings(state.sessions, activeSessionId, {
-					modelFallbackMessage: undefined,
-				}),
+				...modelPreferencePatch(state, key, appliedPreference),
+				sessions: patchSessionModelSettings(state.sessions, activeSessionId, appliedSession),
 			}));
+		persist(appliedPreference, reportSaveError);
 	} catch (error) {
 		const state = useSessionsStore.getState();
 		const latest = modelPreference(state, key);
