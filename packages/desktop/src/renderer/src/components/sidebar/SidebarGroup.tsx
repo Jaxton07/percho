@@ -60,6 +60,7 @@ export function SidebarGroup({
 		search: string;
 		verified: SessionMeta[];
 		pinnedSessions: readonly string[];
+		excludedSessions?: ReadonlySet<string>;
 	};
 }) {
 	const t = useT();
@@ -103,7 +104,14 @@ export function SidebarGroup({
 			);
 	}, [pagingEnabled, expanded, online, group.cwd, search, connection]);
 	const selected = paging
-		? projectSidebarCatalogSessions(page?.sessions ?? [], paging.verified, memory, group.cwd, search)
+		? projectSidebarCatalogSessions(
+				page?.sessions ?? [],
+				paging.verified,
+				memory,
+				group.cwd,
+				search,
+				paging.excludedSessions,
+			)
 		: [];
 	if (paging && hideSidebarCatalogGroup(search, facts.exhausted, () => selected.length > 0)) return null;
 	const pins = new Set(paging?.pinnedSessions ?? []);

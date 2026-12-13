@@ -13,9 +13,11 @@ import { registerEnvironment } from "../../environment-registry";
 import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { sessionCatalogPageKey, useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
+import { useSessionSearch } from "../session-search/use-session-search";
 import { Sidebar } from "./Sidebar";
 
 vi.hoisted(() => vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} }));
@@ -128,6 +130,43 @@ it.each([true, false])(
 		expect(host.querySelector("[data-sidebar-scroll-root]")?.className).toContain("pt-1");
 	},
 );
+
+it("keeps task chats out of the project list but discoverable in global search", async () => {
+	const recent = { cwd, active: false, messageCount: 2, createdAt: 17 };
+	const task = { ...recent, sessionId: "task", sessionFile: "/fixture-task.jsonl", name: "Morning report" };
+	const ordinary = {
+		...recent,
+		sessionId: "ordinary",
+		sessionFile: "/fixture-ordinary.jsonl",
+		name: "Ordinary conversation",
+	};
+	const previous = useScheduledTasksStore.getState().ownedSessions;
+	api.querySessionCatalog.mockResolvedValue(
+		result({ sessions: [task, ordinary], complete: true, errors: 0 }),
+	);
+	function SearchResults() {
+		const { items } = useSessionSearch("Morning report");
+		return <div data-global-search-results="">{items.map(({ session }) => session.name).join(", ")}</div>;
+	}
+	try {
+		await act(async () => {
+			useScheduledTasksStore.setState({ ownedSessions: new Set([task.sessionId]) });
+			useUiPreferencesStore.setState({ expandedGroups: [cwd] });
+			root.render(
+				<>
+					<Sidebar />
+					<SearchResults />
+				</>,
+			);
+		});
+		const projectList = host.querySelector("[data-sidebar-scroll-root]");
+		expect(projectList?.textContent).toContain("Ordinary conversation");
+		expect(projectList?.textContent).not.toContain("Morning report");
+		expect(host.querySelector("[data-global-search-results]")?.textContent).toBe("Morning report");
+	} finally {
+		await act(() => useScheduledTasksStore.setState({ ownedSessions: previous }));
+	}
+});
 
 it("shows accepted create/fork rows until the original project page takes over without duplicates", async () => {
 	const create: SessionMeta = {

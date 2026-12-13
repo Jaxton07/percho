@@ -1,0 +1,187 @@
+.sf-pick-trigger {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+	min-width: 0;
+	min-height: 34px;
+	padding: 5px 9px;
+	border: 1px solid var(--color-border-strong);
+	border-radius: 8px;
+	background: var(--color-surface);
+	color: var(--color-ink);
+	text-align: start;
+	cursor: pointer;
+}
+.sf-pick-trigger:hover:not(:disabled) {
+	background: var(--color-hover);
+}
+.sf-pick-trigger > span,
+.sf-pick-option > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sf-pick-trigger svg,
+.sf-pick-option svg {
+	flex: none;
+	color: var(--color-ink-dim);
+}
+.sf-pick-trigger[aria-haspopup="listbox"][aria-expanded="true"] svg {
+	transform: rotate(180deg);
+}
+.sf-pick-popup {
+	position: fixed;
+	inset: auto;
+	margin: 0;
+	box-sizing: border-box;
+	max-height: calc(100dvh - 12px);
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: 5px;
+	border: 1px solid var(--color-border);
+	border-radius: 12px;
+	background: var(--color-surface);
+	color: var(--color-ink);
+	box-shadow: var(--shadow-pop);
+}
+.sf-pick-date {
+	padding: 8px;
+}
+.sf-pick-popup :focus-visible,
+.sf-pick-trigger:focus-visible {
+	outline: 2px solid var(--color-ink-faint);
+	outline-offset: -2px;
+}
+.sf-pick-popup button:not(:disabled) {
+	cursor: pointer;
+}
+.sf-pick-popup button:disabled {
+	color: var(--color-ink-faint);
+}
+.sf-pick-options {
+	display: flex;
+	min-height: 0;
+	flex-direction: column;
+}
+.sf-pick-options-scroll {
+	--edge-fade-size: 8px;
+	max-height: min(226px, 55dvh);
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+.sf-pick-options-scroll > p {
+	margin: 5px;
+	color: var(--color-ink-dim);
+}
+.sf-pick-options input {
+	width: 100%;
+	padding: 5px 8px;
+	margin-bottom: 4px;
+	border: 1px solid var(--color-border);
+	border-radius: 7px;
+}
+.sf-pick-option {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	width: 100%;
+	padding: 5px 8px;
+	border-radius: 7px;
+	text-align: start;
+}
+.sf-pick-popup
+	:is(.sf-pick-option, .sf-pick-nav, .sf-pick-day, .sf-pick-clear):not(
+		:disabled,
+		[aria-disabled="true"]
+	):hover {
+	background: var(--color-hover);
+}
+.sf-pick-option[aria-selected="true"] {
+	font-weight: 550;
+	background: var(--color-hover);
+}
+.sf-pick-month-nav {
+	display: grid;
+	grid-template-columns: 28px 28px minmax(0, 1fr) 28px 28px;
+	align-items: center;
+	gap: 2px;
+	text-align: center;
+	font-weight: 600;
+}
+.sf-pick-nav,
+.sf-pick-day,
+.sf-pick-clear,
+.sf-pick-apply {
+	border-radius: 7px;
+	min-height: 29px;
+}
+.sf-pick-grid {
+	width: 100%;
+	margin-top: 4px;
+	table-layout: fixed;
+	text-align: center;
+}
+.sf-pick-grid th {
+	padding: 3px 0;
+	color: var(--color-ink-dim);
+	font-weight: inherit;
+}
+.sf-pick-day {
+	display: block;
+	width: 100%;
+	font-variant-numeric: tabular-nums;
+}
+.sf-pick-day[data-adjacent],
+.sf-pick-day[aria-disabled="true"] {
+	color: var(--color-ink-faint);
+}
+.sf-pick-popup .sf-pick-day[aria-disabled="true"] {
+	cursor: default;
+}
+.sf-pick-day[aria-current="date"] {
+	font-weight: 650;
+	text-decoration: underline;
+	text-underline-offset: 0.2em;
+}
+.sf-pick-popup [aria-selected="true"] > .sf-pick-day,
+.sf-pick-popup [aria-selected="true"] > .sf-pick-day:hover {
+	background: var(--color-ink);
+	color: var(--color-on-ink);
+}
+.sf-pick-columns {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 6px;
+}
+.sf-pick-time-label {
+	padding: 3px 6px;
+	color: var(--color-ink-dim);
+	text-align: center;
+}
+.sf-pick-time .sf-pick-options-scroll {
+	height: min(136px, 35dvh);
+}
+.sf-pick-time .sf-pick-option {
+	font-variant-numeric: tabular-nums;
+}
+.sf-pick-footer {
+	display: flex;
+	justify-content: flex-end;
+	border-top: 1px solid var(--color-border);
+	margin-top: 5px;
+	padding-top: 5px;
+}
+.sf-pick-clear,
+.sf-pick-apply {
+	padding: 3px 9px;
+}
+.sf-pick-apply {
+	background: var(--color-ink);
+	color: var(--color-on-ink);
+}
+.sf-pick-apply:hover {
+	background: var(--color-ink-2);
+}

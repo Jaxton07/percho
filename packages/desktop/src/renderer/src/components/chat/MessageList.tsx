@@ -3,7 +3,9 @@ import {
 	type ChatRow,
 	deriveTurnChanges,
 	deriveTurnTimings,
+	type ScheduleRun,
 	truncateDetail,
+	type UIMessage,
 } from "@percho/shared";
 import {
 	type CSSProperties,
@@ -17,10 +19,12 @@ import {
 	useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useT } from "../../i18n";
+import { useI18nStore, useT } from "../../i18n";
+import { formatScheduledTime } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { Slot } from "../../plugins/Slot";
 import { UI_SLOTS } from "../../plugins/slots";
+import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { historyOpenEpoch } from "../../stores/session-history";
 import {
 	loadHistoryThrough,
@@ -28,6 +32,7 @@ import {
 	loadSessionNavigation,
 } from "../../stores/session-history-paging";
 import { reloadSessionHistory, useSessionsStore } from "../../stores/sessions";
+import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionViewContext } from "../ui/DeferredDetails";
@@ -58,6 +63,17 @@ const HISTORY_TRIGGER_PX = 1000;
 /** 跳转目标落在视口顶下方的距离 */
 const JUMP_OFFSET = 12;
 
+function ScheduledRunMarker({ run, zone }: { run: ScheduleRun; zone?: string }) {
+	const t = useT();
+	const language = useI18nStore((s) => s.language);
+	const when = formatScheduledTime(run.startedAt ?? run.dueAt, zone ?? "UTC", language);
+	return (
+		<p data-scheduled-run-id={run.id} className="mb-2 text-center text-ui-12 text-ink-dim">
+			{t(`scheduledTasks.${run.trigger}`)} · {when} · {t(`scheduledTasks.${run.status}`)}
+		</p>
+	);
+}
+
 const rowKind = (row: ChatRow): RowKind =>
 	row.kind === "message"
 		? row.message.kind === "user"
@@ -83,9 +99,30 @@ const rowKind = (row: ChatRow): RowKind =>
  * 锚定仍交给浏览器原生滚动锚定（占位不参与选锚，见下），视口上方行的异步定型（Monaco、图片）
  * 与窗口移动都由它补偿；顶部前插及测量失效使用实际偏移补差。
  */
-export function MessageList() {
+export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {}) {
 	const t = useT();
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const runs = useScheduledTasksStore((s) => s.snapshot.runs);
+	const plans = useScheduledTasksStore((s) => s.snapshot.plans);
+	const runMarkers = useMemo(() => {
+		const zones = new Map(plans.map((plan) => [plan.id, plan.timeZone]));
+		const byEntry = new Map<string, ScheduleRun[]>();
+		const byTime = new Map<number, ScheduleRun[]>();
+		for (const run of runs) {
+			if (run.session?.sessionId !== activeSessionId) continue;
+			if (run.entryId) byEntry.set(run.entryId, [...(byEntry.get(run.entryId) ?? []), run]);
+			if (run.messageTimestamp !== undefined)
+				byTime.set(run.messageTimestamp, [...(byTime.get(run.messageTimestamp) ?? []), run]);
+		}
+		return {
+			zones,
+			forMessage: (message: Extract<UIMessage, { kind: "user" }>) => {
+				const exact = message.entryId ? byEntry.get(message.entryId) : undefined;
+				const approximate = byTime.get(message.timestamp)?.filter((run) => !message.entryId || !run.entryId);
+				return [...(exact ?? []), ...(approximate ?? [])];
+			},
+		};
+	}, [activeSessionId, runs, plans]);
 	const transcript = useTranscriptStore(
 		useShallow((state) => {
 			// Full activity belongs to the task panel; history only needs its own display fields.
@@ -469,7 +506,7 @@ export function MessageList() {
 		[inViewFrom, inViewTo],
 	);
 
-	const jumpToNode = (node: RailNode, behavior: ScrollBehavior = "instant") => {
+	const jumpToNode = (node: RailNode, behavior: ScrollBehavior = "instant", onMissing?: () => void) => {
 		if (!activeSessionId) return;
 		cancelIntent("reading");
 		const intent = {
@@ -566,17 +603,94 @@ export function MessageList() {
 		if (!node.entryId) return finish();
 		const entryId = node.entryId;
 		intent.smooth = false;
-		void loadHistoryThrough(sid, entryId, undefined, isCurrent).then((ok) => {
-			if (!isCurrent()) return;
-			const row =
-				ok &&
-				useTranscriptStore
-					.getState()
-					.bySession[sid]?.messages.find((message) => message.kind === "user" && message.entryId === entryId);
-			if (row) start(row.id);
-			else finish();
-		}, finish);
+		void loadHistoryThrough(sid, entryId, undefined, isCurrent).then(
+			(ok) => {
+				if (!isCurrent()) return;
+				const row =
+					ok &&
+					useTranscriptStore
+						.getState()
+						.bySession[sid]?.messages.find(
+							(message) => message.kind === "user" && message.entryId === entryId,
+						);
+				if (row) start(row.id);
+				else {
+					finish();
+					onMissing?.();
+				}
+			},
+			() => {
+				if (isCurrent()) {
+					finish();
+					onMissing?.();
+				}
+			},
+		);
 	};
+
+	const jumpNow = useRef(jumpToNode);
+	jumpNow.current = jumpToNode;
+	const requestedRun = useRef<{ id: string; opening: number; generation: typeof historyGeneration } | null>(
+		null,
+	);
+	const targetEntry = scheduledRun?.entryId;
+	const targetTime = scheduledRun?.messageTimestamp;
+	const targetRun = scheduledRun?.id;
+	const canPage = Boolean(transcript.history);
+	const targetRow = useMemo(() => {
+		if (!targetEntry && targetTime === undefined) return -1;
+		let byTime = -1;
+		for (const [index, row] of rows.entries()) {
+			if (row.kind !== "message" || row.message.kind !== "user") continue;
+			if (targetEntry && row.message.entryId === targetEntry) return index;
+			if (
+				targetTime !== undefined &&
+				row.message.timestamp === targetTime &&
+				(!targetEntry || !row.message.entryId)
+			) {
+				if (byTime >= 0) byTime = -2;
+				else if (byTime === -1) byTime = index;
+			}
+		}
+		return byTime;
+	}, [rows, targetEntry, targetTime]);
+	useEffect(() => {
+		if (!activeSessionId || !targetRun) {
+			requestedRun.current = null;
+			return;
+		}
+		if (targetRow < 0 && ((!targetEntry && targetTime === undefined) || !canPage)) return;
+		const previous = requestedRun.current;
+		if (
+			previous?.id === targetRun &&
+			previous.opening === opening &&
+			previous.generation === historyGeneration
+		)
+			return;
+		const intent = { id: targetRun, opening, generation: historyGeneration };
+		requestedRun.current = intent;
+		const missing = () => {
+			if (requestedRun.current === intent) pushToast("warning", "scheduledTasks.noTurn");
+		};
+		const jump = (index: number, entryId?: string) =>
+			jumpNow.current({ key: targetRun, excerpt: "", index, entryId }, "instant", missing);
+		if (targetRow >= 0 || targetEntry) {
+			jump(targetRow, targetEntry);
+			return;
+		}
+		let current = true;
+		void loadSessionNavigation(activeSessionId).then((navigation) => {
+			if (!current || requestedRun.current !== intent) return;
+			const matches = navigation?.entries.filter((entry) => entry.timestamp === targetTime) ?? [];
+			const [match, duplicate] = matches;
+			if (match && !duplicate) jump(-1, match.entryId);
+			else missing();
+		});
+		return () => {
+			current = false;
+			if (requestedRun.current === intent) requestedRun.current = null;
+		};
+	}, [activeSessionId, targetRun, targetEntry, targetTime, targetRow, canPage, opening, historyGeneration]);
 
 	// Alt+↑/↓：跳到上一/下一条用户消息（参考 pi-gna 的 ⌥↑/⌥↓）。以视口内首轮为基准：
 	// 向下 = 下一轮；向上 = 当前轮开头（已在开头则上一轮）。输入框有内容时让给输入框。
@@ -666,7 +780,7 @@ export function MessageList() {
 		if (row.kind === "streamingSubagents") {
 			return <Slot name={UI_SLOTS.SubagentCard} props={{ runs: row.runs }} fallback={SubagentRunCard} />;
 		}
-		return (
+		const message = (
 			<MessageItem
 				message={row.message}
 				metaInGroup={row.metaInGroup}
@@ -674,6 +788,16 @@ export function MessageList() {
 				streaming={row.streaming}
 				sessionId={activeSessionId}
 			/>
+		);
+		const markers = row.message.kind === "user" ? runMarkers.forMessage(row.message) : [];
+		if (!markers.length) return message;
+		return (
+			<div>
+				{markers.map((run) => (
+					<ScheduledRunMarker key={run.id} run={run} zone={runMarkers.zones.get(run.planId)} />
+				))}
+				{message}
+			</div>
 		);
 	};
 

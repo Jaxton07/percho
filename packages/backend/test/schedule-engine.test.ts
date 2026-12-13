@@ -1,0 +1,550 @@
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ScheduleDraft, ScheduledPlan, ScheduleRun, ScheduleSession } from "@percho/shared";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ScheduleEngine } from "../src/schedule/engine";
+
+import { scheduleInstance } from "./helpers/schedule-instance";
+
+const morning = Date.UTC(2026, 0, 1, 8);
+let now: number;
+let dir: string;
+let cwd: string;
+let engines: ScheduleEngine[];
+let sent: [ScheduledPlan, ScheduleRun][];
+
+beforeEach(() => {
+	now = morning;
+	dir = scheduleInstance();
+	cwd = join(dir, "project");
+	mkdirSync(cwd);
+	engines = [];
+	sent = [];
+});
+
+afterEach(async () => {
+	for (const engine of engines) await engine.stop();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+function engine(overrides: Partial<ConstructorParameters<typeof ScheduleEngine>[0]> = {}) {
+	const instance = new ScheduleEngine({
+		dir,
+		now: () => now,
+		dispatch: async (plan, run) => {
+			sent.push([plan, run]);
+		},
+		validate: async () => {},
+		changed: () => {},
+		finished: () => {},
+		...overrides,
+	});
+	engines.push(instance);
+	return instance;
+}
+
+test("startup rejects a persisted claim with no run, without attempting recovery or delivery", async () => {
+	const first = engine();
+	await first.start();
+	const {
+		plans: [plan],
+	} = await first.command({ action: "save", draft: draft() });
+	first.suspend();
+	await first.command({ action: "run", planId: plan.id });
+	await first.stop();
+
+	const path = join(dir, "scheduled-tasks.json");
+	const file = JSON.parse(readFileSync(path, "utf8"));
+	file.runs = [];
+	const invalid = JSON.stringify(file);
+	writeFileSync(path, invalid);
+	const validate = vi.fn(async () => {
+		reopened.suspend();
+	});
+	const reopened = engine({ validate });
+	await expect(reopened.start()).rejects.toThrow();
+	expect(validate).not.toHaveBeenCalled();
+	expect(sent).toHaveLength(0);
+	expect(readFileSync(path, "utf8")).toBe(invalid);
+});
+
+test("an external valid edit invalidates the scheduler instead of being overwritten or dispatched", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	const path = join(dir, "scheduled-tasks.json");
+	const file = JSON.parse(readFileSync(path, "utf8"));
+	file.plans[0].name = "Changed outside the scheduler";
+	const external = JSON.stringify(file);
+	writeFileSync(path, external);
+
+	await expect(task.command({ action: "run", planId: plan.id })).rejects.toThrow();
+	now = Date.UTC(2026, 0, 1, 9);
+	await expect(task.resume()).rejects.toThrow();
+	expect(task.snapshot().runs).toHaveLength(0);
+	expect(sent).toHaveLength(0);
+	expect(readFileSync(path, "utf8")).toBe(external);
+});
+
+test("external changes during a claimed run's validation prevent handoff and are not retried", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const validate = vi.fn(async () => {});
+	const task = engine({ validate });
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	validate.mockImplementationOnce(async () => {
+		entered.resolve();
+		await release.promise;
+	});
+	const run = task.command({ action: "run", planId: plan.id });
+	await entered.promise;
+	const path = join(dir, "scheduled-tasks.json");
+	const file = JSON.parse(readFileSync(path, "utf8"));
+	file.plans[0].name = "Changed after claim";
+	const external = JSON.stringify(file);
+	writeFileSync(path, external);
+	release.resolve();
+
+	await expect(run).rejects.toThrow();
+	await expect(task.resume()).rejects.toThrow();
+	await task.stop();
+	expect(validate).toHaveBeenCalledTimes(2);
+	expect(sent).toHaveLength(0);
+	expect(readFileSync(path, "utf8")).toBe(external);
+});
+
+test("a live single occurrence queues at its time and stays ended even when its run fails", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({
+		action: "save",
+		draft: draft({ rule: { type: "once", date: "2026-01-01", time: "09:00" } }),
+	});
+	expect(sent).toEqual([]);
+	now = Date.UTC(2026, 0, 1, 9);
+	await task.resume();
+	await task.resume();
+	await expect.poll(() => sent.length).toBe(1);
+	expect(task.snapshot().plans[0]).toMatchObject({ id: plan.id, status: "ended" });
+	expect(task.snapshot().plans[0].nextAt).toBeUndefined();
+	const [, run] = sent[0];
+	expect(run).toMatchObject({
+		status: "queued",
+		trigger: "scheduled",
+		dueAt: Date.UTC(2026, 0, 1, 9),
+		version: 1,
+	});
+	await task.patchRun(run.id, { status: "failed", summary: "Could not read CI" });
+	await task.patchRun(run.id, { status: "done", summary: "Late duplicate" });
+	expect(task.snapshot().runs[0]).toMatchObject({ status: "failed", summary: "Could not read CI" });
+	expect(task.snapshot().plans[0].status).toBe("ended");
+});
+
+function draft(changes: Partial<ScheduleDraft> = {}): ScheduleDraft {
+	return {
+		prompt: "Generate a morning brief",
+		cwd,
+		timeZone: "UTC",
+		rule: { type: "daily", time: "09:00" },
+		mode: "dedicated",
+		settings: { provider: "test", modelId: "test", permission: "default" },
+		notify: true,
+		...changes,
+	};
+}
+
+test("only one scheduler can own a root, and stopping releases it", async () => {
+	const first = engine();
+	const second = engine();
+	await first.start();
+	await expect(second.start()).rejects.toThrow();
+	await first.stop();
+	await expect(second.start()).resolves.toBeUndefined();
+});
+
+test("a saved brief survives reopen with its next time, without opening a chat", async () => {
+	const first = engine();
+	await first.start();
+	const {
+		plans: [plan],
+		runs,
+	} = await first.command({ action: "save", draft: draft() });
+	expect(plan).toMatchObject({
+		name: "Generate a morning brief",
+		status: "active",
+		nextAt: Date.UTC(2026, 0, 1, 9),
+	});
+	expect(plan.target).toBeUndefined();
+	expect(runs).toEqual([]);
+	await first.stop();
+	const reopened = engine();
+	await reopened.start();
+	expect(reopened.snapshot().plans).toEqual([plan]);
+	expect(sent).toEqual([]);
+});
+
+test("manual runs are distinct, reuse the first dedicated target, and do not move the schedule", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	const first = await task.command({ action: "run", planId: plan.id });
+	const session = { sessionId: "dedicated", sessionFile: join(dir, "dedicated.jsonl") };
+	await task.patchRun(first.runs[0].id, { session, status: "running", startedAt: now });
+	await task.command({ action: "run", planId: plan.id });
+	await expect.poll(() => sent.length).toBe(2);
+	expect(sent[1][0].target).toEqual(session);
+	expect(task.snapshot().plans[0].nextAt).toBe(plan.nextAt);
+	expect(task.snapshot().runs.map((run) => run.trigger)).toEqual(["manual", "manual"]);
+	expect(new Set(task.snapshot().runs.map((run) => run.id)).size).toBe(2);
+});
+
+test("editing a paused plan keeps it paused; resuming skips arrears and deletion preserves history", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft({ rule: { type: "interval", minutes: 10 } }) });
+	await task.command({ action: "run", planId: plan.id });
+	await task.command({ action: "pause", planId: plan.id });
+	now = Date.UTC(2026, 0, 1, 8, 24);
+	await task.command({
+		action: "save",
+		planId: plan.id,
+		draft: draft({ prompt: "Edited", rule: { type: "interval", minutes: 10 } }),
+	});
+	expect(task.snapshot().plans[0]).toMatchObject({ id: plan.id, status: "paused", name: "Edited" });
+	await task.command({ action: "resume", planId: plan.id });
+	expect(task.snapshot().plans[0].nextAt).toBe(Date.UTC(2026, 0, 1, 8, 30));
+	await task.command({ action: "delete", planId: plan.id });
+	await task.patchRun(sent[0][1].id, { status: "done" });
+	now = Date.UTC(2026, 0, 1, 8, 40);
+	await task.resume();
+	expect(task.snapshot().plans[0].status).toBe("deleted");
+	expect(task.snapshot().runs).toMatchObject([{ trigger: "manual", status: "done", version: plan.version }]);
+});
+
+test("only confirmed chat proposals can create wake-up plans, both fixed to their real source", async () => {
+	const original = { sessionId: "source", sessionFile: join(dir, "source.jsonl") };
+	const forged = { sessionId: "other", sessionFile: join(dir, "other.jsonl") };
+	const validated: (ScheduleSession | undefined)[] = [];
+	const task = engine({
+		validate: async (_draft, target) => {
+			validated.push(target);
+		},
+	});
+	await task.start();
+	const wake = { ...draft({ mode: "wake" }), target: forged };
+	await expect(task.command({ action: "save", draft: wake })).rejects.toThrow();
+	await task.propose({ id: "morning", source: original, draft: wake });
+	await task.propose({ id: "evening", source: original, draft: wake });
+	expect(task.snapshot().plans).toEqual([]);
+	for (const proposalId of ["morning", "evening"]) {
+		await task.command({ action: "save", draft: wake, proposalId });
+	}
+	const {
+		plans: [first, second],
+		proposals,
+	} = task.snapshot();
+	expect([first.target, second.target]).toEqual([original, original]);
+	expect(first.settings).toBeUndefined();
+	expect(proposals).toEqual([]);
+	expect(validated).toEqual([original, original]);
+	await task.command({ action: "end", planId: first.id });
+	expect(task.snapshot().plans[1].status).toBe("active");
+});
+
+test("workspace configuration changes do not alter the next time or an earlier run's actual settings", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	await task.command({ action: "run", planId: plan.id });
+	await task.patchRun(sent[0][1].id, { status: "running", settings: plan.settings });
+	const settings = {
+		provider: "another",
+		modelId: "new",
+		permission: "fullAccess" as const,
+		thinkingLevel: "high",
+	};
+	await task.updateSettings(plan.id, settings);
+	expect(task.snapshot().plans[0]).toMatchObject({ settings, nextAt: plan.nextAt });
+	expect(task.snapshot().runs[0]).toMatchObject({ settings: plan.settings });
+	await task.command({ action: "run", planId: plan.id });
+	expect(sent[1][0].settings).toEqual(settings);
+});
+
+test("concurrent settings changes merge independent model and permission edits", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	await Promise.all([
+		task.updateSettings(plan.id, { modelId: "second" }),
+		task.updateSettings(plan.id, { permission: "fullAccess" }),
+	]);
+	await task.updateSettings(plan.id, { thinkingLevel: "high" });
+	await task.command({ action: "run", planId: plan.id });
+	expect(sent[0][0].settings).toEqual({
+		provider: "test",
+		modelId: "second",
+		permission: "fullAccess",
+		thinkingLevel: "high",
+	});
+	expect(task.snapshot().plans[0].nextAt).toBe(plan.nextAt);
+});
+
+test("recovery settles provable results, pauses uncertain ones, and never replays either", async () => {
+	const first = engine();
+	await first.start();
+	const {
+		plans: [known],
+	} = await first.command({ action: "save", draft: draft() });
+	const {
+		plans: [, unknown],
+	} = await first.command({ action: "save", draft: draft({ prompt: "Check whether CI passed" }) });
+	await first.command({ action: "run", planId: known.id });
+	await first.command({ action: "run", planId: unknown.id });
+	await first.stop();
+	const finished = vi.fn();
+	const reopened = engine({
+		recover: async (run) =>
+			run.planId === known.id ? { status: "done", summary: "CI returned failure" } : undefined,
+		finished,
+	});
+	await reopened.start();
+	expect(reopened.snapshot().runs).toMatchObject([
+		{ planId: known.id, status: "done", summary: "CI returned failure" },
+		{ planId: unknown.id, status: "unknown" },
+	]);
+	expect(reopened.snapshot().plans).toMatchObject([
+		{ status: "active" },
+		{ status: "paused", problem: expect.any(String) },
+	]);
+	expect(sent).toHaveLength(2);
+	expect(finished).not.toHaveBeenCalled();
+	await reopened.stop();
+	const recoverAgain = vi.fn(async () => undefined);
+	const reopenedAgain = engine({ recover: recoverAgain });
+	await reopenedAgain.start();
+	expect(reopenedAgain.snapshot().runs).toEqual(reopened.snapshot().runs);
+	expect(recoverAgain).not.toHaveBeenCalled();
+});
+
+test("archiving a fixed target pauses its plans, not an independent fresh plan or its history", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [fixed],
+	} = await task.command({ action: "save", draft: draft() });
+	const {
+		plans: [, fresh],
+	} = await task.command({ action: "save", draft: draft({ mode: "fresh" }) });
+	for (const plan of [fixed, fresh]) await task.command({ action: "run", planId: plan.id });
+	const session = { sessionId: "fixed", sessionFile: join(dir, "fixed.jsonl") };
+	await task.patchRun(sent[0][1].id, { status: "done", session });
+	await task.patchRun(sent[1][1].id, { status: "done", session: { ...session, sessionId: "old-fresh" } });
+	await task.pauseForSession("old-fresh", "Archived");
+	await task.pauseForSession("fixed", "Archived");
+	expect(task.snapshot().plans).toMatchObject([
+		{ status: "paused", problem: "Archived", target: session },
+		{ status: "active" },
+	]);
+	expect(task.snapshot().runs).toMatchObject([{ status: "done" }, { status: "done" }]);
+});
+
+test("replacing the project at the same path pauses the task instead of dispatching into the replacement", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	renameSync(cwd, join(dir, "original"));
+	mkdirSync(cwd);
+	await task.command({ action: "run", planId: plan.id });
+	expect(sent).toEqual([]);
+	expect(task.snapshot().plans[0]).toMatchObject({
+		status: "paused",
+		problem: expect.stringContaining("replaced"),
+	});
+	expect(task.snapshot().runs[0]).toMatchObject({ status: "failed" });
+});
+
+test("an awake engine dispatches at the timer deadline without a command or power event", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		const task = engine();
+		await task.start();
+		await task.command({ action: "save", draft: draft({ rule: { type: "delay", minutes: 1 } }) });
+		now += 30_000;
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(sent).toHaveLength(0);
+		now += 30_000;
+		await vi.advanceTimersByTimeAsync(30_000);
+	} finally {
+		vi.useRealTimers();
+	}
+	await expect.poll(() => sent.length).toBe(1);
+	expect(sent[0][1].dueAt).toBe(Date.UTC(2026, 0, 1, 8, 1));
+});
+
+test("waking after sleep catches up only the newest interval, records an overdue one-off as missed", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [interval],
+	} = await task.command({ action: "save", draft: draft({ rule: { type: "interval", minutes: 10 } }) });
+	const {
+		plans: [, single],
+	} = await task.command({ action: "save", draft: draft({ rule: { type: "delay", minutes: 10 } }) });
+	task.suspend();
+	now = Date.UTC(2026, 0, 1, 8, 34);
+	await task.resume();
+	await task.resume();
+	await expect.poll(() => sent.length).toBe(1);
+	expect(sent[0][1]).toMatchObject({ planId: interval.id, dueAt: Date.UTC(2026, 0, 1, 8, 30) });
+	expect(task.snapshot().plans[0].nextAt).toBe(Date.UTC(2026, 0, 1, 8, 40));
+	expect(task.snapshot().runs.find((run) => run.planId === single.id)).toMatchObject({
+		status: "missed",
+		dueAt: Date.UTC(2026, 0, 1, 8, 10),
+	});
+	await task.command({ action: "run", planId: single.id });
+	expect(task.snapshot().runs.filter((run) => run.planId === single.id)).toMatchObject([
+		{ status: "missed" },
+		{ status: "queued", trigger: "manual" },
+	]);
+});
+
+test("an approval wait skips due times for its own plan and does not build a backlog", async () => {
+	const task = engine();
+	await task.start();
+	const rule = { type: "interval", minutes: 10 } as const;
+	const {
+		plans: [blocked],
+	} = await task.command({ action: "save", draft: draft({ mode: "fresh", rule }) });
+	const {
+		plans: [, other],
+	} = await task.command({ action: "save", draft: draft({ mode: "fresh", rule }) });
+	await task.command({ action: "run", planId: blocked.id });
+	const run = sent[0][1];
+	await task.patchRun(run.id, { status: "approval" });
+	now = Date.UTC(2026, 0, 1, 8, 20);
+	await task.resume();
+	await expect.poll(() => sent.length).toBe(2);
+	expect(sent[1][0].id).toBe(other.id);
+	now = Date.UTC(2026, 0, 1, 8, 33);
+	await task.patchRun(run.id, { status: "running" });
+	await task.resume();
+	expect(task.snapshot().plans[0].nextAt).toBe(Date.UTC(2026, 0, 1, 8, 40));
+	expect(task.snapshot().runs.filter((item) => item.planId === blocked.id)).toMatchObject([
+		{ id: run.id, status: "running" },
+	]);
+});
+
+test("an approval before the SDK starts a run returns to queued without replaying elapsed slots", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft({ rule: { type: "interval", minutes: 10 } }) });
+	await task.command({ action: "run", planId: plan.id });
+	const run = sent[0][1];
+	await task.patchRun(run.id, { status: "approval" });
+	now = Date.UTC(2026, 0, 1, 8, 26);
+	await task.patchRun(run.id, { status: "queued" });
+	await task.resume();
+	expect(task.snapshot().plans[0].nextAt).toBe(Date.UTC(2026, 0, 1, 8, 30));
+	expect(task.snapshot().runs).toMatchObject([{ id: run.id, status: "queued" }]);
+	now = Date.UTC(2026, 0, 1, 8, 30);
+	await task.resume();
+	await expect.poll(() => sent.length).toBe(2);
+});
+
+test("a persisted claim that never reached delivery is safe to dispatch after restart", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let hold = false;
+	const task = engine({
+		validate: async () => {
+			if (!hold) return;
+			entered.resolve();
+			await release.promise;
+		},
+	});
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	hold = true;
+	const run = task.command({ action: "run", planId: plan.id });
+	await entered.promise;
+	task.suspend();
+	release.resolve();
+	const {
+		runs: [claim],
+	} = await run;
+	await task.stop();
+	expect(sent).toHaveLength(0);
+	const reopened = engine();
+	await reopened.start();
+	await expect.poll(() => sent.length).toBe(1);
+	expect(sent[0][1].id).toBe(claim.id);
+});
+
+test("restoring a paused schedule after a clock rewind does not reclaim its previous time", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft({ rule: { type: "interval", minutes: 10 } }) });
+	now = Date.UTC(2026, 0, 1, 8, 10);
+	await task.resume();
+	await expect.poll(() => sent.length).toBe(1);
+	await task.patchRun(sent[0][1].id, { status: "done" });
+	await task.command({ action: "pause", planId: plan.id });
+	now = Date.UTC(2026, 0, 1, 8, 5);
+	await task.command({ action: "resume", planId: plan.id });
+	expect(task.snapshot().plans[0].nextAt).toBe(Date.UTC(2026, 0, 1, 8, 20));
+	now = Date.UTC(2026, 0, 1, 8, 10);
+	await task.resume();
+	expect(task.snapshot().runs).toHaveLength(1);
+});
+
+test("fresh runs can be handed off concurrently in the same project", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const task = engine({
+		dispatch: async (plan, run) => {
+			sent.push([plan, run]);
+			if (sent.length === 1) {
+				entered.resolve();
+				await release.promise;
+			}
+		},
+	});
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft({ mode: "fresh" }) });
+	const first = task.command({ action: "run", planId: plan.id });
+	try {
+		await entered.promise;
+		const second = task.command({ action: "run", planId: plan.id });
+		await expect.poll(() => sent.length).toBe(2);
+		await second;
+		expect(task.snapshot().runs).toMatchObject([{ status: "queued" }, { status: "queued" }]);
+	} finally {
+		release.resolve();
+		await first;
+	}
+});

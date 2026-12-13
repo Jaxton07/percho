@@ -47,6 +47,8 @@ export interface UiState {
 	background: BackgroundSettings;
 	/** Desktop-only system task notifications; missing/invalid values default to true. */
 	taskNotificationsEnabled?: boolean;
+	/** Desktop-only opt-in to request idle sleep prevention while Percho is running. */
+	preventIdleSleep?: boolean;
 	/** 置顶会话 id（新置顶在前；只存 app 本地 ui-state.json，不写会话文件、不跨设备同步；已删除的会话 id 由写侧清理） */
 	pinnedSessions: string[];
 	/**

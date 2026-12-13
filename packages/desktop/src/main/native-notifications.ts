@@ -1,4 +1,5 @@
 import {
+	type NativeTaskNotificationKind,
 	type NotificationLanguage,
 	type NotificationSendResult,
 	TASK_NOTIFICATION_COPY,
@@ -44,7 +45,7 @@ export class NativeNotifications {
 			})
 			.catch(() => {});
 	}
-	send(kind: "completed" | "failed" | "test", onClick?: () => void): Promise<NotificationSendResult> {
+	send(kind: NativeTaskNotificationKind, onClick?: () => void): Promise<NotificationSendResult> {
 		if (!this.supported()) return Promise.resolve("unsupported");
 		return new Promise((resolve) => {
 			const generation = this.generation;

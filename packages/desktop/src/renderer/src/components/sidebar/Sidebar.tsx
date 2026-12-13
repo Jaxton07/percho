@@ -6,6 +6,7 @@ import { useEdgeFade } from "../../lib/use-edge-fade";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
 import { useProjectsStore } from "../../stores/projects";
+import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ChannelBell } from "../channels/ChannelBell";
@@ -55,7 +56,10 @@ export function Sidebar() {
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
 	const removeProject = useProjectsStore((s) => s.removeProject);
 	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
-	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
+	const schedulePage = useScheduledTasksStore((s) => s.destination?.page);
+	const excludedSessions = useScheduledTasksStore((s) => s.ownedSessions);
+	const activeSessionId =
+		content === "conversation" && (!schedulePage || schedulePage === "chat") ? backgroundSessionId : null;
 	// 默认展开组使用同一当前目录规则，不依赖外部seed的兼容镜像。
 	const activeCwd = useSessionsStore(selectActiveCwd);
 
@@ -66,8 +70,9 @@ export function Sidebar() {
 		pinnedProjects,
 		expandedGroups,
 		expandedGroupsTouched,
+		excludedSessions,
 	});
-	const paging = { search, verified, pinnedSessions };
+	const paging = { search, verified, pinnedSessions, excludedSessions };
 
 	// 分批显示（每组 6 条 + 显示更多）与搜索临时展开：纯内存态，只在渲染时叠加到派生结果上。
 	// 首次开合的起点由派生层给（当前会话所在组），组件不自己再算一遍。

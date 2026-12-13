@@ -4,10 +4,11 @@ import "./fix-path";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
-import { app, Menu, nativeTheme, net, protocol, screen, shell } from "electron";
+import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } from "electron";
 import { releaseChannel } from "./app-identity";
 import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
+import { initializeIdleSleepPrevention } from "./idle-sleep-prevention";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
 import { shutdownLoginCallbacks } from "./login-callback-desktop";
@@ -128,7 +129,14 @@ app.whenReady().then(async () => {
 		);
 		uiPluginsManager = new UiPluginManager();
 		await uiPluginsManager.init();
+		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
+		// A locked or damaged scheduler must not prevent access to ordinary chats.
+		await backend.startSchedules().catch((error) => log.error("Scheduled tasks unavailable", error));
+		powerMonitor.on("suspend", () => backend?.suspendSchedules());
+		powerMonitor.on("resume", () => {
+			void backend?.resumeSchedules().catch((error) => log.error("Scheduled task recovery failed", error));
+		});
 		await initUpdater();
 		scheduleAutoUpdateCheck();
 		startUsageStats();

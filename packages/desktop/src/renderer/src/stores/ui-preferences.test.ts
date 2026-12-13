@@ -48,6 +48,20 @@ beforeEach(() => {
 });
 
 describe("useUiPreferencesStore", () => {
+	it("keeps idle sleep prevention opt-in and preserves the previous setting if saving fails", async () => {
+		piMock.loadUiState.mockResolvedValue({});
+		await useUiPreferencesStore.getState().init();
+		expect(useUiPreferencesStore.getState().preventIdleSleep).toBe(false);
+
+		await useUiPreferencesStore.getState().setPreventIdleSleep(true);
+		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { preventIdleSleep: true } });
+		expect(useUiPreferencesStore.getState().preventIdleSleep).toBe(true);
+
+		piMock.saveUiState.mockRejectedValueOnce(new Error("fixture save failure"));
+		await useUiPreferencesStore.getState().setPreventIdleSleep(false);
+		expect(useUiPreferencesStore.getState().preventIdleSleep).toBe(true);
+		expect(useToastsStore.getState().toasts.at(-1)?.titleKey).toBe("settings.preventIdleSleepSaveFailed");
+	});
 	it("keeps the user's in-memory disable choice and reports a failed save without private details", async () => {
 		piMock.saveUiState.mockRejectedValueOnce(new Error("private disk path"));
 		await useUiPreferencesStore.getState().setTaskNotificationsEnabled(false);

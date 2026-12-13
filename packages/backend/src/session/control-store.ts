@@ -98,6 +98,17 @@ export class SessionControlStore {
 			});
 		});
 	}
+	/** Clear only existing grants, including unloaded chats. Never recreate a deleted
+	 * control record or change its automatic-wake pause. */
+	async revokePermissions(files: ReadonlyMap<string, string>): Promise<void> {
+		if (!files.size) return;
+		await this.store.update((state) => {
+			for (const [id, file] of files) {
+				const control = entryFor(state, id, file);
+				if (control) control.permissionMode = "default";
+			}
+		});
+	}
 	async setPause(id: string, file: string | undefined, pause: ChannelWakePause | null): Promise<void> {
 		if (pause !== null && !validPause(pause)) throw new Error("Invalid session pause");
 		const savedPause = pause === null ? null : { ...pause };

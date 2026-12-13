@@ -9,6 +9,7 @@ import { MessageList } from "./components/chat/MessageList";
 import { SubagentBackButton } from "./components/chat/SubagentBackButton";
 import { DiffSidebar } from "./components/diff/DiffSidebar";
 import { RemoteAttentionBanner } from "./components/remote/RemoteAttentionBanner";
+import { ScheduledBackButton, ScheduledWorkspace } from "./components/scheduled/ScheduledWorkspace";
 import { DockSlot } from "./components/session/DockSlot";
 import { SessionMediaMaintenanceDialog } from "./components/session/SessionMediaMaintenanceDialog";
 import { SessionRail } from "./components/session/SessionRail";
@@ -37,6 +38,7 @@ import { restoreLocalInteractions, useInteractionStore } from "./stores/interact
 import { useNavigationPersistenceStatus } from "./stores/navigation-persistence-status";
 import { isProjectHidden } from "./stores/project-visibility";
 import { initRemoteConnectionBridge } from "./stores/remote-connection";
+import { initScheduledTasks, openScheduledRun, useScheduledTasksStore } from "./stores/scheduled-tasks";
 import { useSessionsStore } from "./stores/sessions";
 import { useHasParentRelation } from "./stores/subagent-return";
 import { initTaskNotificationNavigation } from "./stores/task-notification-navigation";
@@ -56,6 +58,14 @@ export default function App() {
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
 	const channelContent = useChannelNavigation((s) => s.content);
 	const channelTarget = useChannelNavigation((s) => s.target);
+	const scheduledDestination = useScheduledTasksStore((s) => s.destination);
+	const checkingScheduledTrust = useScheduledTasksStore((s) => s.checkingTrust);
+	const scheduledRun = useScheduledTasksStore((s) => {
+		const target = s.destination;
+		return target?.page === "chat" && target.sessionId === activeSessionId && target.runId
+			? s.snapshot.runs.find((run) => run.id === target.runId)
+			: undefined;
+	});
 	// 子代理检视页才挂返回入口：无关系时连左上定位容器都不出现（不留占位）
 	const hasParentRelation = useHasParentRelation(activeSessionId);
 	// 频道订阅快照（spec D1）：**先建立事件订阅**（声明在前 ⇒ 同一提交内先执行），再按活动会话取一次快照；
@@ -129,7 +139,9 @@ export default function App() {
 		void initUiPlugins();
 	}, []);
 
-	useEffect(() => initTaskNotificationNavigation(), []);
+	useEffect(() => initScheduledTasks(), []);
+	useEffect(() => initTaskNotificationNavigation(openScheduledRun), []);
+	const showSessionIntro = showEmpty && scheduledDestination?.page !== "chat";
 	const bgImage = useThemeStore((s) => s.background.image);
 	const bgDim = useThemeStore((s) => s.background.dim);
 
@@ -151,38 +163,49 @@ export default function App() {
 					<Sidebar />
 					{/* 聊天页容器：会话推/出过渡的动画主体（lib/session-page-slide.ts 认 data-session-page 找它，
 					   用 data-session-id 判定「新内容已上屏」）。顶栏与左栏不在此容器内 ⇒ 导航时保持静态 */}
-					{channelContent === "channel" && channelTarget ? (
-						<div className="flex min-w-0 flex-1 flex-col">
-							<ChannelView target={channelTarget} />
-							<DockSlot sessionId={activeSessionId} hideComposer />
-						</div>
-					) : (
-						<>
-							<div
-								className="relative flex min-w-0 flex-1 flex-col"
-								data-session-page=""
-								data-session-id={activeSessionId ?? ""}
-							>
-								{/* 会话轨道当前暂停展示，组件内由统一可用性标记控制，代码与旧偏好保留。
+					<ScheduledWorkspace>
+						{(proposalBar) =>
+							!scheduledDestination && channelContent === "channel" && channelTarget ? (
+								<div className="flex min-w-0 flex-1 flex-col">
+									<ChannelView target={channelTarget} />
+									<DockSlot sessionId={activeSessionId} hideComposer />
+								</div>
+							) : (
+								<>
+									<div
+										className="relative flex min-w-0 flex-1 flex-col"
+										data-session-page=""
+										data-session-id={activeSessionId ?? ""}
+									>
+										{/* 会话轨道当前暂停展示，组件内由统一可用性标记控制，代码与旧偏好保留。
 						    挂载点仍在 main + DockSlot 的父容器，恢复后不受输入框高度影响。 */}
-								<SessionRail />
-								{/* 右侧 DiffSidebar 是独立浮层，不参与中间聊天列宽度与布局动画。 */}
-								<main className="relative min-h-0 flex-1">
-									{showEmpty ? <EmptyState /> : <MessageList />}
-									<CornerStack key={activeSessionId} />
-									{/* 返回父会话入口与左上贡献共用定位容器。 */}
-									<RegionHost
-										region={UI_REGIONS.CornerTopLeft}
-										leading={hasParentRelation ? <SubagentBackButton /> : undefined}
-									/>
-									<RegionHost region={UI_REGIONS.CornerBottomLeft} />
-									<RegionHost region={UI_REGIONS.CornerBottomRight} />
-								</main>
-								<DockSlot sessionId={activeSessionId} hideComposer={showEmpty} />
-							</div>
-							<DiffSidebar />
-						</>
-					)}
+										<SessionRail />
+										{/* 右侧 DiffSidebar 是独立浮层，不参与中间聊天列宽度与布局动画。 */}
+										<main className="relative min-h-0 flex-1">
+											{showSessionIntro ? <EmptyState /> : <MessageList scheduledRun={scheduledRun} />}
+											<CornerStack key={activeSessionId} />
+											{/* 返回父会话入口与左上贡献共用定位容器。 */}
+											<RegionHost
+												region={UI_REGIONS.CornerTopLeft}
+												leading={
+													scheduledDestination?.page === "chat" ? (
+														<ScheduledBackButton />
+													) : hasParentRelation ? (
+														<SubagentBackButton />
+													) : undefined
+												}
+											/>
+											<RegionHost region={UI_REGIONS.CornerBottomLeft} />
+											<RegionHost region={UI_REGIONS.CornerBottomRight} />
+										</main>
+										{proposalBar}
+										<DockSlot sessionId={activeSessionId} hideComposer={showSessionIntro} />
+									</div>
+									{(!scheduledDestination || scheduledDestination.page === "chat") && <DiffSidebar />}
+								</>
+							)
+						}
+					</ScheduledWorkspace>
 				</div>
 			</div>
 			{/* 悬浮贡献层：内容列之后、设置弹窗之前（z-20 < z-40，插件层永在弹窗之下） */}
@@ -190,7 +213,7 @@ export default function App() {
 			<SettingsDialog />
 			<SessionMediaMaintenanceDialog />
 			<RemoteAttentionBanner />
-			<TrustDialog />
+			<TrustDialog aboveModal={checkingScheduledTrust} />
 			<Toaster />
 		</div>
 	);

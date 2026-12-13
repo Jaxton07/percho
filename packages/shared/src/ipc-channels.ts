@@ -164,6 +164,26 @@ export type AnyChannelDef = ChannelDef<string, any, any>;
 
 /** 会话域：生命周期/提示/导出/fork/撤回 + 模型列表 */
 export const SESSION_CHANNELS = {
+	getSchedule: ch("schedule:get", "environment", "read")<
+		void,
+		import("./scheduled-tasks").ScheduleSnapshot
+	>(),
+	scheduleCommand: ch(
+		"schedule:command",
+		"environment",
+		"mutation",
+	)<{ command: import("./scheduled-tasks").ScheduleCommand }, import("./scheduled-tasks").ScheduleSnapshot>({
+		command: input.union<import("./scheduled-tasks").ScheduleCommand>(
+			input.object({
+				action: input.oneOf("save"),
+				planId: input.optional(input.id),
+				proposalId: input.optional(input.id),
+				draft: input.jsonObject<import("./scheduled-tasks").ScheduleDraft>(),
+			}),
+			input.object({ action: input.oneOf("reject"), proposalId: input.id }),
+			input.object({ action: input.oneOf("run", "pause", "resume", "end", "delete"), planId: input.id }),
+		),
+	}),
 	/** 建会话（cwd 必选；模型/思考级别可选，缺省用全局默认） */
 	createSession: ch(
 		"session:create",
@@ -1307,6 +1327,7 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
+	onScheduleChanged: subscription<null>()("ScheduleChanged", "schedule:changed"),
 	onLoginCallback: subscription<{ loginId: string; url: string }, "desktop">("desktop")(
 		"LoginCallback",
 		"loginCallback:received",

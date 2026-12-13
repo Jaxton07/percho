@@ -17,6 +17,9 @@ import { pushToast } from "./toasts";
 interface UiPreferencesStore {
 	taskNotificationsEnabled: boolean;
 	setTaskNotificationsEnabled: (enabled: boolean) => Promise<void>;
+	preventIdleSleep: boolean;
+	preventIdleSleepSaving: boolean;
+	setPreventIdleSleep: (enabled: boolean) => Promise<void>;
 	/** 置顶会话（id，新置顶在前）：**v8 起就是顶栏胶囊的内容**（左栏只靠图钉标记，不改顺序） */
 	pinnedSessions: string[];
 	/** 顶栏显隐（设置页开关，默认开）：关闭后导航全落在左侧栏 */
@@ -94,6 +97,20 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 			pushToast("warning", "notifications.saveFailed");
 		}
 	},
+	preventIdleSleep: false,
+	preventIdleSleepSaving: false,
+	setPreventIdleSleep: async (enabled) => {
+		if (get().preventIdleSleepSaving || get().preventIdleSleep === enabled) return;
+		set({ preventIdleSleepSaving: true });
+		try {
+			await getPi().saveUiState({ state: { preventIdleSleep: enabled } });
+			set({ preventIdleSleep: enabled });
+		} catch {
+			pushToast("warning", "settings.preventIdleSleepSaveFailed");
+		} finally {
+			set({ preventIdleSleepSaving: false });
+		}
+	},
 	pinnedSessions: [],
 	barSessionsVisible: true,
 	sessionRailEnabled: false,
@@ -117,6 +134,7 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 		set({
 			taskNotificationsEnabled:
 				typeof saved?.taskNotificationsEnabled === "boolean" ? saved.taskNotificationsEnabled : true,
+			preventIdleSleep: saved?.preventIdleSleep === true,
 			pinnedSessions: saved?.pinnedSessions ?? [],
 			barSessionsVisible: saved?.barSessionsVisible ?? true,
 			sessionRailEnabled: saved?.sessionRailEnabled ?? false,

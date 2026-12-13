@@ -7,7 +7,11 @@ import { initializeNativeNotifications, nativeNotifications } from "../native-no
 import { remoteConnectionManager } from "../remote-connection";
 import { logRendererRemoteDiagnostic } from "../remote-diagnostics";
 import { discoverSshAliases } from "../ssh-config";
-import { initializeTaskNotifications, observeTaskNotification } from "../task-notifications";
+import {
+	initializeTaskNotifications,
+	notifyScheduledRunFinished,
+	observeTaskNotification,
+} from "../task-notifications";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
 import type { UiPluginManager } from "../ui-plugins/manager";
 import { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
@@ -35,6 +39,12 @@ export function registerIpc(
 	initializeNativeNotifications();
 	initializeTaskNotifications();
 	nativeNotifications.restoreEnabled(async () => (await loadUiState())?.taskNotificationsEnabled ?? true);
+	const unsubscribeScheduledNotifications = backend.onScheduledRunFinished((finished) => {
+		void notifyScheduledRunFinished(finished).catch(() =>
+			console.warn("Scheduled task notification unavailable"),
+		);
+	});
+	app.once("before-quit", unsubscribeScheduledNotifications);
 	const trust = new UiWorkbenchTrust(
 		loadUiPluginsConfig,
 		(names) => uiPluginsManager.updateConfig({ kind: "trust-workbench", names }),
@@ -111,6 +121,7 @@ export function registerIpc(
 			LOCAL_ENVIRONMENT,
 			{ sessionId, event, sequence: sequence ?? backend.getSessionEventSequence(sessionId) },
 			() => backend.getLoadedSessions().find((summary) => summary.meta.sessionId === sessionId)?.meta,
+			backend.isScheduledSessionRunning(sessionId),
 		);
 		sendToRenderer(IpcChannels.Event, {
 			sessionId,
@@ -132,6 +143,7 @@ export function registerIpc(
 	forward(backend.onMcpServersChanged.bind(backend), IpcChannels.McpServersChanged);
 	// 频道订阅快照变化（spec D1）：payload 自带 generation+revision，renderer 自行判新旧
 	forward(backend.onChannelSubscriptionsChanged.bind(backend), IpcChannels.ChannelSubscriptionsChanged);
+	forward(backend.onScheduleChanged.bind(backend), IpcChannels.ScheduleChanged);
 	forward(backend.onChannelDataChanged.bind(backend), IpcChannels.ChannelDataChanged);
 	forward(backend.onSessionCatalogChanged.bind(backend), IpcChannels.SessionCatalogChanged);
 	forward(onUpdateState, IpcChannels.UpdateEvent);

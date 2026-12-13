@@ -7,6 +7,7 @@ import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
+	buildSessionContext,
 	type CreateAgentSessionResult,
 	createAgentSession,
 	type DefaultResourceLoader,
@@ -15,6 +16,7 @@ import {
 	hasTrustRequiringProjectResources,
 	ModelRuntime,
 	ProjectTrustStore,
+	parseSessionEntries,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -57,6 +59,11 @@ import type {
 	PermissionRequest,
 	PermissionResolved,
 	QuotaInfo,
+	ScheduleCommand,
+	ScheduledPlan,
+	ScheduleRun,
+	ScheduleSession,
+	ScheduleSnapshot,
 	SessionCloseIntent,
 	SessionEvent,
 	SessionMediaJob,
@@ -87,6 +94,7 @@ import {
 	readComposerDocument,
 	reduceTaskRun,
 	SUBAGENT_REPORT_BLOCKED_NOTICE,
+	scheduleIssue,
 	type TaskRunState,
 	type TodoItem,
 	todosFromBranch,
@@ -111,6 +119,10 @@ import { resolveProjectTrust, TrustGate } from "./project/trust";
 import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
 import { RUNTIME_MESSAGE_BYTES } from "./runtime/frames";
+import { cancelScheduled, scheduledRunId } from "./schedule/admission";
+import { recoverResult } from "./schedule/results";
+import { ScheduledSessions } from "./schedule/sessions";
+import { scheduleTools } from "./schedule/tools";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
 import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
@@ -152,6 +164,7 @@ import {
 	type RegisteredSession,
 	releaseEntryResources,
 	SessionRegistry,
+	type WritableRegisteredSession,
 } from "./session/registry";
 import { renameSessionFile } from "./session/rename";
 import { readSessionHeader } from "./session/session-header";
@@ -309,6 +322,138 @@ type SessionReloadReport = {
 export class PiBackend {
 	private mcpRestartRequired = false;
 	private readonly registry = new SessionRegistry();
+	private schedules?: ScheduledSessions;
+	private readonly scheduleChanged = new Emitter<null>();
+	private readonly scheduledResult = new Emitter<{ plan: ScheduledPlan; run: ScheduleRun }>();
+
+	/** Only installed by the local desktop, after notification and interaction handlers are listening. */
+	async startSchedules(): Promise<void> {
+		this.assertRunning();
+		if (this.schedules) return;
+		if (this.options.validateWorkspace || this.options.disabledDailyAgentDir)
+			throw new Error("Scheduling is unavailable on remote hosts");
+		const readEntries = async ({ sessionId, sessionFile }: ScheduleSession) => {
+			const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
+			const entries = parseSessionEntries(await readFile(file, "utf8"));
+			if (entries[0]?.type !== "session" || entries[0].id !== sessionId)
+				throw new Error(scheduleIssue("identityChanged"));
+			return entries.filter((e) => e.type !== "session");
+		};
+		const schedules = new ScheduledSessions({
+			dir: getAgentDir(),
+			registry: this.registry,
+			writable: (id) => {
+				const entry = this.requireWritable(id);
+				if (
+					this.archiveFrozen.has(entry) ||
+					this.sessionDisposals.has(entry) ||
+					this.deletingSessions.has(id)
+				)
+					throw new Error(scheduleIssue("unavailable"));
+				return entry;
+			},
+			checkProject: (cwd) => {
+				this.assertRunning();
+				this.options.localSessionPaths?.assertCwd(cwd);
+				if (
+					this.trustStore.get(cwd) === false ||
+					(this.options.projectTrust !== false && !this.isProjectTrusted(cwd))
+				)
+					throw new Error(scheduleIssue("trustRequired"));
+			},
+			checkTarget: async (target) => {
+				const file = this.options.localSessionPaths?.resolveFile(target.sessionFile) ?? target.sessionFile;
+				if (!existsSync(file)) throw new Error(scheduleIssue("missing"));
+				const archives = await this.archives();
+				try {
+					await archives.assertOpen(file, target.sessionId);
+				} catch (cause) {
+					throw new Error(
+						scheduleIssue(archives.peek(target.sessionId, file)?.archived ? "archived" : "unavailable"),
+						{ cause },
+					);
+				}
+			},
+			readSettings: async ({ sessionId, sessionFile }) => {
+				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
+				await (await this.archives()).assertOpen(file, sessionId);
+				const { model, thinkingLevel } = buildSessionContext(await readEntries({ sessionId, sessionFile }));
+				if (!model) return;
+				const permission = await this.sessionControls.permission(sessionId, file);
+				return { ...model, thinkingLevel, permission };
+			},
+			stopped: (id) => this.wakePauses.get(id)?.reason === "stopped",
+			revokePermissions: (files) => this.sessionControls.revokePermissions(files),
+			setPermission: async (entry, mode, current) => {
+				const file = entry.session.sessionFile;
+				if (!file) throw new Error("Session identity is unavailable");
+				const saved = await this.sessionControls.permission(entry.session.sessionId, file);
+				if (!current()) return;
+				if (saved !== mode || entry.modeRef.current !== mode || this.permissionWrites.has(entry))
+					await this.writeSessionPermission(entry, mode, current);
+			},
+			model: async (settings) => {
+				if (!settings) throw new Error(scheduleIssue("modelUnavailable"));
+				const runtime = await this.getModelRuntime();
+				const model = runtime.getModel(settings.provider, settings.modelId);
+				if (!model || !(await runtime.checkAuth(settings.provider))) {
+					throw new Error(scheduleIssue("modelUnavailable"));
+				}
+				if (
+					settings.thinkingLevel &&
+					!getSupportedThinkingLevels(model).includes(settings.thinkingLevel as ThinkingLevel)
+				)
+					throw new Error(scheduleIssue("unsupportedLevel"));
+				return model;
+			},
+			recover: async (run) => (run.session ? recoverResult(run, await readEntries(run.session)) : undefined),
+			create: (options) => this.createSession(options),
+			open: (target, cwd) => this.openSession(target.sessionFile, true, this.checkWakeDirectory(cwd)),
+			release: (entry) => this.scheduleBackgroundCleanup(entry),
+			changed: () => this.scheduleChanged.emit(null),
+			finished: (plan, run) => this.scheduledResult.emit({ plan, run }),
+		});
+		this.schedules = schedules;
+		try {
+			await schedules.start();
+		} catch (error) {
+			this.schedules = undefined;
+			throw error;
+		}
+		const waiting = (req: { sessionId: string; id: string }) =>
+			schedules.turns.interaction(req.sessionId, req.id, true);
+		const resolved = (req: { sessionId: string; requestId: string }) =>
+			schedules.turns.interaction(req.sessionId, req.requestId, false);
+		this.onPermissionRequest(waiting);
+		this.onPermissionResolved(resolved);
+		this.onExtensionDialogRequest(waiting);
+		this.onExtensionDialogResolved(resolved);
+	}
+
+	suspendSchedules(): void {
+		this.schedules?.engine.suspend();
+	}
+	async resumeSchedules(): Promise<void> {
+		await this.schedules?.engine.resume();
+	}
+	async getSchedule(): Promise<ScheduleSnapshot> {
+		if (!this.schedules) throw new Error("Scheduling is unavailable");
+		return this.schedules.snapshot();
+	}
+	async scheduleCommand(command: ScheduleCommand): Promise<ScheduleSnapshot> {
+		this.assertRunning();
+		if (!this.schedules) throw new Error("Scheduling is unavailable");
+		return this.schedules.command(command);
+	}
+	onScheduleChanged(handler: (payload: null) => void) {
+		return this.scheduleChanged.subscribe(handler);
+	}
+	onScheduledRunFinished(handler: (result: { plan: ScheduledPlan; run: ScheduleRun }) => void) {
+		return this.scheduledResult.subscribe(handler);
+	}
+	isScheduledSessionRunning(sessionId: string) {
+		return this.schedules?.turns.owns(sessionId) ?? false;
+	}
 	private readonly cacheWarming = new CacheWarmingSettings(getAgentDir, () =>
 		this.registry
 			.list()
@@ -361,6 +506,7 @@ export class PiBackend {
 	beginShutdown(): void {
 		if (this.stopping) return;
 		this.stopping = true;
+		this.suspendSchedules();
 		this.automaticDelivery.dispose();
 		this.channelWake.dispose();
 		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
@@ -404,6 +550,8 @@ export class PiBackend {
 			const disposed = await Promise.allSettled(entries.map((entry) => this.disposeSession(entry)));
 			for (const result of [...aborted, ...disposed])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
+			await this.schedules?.engine.stop();
+			this.schedules = undefined;
 			const channels = await this.stopChannels();
 			// Callers may remove private storage after shutdown; worker exit must precede that.
 			const workers = await Promise.allSettled([
@@ -1086,7 +1234,12 @@ export class PiBackend {
 		this.assertRunning();
 		try {
 			const service = this.archiveService ?? (await this.archives());
-			return await service.archive(input);
+			const result = await service.archive(input);
+			if (result.archived)
+				await this.schedules?.engine
+					.pauseForSession(result.sessionId, scheduleIssue("archived"))
+					.catch((error) => log.warn("Archived chat schedule update failed", error));
+			return result;
 		} catch (error) {
 			this.archiveInitialization = undefined;
 			throw error;
@@ -1386,6 +1539,21 @@ export class PiBackend {
 		modeRef: PermissionModeRef,
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
+		if (this.schedules) {
+			const schedules = this.schedules;
+			tools.push(
+				...scheduleTools(schedules, (id) => {
+					const entry = this.requireWritable(id);
+					if (
+						entry.modeRef !== modeRef ||
+						!entry.session.settingsManager.isProjectTrusted() ||
+						this.trustStore.get(entry.cwd) === false
+					)
+						throw new Error("Scheduled tasks require the original trusted local chat");
+					return entry;
+				}),
+			);
+		}
 		const webFetch = this.options.webFetch;
 		if (webFetch !== false) {
 			tools.push(makeWebFetchTool(typeof webFetch === "object" ? webFetch : undefined));
@@ -1802,6 +1970,7 @@ export class PiBackend {
 				void this.sessionCatalog.invalidate(file).catch((error) => log.warn("catalog update failed", error));
 		}
 		if (forward) this.eventEmitter.emit({ sessionId, event, sequence: live.sequence });
+		this.schedules?.turns.record(sessionId, event);
 	}
 	getSessionEventSequence(sessionId: string): number {
 		return this.liveTranscripts.get(sessionId)?.sequence ?? 0;
@@ -2151,6 +2320,10 @@ export class PiBackend {
 		const entry = this.registry.get(meta.sessionId);
 		if (!background && entry) {
 			this.foregroundSessions.add(entry);
+			if (!entry.readOnly && this.schedules) {
+				await this.schedules.syncOpened(entry);
+				Object.assign(meta, this.catalogMeta(this.registry.toMeta(entry)));
+			}
 			const cleanup = this.backgroundCleanup.get(meta.sessionId);
 			if (cleanup) clearTimeout(cleanup.timer);
 			this.backgroundCleanup.delete(meta.sessionId);
@@ -2373,7 +2546,10 @@ export class PiBackend {
 				throw new Error("Channel project trust was revoked");
 		};
 		const control = identity ? await this.sessionControls.read(identity.id, identity.file) : undefined;
-		const initialPermission = control?.permissionMode ?? "default";
+		const initialPermission =
+			identity && this.schedules?.blockStoredGrant(identity.id)
+				? "default"
+				: (control?.permissionMode ?? "default");
 		if (identity) {
 			if (control?.pause) this.wakePauses.set(identity.id, control.pause);
 			else this.wakePauses.delete(identity.id);
@@ -2456,7 +2632,11 @@ export class PiBackend {
 				const run = this.automaticRuns.get(session);
 				if (run) {
 					// Publication may precede consumption. Confirm candidates only in the final request context.
-					if (event.type === "message_start" && event.message.role === "user")
+					if (
+						event.type === "message_start" &&
+						event.message.role === "user" &&
+						!scheduledRunId(event.message)
+					)
 						run.humanCandidates.add(event.message.timestamp);
 					const reduced = reduceTaskRun(run.state, event);
 					run.state = reduced.state;
@@ -2968,6 +3148,9 @@ export class PiBackend {
 			);
 			// Archive records acquire their own file lease; never re-enter it while holding delete's lease.
 			await (await this.archives()).removeRecord(sessionId, removedFile);
+			await this.schedules?.engine
+				.pauseForSession(sessionId, scheduleIssue("missing"))
+				.catch((error) => log.warn("Deleted chat schedule update failed", error));
 			this.channelWake.clear(sessionId);
 			this.wakePauses.delete(sessionId);
 			await this.sessionCatalog
@@ -3353,7 +3536,7 @@ export class PiBackend {
 		if (!target) throw new Error("Pending message not found");
 		const text = blockText(target.content);
 		const restored: QueuedInput | undefined =
-			input.action === "restore"
+			input.action === "restore" && !scheduledRunId(target)
 				? {
 						document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
 						images: blockImages(target.content),
@@ -3361,7 +3544,13 @@ export class PiBackend {
 				: undefined;
 		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
 		const message = target as unknown as Parameters<typeof agent.steer>[0];
-		agent.commitPendingMessages([message]);
+		const scheduled = scheduledRunId(message);
+		if (scheduled) {
+			if (input.action === "steer" || input.action === "unsteer")
+				throw new Error("Scheduled tasks wait for the next safe turn");
+			if (!cancelScheduled(entry.session, scheduled))
+				throw new Error("The scheduled message has already started");
+		} else agent.commitPendingMessages([message]);
 		// 引导 / 撤回要回到“入队时的相对顺序”：SDK 按数组顺序投递，
 		// 而 followUp()/steer() 只会追加到队尾，所以按 orderPendingMessages 重排一次。
 		if (input.action === "steer") this.requeueByPendingOrder(agent, "steer", message);
@@ -3417,7 +3606,7 @@ export class PiBackend {
 		}
 		const inputs = (messages: readonly unknown[]) =>
 			messages
-				.filter((m) => (m as RawMessage).role === "user")
+				.filter((m) => (m as RawMessage).role === "user" && !scheduledRunId(m))
 				.map((m) => {
 					const raw = m as RawMessage;
 					const text = blockText(raw.content);
@@ -3452,11 +3641,17 @@ export class PiBackend {
 		if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
 		await entry.session.setModel(model);
 		entry.modelFallbackMessage = undefined;
+		await this.schedules?.settingsChanged(entry, {
+			provider,
+			modelId,
+			thinkingLevel: entry.session.thinkingLevel,
+		});
 	}
 
 	async setThinkingLevel(sessionId: string, level: string): Promise<void> {
 		const entry = this.requireWritable(sessionId);
 		entry.session.setThinkingLevel(level as ThinkingLevel);
+		await this.schedules?.settingsChanged(entry, { thinkingLevel: entry.session.thinkingLevel });
 	}
 
 	async compact(sessionId: string, customInstructions?: string): Promise<void> {
@@ -4307,6 +4502,20 @@ export class PiBackend {
 		if (mode !== "default" && mode !== "fullAccess") throw new Error("Invalid permission mode");
 		const entry = this.registry.get(sessionId);
 		if (!entry || entry.readOnly) throw new Error(`Session not found: ${sessionId}`);
+		if (this.schedules?.ownsSettings(sessionId)) {
+			await this.schedules.settingsChanged(entry, { permission: mode });
+			return;
+		}
+		await this.writeSessionPermission(entry, mode);
+		await this.schedules?.settingsChanged(entry, { permission: entry.modeRef.current });
+	}
+
+	private async writeSessionPermission(
+		entry: WritableRegisteredSession,
+		mode: PermissionMode,
+		current: () => boolean = () => true,
+	) {
+		const sessionId = entry.session.sessionId;
 		const file = entry.session.sessionManager.getSessionFile();
 		if (!file) throw new Error("Session identity is unavailable");
 		const revision = Symbol();
@@ -4320,8 +4529,13 @@ export class PiBackend {
 				this.fileOperations.run([file], "permission", async () => {
 					if (this.registry.get(sessionId) !== entry || this.deletingSessions.has(sessionId))
 						throw new Error("Session changed while saving permissions");
+					if (!current()) return;
 					await this.sessionControls.setPermission(sessionId, file, mode);
-					if (this.registry.get(sessionId) === entry && this.permissionRevisions.get(entry) === revision)
+					if (
+						current() &&
+						this.registry.get(sessionId) === entry &&
+						this.permissionRevisions.get(entry) === revision
+					)
 						entry.modeRef.current = mode;
 				}),
 			);
@@ -4377,6 +4591,9 @@ export class PiBackend {
 
 	dispose(): void {
 		this.stopping = true;
+		void this.schedules?.engine.stop().catch((error) => log.warn("Schedule cleanup failed", error));
+		this.scheduleChanged.clear();
+		this.scheduledResult.clear();
 		this.automaticDelivery.dispose();
 		this.channelWake.dispose();
 		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
@@ -4459,4 +4676,5 @@ export class PiBackend {
 	}
 }
 
-export type { EventForwarder, Model };
+export type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
+export type { AgentSession, EventForwarder, Model, SessionEntry, ToolDefinition };
