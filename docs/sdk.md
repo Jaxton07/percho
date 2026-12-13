@@ -34,6 +34,7 @@
 
 ## 模型、工具与 MCP
 
+- 输入框给已有会话换模型时，使用 SDK 补丁的 `setModel(..., { preserveThinkingLevel: true })`：在旧档位仍可用时保留，否则由 SDK 收敛。模型和档位在同一次切换中生效，不能先按全局默认切换再单独回写档位。切模型和手动调档按会话顺序执行；界面以执行端返回的实际档位为准。
 - 普通目录读取保持离线：`runtime.refresh()` 需要显式 `allowNetwork: false`；`getAvailable()` 受凭证过滤，不是完整目录。模型运行时告警区分配置、provider 组装和刷新问题，不冒充请求失败。Vertex 使用 ADC/服务账号；自定义 OpenAI 兼容端点由 SDK 原样使用，保存和拉模型目录应走 `settings/upstream-models.ts` 的端点探测，避免将站点 HTML 误作 SSE。
 - 缓存保温是 SDK 用户级设置；未有效配置默认 `idle`，实际预热可能增加请求与费用。模式已开启不等于当前有工作；用 SDK 真实状态和公开 setter，主会话注册与设置同步避免带入旧值。Anthropic 官方 threads 的续跑由 SDK 管理，预热不能推进主对话 thread。费用沿用 SDK `usage.cost.total`；累计统计覆盖各分支、摘要和预热，不从当前分支或目录价反算。
 - `tools` 普通名称是允许清单，会过滤扩展和宿主工具；纯 `+name` / `-name` 是在默认集合上增删，两种写法不能混用。恢复旧会话还有历史声明参与，不能只验新建。同名工具受 `replaceable`、注册顺序与 `customTools` 的优先级共同影响；不要只调注册顺序。`getAllTools()` 在工厂的 `ExtensionAPI` 上，不在工具 handler 的 `ctx` 上。

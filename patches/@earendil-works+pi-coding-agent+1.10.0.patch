@@ -49,6 +49,15 @@ index 3aac910..3e3c44c 100644
      /**
       * Run input hooks and expand skills and templates.
       * Returns the expanded prompt, or undefined when an input handler handled it.
+@@ -705,7 +735,7 @@ export declare class AgentSession {
+      * Persists to global defaults only when options.persist is true.
+      * @throws Error if no auth is configured for the model
+      */
+-    setModel(model: Model<any>, options?: ModelMutationOptions): Promise<void>;
++    setModel(model: Model<any>, options?: ModelMutationOptions & { preserveThinkingLevel?: boolean }): Promise<void>;
+     private _addPersistedDefaultToNonEmptyScope;
+     /**
+      * Cycle to next/previous model.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
 index 38d0081..6d34440 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
@@ -951,7 +960,8 @@ index 38d0081..6d34440 100644
              throw new Error(`No API key for ${model.provider}/${model.id}`);
          }
          const previousModel = this.model;
-         const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
+-        const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
++        const thinkingLevel = this._getThinkingLevelForModelSwitch(model, options.preserveThinkingLevel ? this.thinkingLevel : undefined);
 +        this._hostRequestRoute = undefined;
          this.agent.state.model = model;
          this.sessionManager.appendModelChange(model.provider, model.id);
