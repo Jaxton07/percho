@@ -9,6 +9,7 @@ import { createWindowsTimeline } from "./ci/windows-timeline.mjs";
 import { retireMacApplication } from "./macos-app-cleanup.mjs";
 import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 import { verifyManagedNodeDistribution } from "./release/managed-node.mjs";
+import { preparePackageCatalog, verifyPackagedCatalog } from "./release/package-catalog.mjs";
 import {
 	appExecutable,
 	artifactNames,
@@ -43,6 +44,7 @@ const { values: args } = parseArgs({
 async function buildPackage(output, buildOutput, platform, architectures, release, env) {
 	if (!process.env.npm_execpath)
 		throw new Error("Run this command through npm run package:release or package:beta");
+	await preparePackageCatalog();
 	await verifyManagedNodeDistribution();
 	const manifest = await prepareRuntimeManifest(
 		resolve(root, args["runtime-dir"]),
@@ -115,6 +117,8 @@ async function verifyPackage({ buildOutput, platform, architectures, release, ma
 			await verifyApp(app, platform, release, manifest, (label) => {
 				assertion = label;
 			});
+			assertion = "Packaged catalog seed matches the pinned SHA-256";
+			await verifyPackagedCatalog(app, platform);
 			assertion = undefined;
 			if (platform === "darwin") await run("codesign", ["--verify", "--deep", "--strict", app]);
 		}

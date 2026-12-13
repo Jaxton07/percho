@@ -18,6 +18,7 @@ export {
 export { type LanObserverBackend, LanObserverServer, type LanObserverServerOptions } from "./lan/server";
 export { createLogger, initLogging, type Logger } from "./log";
 export { fetchPackageCatalog, parseCatalogHtml } from "./packages/catalog";
+export { PackageCatalog } from "./packages/catalog-snapshot";
 export { cleanPathText, resolveExistingPath, resolvePathTarget } from "./path-target";
 export {
 	createPermissionConfigLoader,

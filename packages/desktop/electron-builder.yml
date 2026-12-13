@@ -25,6 +25,9 @@ extraResources:
   - from: "resources/remote-runtime"
     to: "remote-runtime"
     filter: ["manifest.json"]
+  - from: "resources/package-catalog"
+    to: "package-catalog"
+    filter: ["catalog-v1.json"]
   - from: "../../node_modules/@earendil-works/pi-coding-agent/docs"
     to: "pi-package/docs"
   - from: "../../node_modules/@earendil-works/pi-coding-agent/examples"

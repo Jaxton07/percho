@@ -31,7 +31,8 @@ import {
 import type {
 	BuiltinCapabilityInfo,
 	CatalogPackageType,
-	CatalogSearchResult,
+	CatalogSnapshot,
+	LegacyCatalogSearchResult,
 	PackageInventory,
 	PackageUpdateInfo,
 	PackageUpdateResult,
@@ -571,14 +572,21 @@ export const SESSION_CHANNELS = {
 	)<{ cwd: string }, boolean>({ cwd: input.id }),
 } as const;
 
-/** 社区包域：pi.dev 目录搜索 + 安装/卸载 + 已配置清单 */
+/** 社区发现目录是桌面数据，不依赖安装目标的 SSH 连接。 */
+export const PACKAGE_CATALOG_CHANNELS = {
+	getPackageCatalog: ch("packages:getCatalog", "desktop", "read")<void, CatalogSnapshot | null>(),
+	/** 仅返回成功保存的新快照；无更新则返回 null，刷新失败则保留旧快照。 */
+	refreshPackageCatalog: ch("packages:refreshCatalog", "desktop")<void, CatalogSnapshot | null>(),
+} as const;
+
+/** 所选安装环境中的包管理。 */
 export const PACKAGES_CHANNELS = {
-	/** 搜索 pi.dev 社区包目录（服务端模糊匹配，50 条/页） */
+	/** 仅为旧版桌面端保留环境目录搜索（服务端模糊匹配，50 条/页）。 */
 	searchCatalog: ch(
 		"packages:searchCatalog",
 		"environment",
 		"read",
-	)<{ query: string; type?: CatalogPackageType | ""; page?: number }, CatalogSearchResult>({
+	)<{ query: string; type?: CatalogPackageType | ""; page?: number }, LegacyCatalogSearchResult>({
 		query: input.text,
 		type: input.optional(input.oneOf("extension", "skill", "prompt", "theme", "")),
 		page: input.optional(input.number),
@@ -1256,6 +1264,7 @@ export const CHANNEL_TABLE = {
 	...REMOTE_CHANNELS,
 	...SESSION_CHANNELS,
 	...SETTINGS_CHANNELS,
+	...PACKAGE_CATALOG_CHANNELS,
 	...PACKAGES_CHANNELS,
 	...MCP_CHANNELS,
 	...APP_CHANNELS,

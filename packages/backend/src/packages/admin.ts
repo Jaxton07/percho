@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DefaultPackageManager, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type {
 	CatalogPackageType,
-	CatalogSearchResult,
+	LegacyCatalogSearchResult,
 	PackageUpdateInfo,
 	PackageUpdateResult,
 } from "@percho/shared";
@@ -57,7 +57,7 @@ function rethrowPackageError(err: unknown): never {
 }
 
 /**
- * pi.dev 社区包管理：目录搜索 + 用户级安装/卸载 + 已配置清单。
+ * 安装环境中的包管理：安装、卸载、更新和本地清单。
  * 装/卸后委托空闲会话热重载；忙碌者跳过，不排队补重载（对齐 CLI /reload）。
  */
 export class PackageAdmin {
@@ -111,12 +111,12 @@ export class PackageAdmin {
 		return work;
 	}
 
-	/** 搜索 pi.dev 社区包目录（设置页扩展面板浏览用） */
+	/** 仅供旧版桌面端通过环境 RPC 搜索 pi.dev 社区包目录。 */
 	async searchPackages(
 		query: string,
 		type?: CatalogPackageType | "",
 		page?: number,
-	): Promise<CatalogSearchResult> {
+	): Promise<LegacyCatalogSearchResult> {
 		return fetchPackageCatalog({ query, type: type || undefined, page });
 	}
 
