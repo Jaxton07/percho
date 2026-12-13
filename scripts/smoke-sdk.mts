@@ -1,4 +1,4 @@
-// Pi SDK 1.9.0 安装与资源冒烟；在隔离 HOME/agent/TMPDIR、无正式凭证的环境执行。
+// Pi SDK 安装与资源冒烟；在隔离 HOME/agent/TMPDIR、无正式凭证的环境执行。
 // 启动前把 HOME、TMPDIR、PI_CODING_AGENT_DIR 指向 .local/tmp 下同一私有实例内的独立目录，
 // 设置 PI_OFFLINE=1，并清除继承的凭据，再执行 node scripts/smoke-sdk.mts。
 //
@@ -9,6 +9,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 
 // Do not load the SDK at all if the process was not launched against a private instance.
 const temporaryRoot = resolve(import.meta.dirname, "../.local/tmp");
@@ -56,7 +57,7 @@ assert.equal(getAgentDir(), agent);
 assert.equal(getSessionsDir(), sessions);
 const mod = await import("@earendil-works/pi-coding-agent");
 info.push(`resolve 到 ${pkg.name}@${pkg.version}（${pkgRoot}）；mod.VERSION 报 ${mod.VERSION}`);
-check("1 resolve 到的 SDK === 1.9.0", pkg.version === "1.9.0", `实际 ${pkg.version}`);
+check(`1 resolve 到的 SDK === ${PI_SDK_VERSION}`, pkg.version === PI_SDK_VERSION, `实际 ${pkg.version}`);
 check("1b 手动重试补丁已应用", typeof mod.AgentSession.prototype.retryLastFailedTurn === "function");
 check("1c 独占空闲维护补丁已应用", typeof mod.AgentSession.prototype.tryAcquireIdleLease === "function");
 check("1g 请求前策略补丁已应用", typeof mod.AgentSession.prototype.setCompactionPolicy === "function");

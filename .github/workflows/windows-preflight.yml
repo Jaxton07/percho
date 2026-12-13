@@ -1,0 +1,21 @@
+name: Windows native preflight
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check nested ASAR and inherited stdio, including native negative controls
+        run: node --test scripts/release/windows-preflight.test.mjs

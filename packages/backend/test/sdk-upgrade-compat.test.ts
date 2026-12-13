@@ -45,9 +45,20 @@ it("官方 1.5.1 生成的历史保持分支、上下文编辑和嵌套结果，
 		expect(JSON.stringify(baseline.transcript)).toContain("image/png");
 		expect(JSON.stringify(baseline.transcript)).not.toContain("obsolete answer");
 		await f.run(meta.sessionId, "continue legacy");
-		expect(JSON.stringify(f.requests)).not.toContain("iVBORw0KGgo");
+		expect(f.requests).toHaveLength(1);
+		expect(JSON.stringify(f.requests[0].messages)).not.toContain("iVBORw0KGgo");
 		await f.backend.closeSession(meta.sessionId);
-		await f.backend.openSession(path);
+		const reopened = await f.backend.openSession(path);
+		expect(reopened.sessionId).toBe(meta.sessionId);
+		const branch = SessionManager.open(path).getBranch();
+		expect(
+			branch.filter(
+				(entry) =>
+					entry.type === "message" &&
+					entry.message.role === "user" &&
+					JSON.stringify(entry.message.content).includes("continue legacy"),
+			),
+		).toHaveLength(1);
 		expect(JSON.stringify(f.backend.getSessionBaseline(meta.sessionId).transcript)).toContain("continued");
 		expect((await readFile(path, "utf8")).startsWith(original)).toBe(true);
 		expect(

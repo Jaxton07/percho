@@ -229,7 +229,10 @@ test("human post reopens a closed subscriber in the background", async () => {
 		const open = vi.spyOn(backend, "openSession");
 		try {
 			await backend.postChannelMessage(request);
-			await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(1));
+			// Cold reopen loads the real SDK and extensions before dispatch; it is not an in-memory wake.
+			await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(1), {
+				timeout: 5_000,
+			});
 			expect(JSON.stringify(requests.find((r) => r.id === receiver)?.context)).toContain("work");
 			expect(open).toHaveBeenCalledTimes(1);
 			expect(open.mock.calls[0][1]).toBe(true);

@@ -16,6 +16,17 @@ PR 根据完整差异选择 docs、standard 或 full；运行摘要给出受测�
 
 上线后连续记录 10 个可比的 standard PR：每个取最新受测提交，从 CI 创建到整个工作流结束（含排队），只用首次成功且未重跑样本计算中位数；记录失败、取消、重跑，成功样本不足则继续取样。与历史 18:48 比较，目标 ≤10:00；docs 和 full 单独报告。同期回看 main 全量失败，若 standard 漏掉本可在 PR 发现的发行风险，记录提交、补路由用例并调整边界。
 
+## Windows 同包复验（维护者诊断）
+
+1. 从同一 PR 的 `CI` full 运行打开 `desktop / windows-build`，在摘要找到 **Frozen Windows candidate (unverified)**。记下来源 PR 编号、run ID（运行 URL 中 `/actions/runs/` 后的数字）、这次上传所在的 attempt，以及 artifact ID、包 SHA-256 和实际构建 SHA。中间包 `windows-candidate-<run_id>-<run_attempt>` 保留 14 天；后续验包失败不影响已上传的中间包，但它不是验证过的安装器。
+2. 在 PR 的 **Commits** 选择修正外部验包脚本或夹具的提交，复制完整 40 位 commit SHA。到 **Actions → Windows same-package replay (diagnostic) → Run workflow**，从仓库默认分支发起，填入 `pr`、`run_id`、`run_attempt`、`script_sha`。首次上线须先让 workflow 文件进入默认分支；不能用 PR 分支绕过，也不要把制品下载 URL 填成输入。只复验 PR CI 已冻结的精确制品，不从 Release、其他 PR 或别的 attempt 补包。
+3. 查看摘要，核对两轮的包 SHA-256 相同，构建 SHA 与选定的脚本 SHA 分别记录；打开时间线查看静态验包和打包 SDK 启动/关闭的诊断。复验仅在 Windows x64 执行，安装外部校验所需的依赖，不重建桌面或远端归档，也不跑 Mac/Linux 矩阵。它不使用发布密钥或仓库自定义 secrets，只有读取来源所需的内置只读令牌，不生成发布清单、不发布、不满足任何常规合并检查。
+4. 若制品缺失、过期或已损坏，拿不到实际构建提交，来源身份不符，或合并后的差异涉及应用、锁文件、打包配置、SDK、远端输入或其他未批准文件，不要换用另一轮的包碰运气：让当前 PR 提交经 `ci:full` 重新构建和验收。即使复验通过，最终候选提交的代码与脚本仍须一起跑完整 CI：三平台桌面、Linux 两架构运行包、常规检查和整包汇总。
+
+**来源门禁的边界：** 复验先从 [GitHub Actions 的步骤日志](https://docs.github.com/en/rest/actions/workflow-jobs#download-step-logs-for-a-workflow-run-job) 核对同一 attempt 的首个 checkout 和制品上传：以实际 checkout 的 PR 合并提交及其父提交为准，不信包内自报的 build/base SHA。CI、桌面打包、远端构建和预检的工作流文件必须与发起复验的默认分支版本一致；上传日志中的不可变 artifact ID 和 SHA-256 必须与 GitHub 制品记录一致；下载校验同一 SHA-256，再验包内归档。缺日志、缺提交、工作流升级或任何核对不通过均拒绝复用。这里信任 GitHub 的运行记录、托管 runner 和工作流引用的 Actions；不证明 PR 的构建代码没有改写工作区、生成其他字节或虚报验收结果。运行时间线和媒体报告属于 PR 自述，和 GitHub 来源核对分开，不是构建签证、发布凭据或合并判据。复验与接受候选包运行同样的打包 SDK 和媒体验收，只有正式接受模式会生成发行产物。
+
+对比原 full run 和同包 replay 时，分别记录 run/attempt、实际作业与结果、排队/依赖等待（从创建到启动，注明口径）、执行时间（启动到结束）、首次有用失败（从启动到日志中首个可定位的失败时间戳，不用报告上传时间替代）。若成功或缺证据，明确记为「无失败」或「未知」。记录一个完整矩阵和一次复验即可核对实际省掉哪些作业，不把单次 Actions 排队波动视为性能承诺。本地合成测试只证明来源、摘要和差异门禁逻辑，不能替代托管 Windows 验收。
+
 ## 本地 macOS 内测包
 
 先取[同版本、不公开的 Actions 构建](release.md#只要内测包时)中两种架构的 `remote-runtime-*` 产物，解到 `.local/runtime-release/`；本地须检出同一提交。示例版本换成产物对应的版本，不改源码中的开发基线。在仓库根目录执行（默认使用本机架构）：
@@ -29,6 +40,18 @@ npm run package:beta -- --version 0.6.8-beta.1
 命令重建并核验实际包内容、macOS 签名和 DMG，使用隔离 agent 与 userData 进行原生启动检查，输出摘要和验收报告，不发布、不安装。macOS 的 `--arch all` 包含 arm64/x64，但启动只验本机架构；Windows/Linux 桌面仅 x64。`--dir` 仅生成解包应用，报告不能用于发布；macOS 完整打包成功后会清除 `build.noindex/`，手动查包时用 `--dir` 保留。
 
 应用身份以 `packages/desktop/build/app-channels.json` 为准。Beta、Dev 与正式版隔离，不连接正式更新源；数据归属见[用户级数据隔离](local-agent-storage.md)。更新 `packages/desktop/build/icon.svg` 后，运行 `npm run icons -w packages/desktop` 同步图标；生成器需要可启动 Electron 的桌面环境，CI 打包使用仓库中的生成结果。
+
+## 软件包目录的离线种子
+
+`package:release`（含 Beta）会准备软件包目录的离线种子，并在验包时核对各架构产物内的 `package-catalog/catalog-v1.json`（位于 `process.resourcesPath` 下，不在 asar 内）的 SHA-256。构建以 `packages/desktop/build/package-catalog-pin.json` 为准：复用摘要匹配的暂存文件，否则下载固定提交上的原始文件；不在构建时抓取目录，也不把可变的 `main` 分支打进包。下载或摘要校验失败会停止打包。
+
+开发态需要离线种子，或固定提交尚未发布时，可先从本地副本准备：
+
+```bash
+node scripts/prepare-package-catalog.mjs ../pi-package-catalog/catalog-v1.json
+```
+
+显式传入的文件优先，摘要必须匹配；不传路径时同样优先复用已验证的暂存文件。生成文件位于 `packages/desktop/resources/package-catalog/catalog-v1.json`，不提交到 Percho。首次远程下载和 clean CI 打包前，维护者须手动将 pin 中的提交推送到独立的 `Jaxton07/pi-package-catalog` 仓库并使其公开可读；本地暂存不能替代这一步。
 
 ## 验包看实际产物
 

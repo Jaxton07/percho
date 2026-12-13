@@ -1,7 +1,5 @@
 import type {
 	BuiltinCapabilityInfo,
-	CatalogPackage,
-	CatalogPackageType,
 	InstalledPackageInfo,
 	PackageInventory,
 	PackageUpdateResult,
@@ -45,18 +43,6 @@ interface CatalogStore {
 	builtinsLoading: boolean;
 	builtinsError: string | null;
 	refreshBuiltins: () => Promise<void>;
-	catalogQuery: string;
-	catalogType: "" | CatalogPackageType;
-	catalogPackages: CatalogPackage[];
-	catalogTotal: number;
-	catalogPage: number;
-	catalogLoading: boolean;
-	catalogLoadingMore: boolean;
-	catalogError: string | null;
-	catalogSeq: number;
-	setCatalogQuery: (query: string) => void;
-	setCatalogType: (type: "" | CatalogPackageType) => void;
-	searchCatalog: (append?: boolean) => Promise<void>;
 	installingNames: Record<string, true>;
 	installErrors: Record<string, string>;
 	installUnknown: Record<string, UnknownWrite>;
@@ -82,11 +68,6 @@ function createCatalogStore(environment: EnvironmentRef) {
 		let inventorySeq = 0;
 		let builtinsSeq = 0;
 		let updatesRequest: { names: string[]; promise: Promise<void> } | undefined;
-		let catalogDebounceTimer: ReturnType<typeof setTimeout> | undefined;
-		const scheduleCatalogSearch = () => {
-			clearTimeout(catalogDebounceTimer);
-			catalogDebounceTimer = setTimeout(() => void get().searchCatalog(false), 300);
-		};
 		const captureContext = () => {
 			const projectPath = get().selectedProjectPath;
 			const remote = getEnvironments().find((entry) => environmentKey(entry) === environmentKey(environment));
@@ -295,60 +276,6 @@ function createCatalogStore(environment: EnvironmentRef) {
 					}
 				} catch (error) {
 					if (seq === builtinsSeq) set({ builtinsLoading: false, builtinsError: message(error) });
-				}
-			},
-			catalogQuery: "",
-			catalogType: "",
-			catalogPackages: [],
-			catalogTotal: 0,
-			catalogPage: 0,
-			catalogLoading: false,
-			catalogLoadingMore: false,
-			catalogError: null,
-			catalogSeq: 0,
-			setCatalogQuery: (catalogQuery) => {
-				set({ catalogQuery });
-				scheduleCatalogSearch();
-			},
-			setCatalogType: (catalogType) => {
-				set({ catalogType });
-				scheduleCatalogSearch();
-			},
-			searchCatalog: async (append = false) => {
-				const { catalogQuery, catalogType, catalogPage, catalogSeq } = get();
-				const page = append ? catalogPage + 1 : 1;
-				const seq = catalogSeq + 1;
-				const context = captureContext();
-				set(
-					append
-						? { catalogSeq: seq, catalogLoadingMore: true, catalogError: null }
-						: { catalogSeq: seq, catalogLoading: true, catalogError: null },
-				);
-				try {
-					const result = await getExecutionApi(environment).searchCatalog({
-						query: catalogQuery,
-						type: catalogType,
-						page,
-					});
-					if (get().catalogSeq !== seq) return;
-					if (!context.isConnected()) {
-						set({
-							catalogLoading: false,
-							catalogLoadingMore: false,
-							catalogError: PACKAGE_CONNECTION_UNAVAILABLE,
-						});
-						return;
-					}
-					set((state) => ({
-						catalogPackages: append ? [...state.catalogPackages, ...result.packages] : result.packages,
-						catalogTotal: result.total,
-						catalogPage: result.page,
-						catalogLoading: false,
-						catalogLoadingMore: false,
-					}));
-				} catch (error) {
-					if (get().catalogSeq === seq)
-						set({ catalogLoading: false, catalogLoadingMore: false, catalogError: message(error) });
 				}
 			},
 			installingNames: {},

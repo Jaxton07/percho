@@ -2424,6 +2424,7 @@ code {
    同全站浮层语言：无边框 surface 面 + shadow-pop；`html body` 前缀保证压过库里的 :where() 规则
    ============================================================ */
 html body .markstream-react.mermaid-modal-overlay {
+	justify-content: safe center;
 	/* 遮罩跟全屏看图一致用纯黑（ImagePreview 的 bg-black/80 同语言）；不是主题色，不参与 token 切换 */
 	background: rgb(0 0 0 / 0.62);
 	backdrop-filter: blur(2px);
@@ -2479,17 +2480,43 @@ html body .markstream-react .mermaid-modal-body {
 	padding: 4px 0 8px;
 	background: transparent;
 }
-.mermaid-modal-content [data-mermaid-wrapper] {
+/* 两处预览都靠 SVG 撑高度。弹层规则须压过后加载的 .markstream-react .absolute。 */
+.markstream-react .mermaid-modal-content [data-mermaid-wrapper],
+.markdown-body .md-mermaid [data-mermaid-wrapper] {
 	position: static;
 	cursor: default;
-	pointer-events: none; /* 弹层只做看图，拖拽平移是僵尸交互（无缩放也无重置） */
+	pointer-events: none; /* 已禁用缩放控件，不让拖拽把图移出可视区 */
+}
+
+/* 经典流程图的默认节点和分组采用应用主题色；有前置配置的图保留原配色。 */
+:is(.md-mermaid:not([data-mermaid-authored-config]), .mermaid-modal-content)
+svg.flowchart:not([data-mermaid-authored-config]) {
+	.node[data-look="classic"] > .label-container {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖生成的 SVG ID 规则，行内 classDef / style 仍优先 */
+		fill: var(--color-hover) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 同上 */
+		stroke: var(--color-ink-dim) !important;
+	}
+	.cluster[data-look="classic"] > rect {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖生成的 SVG ID 规则 */
+		fill: var(--color-surface) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 同上 */
+		stroke: var(--color-border-strong) !important;
+	}
+}
+
+/* 只圆化原本没有圆角的矩形，不改 Mermaid 显式选用的节点形状。 */
+:is(.md-mermaid, .mermaid-modal-content)
+	svg.flowchart
+	.node[data-look="classic"]
+	> rect.label-container:not([rx], [ry]),
+:is(.md-mermaid, .mermaid-modal-content) svg.flowchart .cluster[data-look="classic"] > rect:not([rx], [ry]) {
+	rx: 8px;
+	ry: 8px;
 }
 
 /* ============================================================
-   mermaid 图表卡（components/chat/MermaidBlock.tsx）
-   语言与代码块一致：无边框浮层卡 + hover 才浮现的工具栏。
-   header DOM 必须保留（按钮在里面），只做视觉悬浮化；库的选择器都是
-   :where(.markstream-react) 零/低优先级，这里用 .markdown-body .md-mermaid 压过去。
+   Mermaid 行内预览：平铺在对话正文里，只保留悬浮工具栏。
    ============================================================ */
 .markdown-body .md-mermaid {
 	margin: 1rem 0; /* 与库的 my-4 对齐 */
@@ -2497,12 +2524,11 @@ html body .markstream-react .mermaid-modal-body {
 .markdown-body .md-mermaid .mermaid-block {
 	position: relative; /* 悬浮 header 的定位参照 */
 	border: none;
-	border-radius: 12px;
-	background: var(--color-surface);
+	border-radius: 0;
+	background: transparent;
 	color: var(--color-ink);
 	margin: 0;
-	margin-inline: 8px; /* 同代码块：给 shadow-soft 留外扩空间，阴影四周完整 */
-	box-shadow: var(--shadow-soft);
+	box-shadow: none;
 }
 /* 工具栏：header 悬浮 —— 常态隐身（图就是图），hover / 键盘聚焦时浮现 */
 .markdown-body .md-mermaid .mermaid-block-header {
@@ -2587,13 +2613,8 @@ body > div.markstream-react.ms-tooltip[role="tooltip"]:not(.tooltip-element) {
 	/* biome-ignore lint/complexity/noImportantStyles: 同上 */
 	max-height: min(620px, 70vh) !important;
 	overflow: auto;
-	padding: 20px 16px;
+	padding: 20px 0;
 	background: transparent;
-}
-.markdown-body .md-mermaid [data-mermaid-wrapper] {
-	position: static;
-	cursor: default;
-	pointer-events: none; /* 缩放/拖拽已关（showZoomControls:false），避免"把图拖出可视区"的僵尸交互 */
 }
 /* 渲染中行：库的文案是硬编码英文，隐藏它、用组件传进来的 i18n 变量顶上 */
 .markdown-body .md-mermaid .mermaid-loading {

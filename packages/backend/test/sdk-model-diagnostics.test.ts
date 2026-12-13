@@ -37,16 +37,28 @@ it("模型配置告警经公开查询和会话基线可读，修复后清除且�
 	}
 });
 
-it("保存模型已不可用时回退提示保留到会话快照，明确选模型后清除", async () => {
+it("旧 Radius balanced 缺失时提示并回退，不改写旧历史和全局默认", async () => {
 	const f = await workflow(() => textReply("ok"));
 	try {
+		const settingsPath = join(f.agentDir, "settings.json");
+		const settings = JSON.stringify({
+			...JSON.parse(await readFile(settingsPath, "utf8")),
+			defaultProvider: "async-fixture",
+			defaultModel: "fixture",
+		});
+		await writeFile(settingsPath, settings);
 		const original = await f.create();
 		await f.run(original.sessionId, "hello");
 		const file = original.sessionFile as string;
 		await f.backend.closeSession(original.sessionId);
-		SessionManager.open(file).appendModelChange("retired-provider", "retired-model");
+		SessionManager.open(file).appendModelChange("radius", "balanced");
+		const history = await readFile(file, "utf8");
 		const restored = await f.backend.openSession(file);
-		expect(restored.modelFallbackMessage).toContain("retired-model");
+		expect(restored.modelFallbackMessage).toContain("radius/balanced");
+		expect(restored.modelFallbackMessage).toContain("async-fixture/fixture");
+		expect(restored.model).toMatchObject({ provider: "async-fixture", modelId: "fixture" });
+		expect((await readFile(file, "utf8")).startsWith(history)).toBe(true);
+		expect(await readFile(settingsPath, "utf8")).toBe(settings);
 		expect(f.backend.getSessionBaseline(restored.sessionId).meta.modelFallbackMessage).toBe(
 			restored.modelFallbackMessage,
 		);

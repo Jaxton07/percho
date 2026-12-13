@@ -323,7 +323,7 @@ describe("SDK exclusive idle maintenance", () => {
 		lease.release();
 	});
 
-	it("blocks both extension history APIs under a lease and persists each entry exactly once after release", async () => {
+	it("blocks extension history writes and pending namespace registration under a lease", async () => {
 		const { api, session } = await fixture();
 		await session.prompt("persist initial history");
 		const path = session.sessionManager.getSessionFile();
@@ -344,10 +344,14 @@ describe("SDK exclusive idle maintenance", () => {
 				cost: { input: 0.2, output: 0.1, cacheRead: 0, cacheWrite: 0, total: 0.3 },
 			},
 		};
+		const pending = barrier();
+		const namespace = { name: "lease_probe" };
 		const lease = acquire(session);
 		try {
 			expect(() => api.appendEntry("extension-probe", { value: 42 })).toThrow(/idle lease/);
 			expect(() => api.appendUsage(usage)).toThrow(/idle lease/);
+			expect(() => api.registerPendingNamespace(namespace, pending.promise)).toThrow(/idle lease/);
+			expect(api.getPendingNamespaces()).toEqual([]);
 			expect(session.sessionManager.getEntries()).toEqual(entries);
 			expect(readFileSync(path, "utf8")).toBe(before);
 		} finally {
@@ -355,6 +359,12 @@ describe("SDK exclusive idle maintenance", () => {
 		}
 		api.appendEntry("extension-probe", { value: 42 });
 		api.appendUsage(usage);
+		api.registerPendingNamespace(namespace, pending.promise);
+		const [registered] = api.getPendingNamespaces();
+		expect(registered.namespace).toEqual(namespace);
+		pending.resolve();
+		await registered.ready;
+		expect(api.getPendingNamespaces()).toEqual([]);
 		expect(sdk.SessionManager.open(path).getEntries().slice(entries.length)).toEqual([
 			expect.objectContaining({ type: "custom", customType: "extension-probe", data: { value: 42 } }),
 			expect.objectContaining({ type: "usage", ...usage }),

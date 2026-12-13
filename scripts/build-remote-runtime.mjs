@@ -1,4 +1,5 @@
 /** Build on the target Linux CPU. All dependency installs and intermediates stay under --out. */
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -19,10 +20,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import nodePolicy from "../packages/shared/src/runtime-node-policy.json" with { type: "json" };
+import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 import { currentRelease } from "./release/plan.mjs";
 import {
 	RUNTIME_NPM_REGISTRY,
-	RUNTIME_PI_VERSION,
 	runtimeBuildAliases,
 	runtimeBuildLock,
 } from "./remote-runtime/production-lock.mjs";
@@ -46,10 +47,19 @@ const work = await mkdtemp(join(out, ".runtime-build-")),
 	stage = join(work, "package");
 const release = await currentRelease();
 const releaseId = release.tag;
+const home = join(work, "home");
+await mkdir(home, { mode: 0o700 });
 const run = (command, argv, cwd = stage) =>
 	exec(command, argv, {
 		cwd,
-		env: { ...process.env, npm_config_cache: join(out, ".npm-cache"), TMPDIR: work },
+		env: {
+			...process.env,
+			npm_config_cache: join(out, ".npm-cache"),
+			HOME: home,
+			TMPDIR: work,
+			PI_CODING_AGENT_DIR: join(work, "agent"),
+			PI_OFFLINE: "1",
+		},
 		timeout: 300000,
 		maxBuffer: 4 * 1024 * 1024,
 	});
@@ -71,8 +81,8 @@ try {
 	const patches = join(work, "patches");
 	await mkdir(patches);
 	for (const name of [
-		`@earendil-works+pi-agent-core+${RUNTIME_PI_VERSION}.patch`,
-		`@earendil-works+pi-coding-agent+${RUNTIME_PI_VERSION}.patch`,
+		`@earendil-works+pi-agent-core+${PI_SDK_VERSION}.patch`,
+		`@earendil-works+pi-coding-agent+${PI_SDK_VERSION}.patch`,
 	]) {
 		await copyFile(join(repo, "patches", name), join(patches, name));
 	}
@@ -175,6 +185,7 @@ try {
 		(await run(process.execPath, [join(stage, "entry.mjs"), "check", "--root", join(work, "offline-check")]))
 			.stdout,
 	);
+	assert.equal(checked.sdkVersion, PI_SDK_VERSION, "Built runtime SDK version");
 	const asset = `percho-runtime-linux-${arch}.tar.gz`,
 		archive = join(work, asset);
 	await run("tar", [

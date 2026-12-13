@@ -111,6 +111,12 @@ beforeEach(() => {
 });
 
 describe("SSH runtime boundary", () => {
+	it("advertises legacy catalog search but not the desktop catalog methods", () => {
+		const { methods } = executionContract();
+		expect(methods).toContain("searchCatalog");
+		expect(methods).not.toContain("getPackageCatalog");
+		expect(methods).not.toContain("refreshPackageCatalog");
+	});
 	it("waits for a same-tag controller without requiring the business contract", async () => {
 		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0", methods: [] };
 		const service = { ...(fixture.info as RuntimeInfo), controller: { clientTag: "ours" } };

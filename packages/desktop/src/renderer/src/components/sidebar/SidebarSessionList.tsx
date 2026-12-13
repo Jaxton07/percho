@@ -15,6 +15,7 @@ export interface SidebarSessionPaging {
 	hasContent?: boolean;
 	hasSnapshot?: boolean;
 	partial: boolean;
+	stale?: boolean;
 	offline?: boolean;
 	onConnect?: () => void;
 	onRetry: () => void;
@@ -68,12 +69,12 @@ export function SidebarSessionList({
 				? "error"
 				: (paging?.diagnostics?.errors ?? 0) > 0
 					? "issues"
-					: paging?.loading
-						? "loading"
-						: paging?.scan && paging.partial
-							? "updating"
-							: paging?.partial
-								? "partial"
+					: paging?.partial
+						? "partial"
+						: paging?.loading
+							? "loading"
+							: paging?.scan
+								? "updating"
 								: undefined;
 	const progressStart = hideStatus
 		? undefined
@@ -83,7 +84,7 @@ export function SidebarSessionList({
 				? paging?.loadingStartedAt
 				: undefined;
 	const showProgress = useDelayedCatalogActivity(progressStart);
-	if (expanded && sessions.length === 0 && !hasMore && !status && !paging?.partial) {
+	if (expanded && sessions.length === 0 && !hasMore && !status && !paging?.stale) {
 		return <p className="py-1 pl-[30px] text-ui-12 text-ink-faint">{emptyLabel}</p>;
 	}
 	return (

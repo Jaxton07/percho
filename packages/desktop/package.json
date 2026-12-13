@@ -20,8 +20,8 @@
 		"start": "electron-vite preview"
 	},
 	"dependencies": {
-		"@earendil-works/pi-ai": "1.9.0",
-		"@earendil-works/pi-coding-agent": "1.9.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-coding-agent": "1.10.0",
 		"@percho/backend": "*",
 		"@percho/shared": "*",
 		"electron-updater": "^6.8.9",

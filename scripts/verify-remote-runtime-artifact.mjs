@@ -1,19 +1,31 @@
 /** Mount only /runtime (unpacked artifact), /verify (these scripts), /artifacts and isolated /state. */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, mkdir, readFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
+import { PI_SDK_PACKAGES, PI_SDK_VERSION as sdkVersion } from "./pi-sdk-version.mjs";
 
 const entry = process.env.PERCHO_RUNTIME_TEST_ENTRY;
 if (process.platform !== "linux" || entry !== "/runtime/entry.mjs")
 	throw new Error("Standalone artifact fixture required");
 const exec = promisify(execFile);
+assert.equal(homedir(), "/state/home");
+assert.equal(tmpdir(), "/state/tmp");
+const published = JSON.parse(await readFile(`/artifacts/runtime-linux-${process.arch}.json`, "utf8"));
+const asset = `percho-runtime-linux-${process.arch}.tar.gz`;
+assert.equal(published.asset, asset);
+assert.equal(published.arch, process.arch);
+assert.equal(published.sdkVersion, sdkVersion);
+const artifact = await readFile(`/artifacts/${asset}`);
+assert.equal(artifact.length, published.bytes);
+assert.equal(createHash("sha256").update(artifact).digest("hex"), published.sha256);
 for (const path of ["/work/packages", "/source/packages", "/work/node_modules", "/source/node_modules"]) {
 	await assert.rejects(access(path), { code: "ENOENT" });
 }
 // Resolve from the unpacked package so checkout dependencies cannot hide an unpatched SDK.
-const sdkVersion = "1.9.0";
-for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-mcp"]) {
+for (const name of PI_SDK_PACKAGES) {
 	const pkg = JSON.parse(
 		await readFile(`/runtime/node_modules/@earendil-works/${name}/package.json`, "utf8"),
 	);
@@ -78,10 +90,11 @@ const checked = JSON.parse(
 );
 assert.equal(checked.ok, true);
 assert.equal(checked.sdkVersion, sdkVersion);
-assert.equal(
-	JSON.parse(await readFile("/runtime/package.json", "utf8")).dependencies["@earendil-works/pi-coding-agent"],
-	sdkVersion,
-);
+assert.equal(checked.releaseId, published.releaseId);
+assert.equal(checked.version, published.runtimeVersion);
+const packaged = JSON.parse(await readFile("/runtime/package.json", "utf8"));
+assert.equal(packaged.perchoRuntime.sourceCommit, published.sourceCommit);
+assert.equal(packaged.dependencies["@earendil-works/pi-coding-agent"], sdkVersion);
 await assert.rejects(access("/state/check-must-not-exist"), { code: "ENOENT" });
 for (const root of ["r", "i", "c", "t", "a", "s"])
 	await mkdir(`/state/${root}`, { recursive: true, mode: 0o700 });
@@ -109,6 +122,10 @@ console.log(
 	JSON.stringify({
 		passed: true,
 		arch: process.arch,
+		sdkVersion,
+		asset,
+		sha256: published.sha256,
+		sourceCommit: packaged.perchoRuntime.sourceCommit,
 		noRepositoryDependencies: true,
 		offlinePackageCheck: true,
 		cases,

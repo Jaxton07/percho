@@ -85,7 +85,7 @@ async function fixture(
 			content: [{ type: "text", text: `old ${n} ${"x".repeat(800)}` }],
 		});
 		sm.appendMessage({
-			...answer(options.split ? "old answer ".repeat(100) : `old answer ${n}`, options.usage ?? 170_000),
+			...answer(options.split ? "old answer ".repeat(800) : `old answer ${n}`, options.usage ?? 170_000),
 			timestamp: n * 2 + 2,
 		});
 	}
@@ -119,7 +119,12 @@ async function fixture(
 			getAuth: async () => undefined,
 		} as unknown as ModelRuntime,
 		settingsManager: SettingsManager.inMemory({
-			compaction: { enabled: options.native ?? true, keepRecentTokens: 50, ...options.compaction },
+			compaction: {
+				enabled: options.native ?? true,
+				// A split must keep the newest input and prompt sections, then cut inside the older turn.
+				keepRecentTokens: options.split ? 1_000 : 50,
+				...options.compaction,
+			},
 			retry: { enabled: false },
 			cacheWarming: "off",
 		}),
@@ -168,13 +173,17 @@ function expectNoLegacyPause(events: readonly { type: string }[]): void {
 	expect(events).not.toContainEqual(expect.objectContaining({ type: "compaction_pause" }));
 }
 
-function expectSingleSummaryBeforeDispatch(requests: Awaited<ReturnType<typeof fixture>>["requests"]) {
-	const parts = requests.map((request) => {
+function requestParts(requests: Awaited<ReturnType<typeof fixture>>["requests"]) {
+	return requests.map((request) => {
 		if (!request.summary) return "dispatch";
 		return JSON.stringify(request.messages).includes("Create a concise checkpoint of the user's request")
 			? "turn prefix"
 			: "history";
 	});
+}
+
+function expectSingleSummaryBeforeDispatch(requests: Awaited<ReturnType<typeof fixture>>["requests"]) {
+	const parts = requestParts(requests);
 	// A split turn can require two different requests, but never repeat either part.
 	expect([
 		["history", "dispatch"],
@@ -1355,8 +1364,8 @@ describe("request boundary compaction", () => {
 		await f.session.setModel(virtualModel());
 		await f.session.prompt("split routed summary");
 		expect(preparations).toBe(1);
-		expect(f.requests.map((request) => request.summary)).toEqual([true, true, false]);
-		expect(f.sm.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+		expect(requestParts(f.requests)).toEqual(["history", "turn prefix", "dispatch"]);
+		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
 		expectNoLegacyPause(f.events);
 	});
 
@@ -1385,7 +1394,8 @@ describe("request boundary compaction", () => {
 	});
 
 	it("checks the physical route after overflow recovery without a second compaction", async () => {
-		const f = await fixture({ usage: 100 });
+		// Retain recent complete turns, not just the input and a variable-length prompt section.
+		const f = await fixture({ usage: 100, compaction: { keepRecentTokens: 500 } });
 		const reasons: string[] = [];
 		f.session.modelRuntime.resolveModel = async (_model, _messages, options) => {
 			reasons.push(options.reason);
@@ -1399,8 +1409,9 @@ describe("request boundary compaction", () => {
 				: answer("recovered"),
 		);
 		await f.session.prompt("overflow routed request");
-		expect(f.requests.map((request) => request.summary)).toEqual([false, true, false]);
 		expect(reasons).toEqual(["user", "direct", "retry"]);
+		expect(f.events.filter((event) => event.type === "compaction_start")).toHaveLength(1);
+		expect(requestParts(f.requests)).toEqual(["dispatch", "history", "dispatch"]);
 		expect(f.sm.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
 		expectNoLegacyPause(f.events);
 	});
