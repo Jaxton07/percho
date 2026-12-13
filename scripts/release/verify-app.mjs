@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { extractFile } from "@electron/asar";
 import channels from "../../packages/desktop/build/app-channels.json" with { type: "json" };
+import { readAgentDocs } from "../agent-docs.mjs";
 import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { asarEntries, verifyAsarDependency } from "./asar-dependency.mjs";
 
@@ -42,6 +43,12 @@ export async function verifyApp(app, platform, release, runtimeManifest, check =
 			PI_SDK_VERSION,
 		);
 	}
+	check("Packaged Percho agent docs match the build");
+	assert.deepEqual(
+		await readAgentDocs(join(resources, "agent-docs")),
+		await readAgentDocs(join(import.meta.dirname, "../../packages/backend/agent-docs")),
+		"Packaged Percho agent docs",
+	);
 	check("Packaged SDK resource manifest is readable and matches the pinned version");
 	const sdkResources = JSON.parse(await readFile(join(resources, "pi-package/package.json"), "utf8"));
 	assert.equal(sdkResources.version, PI_SDK_VERSION, "Packaged SDK resources version");

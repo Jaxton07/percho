@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { connect } from "../session-rendering-cdp.mjs";
 import { disconnectDebugger, expectNativeExit, requestExitAndDisconnect } from "./native-exit.mjs";
+import { checkPackagedHandbook } from "./packaged-handbook.mjs";
 
 const exec = promisify(execFile);
 const fixture = (name) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -144,9 +145,11 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					at("sdk-resources", "main-inspector", "Packaged SDK runtime resource check failed");
 					const resources = await main.eval(evaluate("start", args));
 					const shutdownMs = await main.eval(evaluate("shutdown"));
-					success();
+					const resourceRoot = await main.eval("process.resourcesPath");
 					await disconnect();
-					return { ...resources, shutdownMs: Math.round(shutdownMs) };
+					await checkPackagedHandbook(ui, paths, resourceRoot);
+					success();
+					return { ...resources, agentDocsRead: true, shutdownMs: Math.round(shutdownMs) };
 				}
 				at(
 					"isolated-environment",

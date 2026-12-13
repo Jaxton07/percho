@@ -11,6 +11,7 @@ import { getAgentDir, ModelRuntime, SessionManager } from "@earendil-works/pi-co
 import { vi } from "vitest";
 import { PiBackend } from "../../src/pi-backend";
 
+export type { Context };
 export function latch() {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
@@ -57,6 +58,8 @@ export function lastUser(context: Context): string {
 export async function workflow(
 	answer: (context: Context, signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>,
 	{
+		agentDocsDir,
+		tools,
 		codemode = false,
 		abortResponse,
 		onAbort,
@@ -65,6 +68,8 @@ export async function workflow(
 		channelWatchEnabled = false,
 		retry = { enabled: false },
 	}: {
+		agentDocsDir?: string;
+		tools?: string[];
 		codemode?: boolean;
 		abortResponse?: Promise<void>;
 		onAbort?: () => void;
@@ -130,7 +135,13 @@ export async function workflow(
 			.finally(() => options?.signal?.removeEventListener("abort", abort));
 		return stream;
 	});
-	const backend = new PiBackend({ projectTrust, permissionGates, subagentPreferBuiltin: true });
+	const backend = new PiBackend({
+		agentDocsDir,
+		tools,
+		projectTrust,
+		permissionGates,
+		subagentPreferBuiltin: true,
+	});
 	await backend.settings.addCustomProvider({
 		id: "async-fixture",
 		api: "openai-completions",

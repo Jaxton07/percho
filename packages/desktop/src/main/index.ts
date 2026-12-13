@@ -2,7 +2,7 @@ import "./pi-package-dir";
 import "./dev-agent-dir";
 import "./fix-path";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
 import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } from "electron";
 import { releaseChannel } from "./app-identity";
@@ -17,6 +17,7 @@ import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
 import { captureScheduledRunNotification } from "./task-notifications";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
+import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
 import { startUsageStats } from "./usage-stats";
@@ -63,12 +64,13 @@ process.on("unhandledRejection", (reason) => {
  * 追加进每次会话系统提示词的桌面端段落（每次调用都付费，保持精简）。
  * 让 agent 知道自己跑在 Percho 桌面端、界面可被 UI 插件定制、以及定制流程与信任门。
  */
-const UI_PLUGIN_PROMPT: string[] = [
-	"你运行在 Percho 桌面端（Electron 图形界面），用户通过图形聊天界面与你交互，不是 CLI 终端。",
-	"Percho 的界面可以用 UI 插件定制：当前可替换「工具调用卡 / 子代理卡 / 任务列表面板」三处组件。",
-	"用户想改界面、或问「界面能改什么」时：读 ~/.percho/ui-plugins/SPEC.md（示例在 _examples/ 目录），按规范写一个插件，保存即自动热重载。",
-	"写完引导用户去「设置 → UI 插件」打开总开关并启用（信任门：agent 不能代劳）。",
-];
+function desktopPrompt(): string[] {
+	return [
+		"你运行在 Percho 桌面端（Electron 图形界面），用户通过图形聊天界面与你交互，不是 CLI 终端。",
+		`定制界面时读 ${join(pluginsDir(), "SPEC.md")}（示例在同目录 _examples/）。只问能力时不要创建插件。`,
+		"插件保存后自动构建、热重载；引导用户在「设置 → 外观 → UI 插件」打开总开关并启用，不能代为确认。",
+	];
+}
 
 /** renderer 加载自定义背景图的协议（pi-bg://background/<文件名>，只读 userData/backgrounds/） */
 const BG_PROTOCOL = "pi-bg";
@@ -105,18 +107,17 @@ app.whenReady().then(async () => {
 
 		backend = new PiBackend({
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
+			// 开发与隔离验收的主进程位置不同，从 workspace 包定位配套手册。
+			agentDocsDir: app.isPackaged
+				? join(process.resourcesPath, "agent-docs")
+				: fileURLToPath(new URL("../agent-docs", import.meta.resolve("@percho/backend"))),
 			// Windows 同时启用 Bash 与 PowerShell；只做增量选择，保留其他默认工具与扩展工具。
 			tools: process.platform === "win32" ? ["+bash", "+powershell"] : undefined,
 			// 桌面端集成：UI 插件技能目录和系统提示词段落
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),
 			desktopIntegration: {
-				appendSystemPrompt:
-					process.env.PERCHO_AGENT_DIR || releaseChannel === "beta"
-						? UI_PLUGIN_PROMPT.map((line) =>
-								line.replace("~/.percho/ui-plugins", join(app.getPath("userData"), "ui-plugins")),
-							)
-						: UI_PLUGIN_PROMPT,
+				appendSystemPrompt: desktopPrompt(),
 				additionalSkillPaths: [join(uiPluginsResourcesDir(), "skills")],
 			},
 		});

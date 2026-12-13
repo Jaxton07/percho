@@ -58,7 +58,7 @@ export function makeChannelTools(deps: ChannelToolDeps): ToolDefinition[] {
 				"channel_manage — manage membership with topic; list subscriptions without pagination, or page all channels",
 			label: "Manage channels",
 			description:
-				'Create, subscribe, unsubscribe or list project channels. List defaults to subscribed channels: {action:"list"}. Subscribed lists do not accept limit or cursor. To page all channels use {action:"list",scope:"all",limit:50}; continue with {action:"list",cursor:nextCursor,limit:50}, omitting scope. The returned self is the current session\'s project participant identity, or null if not assigned; its handle is not a role. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions.',
+				'Create, subscribe, unsubscribe or list project channels. List defaults to subscribed channels: {action:"list"}. Subscribed lists do not accept limit or cursor. To page all channels use {action:"list",scope:"all",limit:50}; continue with {action:"list",cursor:nextCursor,limit:50}, omitting scope. The returned self is the current session\'s project participant identity, or null if not assigned; its handle is not a role. Subscription permits new messages to automatically run the session, incurring model costs and using its existing permissions. For advanced workflows see Percho docs, tools/channels.md.',
 			parameters: Type.Object(
 				{
 					action,

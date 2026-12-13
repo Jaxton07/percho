@@ -9,26 +9,22 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { expect, it } from "vitest";
+import { validateChartRequest } from "@percho/shared";
+import { assert, expect, it } from "vitest";
 import { makeShowChartTool } from "../src/tools/show-chart";
 
-it("模型可见说明覆盖共享配置字段与受理约束", () => {
+it("the compact chart guide keeps working examples for all four types and points advanced options to the reference", () => {
 	const tool = makeShowChartTool();
 	const guide = tool.parameters.properties.option.description;
-	for (const field of [
-		"lineStyle",
-		"dimensions",
-		"symbolSize",
-		"opacity",
-		"barWidth",
-		"min",
-		"max",
-		"legend",
-		"radius",
-	])
-		expect(guide).toContain(field);
-	expect(guide).toContain("min < max");
-	expect(guide).toContain("opacity is 0-1");
+	for (const type of ["line", "bar", "scatter", "pie"]) expect(guide).toContain(type);
+	expect(guide).not.toContain("symbolSize");
+	expect(tool.description).toContain("tools/show-chart.md");
+	const examples = [...tool.description.matchAll(/(line|bar|pie|scatter) (\{"option":.+?\})(?=;|\.)/g)];
+	expect(examples.map(([, type]) => type)).toEqual(["line", "bar", "pie", "scatter"]);
+	for (const [, type, json] of examples) {
+		assert(json);
+		expect(validateChartRequest(JSON.parse(json)).option.series[0].type).toBe(type);
+	}
 });
 
 it.each(["valid", "numeric-strings", "serialized-option"])(

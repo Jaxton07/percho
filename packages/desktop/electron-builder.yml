@@ -28,6 +28,9 @@ extraResources:
   - from: "resources/package-catalog"
     to: "package-catalog"
     filter: ["catalog-v1.json"]
+  - from: "../backend/agent-docs"
+    to: "agent-docs"
+    filter: ["overview.md", "app/*.md", "tools/*.md"]
   - from: "../../node_modules/@earendil-works/pi-coding-agent/docs"
     to: "pi-package/docs"
   - from: "../../node_modules/@earendil-works/pi-coding-agent/examples"

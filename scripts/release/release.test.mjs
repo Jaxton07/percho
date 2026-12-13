@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -217,6 +217,7 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	}
 	const archive = join(resources, "app.asar");
 	await createPackage(source, archive);
+	await cp(join(root, "packages/backend/agent-docs"), join(resources, "agent-docs"), { recursive: true });
 	await json(join(resources, "pi-package/package.json"), { version: PI_SDK_VERSION });
 	await json(join(resources, "remote-runtime/manifest.json"), { fixture: true });
 	for (const file of ["template.html", "vendor/marked-cjk-friendly.min.js"])
@@ -246,6 +247,11 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	assert.equal(check, "Packaged remote runtime manifest is readable and matches the frozen input");
 	assert.ok(!check.includes(secret));
 	const verify = () => verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	const guide = join(resources, "agent-docs/tools/subagent.md");
+	const original = await readFile(guide, "utf8");
+	await writeFile(guide, "stale reference from a different build");
+	await assert.rejects(verify(), /Percho agent docs/);
+	await writeFile(guide, original);
 	const template = join(resources, "pi-package/dist/core/export-html/template.html");
 	await rm(template);
 	await assert.rejects(verify(), { code: "ENOENT" });

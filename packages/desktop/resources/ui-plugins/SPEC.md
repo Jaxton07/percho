@@ -1,8 +1,8 @@
 # Percho UI 插件开发规范（SPEC）
 
-> 本文件随 Percho 分发（`userData/ui-plugins/SPEC.md`），是 agent 编写 UI 插件的唯一权威依据。
-> 配套类型声明：同目录 `percho-ui.d.ts`（与宿主 `window.PerchoUI` 暴露清单**逐名一致**）。
-> 完整示例：`examples/token-meter/` 与 `examples/overlay-pet/`。
+> 本文件随 Percho 桌面端分发到当前实例的 `userData/ui-plugins/`，是 agent 编写 UI 插件的权威依据。以桌面会话提示里的 `SPEC.md` 绝对路径为准；其所在目录就是该实例的插件根。
+> 配套类型声明：同目录 `percho-ui.d.ts`（与宿主 `window.PerchoUI` 暴露清单**逐名一致**）。完整示例在同目录的 `_examples/token-meter/` 与 `_examples/overlay-pet/`。
+> `~/.percho/ui-plugins` 只是兼容链接，可能不存在或指向其他实例。Beta 或设置了 `PERCHO_AGENT_DIR` 的实例不创建该链接；插件根由应用的 `userData` 决定，不由 Agent 数据目录决定。
 
 ## 1. 什么是 UI 插件
 
@@ -76,16 +76,16 @@ interface SubagentRunUi {
 - `name`：必填，`/^[a-z0-9][a-z0-9-]*$/`，**必须与目录名一致**；
 - `perchoUi`：必填，宿主契约版本，当前只接受 `1`；
 - `main`：必填，插件目录内相对路径，**禁止 `..` 穿越**；后缀 `.ts/.tsx/.js/.jsx`；
-- `slots`：必填非空对象，key 必须是上表槽位名，value 是具名导出名；
+- `slots`：替换组件时填写，key 必须是上表槽位名，value 是具名导出名；`slots`、`contributions` 或 `headless: true` 至少声明一类；
 - `version` / `displayName` / `description`：可选展示字段。
 
 ## 3. 可用导入（两个虚拟模块 + 静态图片资产）
 
-插件里**只允许**两类导入：
+只使用宿主支持的模块和插件目录内的相对导入：
 
 ```ts
-import { useState, memo } from "react";                 // react（含 react/jsx-runtime，JSX 自动使用）
-import { Button, useT } from "@percho/plugin-api";      // 宿主 API（见 §4）
+import { useState, memo } from "react";                 // JSX 也会自动使用 react/jsx-runtime
+import { components, hooks } from "@percho/plugin-api"; // Button 与 useT 分别在 components 与 hooks 中
 import idleUrl from "./assets/idle.png";                // 插件目录内图片资产（见下）
 ```
 
@@ -153,10 +153,10 @@ export const stores: {                      // 宿主 zustand store（与宿主�
 
 ## 9. 交付闭环（agent 标准流程）
 
-1. 读本 SPEC + `percho-ui.d.ts`；
-2. 在 `~/.percho/ui-plugins/<name>/`（=`userData/ui-plugins/<name>/`，宿主已建 symlink）scaffold：`plugin.json` + `src/index.tsx`；
+1. 按桌面会话提示的绝对路径读取本 SPEC 和同目录的 `percho-ui.d.ts`；若没有可核实的路径，请用户在当前桌面的「设置 → 外观 → UI 插件」点「打开目录」确认，勿猜测路径或用其他实例副本。
+2. 在插件根下新建 `<name>/plugin.json` 和入口源码（如 `<name>/src/index.tsx`），不要在 `_examples/` 下直接开发。
 3. 保存 → 宿主自动构建（面板若显示「构建失败」则修语法/导入问题）；
-4. **引导用户去 设置 → UI 插件 面板启用**（总开关 + 插件启用带工作台级信任确认，agent 无权代劳——这是信任门）；
+4. **引导用户去「设置 → 外观 → UI 插件」启用**（打开总开关，再启用单个插件并确认工作台级信任，agent 无权代劳）；
 5. 用户确认替换生效后，迭代样式时直接改 `src/index.tsx` 保存即可热替换。
 
 ## 10. Region/Contribution：往页面加挂新组件（Phase 3）
@@ -186,7 +186,7 @@ z 序：背景 0 < 内容 10 < overlay 20 < 设置弹窗 40 < 信任弹窗/全�
 }
 ```
 
-字段规则（`slots` 与 `contributions` **至少其一非空**）：
+字段规则（`slots`、`contributions` 或 `headless: true` 至少声明一类）：
 - `id`：必填 slug（`/^[a-z0-9][a-z0-9-]*$/`），插件内唯一；
 - `region`：必填，∈ 上表区域；未知区域由宿主告警并忽略该条（不判无效）；
 - `export`：必填，入口 bundle 的具名导出名；
@@ -205,13 +205,13 @@ z 序：背景 0 < 内容 10 < overlay 20 < 设置弹窗 40 < 信任弹窗/全�
 - 同角多贡献纵向堆叠，顺序 = 启用先后（先启用的在上）；
 - `settings.panel` 贡献渲染为设置弹窗的独立分类（分类 id `plugin:<name>:<cid>`，标题 = `title`），随插件启停自动增删；
 - 排查：贡献根元素外层的宿主容器挂 `data-plugin="<name>"` 属性（插件无需自己做）；
-- **内置插件**：`resources/ui-plugins/builtin/` 随包分发，应用首次启动/升级时导出到用户插件目录（与用户插件同一条扫描/构建/热重载路径，面板带「内置」badge、启用遵循同一工作台级信任确认）。**直接改内置副本会在下次升级被覆盖——魔改请把目录改名另存**（`plugin.json` 的 `name` 同步改）；手动删除的目录本版本内不会回来，下次升级重新导出；
+- **内置插件**：安装版首次启动或版本变化时，把随包插件直接导出到当前插件根下（不设 `builtin/` 子目录）；与用户插件共用扫描、构建、热重载和工作台级信任，面板标为「内置」。**直接修改导出的副本可能在下次启动刷新时被覆盖；定制请另存为新目录**（同步修改 `plugin.json` 的 `name`）。安装版手动删除后同版本不会重新导出；开发态每次启动都会同步。
 - 新 hooks（`percho-ui.d.ts` 已声明）：`useContextUsage(sessionId)` 返回 `{ tokens, contextWindow, percent }`（事件驱动刷新，token 仪表盘用）；`useQuota()` 返回 `{ windows, updatedAt, error? }`（全局额度，无 key/无订阅返回 null，turn 结束刷新 + 60s 轮询，额度圆环用）；`useLanguage()` 返回 `"zh" | "en"`（插件自有文案跟随中英）。
 - `composer.footer` 行内区域：挂在 ContextRing 旁的 flex 行内，贡献组件无 props；需要悬停交互的子树自己开 `pointer-events-auto`（Tooltip 内部已处理）。
 
 ### 10.4 示例
 
-`_examples/overlay-pet/`（桌宠：跟 `useTranscriptStore` 的 agentActive 呼吸，CSS transform 动画 + reduced-motion 退化）与 `_examples/token-meter/`（迷你仪表盘：`useContextUsage` + `chat.corner.top-right`）——照抄改即可。
+`_examples/overlay-pet/`（桌宠：跟 `useTranscriptStore` 的 agentActive 呼吸，CSS transform 动画 + reduced-motion 退化）与 `_examples/token-meter/`（迷你仪表盘：`useContextUsage` + `chat.corner.top-right`）。要试用示例，复制到插件根下的新目录，并让清单 `name` 与目录名一致，再按 §9 启用。
 
 ## 11. 无头插件（Phase 4）：不渲染任何组件的常驻副作用
 
@@ -241,4 +241,4 @@ export function activate() {
 纪律：
 - `activate` 抛错或缺导出 → 该插件记为加载失败（等同槽位导出缺失），不炸宿主；清理函数抛错只告警；
 - 与组件插件同一条启用/信任/热重载路径，面板中「无槽位/无贡献」即无头插件；
-- 参考实现：随包内置插件 `builtin/voice-alerts/`（语音提醒）：全局安静检测 + `new Audio(dataUrl)` 播放，开关即插件启用开关（规范要求禁用时清理自身监听与定时器；不能撤销已经执行的代码）。
+- 参考实现：插件根下的 `voice-alerts/`（内置语音提醒）：全局安静检测 + `new Audio(dataUrl)` 播放，开关即插件启用开关（规范要求禁用时清理自身监听与定时器；不能撤销已经执行的代码）。

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { agentDocs, readAgentDocs, stageAgentDocs } from "../agent-docs.mjs";
 import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { runtimeBuildAliases, runtimeBuildLock } from "../remote-runtime/production-lock.mjs";
 import { root } from "./plan.mjs";
@@ -92,6 +94,47 @@ test("runtime install preserves official and unrelated tarball hosts", () => {
 		source.packages[key].resolved = resolved;
 		assert.equal(runtimeBuildLock(source, "0.0.0-test").lock.packages[key].resolved, resolved);
 	}
+});
+
+async function agentDocsFixture(t) {
+	const parent = join(root, ".local/tmp/runtime-build-tests");
+	await mkdir(parent, { recursive: true });
+	const directory = await mkdtemp(join(parent, "手册 包-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const source = join(directory, "source");
+	const stage = join(directory, "package");
+	for (const name of agentDocs) {
+		const file = join(source, name);
+		await mkdir(dirname(file), { recursive: true });
+		await writeFile(file, `# 运行包手册测试\n\n${name}\n`);
+	}
+	return { directory, source, stage };
+}
+
+test("runtime archives all 16 manuals as regular files, with no unrelated checkout files", async (t) => {
+	const { directory, source, stage } = await agentDocsFixture(t);
+	await writeFile(join(source, "unrelated.txt"), "not part of the runtime manual");
+	await stageAgentDocs(source, stage);
+	const archive = join(directory, "runtime.tar.gz");
+	const unpacked = join(directory, "release");
+	await mkdir(unpacked);
+	execFileSync("tar", ["--format=ustar", "-czf", archive, "-C", stage, "."]);
+	execFileSync("tar", ["-xzf", archive, "-C", unpacked]);
+	await assert.rejects(readFile(join(unpacked, "agent-docs/unrelated.txt")), { code: "ENOENT" });
+	const docs = await readAgentDocs(join(unpacked, "agent-docs"));
+	assert.equal(docs.size, 16);
+	assert.equal(docs.get("overview.md"), "# 运行包手册测试\n\noverview.md\n");
+	assert.equal(docs.get("tools/channels.md"), "# 运行包手册测试\n\ntools/channels.md\n");
+	assert.deepEqual(docs, await readAgentDocs(source));
+});
+
+test("runtime packaging rejects empty handbooks and the artifact check detects missing topics", async (t) => {
+	const { source, stage } = await agentDocsFixture(t);
+	await stageAgentDocs(source, stage);
+	await rm(join(stage, "agent-docs/tools/channels.md"));
+	await assert.rejects(readAgentDocs(join(stage, "agent-docs")), /tools\/channels\.md/);
+	await writeFile(join(source, "app/remote.md"), " \n");
+	await assert.rejects(stageAgentDocs(source, stage), /app\/remote\.md/);
 });
 
 test("runtime bundle resolves isolated helpers and loads channel locks without checkout dependencies", async (t) => {

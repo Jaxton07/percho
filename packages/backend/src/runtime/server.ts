@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { VERSION as SDK_VERSION } from "@earendil-works/pi-coding-agent";
 import {
 	CHANNEL_TABLE,
@@ -27,6 +28,7 @@ export function createRuntimeExecution(paths: RuntimePaths) {
 		validateWorkspace: true,
 		maintenanceSessionRoot: paths.agent,
 		disabledDailyAgentDir: paths.agent,
+		agentDocsDir: join(dirname(fileURLToPath(import.meta.url)), "agent-docs"),
 	});
 	return {
 		backend,
