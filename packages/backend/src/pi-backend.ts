@@ -7,7 +7,6 @@ import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
-	buildSessionContext,
 	type CreateAgentSessionResult,
 	createAgentSession,
 	type DefaultResourceLoader,
@@ -16,7 +15,6 @@ import {
 	hasTrustRequiringProjectResources,
 	ModelRuntime,
 	ProjectTrustStore,
-	parseSessionEntries,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -62,7 +60,6 @@ import type {
 	ScheduleCommand,
 	ScheduledPlan,
 	ScheduleRun,
-	ScheduleSession,
 	ScheduleSnapshot,
 	SessionCloseIntent,
 	SessionEvent,
@@ -120,12 +117,14 @@ import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
 import { RUNTIME_MESSAGE_BYTES } from "./runtime/frames";
 import { cancelScheduled, scheduledRunId } from "./schedule/admission";
-import { recoverResult } from "./schedule/results";
-import { ScheduledSessions } from "./schedule/sessions";
+import type { CaptureScheduleDelivery } from "./schedule/engine";
+import { scanScheduledSession } from "./schedule/replay";
+import { type ScheduledCreation, ScheduledSessions } from "./schedule/sessions";
 import { scheduleTools } from "./schedule/tools";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
 import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
+import { catalogFingerprint } from "./session/catalog-summary";
 import {
 	composerInputBridge,
 	composerQueueDocument,
@@ -327,17 +326,26 @@ export class PiBackend {
 	private readonly scheduledResult = new Emitter<{ plan: ScheduledPlan; run: ScheduleRun }>();
 
 	/** Only installed by the local desktop, after notification and interaction handlers are listening. */
-	async startSchedules(): Promise<void> {
+	async startSchedules(captureDelivery?: CaptureScheduleDelivery): Promise<void> {
 		this.assertRunning();
 		if (this.schedules) return;
 		if (this.options.validateWorkspace || this.options.disabledDailyAgentDir)
 			throw new Error("Scheduling is unavailable on remote hosts");
-		const readEntries = async ({ sessionId, sessionFile }: ScheduleSession) => {
-			const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
-			const entries = parseSessionEntries(await readFile(file, "utf8"));
-			if (entries[0]?.type !== "session" || entries[0].id !== sessionId)
-				throw new Error(scheduleIssue("identityChanged"));
-			return entries.filter((e) => e.type !== "session");
+		// The engine recovers runs serially. Reuse each unchanged transcript during
+		// startup only; do not keep the recovery graph for the life of the backend.
+		const recovery = new Map<
+			string,
+			{ fingerprint: string; scan: ReturnType<typeof scanScheduledSession> }
+		>();
+		const readReplay = async (file: string, sessionId: string, recover: boolean) => {
+			const key = `${file}\0${sessionId}`;
+			const cached = recovery.get(key);
+			if (!cached && !recover) return scanScheduledSession(file, sessionId, false);
+			const fingerprint = catalogFingerprint(await stat(file));
+			if (cached?.fingerprint === fingerprint) return cached.scan;
+			const scan = scanScheduledSession(file, sessionId, recover, fingerprint);
+			if (recover) recovery.set(key, { fingerprint, scan });
+			return scan;
 		};
 		const schedules = new ScheduledSessions({
 			dir: getAgentDir(),
@@ -377,7 +385,7 @@ export class PiBackend {
 			readSettings: async ({ sessionId, sessionFile }) => {
 				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
 				await (await this.archives()).assertOpen(file, sessionId);
-				const { model, thinkingLevel } = buildSessionContext(await readEntries({ sessionId, sessionFile }));
+				const { model, thinkingLevel } = (await readReplay(file, sessionId, false)).settings;
 				if (!model) return;
 				const permission = await this.sessionControls.permission(sessionId, file);
 				return { ...model, thinkingLevel, permission };
@@ -406,12 +414,18 @@ export class PiBackend {
 					throw new Error(scheduleIssue("unsupportedLevel"));
 				return model;
 			},
-			recover: async (run) => (run.session ? recoverResult(run, await readEntries(run.session)) : undefined),
-			create: (options) => this.createSession(options),
+			recover: async (run) => {
+				if (!run.session) return;
+				const { sessionFile, sessionId } = run.session;
+				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
+				return (await readReplay(file, sessionId, true)).recover(run);
+			},
+			create: (options, creation) => this.createSession(options, creation),
 			open: (target, cwd) => this.openSession(target.sessionFile, true, this.checkWakeDirectory(cwd)),
 			release: (entry) => this.scheduleBackgroundCleanup(entry),
 			changed: () => this.scheduleChanged.emit(null),
 			finished: (plan, run) => this.scheduledResult.emit({ plan, run }),
+			captureDelivery,
 		});
 		this.schedules = schedules;
 		try {
@@ -419,6 +433,8 @@ export class PiBackend {
 		} catch (error) {
 			this.schedules = undefined;
 			throw error;
+		} finally {
+			recovery.clear();
 		}
 		const waiting = (req: { sessionId: string; id: string }) =>
 			schedules.turns.interaction(req.sessionId, req.id, true);
@@ -732,14 +748,15 @@ export class PiBackend {
 		return write;
 	}
 
-	/** Observe the final output of every context handler, without another clone or SDK event layer. */
-	private installChannelContextObserver(session: AgentSession): void {
+	/** Add request-only scheduling instructions and observe channel receipts after all context handlers. */
+	private installRequestContext(session: AgentSession): void {
 		const transform = session.agent.transformContext;
 		session.agent.transformContext = async (messages, signal) => {
 			this.channelContexts.delete(session);
 			try {
-				const result = transform ? await transform(messages, signal) : messages;
-				if (signal?.aborted || this.stopping) return result;
+				const transformed = transform ? await transform(messages, signal) : messages;
+				if (signal?.aborted || this.stopping) return transformed;
+				const result = this.schedules?.turns.requestContext(session.sessionId, transformed) ?? transformed;
 				const candidate = this.channelContexts.get(session);
 				const run = this.automaticRuns.get(session);
 				if (!candidate && (!run || run.human || (run.notified && !run.humanCandidates.size))) return result;
@@ -2210,12 +2227,15 @@ export class PiBackend {
 		await this.assertDailyAllowed(header.meta.cwd);
 	}
 
-	createSession(options: CreateSessionOptions): Promise<SessionMeta> {
+	createSession(options: CreateSessionOptions, creation?: ScheduledCreation): Promise<SessionMeta> {
 		if (this.projectDeletion?.isDeleting(options.cwd || this.options.defaultCwd || process.cwd()))
 			throw new Error("Project deletion is in progress");
-		return this.trackCreation(() => this.createSessionOnce(options));
+		return this.trackCreation(() => this.createSessionOnce(options, creation));
 	}
-	private async createSessionOnce(options: CreateSessionOptions): Promise<SessionMeta> {
+	private async createSessionOnce(
+		options: CreateSessionOptions,
+		creation?: ScheduledCreation,
+	): Promise<SessionMeta> {
 		const requested = options.cwd || this.options.defaultCwd || process.cwd();
 		await this.assertDailyAllowed(requested);
 		const runtime = await this.getModelRuntime();
@@ -2278,6 +2298,8 @@ export class PiBackend {
 				});
 			},
 			channelRoot,
+			undefined,
+			creation,
 		);
 		if (channelRoot) {
 			try {
@@ -2536,10 +2558,12 @@ export class PiBackend {
 		}) => Promise<CreateAgentSessionResult>,
 		channelRoot?: string,
 		identity?: { id: string; file: string; background?: boolean; directory?: WakeDirectory },
+		creation?: ScheduledCreation,
 	): Promise<AgentSession> {
 		this.assertRunning();
 		const directory = identity?.background ? this.checkWakeDirectory(cwd, identity.directory) : undefined;
 		const checkBackgroundProject = () => {
+			creation?.checkProject();
 			if (!directory) return;
 			this.checkWakeDirectory(cwd, directory);
 			if (this.trustStore.get(cwd) === false || this.trustStore.get(channelRoot ?? cwd) === false)
@@ -2575,7 +2599,7 @@ export class PiBackend {
 				const endResources = measureSessionSwitch("resourceLoad");
 				checkBackgroundProject();
 				loaded ??= await this.projectLoader.load(cwd, {
-					askTrust: identity?.background ? false : undefined,
+					askTrust: identity?.background || creation ? false : undefined,
 					confirm: confirmBridge,
 					modeRef,
 					mcpObserver: mcpOwner.observer,
@@ -2598,7 +2622,7 @@ export class PiBackend {
 			endCreate();
 			candidate = session;
 			checkBackgroundProject();
-			this.installChannelContextObserver(session);
+			this.installRequestContext(session);
 			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
@@ -2618,6 +2642,8 @@ export class PiBackend {
 			gate.bindSession(session.sessionId);
 			const endBind = measureSessionSwitch("bindExtensions");
 			checkBackgroundProject();
+			if (creation && session.sessionFile)
+				creation.beforeBind({ sessionId: session.sessionId, sessionFile: session.sessionFile });
 			const dialogs = await this.bindSessionExtensions(session, session.sessionId, cwd);
 			endBind();
 			candidateDialogs = dialogs;
@@ -3490,17 +3516,18 @@ export class PiBackend {
 				images: [],
 			}));
 		const agent = entry.session.agent;
-		const project = (kind: PendingMessage["kind"], raws: readonly unknown[]) =>
+		const project = (kind: PendingMessage["kind"], raws: readonly unknown[]): PendingMessage[] =>
 			raws
 				.filter((message): message is RawMessage => (message as RawMessage)?.role === "user")
 				.map((raw) => {
-					const text = composerQueueText(blockText(raw.content));
-					const document = composerQueueDocument(blockText(raw.content));
+					const id = this.pendingId(raw);
+					const text = blockText(raw.content);
+					if (scheduledRunId(raw)) return { id, kind, source: "scheduled", text, images: [] };
 					return {
-						id: this.pendingId(raw),
+						id,
 						kind,
-						text,
-						document,
+						text: composerQueueText(text),
+						document: composerQueueDocument(text),
 						images: blockImages(raw.content),
 					};
 				});
@@ -3534,22 +3561,20 @@ export class PiBackend {
 		].filter((raw) => raw.role === "user");
 		const target = queued.find((raw) => this.pendingId(raw) === input.itemId);
 		if (!target) throw new Error("Pending message not found");
-		const text = blockText(target.content);
-		const restored: QueuedInput | undefined =
-			input.action === "restore" && !scheduledRunId(target)
-				? {
-						document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
-						images: blockImages(target.content),
-					}
-				: undefined;
+		const scheduled = scheduledRunId(target);
+		if (scheduled && input.action !== "delete") throw new Error(scheduleIssue("queueDeleteOnly"));
+		let restored: QueuedInput | undefined;
+		if (input.action === "restore") {
+			const text = blockText(target.content);
+			restored = {
+				document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
+				images: blockImages(target.content),
+			};
+		}
 		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
 		const message = target as unknown as Parameters<typeof agent.steer>[0];
-		const scheduled = scheduledRunId(message);
 		if (scheduled) {
-			if (input.action === "steer" || input.action === "unsteer")
-				throw new Error("Scheduled tasks wait for the next safe turn");
-			if (!cancelScheduled(entry.session, scheduled))
-				throw new Error("The scheduled message has already started");
+			if (!cancelScheduled(entry.session, scheduled)) throw new Error(scheduleIssue("alreadyStarted"));
 		} else agent.commitPendingMessages([message]);
 		// 引导 / 撤回要回到“入队时的相对顺序”：SDK 按数组顺序投递，
 		// 而 followUp()/steer() 只会追加到队尾，所以按 orderPendingMessages 重排一次。

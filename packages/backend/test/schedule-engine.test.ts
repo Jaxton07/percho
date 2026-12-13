@@ -35,6 +35,7 @@ function engine(overrides: Partial<ConstructorParameters<typeof ScheduleEngine>[
 			sent.push([plan, run]);
 		},
 		validate: async () => {},
+		revokePermissions: async () => {},
 		changed: () => {},
 		finished: () => {},
 		...overrides,
@@ -66,6 +67,22 @@ test("startup rejects a persisted claim with no run, without attempting recovery
 	expect(validate).not.toHaveBeenCalled();
 	expect(sent).toHaveLength(0);
 	expect(readFileSync(path, "utf8")).toBe(invalid);
+});
+
+test("a session being prepared cannot be restored from a forged on-disk marker", async () => {
+	const task = engine();
+	await task.start();
+	await task.command({ action: "save", draft: draft() });
+	await task.stop();
+	const path = join(dir, "scheduled-tasks.json");
+	const file = JSON.parse(readFileSync(path, "utf8"));
+	file.plans[0].target = {
+		sessionId: "other",
+		sessionFile: join(dir, "other.jsonl"),
+		preparingRunId: "forged",
+	};
+	writeFileSync(path, JSON.stringify(file));
+	await expect(engine().start()).rejects.toThrow();
 });
 
 test("an external valid edit invalidates the scheduler instead of being overwritten or dispatched", async () => {
@@ -468,6 +485,33 @@ test("an approval before the SDK starts a run returns to queued without replayin
 	now = Date.UTC(2026, 0, 1, 8, 30);
 	await task.resume();
 	await expect.poll(() => sent.length).toBe(2);
+});
+
+test("recovery stops unhanded claims for an uncertain plan without blocking unrelated work", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	const {
+		plans: [, other],
+	} = await task.command({ action: "save", draft: draft({ prompt: "Independent" }) });
+	await task.command({ action: "run", planId: plan.id });
+	task.suspend();
+	await task.command({ action: "run", planId: plan.id });
+	await task.command({ action: "run", planId: other.id });
+	await task.stop();
+	expect(sent).toHaveLength(1);
+
+	const reopened = engine();
+	await reopened.start();
+	await expect.poll(() => sent.some(([item]) => item.id === other.id)).toBe(true);
+	const state = reopened.snapshot();
+	expect(state.plans[0].status).toBe("paused");
+	expect(state.runs.map((item) => item.status)).toEqual(["unknown", "stopped", "queued"]);
+	await reopened.command({ action: "resume", planId: plan.id });
+	await reopened.stop();
+	expect(sent.map(([item]) => item.id)).toEqual([plan.id, other.id]);
 });
 
 test("a persisted claim that never reached delivery is safe to dispatch after restart", async () => {

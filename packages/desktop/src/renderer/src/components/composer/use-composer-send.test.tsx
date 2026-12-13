@@ -240,6 +240,14 @@ describe("三条待发送名额", () => {
 		expect(useDraftStore.getState().bySession.fixture).toBeUndefined();
 	});
 
+	it("本机排队任务已经开始时使用本地化提示，不暴露 IPC 错误", async () => {
+		queueAction.mockRejectedValueOnce(
+			new Error("Error invoking remote method 'session:queueAction': Error: SCHEDULE:alreadyStarted"),
+		);
+		await composer().handleDeleteItem({ ...pending("alarm"), source: "scheduled" });
+		expect(useDraftStore.getState().errorsBySession.fixture?.detail).toBe("scheduledTasks.alreadyStarted");
+	});
+
 	it("引导只发动作，列表与气泡由后端广播对齐；撤回同理", async () => {
 		seed([pending("one"), pending("two")]);
 		queueAction.mockResolvedValueOnce({ pendingMessages: [] });

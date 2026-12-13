@@ -165,7 +165,18 @@ export default function App() {
 					   用 data-session-id 判定「新内容已上屏」）。顶栏与左栏不在此容器内 ⇒ 导航时保持静态 */}
 					<ScheduledWorkspace>
 						{(proposalBar) =>
-							!scheduledDestination && channelContent === "channel" && channelTarget ? (
+							scheduledDestination?.page === "chat" && scheduledDestination.preparingRunId ? (
+								<div
+									className="relative flex min-w-0 flex-1 flex-col"
+									data-session-page=""
+									data-session-id={scheduledDestination.sessionId}
+								>
+									<main className="relative min-h-0 flex-1">
+										<RegionHost region={UI_REGIONS.CornerTopLeft} leading={<ScheduledBackButton />} />
+									</main>
+									<DockSlot sessionId={scheduledDestination.sessionId} hideComposer />
+								</div>
+							) : !scheduledDestination && channelContent === "channel" && channelTarget ? (
 								<div className="flex min-w-0 flex-1 flex-col">
 									<ChannelView target={channelTarget} />
 									<DockSlot sessionId={activeSessionId} hideComposer />

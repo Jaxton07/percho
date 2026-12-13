@@ -17,10 +17,15 @@ import { createLogger } from "../log";
 import type { SessionRegistry, WritableRegisteredSession } from "../session/registry";
 import { readSessionIdentitySync } from "../session/session-header";
 import { admitScheduled } from "./admission";
-import { ScheduleEngine } from "./engine";
+import { type CaptureScheduleDelivery, ScheduleEngine } from "./engine";
 import { ScheduledTurns } from "./results";
 
 const log = createLogger("scheduled-sessions");
+export interface ScheduledCreation {
+	checkProject(): void;
+	beforeBind(session: ScheduleSession): void;
+}
+
 interface Host {
 	dir: string;
 	registry: SessionRegistry;
@@ -37,11 +42,12 @@ interface Host {
 		current: () => boolean,
 	): Promise<void>;
 	readSettings(target: ScheduleSession): Promise<ScheduleSettings | undefined>;
-	create(options: CreateSessionOptions): Promise<SessionMeta>;
+	create(options: CreateSessionOptions, creation: ScheduledCreation): Promise<SessionMeta>;
 	open(target: ScheduleSession, cwd: string): Promise<SessionMeta>;
 	release(entry: WritableRegisteredSession): void;
 	changed(): void;
 	finished(plan: ScheduledPlan, run: ScheduleRun): void;
+	captureDelivery?: CaptureScheduleDelivery;
 }
 
 function settingsOf(entry: WritableRegisteredSession): ScheduleSettings | undefined {
@@ -59,17 +65,20 @@ export class ScheduledSessions {
 	private owners = new Map<string, ScheduledPlan>();
 	private readonly edits = new Map<string, Promise<unknown>>();
 	private readonly coldSettings = new Map<string, Promise<ScheduleSettings | undefined>>();
+	private readonly opening = new Map<string, { planId: string; session: ScheduleSession }>();
 
 	constructor(private readonly host: Host) {
 		this.engine = new ScheduleEngine({
 			dir: host.dir,
 			dispatch: (plan, run) => this.dispatch(plan, run),
+			revokePermissions: host.revokePermissions,
 			validate: (draft, target) => this.validate(draft, target),
 			changed: () => {
 				this.indexSessions();
 				host.changed();
 			},
 			finished: host.finished,
+			captureDelivery: host.captureDelivery,
 			recover: host.recover,
 		});
 	}
@@ -80,7 +89,20 @@ export class ScheduledSessions {
 	}
 
 	private indexSessions() {
-		this.owners = scheduledSessionOwners(this.engine.snapshot());
+		const snapshot = this.engine.snapshot();
+		this.owners = scheduledSessionOwners(snapshot);
+		// Only retire the live identity once the first user entry's binding is
+		// committed. All queued runs in that chat can now use the ordinary loader.
+		if (this.opening.size) {
+			for (const run of snapshot.runs) {
+				if (
+					run.session &&
+					this.opening.has(run.id) &&
+					(run.startedAt !== undefined || this.owners.get(run.session.sessionId)?.target)
+				)
+					this.opening.delete(run.id);
+			}
+		}
 	}
 
 	ownsSettings(id: string) {
@@ -116,6 +138,15 @@ export class ScheduledSessions {
 
 	async snapshot(): Promise<ScheduleSnapshot> {
 		const snapshot = this.engine.snapshot();
+		// A session_start dialog can precede registration. before_agent_start can
+		// precede persistence. Project this live identity only to reach the same dock.
+		for (const [id, { planId, session }] of this.opening) {
+			const run = snapshot.runs.find((item) => item.id === id);
+			if (!run || (run.status !== "approval" && run.status !== "queued")) continue;
+			run.session = { ...session, preparingRunId: id };
+			const plan = snapshot.plans.find((item) => item.id === planId);
+			if (plan && plan.mode !== "fresh" && !plan.target?.preparingRunId) plan.target = run.session;
+		}
 		for (const plan of snapshot.plans) {
 			if (plan.mode === "wake") plan.currentSettings = await this.current(plan.target);
 		}
@@ -164,20 +195,6 @@ export class ScheduledSessions {
 	/** One authority for editor and composer changes. A downgrade fences all live
 	 * copies immediately; upgrades wait for both task and session persistence. */
 	private async edit(planId: string, write: Promise<unknown>, permission?: ScheduleSettings["permission"]) {
-		const downgrade =
-			permission === "default" &&
-			(this.edits.has(planId) ||
-				[...this.owners.values()].some((p) => p.id === planId && p.settings?.permission === "fullAccess"));
-		if (downgrade) {
-			write = write.then(async () => {
-				// A later plan deletion detaches its old results from shared settings. Do
-				// not let an unloaded chat fall back to a superseded durable grant.
-				const files = new Map<string, string>();
-				for (const run of this.engine.snapshot().runs)
-					if (run.planId === planId && run.session) files.set(run.session.sessionId, run.session.sessionFile);
-				await this.host.revokePermissions(files);
-			});
-		}
 		this.edits.set(planId, write);
 		const associated = () =>
 			this.host.registry
@@ -256,36 +273,65 @@ export class ScheduledSessions {
 	private async dispatch(plan: ScheduledPlan, run: ScheduleRun) {
 		let cold = false;
 		let entry: WritableRegisteredSession | undefined;
+		const checkProject = () => {
+			this.engine.assertDirectory(plan);
+			this.host.checkProject(plan.cwd);
+		};
+		const beforeBind = (session: ScheduleSession) => {
+			this.opening.set(run.id, { planId: plan.id, session });
+			this.turns.prepare(session.sessionId, run);
+		};
+		const releaseOpening = () => {
+			const pending = this.opening.get(run.id);
+			if (!pending) return;
+			this.opening.delete(run.id);
+			this.turns.reject(pending.session.sessionId, run.id);
+		};
 		try {
 			const current = this.engine.plan(plan.id);
 			// The engine validates before handoff. Recheck after the durable write,
 			// but don't repeat asynchronous model and transcript reads here.
-			this.engine.assertDirectory(plan);
-			this.host.checkProject(plan.cwd);
-			cold = !plan.target || !this.host.registry.has(plan.target.sessionId);
-			const meta = plan.target
-				? await this.host.open(plan.target, plan.cwd)
-				: await this.host.create({
-						cwd: plan.cwd,
-						provider: current.settings?.provider,
-						modelId: current.settings?.modelId,
-						thinkingLevel: current.settings?.thinkingLevel,
-					});
+			checkProject();
+			// Another manual trigger may arrive before the first user entry is published.
+			// Reuse that live chat without opening its not-yet-created path.
+			const pending =
+				plan.mode === "dedicated" && !current.target
+					? [...this.opening.values()].find((item) => item.planId === plan.id)?.session
+					: undefined;
+			cold = !pending && (!current.target || !this.host.registry.has(current.target.sessionId));
+			if (cold && current.target) beforeBind(current.target);
+			const meta =
+				pending ??
+				(current.target
+					? await this.host.open(current.target, plan.cwd)
+					: await this.host.create(
+							{
+								cwd: plan.cwd,
+								provider: current.settings?.provider,
+								modelId: current.settings?.modelId,
+								thinkingLevel: current.settings?.thinkingLevel,
+							},
+							{ checkProject, beforeBind },
+						));
 			const { sessionId, sessionFile } = meta;
 			entry = this.host.writable(sessionId);
 			if (
 				!sessionFile ||
-				(plan.target && (sessionId !== plan.target.sessionId || sessionFile !== plan.target.sessionFile)) ||
+				(current.target &&
+					(sessionId !== current.target.sessionId || sessionFile !== current.target.sessionFile)) ||
 				resolve(entry.cwd) !== resolve(plan.cwd)
 			)
 				throw new Error(scheduleIssue("identityChanged"));
 			// Give newly created results a searchable name, never rename an existing chat.
-			if (!plan.target) entry.session.setSessionName(plan.name);
+			if (!current.target && !pending) entry.session.setSessionName(plan.name);
 			const target = { sessionId, sessionFile };
+			if (pending) this.opening.set(run.id, { planId: plan.id, session: target });
+			if (current.target) releaseOpening();
 			await this.engine.patchRun(run.id, { session: target });
 			// A cold SDK session has lost its in-memory abort fence. The host's
 			// durable stop decision still applies, until a human message resumes it.
 			if (this.host.stopped(sessionId)) {
+				releaseOpening();
 				await this.engine.patchRun(run.id, { status: "stopped", summary: scheduleIssue("manualStop") });
 				return;
 			}
@@ -297,23 +343,21 @@ export class ScheduledSessions {
 				text: plan.prompt,
 				prepare: async (signal) => {
 					signal?.throwIfAborted();
+					this.turns.prepare(sessionId, run);
 					try {
-						this.engine.assertDirectory(plan);
-						this.host.checkProject(plan.cwd);
+						checkProject();
 						if (this.host.writable(sessionId) !== owner) throw new Error(scheduleIssue("unavailable"));
-						if (plan.target || existsSync(sessionFile)) await this.host.checkTarget(target);
+						if (current.target || existsSync(sessionFile)) await this.host.checkTarget(target);
 						if (plan.mode === "wake") {
 							await this.host.model(settingsOf(owner));
 						} else {
 							appliedVersion = await this.apply(owner);
 						}
 						signal?.throwIfAborted();
-						this.engine.assertDirectory(plan);
-						this.host.checkProject(plan.cwd);
+						checkProject();
 						if (this.host.writable(sessionId) !== owner || !owner.session.settingsManager.isProjectTrusted())
 							throw new Error(scheduleIssue("trustRequired"));
 						actual = settingsOf(owner);
-						this.turns.prepare(sessionId, run.id);
 					} catch (error) {
 						if (!signal?.aborted) await this.engine.pauseForPlan(plan.id, reason(error));
 						throw error;
@@ -323,8 +367,7 @@ export class ScheduledSessions {
 					// The SDK can spend time on compaction or an extension dialog between
 					// preparation and commit. Invalidate the lease rather than send stale input.
 					try {
-						this.engine.assertDirectory(plan);
-						this.host.checkProject(plan.cwd);
+						checkProject();
 						if (this.host.writable(sessionId) !== owner || !owner.session.settingsManager.isProjectTrusted())
 							return false;
 					} catch {
@@ -347,6 +390,7 @@ export class ScheduledSessions {
 					this.record(run.id, { ...ref, status: "running", startedAt: Date.now(), settings: actual });
 				},
 				rejected: (error) => {
+					this.opening.delete(run.id);
 					this.turns.reject(sessionId, run.id);
 					const cancelled = error instanceof Error && error.name === "AbortError";
 					this.record(run.id, {
@@ -356,6 +400,7 @@ export class ScheduledSessions {
 				},
 			});
 		} catch (error) {
+			releaseOpening();
 			// Admission itself can fail transiently. Only a broken prerequisite
 			// warrants blocking subsequent triggers.
 			try {

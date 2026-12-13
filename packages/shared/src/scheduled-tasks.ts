@@ -16,6 +16,8 @@ export interface ScheduleSettings extends SessionModelRef {
 export interface ScheduleSession {
 	sessionId: string;
 	sessionFile: string;
+	/** Live projection only. The SDK can request input before a chat is openable. */
+	preparingRunId?: string;
 }
 export interface ScheduleDraft {
 	name?: string;
@@ -40,6 +42,9 @@ export const SCHEDULE_ISSUES = [
 	"noAnswer",
 	"outputLimit",
 	"unverified",
+	"heldForReview",
+	"alreadyStarted",
+	"queueDeleteOnly",
 	"offline",
 	"lockedTarget",
 	"notFound",

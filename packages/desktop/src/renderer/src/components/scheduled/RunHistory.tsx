@@ -1,5 +1,5 @@
 import type { ScheduledPlan, ScheduleRun } from "@percho/shared";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18nStore, useT } from "../../i18n";
 import { formatScheduledTime, scheduleDiagnostic } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
@@ -14,13 +14,43 @@ function zonedDay(format: Intl.DateTimeFormat, at: number) {
 	return ["year", "month", "day"].map((part) => parts.find(({ type }) => type === part)?.value).join("-");
 }
 
-export function historyCalendar(plan: ScheduledPlan, runs: readonly ScheduleRun[], now = Date.now()) {
-	const format = new Intl.DateTimeFormat("en-US", {
-		timeZone: plan.timeZone,
+function dayFormat(timeZone: string) {
+	return new Intl.DateTimeFormat("en-US", {
+		timeZone,
 		year: "numeric",
 		month: "2-digit",
 		day: "2-digit",
 	});
+}
+
+function useHistoryClock(timeZone: string, now?: number) {
+	const [currentTime, setCurrentTime] = useState(Date.now);
+	useEffect(() => {
+		if (now !== undefined) return;
+		const format = dayFormat(timeZone);
+		let timer: ReturnType<typeof setTimeout>;
+		function update() {
+			const at = Date.now();
+			const day = zonedDay(format, at);
+			setCurrentTime((previous) => (zonedDay(format, previous) === day ? previous : at));
+			// Find the date boundary itself: a plan's local day need not last 24 hours.
+			let low = at;
+			let high = at + 2 * DAY;
+			while (high - low > 1) {
+				const mid = Math.floor((low + high) / 2);
+				if (zonedDay(format, mid) === day) low = mid;
+				else high = mid;
+			}
+			timer = setTimeout(update, high - Date.now());
+		}
+		update();
+		return () => clearTimeout(timer);
+	}, [timeZone, now]);
+	return now ?? currentTime;
+}
+
+export function historyCalendar(plan: ScheduledPlan, runs: readonly ScheduleRun[], now = Date.now()) {
+	const format = dayFormat(plan.timeZone);
 	const today = Date.parse(zonedDay(format, now));
 	const dateAt = (offset: number) => new Date(today - offset * DAY).toISOString().slice(0, 10);
 	const newest = dateAt(0);
@@ -58,7 +88,8 @@ export function RunHistory({
 	const [selected, setSelected] = useState("");
 	const scroll = useRef<HTMLDivElement>(null);
 	useEdgeFade(scroll);
-	const { dates, grouped } = historyCalendar(plan, runs, now);
+	const currentTime = useHistoryClock(plan.timeZone, now);
+	const { dates, grouped } = historyCalendar(plan, runs, currentTime);
 	const date = dates.includes(selected) ? selected : "";
 	const groups = [...grouped].filter(([day]) => !date || day === date);
 	const heading = new Intl.DateTimeFormat(language, { dateStyle: "long", timeZone: "UTC" });
@@ -116,7 +147,7 @@ export function RunHistory({
 												</span>
 											)}
 										</span>
-										<span className="scheduled-run-status" data-status={run.status}>
+										<span className="scheduled-run-status text-ui-12" data-status={run.status}>
 											{t(`scheduledTasks.${run.status}`)}
 										</span>
 									</>

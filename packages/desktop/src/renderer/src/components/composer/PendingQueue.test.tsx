@@ -116,6 +116,24 @@ it("引导只在传了 onSteer 时出现，撤回后位置由外层重排", () =
 	expect(onSteer).toHaveBeenCalledWith(pending("one"));
 });
 
+it("定时消息显示为待处理任务，只提供删除，普通消息仍可取回和引导", () => {
+	const alarm = { ...pending("定时指令"), source: "scheduled" as const };
+	const onDelete = vi.fn();
+	render([alarm, pending("人工消息")], { onRestore: vi.fn(), onSteer: vi.fn(), onDelete });
+	act(() => toggle()?.click());
+	const actions = (index: number) =>
+		actionButtons(index)
+			.filter((button) => !button.hasAttribute("data-stack-toggle"))
+			.map((button) => button.getAttribute("aria-label"));
+	expect(cards()[0]?.textContent).toContain("composer.pendingScheduled");
+	expect(cards()[0]?.textContent).toContain(alarm.text);
+	expect(actions(0)).toEqual(["composer.pendingDelete"]);
+	expect(cards()[1]?.textContent).not.toContain("composer.pendingScheduled");
+	expect(actions(1)).toEqual(["composer.pendingRestore", "composer.pendingSteer", "composer.pendingDelete"]);
+	act(() => actionButtons(0).at(-1)?.click());
+	expect(onDelete).toHaveBeenCalledExactlyOnceWith(alarm);
+});
+
 it("取回与删除各自只动被点的那一条", () => {
 	const onRestore = vi.fn();
 	const onDelete = vi.fn();

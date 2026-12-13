@@ -31,6 +31,7 @@ export type ScheduledDestination =
 			returnFocus?: HTMLElement;
 			runId?: string;
 			fromNotification?: boolean;
+			preparingRunId?: string;
 	  };
 
 interface ScheduledTasksState {
@@ -201,8 +202,13 @@ export function scheduledRunUnavailable(run: ScheduleRun): ScheduledUnavailable 
 }
 
 export async function verifyScheduledSessions(sessions: ScheduleSession[]) {
-	const unique = [...new Map(sessions.map((session) => [session.sessionId, session])).values()];
 	const result = new Map<string, ScheduledUnavailable | null>();
+	const stored = new Map<string, ScheduleSession>();
+	for (const session of sessions) {
+		if (session.preparingRunId) result.set(session.sessionId, null);
+		else stored.set(session.sessionId, session);
+	}
+	const unique = [...stored.values()];
 	for (let offset = 0; offset < unique.length; offset += 100) {
 		const references = unique.slice(offset, offset + 100);
 		const checks = await api().verifySessionCatalog({ references });
@@ -233,14 +239,50 @@ async function openChat(
 	owner = startNavigation(),
 ) {
 	const fail = (reason: ScheduledUnavailable) => {
-		if (run && from.page === "history") {
-			useScheduledTasksStore.setState({ destination: from, unavailable: { runId: run.id, reason } });
-		}
+		useScheduledTasksStore.setState({
+			destination: from,
+			unavailable: run && from.page === "history" ? { runId: run.id, reason } : null,
+		});
 		pushToast("warning", `scheduledTasks.${reason}`);
 	};
 	const unavailable = run ? scheduledRunUnavailable(run) : undefined;
 	if (unavailable || !session) {
 		fail(unavailable ?? "noSession");
+		return;
+	}
+	if (session.preparingRunId) {
+		// Do not ask the catalog to verify a planned path, or join an open
+		// flight blocked on the very dialog the user is trying to answer.
+		const destination: ScheduledDestination = {
+			page: "chat",
+			from,
+			returnFocus,
+			sessionId: session.sessionId,
+			preparingRunId: session.preparingRunId,
+			runId: run?.id,
+		};
+		useScheduledTasksStore.setState({ destination, unavailable: null });
+		const follow = (state: ScheduledTasksState) => {
+			if (state.destination !== destination || !isCurrent(owner)) return off();
+			const next = state.snapshot.runs.find(
+				(item) => item.id === destination.preparingRunId && item.planId === plan.id,
+			);
+			if (
+				!next?.session ||
+				next.session.sessionId !== session.sessionId ||
+				next.session.sessionFile !== session.sessionFile
+			) {
+				off();
+				return fail("noSession");
+			}
+			if (next.session.preparingRunId) return;
+			off();
+			const reason = scheduledRunUnavailable(next);
+			if (reason) return fail(reason);
+			void openChat(plan, next.session, from, returnFocus, run ? next : undefined, owner);
+		};
+		const off = useScheduledTasksStore.subscribe(follow);
+		follow(useScheduledTasksStore.getState());
 		return;
 	}
 	try {

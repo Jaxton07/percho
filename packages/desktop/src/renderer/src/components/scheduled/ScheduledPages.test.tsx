@@ -4,10 +4,16 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { useI18nStore } from "../../i18n";
-import { openScheduledRun, useScheduledTasksStore } from "../../stores/scheduled-tasks";
+import {
+	openScheduledPlanChat,
+	openScheduledPlans,
+	openScheduledRun,
+	useScheduledTasksStore,
+	verifyScheduledSessions,
+} from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
 import { RunHistory } from "./RunHistory";
-import { PlanCards } from "./ScheduledPages";
+import { PlanCards, targetForPlan } from "./ScheduledPages";
 
 const plan: ScheduledPlan = {
 	id: "brief",
@@ -85,6 +91,119 @@ it("pre-delivery failures explain the missing turn without opening a chat from h
 	}
 });
 
+it("reaches pending first-chat prompts from history and cards without opening a missing file or stealing focus later", async () => {
+	const previous = useScheduledTasksStore.getState();
+	const previousOpen = useSessionsStore.getState().openFromHistory;
+	const openChat = vi.fn(async () => ({ ok: true as const, latest: true as const }));
+	const session = { sessionId: "starting", sessionFile: "/starting.jsonl" };
+	const pending = { ...session, preparingRunId: "first-run" };
+	const run: ScheduleRun = {
+		id: "first-run",
+		planId: plan.id,
+		version: 1,
+		trigger: "manual",
+		dueAt: plan.anchorAt,
+		status: "approval",
+		session: pending,
+	};
+	const showPending = () =>
+		useScheduledTasksStore.setState({
+			snapshot: { plans: [{ ...plan, target: pending }], runs: [run], proposals: [] },
+		});
+	const publish = () =>
+		useScheduledTasksStore.setState({
+			snapshot: {
+				plans: [{ ...plan, target: session }],
+				runs: [{ ...run, status: "running", entryId: "turn", session }],
+				proposals: [],
+			},
+		});
+	execution.verifySessionCatalog.mockReset().mockResolvedValue([{ reference: session, status: "missing" }]);
+	useSessionsStore.setState({ openFromHistory: openChat as unknown as typeof previousOpen });
+	const button = document.createElement("button");
+	try {
+		showPending();
+		expect((await verifyScheduledSessions([pending])).get(session.sessionId)).toBeNull();
+		await openScheduledPlanChat(plan.id, pending, button);
+		expect(useScheduledTasksStore.getState().destination).toMatchObject({
+			page: "chat",
+			sessionId: session.sessionId,
+			preparingRunId: run.id,
+			from: { page: "plans" },
+		});
+		openScheduledPlans();
+		publish();
+		await Promise.resolve();
+		expect(openChat).not.toHaveBeenCalled();
+		expect(useScheduledTasksStore.getState().destination).toEqual({ page: "plans" });
+
+		showPending();
+		await openScheduledRun(plan.id, run.id, button);
+		expect(useScheduledTasksStore.getState().destination).toMatchObject({
+			page: "chat",
+			sessionId: session.sessionId,
+			preparingRunId: run.id,
+			from: { page: "history" },
+		});
+		expect(execution.verifySessionCatalog).not.toHaveBeenCalled();
+		expect(openChat).not.toHaveBeenCalled();
+		execution.verifySessionCatalog.mockResolvedValue([
+			{ reference: session, status: "present", meta: session },
+		]);
+		publish();
+		await vi.waitFor(() =>
+			expect(openChat).toHaveBeenCalledExactlyOnceWith(session.sessionFile, expect.any(Function)),
+		);
+		expect(useScheduledTasksStore.getState().destination).toMatchObject({
+			page: "chat",
+			sessionId: session.sessionId,
+			runId: run.id,
+			from: { page: "history" },
+		});
+		expect(useScheduledTasksStore.getState().destination).not.toHaveProperty("preparingRunId");
+		// React can still have the previous card callback when the IPC snapshot just changed.
+		openScheduledPlans();
+		openChat.mockClear();
+		await openScheduledPlanChat(plan.id, pending, button);
+		await vi.waitFor(() =>
+			expect(openChat).toHaveBeenCalledExactlyOnceWith(session.sessionFile, expect.any(Function)),
+		);
+	} finally {
+		useScheduledTasksStore.setState(previous);
+		useSessionsStore.setState({ openFromHistory: previousOpen });
+	}
+});
+
+it("a fresh task opens its last real chat, not a planned path left by a pre-delivery failure", () => {
+	const fresh = { ...plan, mode: "fresh" as const };
+	const run: ScheduleRun = {
+		id: "prior",
+		planId: plan.id,
+		version: 1,
+		trigger: "manual",
+		dueAt: plan.anchorAt,
+		session: { sessionId: "prior", sessionFile: "/prior.jsonl" },
+		status: "done",
+		entryId: "message",
+	};
+	const failed: ScheduleRun = {
+		...run,
+		id: "later",
+		dueAt: plan.anchorAt + 1000,
+		session: { sessionId: "empty", sessionFile: "/empty.jsonl" },
+		entryId: undefined,
+		status: "failed",
+	};
+	expect(targetForPlan(fresh, [run, failed])).toEqual(run.session);
+	expect(targetForPlan(fresh, [failed])).toBeUndefined();
+	const pending: ScheduleRun = {
+		...failed,
+		status: "approval",
+		session: { sessionId: "new", sessionFile: "/new.jsonl", preparingRunId: failed.id },
+	};
+	expect(targetForPlan(fresh, [run, pending])).toEqual(pending.session);
+});
+
 it("a never-run task offers history but cannot open or create an empty chat", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	useI18nStore.setState({ language: "en" });
@@ -123,6 +242,64 @@ it("a never-run task offers history but cannot open or create an empty chat", as
 	} finally {
 		await act(() => root.unmount());
 		host.remove();
+	}
+});
+
+it("an open history expires its oldest date at the plan's midnight after a DST change", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	vi.useFakeTimers();
+	// March 8 in Los Angeles runs from 08:00 UTC to 07:00 UTC the next day.
+	vi.setSystemTime(Date.UTC(2026, 2, 8, 8));
+	useI18nStore.setState({ language: "en" });
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	const oldest: ScheduleRun = {
+		id: "oldest",
+		planId: plan.id,
+		version: 1,
+		trigger: "manual",
+		status: "done",
+		dueAt: Date.UTC(2026, 1, 7, 20),
+		summary: "Oldest report",
+	};
+	try {
+		await act(() =>
+			root.render(
+				<RunHistory
+					plan={{ ...plan, timeZone: "America/Los_Angeles" }}
+					runs={[
+						oldest,
+						{ ...oldest, id: "recent", dueAt: Date.UTC(2026, 2, 7, 20), summary: "Recent report" },
+					]}
+					onRun={vi.fn()}
+				/>,
+			),
+		);
+		const button = (label: string) => {
+			const match = host.querySelector<HTMLButtonElement>(`button[aria-label*="${label}"]`);
+			assert(match, label);
+			return match;
+		};
+		await act(() => button("Filter by date").click());
+		await act(() => button("Previous month").click());
+		await act(() => button("February 7, 2026").click());
+		expect(host.textContent).toContain("Oldest report");
+		expect(host.textContent).not.toContain("Recent report");
+
+		await act(() => vi.advanceTimersByTime(23 * 60 * 60 * 1000 - 1));
+		expect(host.textContent).toContain("Oldest report");
+		await act(() => vi.advanceTimersByTime(1));
+		expect(host.textContent).not.toContain("Oldest report");
+		expect(host.textContent).toContain("Recent report");
+		await act(() => button("Filter by date").click());
+		expect(button("March 9, 2026").getAttribute("aria-current")).toBe("date");
+		await act(() => button("Previous month").click());
+		expect(button("February 7, 2026").getAttribute("aria-disabled")).toBe("true");
+	} finally {
+		await act(() => root.unmount());
+		host.remove();
+		vi.useRealTimers();
 	}
 });
 

@@ -27,7 +27,6 @@
 	border: 1px solid var(--color-border);
 	border-radius: 14px;
 	background: var(--color-surface);
-	font-size: var(--text-ui-14);
 }
 .scheduled-icon,
 .scheduled-add,
@@ -44,7 +43,7 @@
 	color: var(--color-ink-dim);
 }
 .scheduled-icon:hover,
-.scheduled-card-action:hover:not(:disabled) {
+.scheduled-card-action:not(.scheduled-chat-action):hover:not(:disabled) {
 	background: var(--color-hover);
 	color: var(--color-ink);
 }
@@ -79,10 +78,19 @@
 	flex: 1 1 0;
 	min-width: 0;
 	color: var(--color-ink-2);
-	font-size: var(--text-ui-12);
+	border-radius: 999px;
+	font-weight: 550;
 }
-.scheduled-card-action:disabled {
-	color: var(--color-ink-faint);
+.scheduled-chat-action {
+	background: var(--color-ink);
+	color: var(--color-on-ink);
+	border-color: transparent;
+}
+.scheduled-chat-action:hover:not(:disabled) {
+	opacity: 0.85;
+}
+.scheduled-chat-action:disabled {
+	opacity: 0.34;
 	cursor: not-allowed;
 }
 
@@ -141,10 +149,7 @@
 }
 .scheduled-run-status {
 	flex: none;
-	padding: 2px 7px;
-	border-radius: 6px;
-	background: var(--color-hover);
-	font-size: var(--text-ui-12);
+	white-space: nowrap;
 }
 .scheduled-run-status[data-status="done"] {
 	color: var(--color-ok);

@@ -352,6 +352,8 @@ export interface QuotaInfo {
 export interface PendingMessage {
 	id: string;
 	kind: "queue" | "steer";
+	/** 定时任务保留在 SDK 队列中，但不能以人工消息取回或引导。 */
+	source?: "scheduled";
 	text: string;
 	document?: ComposerDocument;
 	images: ImageInput[];

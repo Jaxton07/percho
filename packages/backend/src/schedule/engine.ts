@@ -21,14 +21,23 @@ import { createLogger } from "../log";
 
 const log = createLogger("schedule");
 
+export type CaptureScheduleDelivery = (result: {
+	planId: string;
+	runId: string;
+	status: ScheduleRun["status"];
+	taskEnabled: () => boolean;
+}) => (() => Promise<void>) | undefined;
+
 interface ScheduleEngineOptions {
 	dir: string;
 	now?: () => number;
 	dispatch: (plan: ScheduledPlan, run: ScheduleRun) => Promise<void>;
 	validate: (draft: ScheduleDraft, target?: ScheduleSession) => Promise<void>;
+	revokePermissions: (files: ReadonlyMap<string, string>) => Promise<void>;
 	recover?: (run: ScheduleRun) => Promise<Partial<ScheduleRun> | undefined>;
 	changed: () => void;
 	finished: (plan: ScheduledPlan, run: ScheduleRun) => void;
+	captureDelivery?: CaptureScheduleDelivery;
 }
 
 interface DirectoryIdentity {
@@ -120,7 +129,6 @@ function applyRunPatch(
 			throw new Error("Cannot change the scheduled run's session");
 		}
 		run.session ??= patch.session;
-		if (plan.mode === "dedicated") plan.target ??= patch.session;
 	}
 	const awaitingStart =
 		run.status === "approval" && run.startedAt === undefined && patch.startedAt === undefined;
@@ -131,6 +139,14 @@ function applyRunPatch(
 	run.entryId ??= patch.entryId;
 	run.messageTimestamp ??= patch.messageTimestamp;
 	run.settings ??= patch.settings;
+	// An SDK session file is only a planned path until its first message.
+	// Keep the reference for recovery, but don't lock a plan to an empty chat.
+	if (
+		plan.mode === "dedicated" &&
+		run.session &&
+		(run.entryId || run.startedAt !== undefined || run.status === "done")
+	)
+		plan.target ??= run.session;
 	if (patch.summary !== undefined) run.summary = patch.summary;
 	if (terminal(run)) run.endedAt = patch.endedAt ?? now;
 }
@@ -196,7 +212,11 @@ const instant = (value: unknown): value is number =>
 	typeof value === "number" && Number.isSafeInteger(value) && Math.abs(value) <= 8.64e15;
 const version = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
 const sessionRef = (value: ScheduleSession): boolean =>
-	!!value && nonEmpty(value.sessionId) && nonEmpty(value.sessionFile) && isAbsolute(value.sessionFile);
+	!!value &&
+	value.preparingRunId === undefined &&
+	nonEmpty(value.sessionId) &&
+	nonEmpty(value.sessionFile) &&
+	isAbsolute(value.sessionFile);
 
 function parseState(raw: string): State {
 	const data = JSON.parse(raw) as State;
@@ -494,6 +514,7 @@ export class ScheduleEngine {
 		const next = structuredClone(this.state);
 		const now = this.now();
 		let changed = false;
+		const uncertain = new Set<string>();
 		for (const run of next.runs) {
 			if (terminal(run) || next.pending[run.id]) continue;
 			const plan = requirePlan(next, run.planId);
@@ -506,6 +527,7 @@ export class ScheduleEngine {
 			}
 			if (!terminal(run)) {
 				run.status = "unknown";
+				uncertain.add(plan.id);
 				run.endedAt = now;
 				run.summary = scheduleIssue("unverified");
 				if (
@@ -519,6 +541,15 @@ export class ScheduleEngine {
 				this.skipApprovalBacklog(next, plan, now);
 			}
 			changed = true;
+		}
+		// A safe-to-replay claim can still repeat the effects of *another* run
+		// whose outcome is unknown. Stop those claims in the same recovery commit.
+		for (const run of next.runs) {
+			if (!next.pending[run.id] || !uncertain.has(run.planId)) continue;
+			delete next.pending[run.id];
+			run.status = "stopped";
+			run.endedAt = now;
+			run.summary = scheduleIssue("heldForReview");
 		}
 		for (const plan of next.plans) {
 			if (plan.status !== "active") continue;
@@ -656,6 +687,24 @@ export class ScheduleEngine {
 
 	patchRun(runId: string, input: Partial<ScheduleRun>): Promise<void> {
 		const patch = structuredClone(input);
+		// Capture delivery eligibility at live settlement, before waiting for the write queue.
+		let deliver: ReturnType<CaptureScheduleDelivery>;
+		if (this.options.captureDelivery && patch.status && settled(patch.status)) {
+			const current = this.state.runs.find((run) => run.id === runId);
+			if (current && !terminal(current)) {
+				const { planId } = current;
+				try {
+					deliver = this.options.captureDelivery({
+						planId,
+						runId,
+						status: patch.status,
+						taskEnabled: () => this.state.plans.some((plan) => plan.id === planId && plan.notify),
+					});
+				} catch (error) {
+					log.warn("Could not capture scheduled run delivery", error);
+				}
+			}
+		}
 		return this.serial(async () => {
 			this.requireOwner();
 			const next = structuredClone(this.state);
@@ -674,8 +723,26 @@ export class ScheduleEngine {
 				} catch (error) {
 					log.warn("Could not publish scheduled run result", error);
 				}
+				if (deliver) {
+					try {
+						void deliver().catch((error) => log.warn("Could not deliver scheduled run result", error));
+					} catch (error) {
+						log.warn("Could not deliver scheduled run result", error);
+					}
+				}
 			}
 		});
+	}
+
+	/** Clear prior chat grants before publishing a downgrade or detaching the chats.
+	 * The two stores cannot commit atomically: interruption must leave the stricter
+	 * session control, never a default plan with a surviving durable grant. */
+	private async revokeGrants(plan: ScheduledPlan) {
+		const files = new Map<string, string>();
+		if (plan.target) files.set(plan.target.sessionId, plan.target.sessionFile);
+		for (const run of this.state.runs)
+			if (run.planId === plan.id && run.session) files.set(run.session.sessionId, run.session.sessionFile);
+		if (files.size) await this.options.revokePermissions(files);
 	}
 
 	updateSettings(planId: string, input: Partial<ScheduleSettings>): Promise<void> {
@@ -684,10 +751,13 @@ export class ScheduleEngine {
 			this.requireOwner();
 			const next = structuredClone(this.state);
 			const plan = requirePlan(next, planId);
+			if (plan.status === "deleted") throw new Error(scheduleIssue("notFound"));
 			if (plan.mode === "wake") throw new Error("A wake-up uses the original chat's settings");
 			const current = settingsFields(plan.settings);
 			const settings = settingsFields({ ...current, ...patch });
 			if (isDeepStrictEqual(current, settings)) return;
+			if (current.permission === "fullAccess" && settings.permission === "default")
+				await this.revokeGrants(plan);
 			plan.settings = settings;
 			plan.version++;
 			await this.commit(next);
@@ -797,6 +867,8 @@ export class ScheduleEngine {
 			target,
 			problem: previous?.problem,
 		};
+		if (previous?.settings?.permission === "fullAccess" && plan.settings?.permission === "default")
+			await this.revokeGrants(previous);
 		if (previous) next.plans[next.plans.indexOf(previous)] = plan;
 		else next.plans.push(plan);
 		next.directories[id] = identity;
@@ -846,6 +918,9 @@ export class ScheduleEngine {
 						break;
 					case "end":
 					case "delete":
+						// Reconcile interrupted downgrades from earlier versions before ownership ends.
+						if (command.action === "delete" && plan.settings?.permission === "default")
+							await this.revokeGrants(plan);
 						plan.status = command.action === "end" ? "ended" : "deleted";
 						plan.nextAt = undefined;
 						plan.problem = undefined;

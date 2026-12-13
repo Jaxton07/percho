@@ -3,7 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { type Translate, useI18nStore, useT } from "../../i18n";
 import { formatScheduledTime, scheduleDiagnostic } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import type { ScheduledUnavailable } from "../../stores/scheduled-tasks";
+import { type ScheduledUnavailable, scheduledRunUnavailable } from "../../stores/scheduled-tasks";
 import { ClockIcon, FilterIcon, MoreIcon, PlusIcon, SearchIcon } from "../icons";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import { Tooltip } from "../ui/Tooltip";
@@ -39,7 +39,9 @@ export function targetForPlan(
 	if (plan.mode !== "fresh") return plan.target;
 	return runs.reduce<ScheduleRun | undefined>(
 		(latest, run) =>
-			run.planId === plan.id && run.session && (!latest || run.dueAt >= latest.dueAt) ? run : latest,
+			run.planId === plan.id && !scheduledRunUnavailable(run) && (!latest || run.dueAt >= latest.dueAt)
+				? run
+				: latest,
 		undefined,
 	)?.session;
 }
@@ -215,7 +217,7 @@ export function PlanCards({
 					const rule = ruleText(plan, t, language);
 					const chatReason = reason ? t(`scheduledTasks.${reason}`) : undefined;
 					return (
-						<article key={plan.id} className="scheduled-card">
+						<article key={plan.id} className="scheduled-card text-ui-14">
 							<header className="flex min-w-0 items-center gap-2">
 								<ClockIcon size={16} className="shrink-0 text-ink-dim" />
 								<CardHint label={plan.name} className="min-w-0 flex-1">
@@ -244,7 +246,7 @@ export function PlanCards({
 								<CardHint label={chatReason} className="min-w-0 flex-1">
 									<button
 										type="button"
-										className="scheduled-card-action w-full"
+										className="scheduled-card-action scheduled-chat-action w-full text-ui-12"
 										disabled={Boolean(reason)}
 										aria-description={chatReason}
 										onClick={(e) => target && onChat(plan.id, target, e.currentTarget)}
@@ -254,7 +256,7 @@ export function PlanCards({
 								</CardHint>
 								<button
 									type="button"
-									className="scheduled-card-action"
+									className="scheduled-card-action text-ui-12"
 									onClick={(e) => onHistory(plan.id, e.currentTarget)}
 								>
 									{t("scheduledTasks.history")}

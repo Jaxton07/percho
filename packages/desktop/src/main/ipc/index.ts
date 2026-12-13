@@ -7,11 +7,7 @@ import { initializeNativeNotifications, nativeNotifications } from "../native-no
 import { remoteConnectionManager } from "../remote-connection";
 import { logRendererRemoteDiagnostic } from "../remote-diagnostics";
 import { discoverSshAliases } from "../ssh-config";
-import {
-	initializeTaskNotifications,
-	notifyScheduledRunFinished,
-	observeTaskNotification,
-} from "../task-notifications";
+import { initializeTaskNotifications, observeTaskNotification } from "../task-notifications";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
 import type { UiPluginManager } from "../ui-plugins/manager";
 import { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
@@ -39,12 +35,6 @@ export function registerIpc(
 	initializeNativeNotifications();
 	initializeTaskNotifications();
 	nativeNotifications.restoreEnabled(async () => (await loadUiState())?.taskNotificationsEnabled ?? true);
-	const unsubscribeScheduledNotifications = backend.onScheduledRunFinished((finished) => {
-		void notifyScheduledRunFinished(finished).catch(() =>
-			console.warn("Scheduled task notification unavailable"),
-		);
-	});
-	app.once("before-quit", unsubscribeScheduledNotifications);
 	const trust = new UiWorkbenchTrust(
 		loadUiPluginsConfig,
 		(names) => uiPluginsManager.updateConfig({ kind: "trust-workbench", names }),

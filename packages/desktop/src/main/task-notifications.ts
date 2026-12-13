@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import {
 	type EnvironmentRef,
 	IpcChannels,
-	type ScheduledPlan,
 	type ScheduleRun,
 	type SessionEventEnvelope,
 	type SessionMeta,
@@ -90,23 +89,30 @@ export function observeTaskNotification(
 	}
 }
 /** Live settlement only. Replaying a schedule snapshot never enters this path. */
-export async function notifyScheduledRunFinished({
-	plan,
-	run,
+export function captureScheduledRunNotification({
+	planId,
+	runId,
+	status,
+	taskEnabled,
 }: {
-	plan: Pick<ScheduledPlan, "id" | "notify">;
-	run: ScheduleRun;
-}): Promise<void> {
+	planId: string;
+	runId: string;
+	status: ScheduleRun["status"];
+	taskEnabled: () => boolean;
+}): (() => Promise<void>) | undefined {
 	const kinds = { done: "completed", failed: "failed", unknown: "unknown" } as const;
-	const { status } = run;
 	if (status !== "done" && status !== "failed" && status !== "unknown") return;
-	if (!plan.notify || !isBackground()) return;
-	await nativeNotifications.ready;
-	if (!nativeNotifications.enabled || !isBackground()) return;
-	await nativeNotifications.send(kinds[status], () =>
-		// Use history's access checks and fallback even if the result no longer has a session.
-		taskNotificationNavigation.click({ planId: plan.id, runId: run.id }, () => true),
-	);
+	const eligible = () => taskEnabled() && nativeNotifications.enabled && isBackground();
+	if (!eligible()) return;
+	return async () => {
+		if (!eligible()) return;
+		await nativeNotifications.ready;
+		if (!eligible()) return;
+		await nativeNotifications.send(kinds[status], () =>
+			// Use history's access checks and fallback even if the result no longer has a session.
+			taskNotificationNavigation.click({ planId, runId }, () => true),
+		);
+	};
 }
 export function setTaskNotificationNavigationReady(
 	{ ready }: { ready: boolean },

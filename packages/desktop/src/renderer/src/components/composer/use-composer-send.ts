@@ -13,6 +13,7 @@ import { useT } from "../../i18n";
 import { isRetiredRemoteDailyCwd } from "../../lib/daily";
 import { steerPendingMessage } from "../../lib/pending-queue";
 import { assertSessionCanSend, RemoteOperationBlocked } from "../../lib/remote-operation-feedback";
+import { scheduleDiagnostic } from "../../lib/scheduled-display";
 import {
 	appendDraftInput,
 	type DraftEntry,
@@ -83,15 +84,11 @@ export function useComposerSend(options: UseComposerSendOptions) {
 							: undefined,
 			},
 		}));
-	const setOperationError = (error: unknown, key: string) =>
-		setError(
-			error instanceof RemoteOperationBlocked
-				? error
-				: error instanceof Error
-					? error.message
-					: String(error),
-			key,
-		);
+	const setOperationError = (error: unknown, key: string) => {
+		if (error instanceof RemoteOperationBlocked) return setError(error, key);
+		const message = error instanceof Error ? error.message : String(error);
+		setError(scheduleDiagnostic(t, message) ?? message, key);
+	};
 	const setPending = (key: string, pending: boolean) =>
 		useDraftStore.setState((s) => {
 			const next = { ...s.pendingBySession };

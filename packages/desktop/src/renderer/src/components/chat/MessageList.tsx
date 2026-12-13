@@ -697,6 +697,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	useEffect(() => {
 		const onReadingKey = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+			if (scrollRef.current?.closest("[inert]")) return;
 			if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) return;
 			const target = event.target;
 			if (
@@ -717,6 +718,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		const onKey = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return;
 			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+			if (scrollRef.current?.closest("[inert]")) return;
 			const target = event.target;
 			if (target instanceof HTMLElement && target.isContentEditable && target.textContent) return;
 			if ((target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) && target.value)

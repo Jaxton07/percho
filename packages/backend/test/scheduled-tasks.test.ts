@@ -586,6 +586,72 @@ test("stopping a busy chat restores only human input, not a withdrawn scheduled 
 	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("stopped"));
 });
 
+test("a scheduled reply cut off at its output limit does not own the next human reply", async () => {
+	const { sessionId, ids } = await alarms();
+	const release = Promise.withResolvers<void>();
+	const replies: [string | undefined, boolean][] = [];
+	const finished = vi.fn();
+	let settlements = 0;
+	backend.onScheduledRunFinished(finished);
+	backend.onEvent((id, event) => {
+		if (id !== sessionId) return;
+		if (event.type === "agent_settled") settlements++;
+		if (event.type === "turn_end" && event.message.role === "assistant") {
+			const text = event.message.content.find((part) => part.type === "text")?.text;
+			replies.push([text, backend.isScheduledSessionRunning(id)]);
+		}
+	});
+	fake.stream.mockClear().mockImplementationOnce(async (model) => {
+		await release.promise;
+		const message = await reply([{ type: "text", text: "Truncated check" }]).result();
+		message.stopReason = "length";
+		message.usage.output = model.maxTokens;
+		message.usage.totalTokens = message.usage.input + message.usage.output;
+		const stream = createAssistantMessageEventStream();
+		stream.push({ type: "done", reason: "length", message });
+		return stream;
+	});
+	fake.stream.mockImplementationOnce(() => reply([{ type: "text", text: "Independent human answer" }]));
+	try {
+		await run(ids[0]);
+		await wait(() => expect(fake.stream).toHaveBeenCalledTimes(1));
+		await api.prompt({ sessionId, text: "Independent human question" });
+	} finally {
+		release.resolve();
+	}
+	await wait(() => expect(finished).toHaveBeenCalledTimes(1));
+	expect((await api.getSchedule()).runs[0]).toMatchObject({
+		status: "failed",
+		summary: "SCHEDULE:outputLimit",
+	});
+	expect(settlements).toBe(1);
+	// These are the ownership flags consumed by the ordinary chat notification observer.
+	expect(replies).toEqual([
+		["Truncated check", true],
+		["Independent human answer", false],
+	]);
+});
+
+test("only the active scheduled request receives reporting instructions and its exact plan id", async () => {
+	const plan = await create();
+	await run(plan.id);
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const session = (await api.getSchedule()).runs[0]?.session;
+	assert(session);
+	const request = (index: number) =>
+		JSON.stringify(
+			fake.stream.mock.calls[index]?.[1].messages
+				.filter((m: { role: string }) => m.role === "system")
+				.map((m: { content: unknown }) => m.content),
+		);
+	expect(request(0)).toContain("report_schedule_failure");
+	expect(request(0)).toContain(plan.id);
+	expect(readFileSync(session.sessionFile, "utf8")).not.toContain("Scheduled run for planId");
+	await api.prompt({ sessionId: session.sessionId, text: "Can you explain that?" });
+	await wait(() => expect(fake.stream).toHaveBeenCalledTimes(2));
+	expect(request(1)).not.toContain("report_schedule_failure");
+});
+
 test("a verified inability to complete a check is not a successful bad-news report", async () => {
 	const plan = await create();
 	invoke("report_schedule_failure", { planId: plan.id, reason: "Unable to access CI" });
@@ -662,6 +728,92 @@ test("changing permission while an old result is unloaded revokes its grant even
 	expect(await api.getPermissionMode({ sessionId: target.sessionId })).toBe("default");
 });
 
+test.each([
+	["session_start", "dedicated"],
+	["before_agent_start", "dedicated"],
+	["session_start", "fresh"],
+	["before_agent_start", "fresh"],
+] as const)("%s prompts are reachable before the first %s scheduled chat is on disk", async (event, mode) => {
+	const extensions = join(getAgentDir(), "extensions");
+	mkdirSync(extensions, { recursive: true });
+	writeFileSync(
+		join(extensions, "startup.ts"),
+		`export default function(pi) {
+		pi.on("${event}", async (_e,ctx) => { await ctx.ui.confirm("Continue?", "Check changes") });
+	}`,
+	);
+	const plan = await create(mode);
+	const admission = run(plan.id);
+	await wait(() => expect(backend.getPendingInteractions().dialogs).toHaveLength(1));
+	const request = backend.getPendingInteractions().dialogs[0];
+	assert(request);
+	try {
+		await vi.waitFor(
+			async () => {
+				const { plans, runs } = await api.getSchedule();
+				expect(runs[0]?.status).toBe("approval");
+				expect(runs[0]?.session).toMatchObject({ sessionId: request.sessionId, preparingRunId: runs[0]?.id });
+				const session = runs[0]?.session;
+				assert(session);
+				expect(plans[0]?.target).toEqual(mode === "fresh" ? undefined : session);
+				expect(existsSync(session.sessionFile)).toBe(false);
+			},
+			{ timeout: 2000 },
+		);
+		expect(fake.stream).not.toHaveBeenCalled();
+	} finally {
+		backend.respondExtensionDialog(request.id, { confirmed: true });
+		await admission;
+	}
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const { plans, runs } = await api.getSchedule();
+	expect(runs[0]?.session?.preparingRunId).toBeUndefined();
+	expect(runs[0]?.session?.sessionId).toBe(request.sessionId);
+	expect(plans[0]?.target).toEqual(mode === "fresh" ? undefined : runs[0]?.session);
+	expect(fake.stream).toHaveBeenCalledTimes(1);
+});
+
+test("a second manual trigger while the first is preparing keeps one real dedicated chat accessible", async () => {
+	const extensions = join(getAgentDir(), "extensions");
+	mkdirSync(extensions, { recursive: true });
+	writeFileSync(
+		join(extensions, "startup.ts"),
+		`export default function(pi) {
+		let asked = false;
+		pi.on("before_agent_start",async(_e,ctx)=>{
+			if(!asked) {asked=true;await ctx.ui.confirm("Continue?","Check changes");}
+		});
+	}`,
+	);
+	const neverFinishEarly = Promise.withResolvers<void>();
+	fake.stream.mockImplementationOnce(async () => {
+		await neverFinishEarly.promise;
+		return reply();
+	});
+	const plan = await create();
+	await run(plan.id);
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("approval"));
+	const question = backend.getPendingInteractions().dialogs[0];
+	assert(question);
+	try {
+		const queued = await run(plan.id);
+		expect(queued.runs.map((item) => item.session?.sessionId)).toEqual([
+			question.sessionId,
+			question.sessionId,
+		]);
+		backend.respondExtensionDialog(question.id, { confirmed: true });
+		await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("running"));
+		const { plans, runs } = await api.getSchedule();
+		expect(plans[0]?.target).toEqual(runs[0]?.session);
+		expect(runs[1]?.session).toEqual(runs[0]?.session);
+	} finally {
+		neverFinishEarly.resolve();
+	}
+	await wait(async () =>
+		expect((await api.getSchedule()).runs.map((item) => item.status)).toEqual(["done", "done"]),
+	);
+});
+
 test("a pre-request extension dialog belongs to the pending run; revoked trust wins before consumption", async () => {
 	const extensions = join(getAgentDir(), "extensions");
 	mkdirSync(extensions, { recursive: true });
@@ -684,6 +836,47 @@ test("a pre-request extension dialog belongs to the pending run; revoked trust w
 	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("failed"));
 	expect((await api.getSchedule()).plans[0]?.status).toBe("paused");
 	expect(fake.stream).not.toHaveBeenCalled();
+	// No message was published. A planned file name must not become a permanently missing target.
+	expect((await api.getSchedule()).plans[0]?.target).toBeUndefined();
+	new ProjectTrustStore(getAgentDir()).set(cwd, true);
+	await api.scheduleCommand({ command: { action: "resume", planId: plan.id } });
+	await run(plan.id);
+	await wait(() => expect(requests).toHaveLength(2));
+	assert(requests[1]);
+	backend.respondExtensionDialog(requests[1], { confirmed: true });
+	await wait(async () => expect((await api.getSchedule()).runs[1]?.status).toBe("done"));
+	expect(fake.stream).toHaveBeenCalledTimes(1);
+});
+
+test("a crash between plan downgrade and grant cleanup cannot restore full access when detaching a result", async () => {
+	const plan = await create("fresh");
+	await run(plan.id);
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const target = (await api.getSchedule()).runs[0]?.session;
+	assert(target);
+	await api.setPermissionMode({ sessionId: target.sessionId, mode: "fullAccess" });
+	await backend.shutdown();
+
+	// Crash fixture: the plan was durably downgraded but the old chat's controls still hold its grant.
+	const file = join(getAgentDir(), "scheduled-tasks.json");
+	const saved = JSON.parse(readFileSync(file, "utf8"));
+	saved.plans[0].settings.permission = "default";
+	saved.plans[0].version++;
+	writeFileSync(file, JSON.stringify(saved));
+	backend = new PiBackend({ projectTrust: false });
+	await backend.startSchedules();
+	api = createExecutionHandlers(backend);
+	await api.scheduleCommand({ command: { action: "delete", planId: plan.id } });
+	await backend.shutdown();
+	backend = new PiBackend({ projectTrust: false });
+	await backend.startSchedules();
+	api = createExecutionHandlers(backend);
+	await api.openSession({ filePath: target.sessionFile });
+	expect(await api.getPermissionMode({ sessionId: target.sessionId })).toBe("default");
+
+	// Once detached, the chat can still receive an explicit independent grant.
+	await api.setPermissionMode({ sessionId: target.sessionId, mode: "fullAccess" });
+	expect(await api.getPermissionMode({ sessionId: target.sessionId })).toBe("fullAccess");
 });
 
 test("editing task permission revokes the old chat's durable full-access grant even after plan deletion", async () => {

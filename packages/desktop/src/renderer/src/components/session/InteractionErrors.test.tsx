@@ -133,6 +133,41 @@ it("远端等待连接时不能应答", async () => {
 	expect(api.respondPermission).not.toHaveBeenCalled();
 	expect(container.textContent).toContain("remote.waitingForConnection");
 });
+it("浏览任务列表或历史时，屏幕外的审批卡不能响应快捷键；回到聊天后才能应答", async () => {
+	useTranscriptStore.setState({
+		bySession: {
+			fixture: {
+				...emptyTranscript(),
+				pendingPermissions: [
+					{ id: "approval", sessionId: "fixture", title: "permission", message: "risk", kind: "other" },
+				],
+				pendingDialogs: [],
+			},
+		},
+	});
+	const show = (hidden: boolean) =>
+		act(() =>
+			root.render(
+				<div inert={hidden}>
+					<ApprovalDock sessionId="fixture" />
+				</div>,
+			),
+		);
+	const key = (key: string) =>
+		act(async () => {
+			document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+		});
+	await show(false);
+	await show(true);
+	await key("a");
+	await key("Enter");
+	await key("Escape");
+	expect(api.respondPermission).not.toHaveBeenCalled();
+	await show(false);
+	await key("Enter");
+	expect(api.respondPermission).toHaveBeenCalledExactlyOnceWith({ requestId: "approval", answer: "allow" });
+});
+
 it("审批提交失败保留请求和原按钮，成功才移除", async () => {
 	useTranscriptStore.setState({
 		bySession: {
