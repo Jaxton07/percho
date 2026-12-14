@@ -74,8 +74,11 @@ test.each(["tool-cancel", "user-cancel", "parent-stop-reopen"])(
 			await app.run(parent.sessionId, "Create an interruptible child");
 			await started.promise;
 			const first = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
-			if (interruption === "tool-cancel") await app.run(parent.sessionId, "CANCEL_INTERRUPTED");
-			else
+			if (interruption === "tool-cancel") {
+				await app.run(parent.sessionId, "CANCEL_INTERRUPTED");
+				expect(JSON.stringify(receipt?.content)).toContain("stopped");
+				expect(JSON.stringify(receipt?.content)).toContain("not rolled back");
+			} else
 				await app.backend.abort(
 					interruption === "user-cancel" ? (first?.childSessionId as string) : parent.sessionId,
 				);
@@ -101,6 +104,8 @@ test.each(["tool-cancel", "user-cancel", "parent-stop-reopen"])(
 			await writeFile(join(app.cwd, "interrupted.txt"), "Changed file must not be read again");
 			await app.run(parent.sessionId, "RESUME_INTERRUPTED explicitly from the saved context");
 			expect(receipt?.isError, JSON.stringify(receipt)).toBe(false);
+			expect(JSON.stringify(receipt?.content)).toContain("saved context");
+			expect(JSON.stringify(receipt?.content)).toContain("may queue");
 			await expect
 				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0])
 				.toMatchObject({
@@ -222,9 +227,15 @@ test("cancelling a never-started queued task does not turn a later send into an 
 		await app.run(parent.sessionId, "QUEUE_SIXTH");
 		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[5]?.status).toBe("queued");
 		await app.run(parent.sessionId, "CANCEL_QUEUED");
+		expect(JSON.stringify(receipt?.content)).toContain("withdrawn");
+		expect(JSON.stringify(receipt?.content)).not.toContain("resume in the saved");
+		await app.run(parent.sessionId, "CANCEL_QUEUED");
+		expect(JSON.stringify(receipt?.content)).toContain("already-ended");
 		await app.run(parent.sessionId, "SEND_QUEUED");
 		expect(receipt?.isError).toBe(true);
 		expect(JSON.stringify(receipt?.content)).toContain("Saved child context is unavailable");
+		expect(JSON.stringify(receipt?.content)).toContain("A6");
+		expect(JSON.stringify(receipt?.content)).toContain("prior changes");
 		expect(started).toBe(5);
 		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[5]).toMatchObject({
 			shortId: "A6",
@@ -610,6 +621,7 @@ test("two accepted messages steer only their target after its real permission-bl
 			{ mode: "steer", delivery: "accepted", round: 1 },
 		]);
 		expect(new Set(parsed.map((r) => r.receiptId)).size).toBe(2);
+		for (const receipt of parsed) expect(receipt.next).toMatch(/current tools.*not proof/i);
 		expect(app.requests.filter((c) => userContains(c, "CHILD_TARGET"))).toHaveLength(1);
 		expect(app.backend.getPendingInteractions().permissions[0].id).toBe(permission.id);
 		app.backend.respondPermission(permission.id, "allow");

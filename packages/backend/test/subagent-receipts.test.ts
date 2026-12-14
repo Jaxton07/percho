@@ -1,0 +1,162 @@
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { SessionBaseline, SessionMeta } from "@percho/shared";
+import { expect, test } from "vitest";
+import { runtimeLoopback } from "./helpers/runtime-loopback";
+import {
+	callReply,
+	isParentReport,
+	lastUser,
+	lastUserIndex,
+	latch,
+	textReply,
+	workflow,
+} from "./helpers/subagent-workflow";
+
+function body(message: ToolResultMessage) {
+	const block = message.content[0];
+	if (block?.type !== "text") throw new Error("Missing tool receipt");
+	return block.text;
+}
+
+test("one batch lists the shared allowance once and identifies each accepted round", async () => {
+	const release = latch();
+	let receipt: ToolResultMessage | undefined;
+	const app = await workflow(async (ctx) => {
+		if (lastUser(ctx).includes("CHILD_HOLD")) {
+			await release.promise;
+			return textReply("child result");
+		}
+		const result = ctx.messages.find((m) => m.role === "toolResult");
+		if (result) {
+			receipt = result;
+			return textReply("do independent work");
+		}
+		return callReply("subagent", {
+			tasks: Array.from({ length: 5 }, (_, i) => ({ title: `Review ${i}`, task: `CHILD_HOLD ${i}` })),
+		});
+	});
+	try {
+		const { sessionId } = await app.create();
+		await app.run(sessionId, "delegate reviews");
+		if (!receipt) throw new Error("Missing acceptance");
+		const message = body(receipt);
+		console.info("batch bytes", Buffer.byteLength(message));
+		expect(message.match(/Effective tool allowance/g)).toHaveLength(1);
+		for (let i = 1; i <= 5; i++) {
+			expect(message).toMatch(new RegExp(`A${i}.*Review ${i - 1}.*queued.*round 1`));
+		}
+		expect(message).toContain("automatically");
+		expect((receipt.details as { results: unknown[] }).results).toHaveLength(5);
+	} finally {
+		release.resolve();
+		await app.close();
+	}
+});
+
+test("listing 30 historical delegations stays compact while an owned round remains inspectable", async () => {
+	const receipts: ToolResultMessage[] = [];
+	const report = `Diagnostic result ${"x".repeat(2300)}`;
+	const app = await workflow((ctx) => {
+		if (lastUser(ctx).includes("CHILD_REPORT")) return textReply(report);
+		if (ctx.messages.slice(-1).some(isParentReport)) return textReply("reviewed");
+		const result = ctx.messages.slice(lastUserIndex(ctx) + 1).find((m) => m.role === "toolResult");
+		if (result) {
+			if (result.toolName === "subagent_status") receipts.push(result);
+			return textReply("parent free");
+		}
+		if (lastUser(ctx).includes("LIST")) return callReply("subagent_status", {}, "list");
+		if (lastUser(ctx).includes("DETAIL"))
+			return callReply("subagent_status", { id: "A1", round: 1 }, "detail");
+		return callReply(
+			"subagent",
+			{ tasks: Array.from({ length: 5 }, (_, i) => ({ title: `Review ${i}`, task: "CHILD_REPORT" })) },
+			lastUser(ctx),
+		);
+	});
+	try {
+		const { sessionId } = await app.create();
+		for (let batch = 1; batch <= 6; batch++) {
+			await app.run(sessionId, `batch ${batch}`);
+			await expect
+				.poll(
+					() =>
+						app.backend.getSessionBaseline(sessionId).transcript.subagents?.filter((r) => r.status === "done")
+							.length,
+					{ timeout: 8000 },
+				)
+				.toBe(5 * batch);
+			await expect.poll(() => app.backend.getSessionBaseline(sessionId).transcript.agentActive).toBe(false);
+		}
+		await app.run(sessionId, "LIST");
+		await app.run(sessionId, "DETAIL");
+		const list = body(receipts[0]);
+		console.info("list bytes", Buffer.byteLength(list));
+		expect(Buffer.byteLength(list)).toBeLessThan(6000);
+		expect(JSON.parse(list)).toMatchObject({
+			total: 30,
+			counts: { done: 30 },
+			runs: expect.arrayContaining([expect.objectContaining({ shortId: "A30", round: 1, status: "done" })]),
+		});
+		expect(list).not.toContain("Diagnostic result");
+		expect(JSON.parse(body(receipts[receipts.length - 1]))[0].report).toBe(report);
+		expect((receipts[0].details as { runs: unknown[] }).runs).toHaveLength(30);
+	} finally {
+		await app.close();
+	}
+}, 30000);
+
+test("remote execution can inspect a saved report after reconnect without re-running its child", async () => {
+	const proof = "Unverified change requiring review";
+	let children = 0;
+	const app = await workflow((ctx) => {
+		if (lastUser(ctx).includes("CHILD_REMOTE")) {
+			children++;
+			return textReply(proof);
+		}
+		if (ctx.messages.some(isParentReport) && !lastUser(ctx).includes("LIST")) return textReply("reviewed");
+		if (ctx.messages.slice(lastUserIndex(ctx) + 1).some((m) => m.role === "toolResult"))
+			return textReply("checked");
+		if (lastUser(ctx).includes("LIST")) return callReply("subagent_status", {}, "remote-list");
+		return callReply("subagent", { title: "Remote", task: "CHILD_REMOTE" });
+	});
+	let remote = runtimeLoopback(app.backend, app.agentDir);
+	try {
+		await remote.client.attach("before");
+		const { sessionId, sessionFile } = (await remote.client.invoke("createSession", {
+			options: { cwd: app.cwd, provider: "async-fixture", modelId: "fixture" },
+		})) as SessionMeta;
+		await remote.client.invoke("prompt", { sessionId, text: "review" });
+		await expect
+			.poll(() => app.requests.some((ctx) => ctx.messages.some(isParentReport)), { timeout: 5000 })
+			.toBe(true);
+		await expect
+			.poll(() => remote.client.invoke("closeSession", { sessionId, intent: "gc" }), { timeout: 5000 })
+			.toMatchObject({ closed: true });
+		remote.close();
+		remote = runtimeLoopback(app.backend, app.agentDir);
+		await remote.client.attach("after");
+		await remote.client.invoke("openSession", { filePath: sessionFile });
+		const baseline = (await remote.client.invoke("getSessionBaseline", { sessionId })) as SessionBaseline;
+		expect(baseline.transcript.subagents).toMatchObject([{ shortId: "A1", round: 1, report: proof }]);
+		await remote.client.invoke("prompt", { sessionId, text: "LIST" });
+		await expect
+			.poll(
+				() =>
+					app.requests.some((c) =>
+						c.messages.some((m) => m.role === "toolResult" && m.toolCallId === "remote-list"),
+					),
+				{ timeout: 5000 },
+			)
+			.toBe(true);
+		const result = app.requests
+			.flatMap((c) => c.messages)
+			.find((m) => m.role === "toolResult" && m.toolCallId === "remote-list");
+		if (result?.role !== "toolResult") throw new Error("missing list");
+		expect(JSON.parse(body(result))).toMatchObject({ total: 1, counts: { done: 1 } });
+		expect(body(result)).not.toContain(proof);
+		expect(children).toBe(1);
+	} finally {
+		remote.close();
+		await app.close();
+	}
+}, 20000);

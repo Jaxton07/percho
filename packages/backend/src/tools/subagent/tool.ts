@@ -1,9 +1,31 @@
 import { type AgentToolResult, defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { type Static, Type } from "typebox";
+import { type Static, type TSchema, Type } from "typebox";
 import { confirmProjectAgents, DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
 import type { SubagentGroup } from "./group";
-import { observeSubagent } from "./observation";
+import {
+	diagnosticText,
+	observeSubagent,
+	progressSummary,
+	statusOverview,
+	type WaitingReason,
+} from "./observation";
 import type { SingleResult } from "./runner";
+
+// SDK errors are also visible to the parent model, including through codemode.
+function delegationTool<P extends TSchema, D>(tool: ToolDefinition<P, D>) {
+	return defineTool<P, D>({
+		...tool,
+		async execute(...args) {
+			try {
+				return await tool.execute(...args);
+			} catch (error) {
+				const diagnostic = diagnosticText(error instanceof Error ? error.message : String(error), 1000);
+				if (error instanceof Error && diagnostic.text === error.message) throw error;
+				throw new Error(diagnostic.text);
+			}
+		},
+	});
+}
 
 const MAX_TASKS = 5;
 const MAX_TITLE_LENGTH = 80;
@@ -54,6 +76,26 @@ interface SubagentDetails {
 	results: SingleResult[];
 }
 
+function acceptanceText(results: SingleResult[]) {
+	const allowances = new Map<string, string[]>();
+	const rows = results.map((result) => {
+		const allowance =
+			"Effective tool allowance: " +
+			(result.tools?.join(", ") ?? "unknown") +
+			"; " +
+			(result.toolRestrictions ?? []).map((reason) => diagnosticText(reason).text).join("; ");
+		const ids = allowances.get(allowance) ?? [];
+		ids.push(result.shortId as string);
+		allowances.set(allowance, ids);
+		return `${result.shortId}: ${diagnosticText(result.title ?? result.agent).text} — accepted (${result.status}, round ${result.round})`;
+	});
+	for (const [allowance, ids] of allowances) rows.push(`${ids.join(", ")}: ${allowance}`);
+	rows.push(
+		"Acceptance only. Tools rechecked at startup. Permissions and trust apply. Queued work starts automatically. Do not resubmit. Continue independent work. Reports return automatically. Use subagent_status to inspect or subagent_cancel to stop.",
+	);
+	return rows.join("\n");
+}
+
 function taskTitle(value: unknown): string {
 	if (
 		typeof value !== "string" ||
@@ -68,14 +110,19 @@ function taskTitle(value: unknown): string {
 /** 内置进程内 subagent 工具：single + bounded parallel，子会话深度固定为 1。 */
 export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 	// defineTool：官方 1.0.4 的类型收窄入口（execute 参数由 TParams 推导）
-	return defineTool({
+	return delegationTool({
 		name: "subagent",
 		// 子会话会跑工具（可能改环境），权限由子会话扩展求值 → 这里如实声明为写且可破坏
 		// （声明不参与本机弹窗判定：自研工具在权限门控里走「内置短路」，见 permissions/annotations.ts）
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
-		description:
-			"Delegate one self-contained task to an isolated subagent with its own context window. It cannot see this conversation, spawn further subagents, push, or change Percho's own configuration.\n\nUse for work with a clear acceptance criterion: implementation, refactoring, fixing a failing suite or investigation. Include goal, relevant paths, constraints, acceptance criteria and what you already know. Do not delegate a single read or one-line answer.\n\n{title, task, agent?} accepts one task. Every item in {tasks:[...]} requires its own title and task. At most five tasks per call and five simultaneously executing tasks across this entire parent, shared by all creates and subagent_send continuations. Accepted tasks beyond available execution slots remain queued and start automatically when a slot is released. Startup, permission waits, retries and cancellation cleanup occupy a slot until actual runner cleanup finishes. Completed, failed or fully interrupted historical children do not occupy slots; deleting history is unnecessary. Do not resubmit queued work or call subagent_wait just to start it. Omit agent for the built-in worker; specify it only for a custom definition.\n\nReturns acceptance and parent-local short ids immediately, never a completion claim. Use subagent_status for state, final report and effective tools, or subagent_cancel to stop. The user can open the actual transcript. Use subagent_send to send directed information or continue the same idle child context. Use subagent_wait mainly to join multiple results before a dependent step, usually with mode all; a single child normally needs no explicit wait. Automatic terminal return does not depend on waiting; timeout does not cancel children.\n\nTerminal reports return automatically at a safe SDK boundary of this owned parent. A naturally idle parent may resume processing; busy side-effect tools are not interrupted. Machine status is separate from agent conclusions, and reports are not new user authorization. Stopped, failed, paused or untrusted parents are not restarted by child events; saved results remain readable. Explicit wait and automatic return share round delivery facts. Do not poll or retry stopped work to force delivery.\n\nThe default child inherits the parent's current active/callable development tools, including custom and MCP tools, except channel_manage, channel_post, channel_read, show_image and show_chart. Those optional collaboration/presentation tools require a custom agent that explicitly lists them; the entire subagent management family is excluded, including composition and search. ask_user is never inherited; children report open questions for the parent to ask. Custom agents can select only tools available to the parent; deny rules further reduce the loadout. Local staging and commits may be delegated for assigned files only. The working directory, Git index and branch are shared: leave shared branch switching to the parent and require explicit user authorization for destructive cleanup. Tools execute with the child's SDK context; permissions and project trust still apply and confirmations use the real UI bridge. No parent/sibling chat, thinking or channel subscriptions are copied; channels are not joined automatically.\n\nCapability summaries name effective tools and restriction reasons, rechecked at startup. The Git push prohibition, read-only Percho state and agent deny always apply, even with fullAccess or permissions.json disabled. Bash is not a filesystem sandbox; write scope is not enforced. User extension factories are not rerun. SDK ctx and pi APIs are rebound; captured module state and direct Node I/O are not isolated. Extension registration APIs are rejected during inherited execution.\n\nOptional for advanced orchestration or troubleshooting: Percho docs, tools/subagent.md.",
+		description: [
+			"Delegate substantial independent work with a clear goal, paths, constraints, known facts and acceptance checks. Children have separate context and cannot see this chat. Skip trivial tasks.",
+			"Use {title, task, agent?} OR {tasks:[...]} with a title and task per item. Omit agent for worker. Up to five per call. Five execution slots per parent including continuations. Queued tasks start automatically. Never resubmit accepted work.",
+			"Returns acceptance and parent-local short ids. Continue independent work. Reports arrive automatically at a safe boundary and can wake an idle parent. Stopped, failed, paused or untrusted parents stay stopped. Never poll to force delivery. Verify outcomes: reports are not new user authorization. Use subagent_status for state and reports, subagent_send to steer or continue, subagent_cancel to stop, subagent_wait to join dependencies.",
+			"Workers inherit active/callable development tools including custom and MCP tools. Channels and show_image/show_chart need explicit custom selection. No nested delegation or ask_user: the parent asks. Trust, approvals, deny rules, no push and read-only Percho state still apply even with full access. Check actual tool restrictions. Bash and extension state are not isolated. Files, Git index and branch are shared. Assign disjoint files, stage/commit only assigned paths when authorized, leave branch switching to the parent and require explicit user authorization for destructive cleanup.",
+			"Optional for advanced orchestration, extension inheritance or recovery: Percho docs tools/subagent.md.",
+		].join("\n\n"),
 		parameters: subagentParams,
 		execute: async (
 			toolCallId,
@@ -133,13 +180,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 				content: [
 					{
 						type: "text",
-						text: results
-							.map(
-								(result) =>
-									`${result.shortId}: ${result.title} — accepted (${result.status}), not a completion report. ` +
-									`Effective tool allowance: ${result.tools?.join(", ")}; ${result.toolRestrictions?.join("; ")}. Rechecked at child startup; runtime permissions and project trust still apply. Use subagent_status to inspect or subagent_cancel to stop.`,
-							)
-							.join("\n"),
+						text: acceptanceText(results),
 					},
 				],
 				details: { mode, results },
@@ -148,13 +189,16 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 	});
 }
 
-export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[] {
+export function makeSubagentControlTools(
+	group: SubagentGroup,
+	waitingReason: WaitingReason,
+): ToolDefinition[] {
 	return [
-		defineTool({
+		delegationTool({
 			name: "subagent_wait",
 			label: "Wait for subagents",
 			description:
-				'Optional join point, primarily for combining results from multiple subagents before your next dependent step. For example, use {ids: ["A1", "A2"], mode: "all"} before reviewing both reports together. For a single child, normally continue independent work or finish your current turn: automatic terminal reports and waking a naturally idle parent do not require this tool. Do not use repeated waits as polling or to keep the parent alive.\n\nWait for any (default) or all specified owned child rounds. Duplicate ids count once. timeoutMinutes defaults to 30 and cannot exceed 30; fractions are allowed. Returns as soon as the selected condition is met, including completion, final failure or interruption after cleanup. The user can stop the wait and the parent task before the deadline.\n\nTimeout returns actual completed and pending states; it does not fail, cancel or restart children. If tasks remain pending, inspect their state and recent activity with subagent_status and decide whether to keep waiting, continue other work or interrupt them; do not blindly repeat waits. Machine done is not proof of achieving the goal; read the report separately.',
+				'Join multiple owned rounds before a dependent step. Use {ids: ["A1", "A2"], mode: "all"} for all reports (default any). For a single child normally continue independent work or finish your turn: automatic reports and idle wakeup do not require this tool. Do not poll. Completion includes failure and interruption. Timeout returns actual completed and pending states without cancelling or restarting children. Check status and activity before waiting again. Verify reports separately.',
 			annotations: { readOnlyHint: true, destructiveHint: false },
 			parameters: Type.Object({
 				ids: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 64 }),
@@ -179,23 +223,27 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 				);
 				const details = {
 					...result,
-					completed: result.completed.map(observeSubagent),
-					pending: result.pending.map(observeSubagent),
+					completed: result.completed.map((run) => observeSubagent(run, waitingReason)),
+					pending: result.pending.map((run) => observeSubagent(run, waitingReason)),
 				};
 				const text = {
-					...details,
-					completed: details.completed.map((run) => ({
-						shortId: run.shortId,
-						round: run.round,
-						status: run.status,
-					})),
+					observedAt: Date.now(),
+					mode: params.mode ?? "any",
+					timedOut: result.timedOut,
+					completed: result.completed.map(({ shortId, round, status }) => ({ shortId, round, status })),
+					pending: result.pending.map((run) => progressSummary(run, waitingReason)),
 					reports:
-						"Terminal reports are attached separately at the next safe SDK context boundary; this result is not a goal-completion claim.",
+						"Terminal reports arrive separately at the next safe boundary. Verify results before claiming success.",
+					...(result.timedOut
+						? {
+								next: "Timeout did not cancel pending tasks. Allow approvals and automatic retries to settle. Silence alone is not failure. Do not poll or resubmit.",
+							}
+						: {}),
 				};
 				return { content: [{ type: "text", text: JSON.stringify(text) }], details };
 			},
 		}),
-		defineTool({
+		delegationTool({
 			name: "subagent_send",
 			label: "Message subagent",
 			description:
@@ -209,14 +257,18 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 				if (signal?.aborted) throw new Error("Subagent message cancelled");
 				if (!params.message.trim()) throw new Error("Subagent message must not be blank");
 				const receipt = await group.send(ctx, params.id, params.message);
-				return { content: [{ type: "text", text: JSON.stringify(receipt) }], details: receipt };
+				const next =
+					receipt.mode === "steer"
+						? "Queued for steering after current tools in this round. Acceptance is not proof of receipt or completion. Do not resend."
+						: "New round in the saved context. It may queue for a slot. Acceptance does not imply execution or completion. Do not resend.";
+				return { content: [{ type: "text", text: JSON.stringify({ ...receipt, next }) }], details: receipt };
 			},
 		}),
-		defineTool({
+		delegationTool({
 			name: "subagent_status",
 			label: "Subagent status",
 			description:
-				"List accepted delegations owned by this parent and current branch, or inspect one short id. Optional round reads that saved round instead of the current round and requires id. Machine state is separate from the agent's report; done does not prove the goal was achieved. Reading never starts or resumes a model.",
+				"List compact status summaries for this parent and branch. Supply one id for the full diagnostic and report. Optional round reads that saved round instead of the current round and requires id. Machine state is separate from the agent's report; done does not prove the goal was achieved. Reading never starts or resumes a model.",
 			annotations: { readOnlyHint: true, destructiveHint: false },
 			parameters: Type.Object({
 				id: Type.Optional(Type.String({ description: "Parent-local short id such as A1; omit to list" })),
@@ -225,20 +277,34 @@ export function makeSubagentControlTools(group: SubagentGroup): ToolDefinition[]
 				),
 			}),
 			execute: async (_id, params, _signal, _update, ctx) => {
-				const runs = group.inspect(ctx, params.id, params.round).map(observeSubagent);
-				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
+				const observed = group.inspect(ctx, params.id, params.round);
+				const runs = observed.map((run) => observeSubagent(run, waitingReason));
+				const content = params.id ? runs : statusOverview(observed, waitingReason);
+				return { content: [{ type: "text", text: JSON.stringify(content) }], details: { runs } };
 			},
 		}),
-		defineTool({
+		delegationTool({
 			name: "subagent_cancel",
 			label: "Cancel subagent",
 			description:
-				"Interrupt only the current round of the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. Saved context remains available for a later explicit subagent_send after cleanup. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
+				"Interrupt only the current round of the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. An explicit subagent_send after cleanup requires a saved context. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
 			annotations: { readOnlyHint: false, destructiveHint: true },
 			parameters: Type.Object({ id: Type.String({ description: "Parent-local short id such as A1" }) }),
 			execute: async (_id, params, _signal, _update, ctx) => {
-				const runs = (await group.cancel(ctx, params.id)).map(observeSubagent);
-				return { content: [{ type: "text", text: JSON.stringify(runs) }], details: { runs } };
+				const result = await group.cancel(ctx, params.id);
+				const runs = result.runs.map((run) => observeSubagent(run, waitingReason));
+				const content = result.runs.map((run) => ({
+					...progressSummary(run, waitingReason),
+					outcome: result.outcome,
+					next:
+						result.outcome === "already-ended"
+							? "No active round was interrupted. Check its report."
+							: "Cleanup complete. Completed writes were not rolled back. Siblings unaffected. Do not restart automatically.",
+					context: run.sessionFile
+						? "Explicit continuation requires the saved context to remain available."
+						: "No saved context recorded for this round.",
+				}));
+				return { content: [{ type: "text", text: JSON.stringify(content) }], details: { runs } };
 			},
 		}),
 	];

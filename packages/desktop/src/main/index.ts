@@ -17,6 +17,7 @@ import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
 import { captureScheduledRunNotification } from "./task-notifications";
+import { desktopPrompt } from "./ui-plugins/desktop-prompt";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
 import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
@@ -60,18 +61,6 @@ process.on("unhandledRejection", (reason) => {
 	// 其他未处理 rejection 记录日志；Node.js 默认只打印警告，不终止进程
 	log.error("未处理的 Promise rejection", reason);
 });
-
-/**
- * 追加进每次会话系统提示词的桌面端段落（每次调用都付费，保持精简）。
- * 让 agent 知道自己跑在 Percho 桌面端、界面可被 UI 插件定制、以及定制流程与信任门。
- */
-function desktopPrompt(): string[] {
-	return [
-		"你运行在 Percho 桌面端（Electron 图形界面），用户通过图形聊天界面与你交互，不是 CLI 终端。",
-		`定制界面时读 ${join(pluginsDir(), "SPEC.md")}（示例在同目录 _examples/）。只问能力时不要创建插件。`,
-		"插件保存后自动构建、热重载；引导用户在「设置 → 外观 → UI 插件」打开总开关并启用，不能代为确认。",
-	];
-}
 
 /** renderer 加载自定义背景图的协议（pi-bg://background/<文件名>，只读 userData/backgrounds/） */
 const BG_PROTOCOL = "pi-bg";
@@ -125,7 +114,7 @@ app.whenReady().then(async () => {
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),
 			desktopIntegration: {
-				appendSystemPrompt: desktopPrompt(),
+				appendSystemPrompt: desktopPrompt(pluginsDir()),
 				additionalSkillPaths: [join(uiPluginsResourcesDir(), "skills")],
 			},
 		});

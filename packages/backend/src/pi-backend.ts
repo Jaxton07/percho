@@ -1711,7 +1711,15 @@ export class PiBackend {
 				onError: (error) => log.warn("subagent facts could not be saved", error),
 			});
 			this.subagentGroups.set(modeRef, group);
-			tools.push(makeSubagentTool({ group }), ...makeSubagentControlTools(group));
+			tools.push(
+				makeSubagentTool({ group }),
+				...makeSubagentControlTools(group, (id) => {
+					const child = this.runningSubagents.get(id);
+					if (child?.gate?.listPending().length) return "permission";
+					if (child?.dialogs?.listPending().length) return "interaction";
+					return "unknown";
+				}),
+			);
 		}
 		return tools;
 	}

@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { getAgentDir, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
-import { PiBackend } from "../../src/pi-backend";
+import { PiBackend, type PiBackendOptions } from "../../src/pi-backend";
 
 export type { Context };
 export function latch() {
@@ -58,7 +58,9 @@ export function lastUser(context: Context): string {
 export async function workflow(
 	answer: (context: Context, signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>,
 	{
+		builtinSkillsDir,
 		agentDocsDir,
+		desktopIntegration,
 		tools,
 		codemode = false,
 		abortResponse,
@@ -68,7 +70,9 @@ export async function workflow(
 		channelWatchEnabled = false,
 		retry = { enabled: false },
 	}: {
+		builtinSkillsDir?: string;
 		agentDocsDir?: string;
+		desktopIntegration?: PiBackendOptions["desktopIntegration"];
 		tools?: string[];
 		codemode?: boolean;
 		abortResponse?: Promise<void>;
@@ -136,7 +140,9 @@ export async function workflow(
 		return stream;
 	});
 	const backend = new PiBackend({
+		builtinSkillsDir,
 		agentDocsDir,
+		desktopIntegration,
 		tools,
 		projectTrust,
 		permissionGates,

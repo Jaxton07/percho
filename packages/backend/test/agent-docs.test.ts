@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { assert, expect, test } from "vitest";
+import { desktopPrompt } from "../../desktop/src/main/ui-plugins/desktop-prompt";
 import { type Context, callReply, lastUser, textReply, workflow } from "./helpers/subagent-workflow";
 
 const docs = resolve(import.meta.dirname, "../agent-docs");
@@ -27,7 +28,44 @@ function requestGuide(context: Context, topic: string) {
 		: textReply("done");
 }
 
-test("the full local tool set stays within its pre-handbook budget; the overview is only read on request", async () => {
+// Product-owned requests only. Keep external project instructions visible to the
+// model and account for them separately. Normalize variable installation roots.
+function measurePrompt(context: Context, cwd: string) {
+	const messages = context.messages.filter((m) => m.role === "system");
+	const bytes = (x: unknown) => Buffer.byteLength(JSON.stringify(x));
+	const product = messages.map((message) => {
+		const sections = { ...message.sections };
+		delete sections.project_context;
+		return { ...message, sections };
+	});
+	const normalized = JSON.stringify(product)
+		.replaceAll(JSON.stringify(cwd).slice(1, -1), "/workspace/project")
+		.replaceAll(
+			JSON.stringify(resolve(import.meta.dirname, "../../..")).slice(1, -1),
+			"/installation/percho",
+		);
+	const tools = declarations(context)
+		.map((t) => ({
+			tool: t.name,
+			bytes: bytes(t),
+			description: bytes(t.description),
+			schema: bytes(t.parameters),
+		}))
+		.sort((a, b) => b.bytes - a.bytes);
+	const total = Buffer.byteLength(normalized);
+	return {
+		total,
+		delta: total - 33084,
+		raw: bytes(messages),
+		project: bytes(messages) - bytes(product),
+		sections: product.map((m) =>
+			Object.fromEntries(Object.entries(m.sections).map(([k, v]) => [k, bytes(v)])),
+		),
+		tools,
+	};
+}
+
+test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbook", async (host) => {
 	const app = await workflow(
 		(context) => {
 			const result = lastRead(context);
@@ -40,11 +78,22 @@ test("the full local tool set stays within its pre-handbook budget; the overview
 		},
 		{
 			agentDocsDir: docs,
+			builtinSkillsDir: host === "base" ? undefined : resolve(import.meta.dirname, "../skills"),
+			desktopIntegration:
+				host === "desktop"
+					? {
+							appendSystemPrompt: desktopPrompt("/userData/ui-plugins"),
+							additionalSkillPaths: [
+								resolve(import.meta.dirname, "../../desktop/resources/ui-plugins/skills"),
+							],
+						}
+					: undefined,
 			tools: ["+bash", "-powershell"],
 			channelWatchEnabled: true,
 		},
 	);
 	try {
+		await writeFile(join(app.cwd, "AGENTS.md"), "BUDGET_PROJECT_ONLY".repeat(300));
 		execFileSync("git", ["init", "-q"], { cwd: app.cwd });
 		await writeFile(join(app.agentDir, "web-search.json"), JSON.stringify({ apiKey: "fixture" }));
 		await app.backend.startSchedules();
@@ -91,7 +140,15 @@ test("the full local tool set stays within its pre-handbook budget; the overview
 		expect(description("show_chart")).toContain("tools/show-chart.md");
 		// SDK 1.10.0, same 24 tools before the handbook: 33,084 UTF-8 bytes (including paths).
 		const sent = JSON.stringify(first.messages.filter((m) => m.role === "system"));
-		expect(Buffer.byteLength(sent)).toBeLessThanOrEqual(33084);
+		expect(system(first)).toContain("BUDGET_PROJECT_ONLY");
+		for (const name of ["video-understanding", "video-creation", "percho-ui-plugin"]) {
+			const included = name === "percho-ui-plugin" ? host === "desktop" : host !== "base";
+			expect(system(first).split(`<name>${name}</name>`)).toHaveLength(included ? 2 : 1);
+		}
+		expect(system(first).includes("你运行在 Percho 桌面端")).toBe(host === "desktop");
+		const report = measurePrompt(first, app.cwd);
+		console.info("budget:", host, report.total, report.delta, "raw", report.raw, "project", report.project);
+		expect(report.total, JSON.stringify(report)).toBeLessThanOrEqual(33084);
 		expect(sent).not.toContain("# Percho 使用与工具参考");
 		expect(sent).not.toContain("app/permissions.md");
 		expect(JSON.stringify(lastRead(second))).toContain("# Percho 使用与工具参考");

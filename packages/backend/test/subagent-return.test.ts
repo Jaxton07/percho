@@ -107,6 +107,17 @@ test.each(["error", "ordinary-tool-error"])(
 						: message.content.map((block) => (block.type === "text" ? block.text : "")).join("\n"),
 				)
 				.join("\n");
+			console.info("automatic report bytes", mode, Buffer.byteLength(returned));
+			const [delivery] = JSON.parse(returned.slice(returned.indexOf("\n") + 1));
+			expect(delivery).toMatchObject({
+				shortId: "A1",
+				round: 1,
+				title: "Final outcome",
+				status,
+				evidence: { durationMs: expect.any(Number) },
+			});
+			expect(delivery).not.toHaveProperty("activity");
+			expect(delivery).not.toHaveProperty("tools");
 			if (mode === "error") {
 				expect(returned).toContain("Upstream unavailable");
 				expect(returned).not.toContain("private-value");

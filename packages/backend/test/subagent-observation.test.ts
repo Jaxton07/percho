@@ -254,6 +254,13 @@ test("bounded all-wait reports timeout, waits for both rounds, and rereads compl
 		await app.run(parent.sessionId, "OBS_CREATE");
 		await started.promise;
 		await app.run(parent.sessionId, "OBS_TIMEOUT");
+		const timeout = resultFor("OBS_TIMEOUT")?.content[0];
+		if (timeout?.type !== "text") throw new Error("Expected wait result");
+		console.info("timeout bytes", Buffer.byteLength(timeout.text));
+		const observation = JSON.parse(timeout.text);
+		expect(observation.pending).toHaveLength(2);
+		expect(observation.pending[0]).not.toHaveProperty("tools");
+		expect(observation).toMatchObject({ timedOut: true, mode: "all", observedAt: expect.any(Number) });
 		expect(resultFor("OBS_TIMEOUT")?.details).toMatchObject({
 			completed: [],
 			pending: [
@@ -461,9 +468,11 @@ test("status observes real child activity and distinct usage without exposing pr
 				| ToolResultMessage
 				| undefined;
 			if (tool) {
-				if (tool.toolName === "subagent_status") receipt = tool;
+				if (tool.toolName === "subagent_status" || tool.toolName === "subagent_wait") receipt = tool;
 				return textReply("Parent free");
 			}
+			if (lastUser(context).includes("CHECK_PENDING"))
+				return callReply("subagent_wait", { ids: ["A1"], timeoutMinutes: 0 });
 			return lastUser(context).includes("CHECK_STATUS")
 				? callReply("subagent_status", { id: "A1" })
 				: callReply("subagent", { title: "Safe diagnostic", task: "CHILD_DIAGNOSTIC PROMPT_ONLY_SECRET" });
@@ -482,8 +491,17 @@ test("status observes real child activity and distinct usage without exposing pr
 			.poll(() => app.backend.getPendingInteractions().permissions[0]?.message)
 			.toContain("probe-1");
 		const requests = app.requests.length;
+		await app.run(parent.sessionId, "CHECK_PENDING");
+		const pending = receipt?.content[0];
+		if (pending?.type !== "text") throw new Error("Missing receipt");
+		expect(JSON.parse(pending.text).pending[0]).toMatchObject({
+			shortId: "A1",
+			status: "waiting",
+			waitingFor: "permission",
+		});
+		expect(pending.text).not.toContain("probe-1");
 		await app.run(parent.sessionId, "CHECK_STATUS");
-		expect(app.requests.length).toBe(requests + 2);
+		expect(app.requests.length).toBe(requests + 4);
 		expect(receipt?.isError).toBe(false);
 		const block = receipt?.content.find((block) => block.type === "text");
 		const text = block?.type === "text" ? block.text : "";
@@ -498,6 +516,7 @@ test("status observes real child activity and distinct usage without exposing pr
 			expect(text).not.toContain(secret);
 		const run = JSON.parse(text)[0];
 		expect(run.status).toBe("waiting");
+		expect(run.waitingFor).toBe("permission");
 		expect(run.activity.scope).toBe("current-round");
 		expect(run.activity.events.length).toBeLessThanOrEqual(20);
 		expect(run.activity.events.map((e: { event: string }) => e.event)).toContain("tool_execution_end");
