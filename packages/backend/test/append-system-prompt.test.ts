@@ -61,6 +61,7 @@ async function mainLoader(
 		integration?: boolean;
 		projectTrust?: boolean;
 		additionalSkillPaths?: string[];
+		builtinSkillsDir?: string;
 	} = {},
 ) {
 	const trustStore = new ProjectTrustStore(agentDir);
@@ -72,6 +73,7 @@ async function mainLoader(
 		canAsk: () => false,
 		buildExtensions: () => [],
 		projectTrust: options.projectTrust,
+		builtinSkillsDir: options.builtinSkillsDir,
 		desktopIntegration:
 			options.integration === false
 				? undefined
@@ -221,6 +223,42 @@ describe("main session APPEND_SYSTEM discovery with desktop integration", () => 
 		await resourceLoader.reload();
 		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, USER]);
 		expect(resourceLoader.getAppendSystemPromptSources()).toEqual([{ path: userFile }]);
+	});
+
+	it("discovers shipped video skills independently of desktop integration and preserves trust and precedence", async () => {
+		const builtinSkillsDir = resolve("skills");
+		const name = "video-creation";
+		const makeSkill = async (dir: string) => {
+			const path = join(dir, "skills", name);
+			await mkdir(path, { recursive: true });
+			await writeFile(join(path, "SKILL.md"), `---\nname: ${name}\ndescription: override\n---\nLocal`);
+			return join(path, "SKILL.md");
+		};
+		const project = await makeSkill(join(cwd, ".pi"));
+		const { resourceLoader, settingsManager } = await mainLoader({
+			builtinSkillsDir,
+			trusted: false,
+			integration: false,
+		});
+		const paths = (skillName: string) =>
+			resourceLoader
+				.getSkills()
+				.skills.filter((skill) => skill.name === skillName)
+				.map((skill) => skill.filePath);
+		expect(paths(name)).toEqual([join(builtinSkillsDir, name, "SKILL.md")]);
+		expect(paths("video-understanding")).toEqual([join(builtinSkillsDir, "video-understanding", "SKILL.md")]);
+		settingsManager.setProjectTrusted(true);
+		await resourceLoader.reload();
+		expect(paths(name)).toEqual([project]);
+		expect(
+			resourceLoader
+				.getSkills()
+				.diagnostics.some((d) => d.type === "collision" && d.collision?.name === name),
+		).toBe(true);
+		settingsManager.setProjectTrusted(false);
+		const user = await makeSkill(agentDir);
+		await resourceLoader.reload();
+		expect(paths(name)).toEqual([user]);
 	});
 
 	it("still passes additional desktop skill paths and keeps SYSTEM.md separate", async () => {

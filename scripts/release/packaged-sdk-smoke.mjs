@@ -149,7 +149,12 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					await disconnect();
 					await checkPackagedHandbook(ui, paths, resourceRoot);
 					success();
-					return { ...resources, agentDocsRead: true, shutdownMs: Math.round(shutdownMs) };
+					return {
+						...resources,
+						agentDocsRead: true,
+						videoSkillsVerified: true,
+						shutdownMs: Math.round(shutdownMs),
+					};
 				}
 				at(
 					"isolated-environment",

@@ -85,6 +85,8 @@ jobs:
       - name: Install verifier dependencies without lifecycle scripts
         id: dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Prepare video skill smoke dependencies
+        run: if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg --yes --no-progress }
       - name: Verify frozen Windows candidate (no build or release output)
         timeout-minutes: 15
         env:

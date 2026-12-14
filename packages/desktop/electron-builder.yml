@@ -28,6 +28,15 @@ extraResources:
   - from: "resources/package-catalog"
     to: "package-catalog"
     filter: ["catalog-v1.json"]
+  - from: "../backend/skills"
+    to: "skills"
+    filter:
+      - "video-creation/SKILL.md"
+      - "video-creation/references/production.md"
+      - "video-creation/scripts/render.mjs"
+      - "video-understanding/SKILL.md"
+      - "video-understanding/references/review.md"
+      - "video-understanding/scripts/frames.mjs"
   - from: "../backend/agent-docs"
     to: "agent-docs"
     filter: ["overview.md", "app/*.md", "tools/*.md"]

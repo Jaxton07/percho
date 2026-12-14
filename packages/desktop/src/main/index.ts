@@ -105,12 +105,14 @@ app.whenReady().then(async () => {
 		initLogging(join(app.getPath("userData"), "logs"));
 		log.info("app ready", { version: app.getVersion(), userData: app.getPath("userData") });
 
+		// 隔离验收的主进程位置不同。开发态从 workspace 包定位，安装后使用 ASAR 外的文件。
+		const resources = app.isPackaged
+			? process.resourcesPath
+			: fileURLToPath(new URL("../", import.meta.resolve("@percho/backend")));
 		backend = new PiBackend({
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
-			// 开发与隔离验收的主进程位置不同，从 workspace 包定位配套手册。
-			agentDocsDir: app.isPackaged
-				? join(process.resourcesPath, "agent-docs")
-				: fileURLToPath(new URL("../agent-docs", import.meta.resolve("@percho/backend"))),
+			agentDocsDir: join(resources, "agent-docs"),
+			builtinSkillsDir: join(resources, "skills"),
 			// Windows 同时启用 Bash 与 PowerShell；只做增量选择，保留其他默认工具与扩展工具。
 			tools: process.platform === "win32" ? ["+bash", "+powershell"] : undefined,
 			// 桌面端集成：UI 插件技能目录和系统提示词段落

@@ -262,6 +262,8 @@ export interface PiBackendOptions {
 	tools?: string[];
 	/** 当前宿主随版本分发的 Percho 手册绝对目录。 */
 	agentDocsDir?: string;
+	/** 当前执行环境的随包技能目录，仅供主会话发现。 */
+	builtinSkillsDir?: string;
 	/** 额外自定义工具 */
 	customTools?: ToolDefinition[];
 	/** 是否启用权限确认门控（false 时 confirm 直接通过） */
@@ -1528,6 +1530,7 @@ export class PiBackend {
 			buildExtensions: (cwd, confirm, modeRef) => this.buildExtensionFactories(cwd, confirm, modeRef),
 			projectTrust: options.projectTrust,
 			agentDocsDir: options.agentDocsDir,
+			builtinSkillsDir: options.builtinSkillsDir,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
 		});

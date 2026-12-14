@@ -128,6 +128,7 @@ console.log(
 		passed: true,
 		arch: process.arch,
 		actualArchiveInstalled: true,
+		videoSkillsVerified: toolProof.videoSkillsVerified,
 		agentDocsReadFromNonAsciiPathWithSpace: toolProof.agentDocsReadBySession,
 		noAgentInitialized: true,
 		wrongDigest: true,
