@@ -30,3 +30,29 @@ it("distinguishes a failed image decode from waiting and closes normally", async
 	await act(async () => document.querySelector<HTMLButtonElement>("[data-image-preview]")?.click());
 	expect(close).toHaveBeenCalledOnce();
 });
+it("zooms the selected image and resets zoom on navigation", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	await act(() =>
+		root.render(
+			<ImagePreviewOverlay
+				images={[
+					{ mimeType: "image/png", data: "AQID" },
+					{ mimeType: "image/png", data: "BAUG" },
+				]}
+				onClose={() => {}}
+			/>,
+		),
+	);
+	await act(() => {
+		document.querySelector<HTMLElement>("[data-image-preview] img")?.click();
+	});
+	expect(document.querySelector("[data-image-preview] img")?.className).toContain("zoom-out");
+	await act(() => {
+		window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+	});
+	expect(document.querySelector("[data-image-preview] img")?.className).not.toContain("zoom-out");
+	expect(document.querySelector("[data-image-preview] img")?.getAttribute("src")).toContain("BAUG");
+});

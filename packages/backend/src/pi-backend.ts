@@ -4069,6 +4069,16 @@ export class PiBackend {
 		return this.sourceSnapshots.stats();
 	}
 
+	mediaDirectory(sessionId: string, selected = false) {
+		const entry = this.requireSession(sessionId);
+		if (
+			this.sessionDisposals.has(entry) ||
+			!entry.cwd ||
+			(!selected && (this.trustStore.get(entry.cwd) === false || !this.isProjectTrusted(entry.cwd)))
+		)
+			throw Error("Denied");
+		return entry.cwd;
+	}
 	async getSessionImage(
 		sessionId: string,
 		imageId: string,

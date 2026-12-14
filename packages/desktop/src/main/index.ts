@@ -8,6 +8,7 @@ import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } fr
 import { releaseChannel } from "./app-identity";
 import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
+import { registerMediaProtocol } from "./chat-media";
 import { initializeIdleSleepPrevention } from "./idle-sleep-prevention";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
@@ -76,6 +77,10 @@ function desktopPrompt(): string[] {
 const BG_PROTOCOL = "pi-bg";
 
 protocol.registerSchemesAsPrivileged([
+	{
+		scheme: "percho-media",
+		privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+	},
 	{ scheme: BG_PROTOCOL, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 
@@ -87,6 +92,7 @@ nativeTheme.on("updated", () => applyChromeTheme(nativeTheme.themeSource));
 app.whenReady().then(async () => {
 	// 必须早于 prepareLocalStorage：它会创建并加载首个文档，后补 handler 对该文档不生效。
 	// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
+	registerMediaProtocol(() => backend);
 	protocol.handle(BG_PROTOCOL, (request) => {
 		const name = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
 		if (!/^[\w.-]+$/.test(name)) return new Response("invalid background name", { status: 400 });

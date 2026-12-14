@@ -25,3 +25,15 @@ Honor the requested deliverable. Stop at a storyboard when that is the assignmen
    ```
 
 6. Deliver the accessible path, parameters, checks and limits. Include covers or a rebuildable project when requested. If blocked, identify the missing permission, tool or asset and give the useful partial deliverable with its actual status. Never present an example render as the user's completed film.
+
+## Replayable handoff
+
+Use standalone Markdown links for the verified video and any separately delivered audio. Use paths on the session host, relative to its working directory when possible. Encode spaces and literal # as %20 and %23. For each existing keyframe put the image and a link to its measured time together in a separate paragraph immediately after the video. Use the identical video path followed by #t= and seconds. Example layout only, replace all paths and times with verified ones and omit unavailable assets.
+
+[Video](./final%20cut.mp4)
+
+![Frame](./frame.png) [00:02](./final%20cut.mp4#t=2)
+
+[Soundtrack](./music.wav)
+
+Link observations to the same video and offset inline. If the file, frame or time is unknown, report that limitation without inventing a reference.

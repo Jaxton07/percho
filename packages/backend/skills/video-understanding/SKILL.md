@@ -23,3 +23,15 @@ Work on a permitted local file **on the machine running the session**. Resolve t
 4. The sheet is ordered left to right, top to bottom. Labels show decoded display times truncated to milliseconds. Use the exact seconds from the adjacent `times.json` with `--start` to retrieve a particular frame. Overview seeks to targets and samples near the end. It can miss short events. Split long videos into windows. Increase density around cuts, anomalies or requested times. Consecutive mode starts at or after the requested time and returns up to 36 frames. Use full size for small text, crops or cover choices. Check the returned time, especially on variable-rate material.
 5. For release checks, black frames, freezes, sound or sync, use [review procedures](references/review.md). A candidate needs surrounding context. For covers, compare clear, representative frames with room for titles and each requested crop.
 6. Give the direct answer first, then time ranges, supporting observations and impact. Separate measurements, visible details and inference. State which windows were sampled, whether full decoding ran, what audio evidence was available and what remains unchecked. Never infer dialogue, musical style or perceptual sync from a waveform alone.
+
+## Replayable handoff
+
+Use standalone Markdown links for the verified video and any separately delivered audio. Use paths on the session host, relative to its working directory when possible. Encode spaces and literal # as %20 and %23. For each existing keyframe put the image and a link to its measured time together in a separate paragraph immediately after the video. Use the identical video path followed by #t= and seconds. Example layout only, replace all paths and times with verified ones and omit unavailable assets.
+
+[Video](./final%20cut.mp4)
+
+![Frame](./frame.png) [00:02](./final%20cut.mp4#t=2)
+
+[Soundtrack](./music.wav)
+
+Link observations to the same video and offset inline. If the file, frame or time is unknown, report that limitation without inventing a reference.

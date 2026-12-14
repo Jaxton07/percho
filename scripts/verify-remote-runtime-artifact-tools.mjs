@@ -176,6 +176,16 @@ try {
 	const reopened = await client.invoke("openSession", { filePath: session.sessionFile });
 	assert.equal(reopened.sessionId, session.sessionId);
 	await video.verify(client.invoke.bind(client), session.sessionId, "ARTIFACT_TOOLS_DONE");
+	const media = { sessionId: session.sessionId, target: "demo%20clip.mp4" };
+	const { version, size, mime, data } = await client.invoke("readSessionMedia", media);
+	assert.equal(mime, "video/mp4");
+	assert.equal(data, undefined);
+	const trailer = await client.invoke("readSessionMedia", { ...media, version, offset: size - 16 });
+	assert.deepEqual(
+		Buffer.from(trailer.data, "base64"),
+		(await readFile(join(cwd, "demo clip.mp4"))).subarray(-16),
+	);
+	await assert.rejects(client.invoke("readSessionMedia", { ...media, version: "old", offset: 0 }));
 	const tools = messages.flatMap((message) => message.tools ?? []);
 	for (const name of ["read", "write", "edit", "bash", "grep", "find", "ls", "codemode"]) {
 		const tool = tools.find((item) => item.name === name);

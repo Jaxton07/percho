@@ -112,3 +112,15 @@ test(
 		assert.notEqual(spawnSync(process.execPath, [frames, silent, join(cwd, "bad")]).status, 0);
 	},
 );
+
+test("both staged video guides provide playable Markdown with matching, encoded frame references", async (t) => {
+	const { skills } = await setup(t);
+	for (const skill of ["video-creation", "video-understanding"]) {
+		const guide = await readFile(join(skills, skill, "SKILL.md"), "utf8");
+		const example = guide.match(
+			/^\[.+?\]\(([^)]+%20[^)]+\.mp4)\)\n\n!\[.*?\]\(.+?\.png\) \[00:02\]\((.+?)#t=2\)$/m,
+		);
+		assert.ok(example);
+		assert.equal(example[1], example[2]);
+	}
+});

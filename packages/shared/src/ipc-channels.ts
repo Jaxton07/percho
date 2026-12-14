@@ -441,6 +441,19 @@ export const SESSION_CHANNELS = {
 		"environment",
 		"mutation",
 	)<{ jobId: string }, SessionMediaJob>({ jobId: input.id }),
+	readSessionMedia: ch(
+		"session:readMedia",
+		"environment",
+		"read",
+	)<
+		{ sessionId: string; target: string; version?: string; offset?: number },
+		import("./chat-media").MediaInfo & { data?: string }
+	>({
+		sessionId: input.id,
+		target: input.id,
+		version: input.optional(input.id),
+		offset: input.optional(input.nonNegativeInt),
+	}),
 	getSessionImage: ch(
 		"session:getImage",
 		"environment",
@@ -1039,6 +1052,18 @@ export const APP_CHANNELS = {
 		"mutation",
 	)<{ cwd: string; branch: string }, string>({ cwd: input.id, branch: input.text }),
 	/** 用系统浏览器打开链接（仅 http(s)，防 file:// 协议滥用） */
+	webPreview: ch("app:webPreview", "desktop")<
+		{ sessionId: string; url: string; load: boolean },
+		import("./chat-media").WebPreview | null
+	>(),
+	prepareMedia: ch("app:prepareMedia", "desktop")<
+		{ sessionId: string; target: string; choose?: boolean },
+		import("./chat-media").MediaTicket | null
+	>(),
+	mediaAction: ch("app:mediaAction", "desktop")<
+		{ url: string; action: "release" | "load" | "status" | "save" },
+		import("./chat-media").MediaTicket | null
+	>(),
 	openExternal: ch("app:openExternal", "desktop")<{ url: string }, void>(),
 	/** 解析文件路径为绝对路径（相对/`~`/`file://`/带 `:行:列` 锚点均可；不存在抛错） */
 	resolvePath: ch(

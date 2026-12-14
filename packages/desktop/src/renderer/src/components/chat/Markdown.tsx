@@ -1,5 +1,6 @@
 import { environmentEntityRef } from "@percho/shared";
 import MarkdownRender, { type SmoothMarkdownStreamOptions } from "markstream-react";
+import { MediaMessage } from "./media/MediaMessage";
 import "markstream-react/index.css";
 // KaTeX 只在公式出现时才会被 markstream 动态 import（mermaid 的依赖里也有 katex）；
 // 它的 CSS 必须显式引入：缺了它 katex-mathml 层不会被隐藏，公式会重影地多一份 MathML 文本。
@@ -115,11 +116,13 @@ export function Markdown({
 	text,
 	streaming,
 	cwd = null,
+	sessionId = null,
 	isolated = false,
 }: {
 	text: string;
 	streaming?: boolean;
 	cwd?: string | null;
+	sessionId?: string | null;
 	isolated?: boolean;
 }) {
 	const isDark = useThemeStore((s) => s.resolved === "dark");
@@ -190,23 +193,30 @@ export function Markdown({
 				{/* deferNodesUntilVisible=false：markstream 0.0.55 的延迟节点 bug——块数 > initialRenderBatchSize(40)
 			    的节点先渲染为 node-placeholder 占位条，等 IntersectionObserver 标记可见后只写 ref 不触发
 			    re-render（非虚拟化路径）；流式期间靠内容更新顺带刷新，流一停占位条就永久残留。 */}
-				<MarkdownContent
-					key={`code-font-${codeFontSize}`}
-					content={text}
-					nodes={plainNodes}
-					final={!streaming}
-					customId={isolated ? "channel-observation" : undefined}
-					htmlPolicy={isolated ? "escape" : undefined}
-					parseOptions={isolated ? isolatedParseOptions : markdownParseOptions}
-					fade={false}
-					smoothStreaming={smoothableRef.current}
-					smoothStreamingOptions={SMOOTH_OPTIONS}
-					isDark={isDark}
-					codeBlockLightTheme="vitesse-light"
-					codeBlockDarkTheme="vitesse-dark"
-					codeBlockProps={codeBlockProps}
-					deferNodesUntilVisible={false}
-				/>
+				<MediaMessage
+					key={isolated ? "isolated" : sessionId}
+					cwd={cwd}
+					sessionId={isolated ? null : sessionId}
+					text={text}
+				>
+					<MarkdownContent
+						key={`code-font-${codeFontSize}`}
+						content={text}
+						nodes={plainNodes}
+						final={!streaming}
+						customId={isolated ? "channel-observation" : sessionId ? "percho-chat" : undefined}
+						htmlPolicy={isolated ? "escape" : undefined}
+						parseOptions={isolated ? isolatedParseOptions : markdownParseOptions}
+						fade={false}
+						smoothStreaming={smoothableRef.current}
+						smoothStreamingOptions={SMOOTH_OPTIONS}
+						isDark={isDark}
+						codeBlockLightTheme="vitesse-light"
+						codeBlockDarkTheme="vitesse-dark"
+						codeBlockProps={codeBlockProps}
+						deferNodesUntilVisible={false}
+					/>
+				</MediaMessage>
 			</div>
 			{menu && (
 				<FilePathMenu

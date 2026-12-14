@@ -4,6 +4,7 @@ import { resolveExistingPath } from "./path-target";
 import type { PiBackend } from "./pi-backend";
 import { builtinCapabilities } from "./project/builtin-extensions";
 import { listProjectDirectories, validateProjectDirectory } from "./project/directory";
+import { readMediaFile } from "./session/media-file";
 
 /** Explicit implementations share the existing IPC method identities; there is no backend reflection. */
 export function createExecutionHandlers(
@@ -53,6 +54,8 @@ export function createExecutionHandlers(
 		getSessionMediaMaintenance: ({ sessionFile }) => backend.getSessionMediaMaintenance(sessionFile),
 		getSessionMediaJob: ({ jobId }) => backend.getSessionMediaJob(jobId),
 		cancelSessionMediaJob: ({ jobId }) => backend.cancelSessionMediaJob(jobId),
+		readSessionMedia: ({ sessionId, ...request }) =>
+			readMediaFile(backend.mediaDirectory(sessionId), request),
 		getSessionImage: ({ sessionId, imageId, revision }) =>
 			backend.getSessionImage(sessionId, imageId, revision),
 		markSessionHistoryReady: ({ sessionId, hydrationToken }) =>

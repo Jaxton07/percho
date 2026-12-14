@@ -2,7 +2,7 @@ import { type DisplayImage, type ImageInput, isReferenceImage } from "@percho/sh
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
-import { ErrorCircleIcon } from "../icons";
+import { ChevronRightIcon, CloseIcon, DownloadIcon, ErrorCircleIcon } from "../icons";
 import { subscribeImageInvalidation } from "./history-image/image-invalidation";
 import { imageReader } from "./history-image/image-reader";
 
@@ -21,6 +21,7 @@ export function ImagePreviewOverlay({
 	image,
 	images,
 	initialIndex = 0,
+	sources,
 	onClose,
 	resolveImage = imageReader.read,
 }: {
@@ -29,11 +30,23 @@ export function ImagePreviewOverlay({
 	images?: DisplayImage[];
 	resolveImage?: (image: DisplayImage, signal?: AbortSignal) => Promise<ImageInput>;
 	initialIndex?: number;
+	sources?: { src: string; save: () => void }[];
 	onClose: () => void;
 }) {
 	const t = useT();
 	const list = images ?? (image ? [image] : []);
-	const count = list.length;
+	const count = sources?.length ?? list.length;
+	const [zoom, setZoom] = useState(false);
+	const box = useRef<HTMLDialogElement>(null);
+	useEffect(() => {
+		const dialog = box.current;
+		const trigger = document.activeElement;
+		dialog?.showModal();
+		return () => {
+			dialog?.close();
+			if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
+		};
+	}, []);
 	const [index, setIndex] = useState(() => Math.min(initialIndex, count - 1));
 	// onClose 多为内联箭头（每次渲染新引用）：存 ref，keydown 监听不随父组件重渲染重挂
 	const current = list[index];
@@ -43,7 +56,8 @@ export function ImagePreviewOverlay({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 仅在图片变化时重置
 	useEffect(() => {
 		setFailed(false);
-	}, [current]);
+		setZoom(false);
+	}, [current, index]);
 	useEffect(() => {
 		if (!current || !isReferenceImage(current)) return;
 		let disposed = false;
@@ -107,44 +121,108 @@ export function ImagePreviewOverlay({
 	}, [count]);
 
 	if (count === 0) return null;
-	if (!current) return null;
-	const src = isReferenceImage(current)
-		? resolved?.image === current
-			? resolved.src
-			: null
-		: imageSrc(current);
+	if (!current && !sources) return null;
+	const src = sources
+		? sources[index]?.src
+		: !current
+			? null
+			: isReferenceImage(current)
+				? resolved?.image === current
+					? resolved.src
+					: null
+				: imageSrc(current);
 
 	return createPortal(
-		<button
-			type="button"
+		// biome-ignore lint/a11y/useKeyWithClickEvents: Escape and the close button handle keyboard dismissal.
+		<dialog
+			ref={box}
 			data-image-preview="open"
-			className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-8"
-			onClick={onClose}
+			className="fixed inset-0 m-0 h-screen w-screen max-w-none max-h-none bg-black/90 text-white backdrop:bg-transparent"
+			onCancel={(e) => e.preventDefault()}
+			onClick={(e) => {
+				if (e.target === e.currentTarget) onClose();
+			}}
 		>
-			{src && !failed ? (
-				<img
-					src={src}
-					alt={t("message.image")}
-					className="max-h-full max-w-full rounded-lg object-contain"
-					decoding="async"
-					onError={() => setFailed(true)}
-				/>
-			) : (
-				<span className="flex items-center gap-2 text-ui-13 text-white/80">
-					{failed && (
-						<span className="error-note-sev text-err">
-							<ErrorCircleIcon />
+			<div className="flex h-full flex-col pointer-events-none">
+				<div className="pointer-events-auto flex items-center justify-end gap-4 p-4 text-ui-14">
+					{src && !failed && (
+						<>
+							<button type="button" onClick={() => setZoom((v) => !v)}>
+								{t("media.zoom")}
+							</button>
+							{sources ? (
+								<button type="button" title={t("media.save")} onClick={sources[index]?.save}>
+									<DownloadIcon size={18} />
+								</button>
+							) : (
+								<a download="image" href={src} title={t("media.save")}>
+									<DownloadIcon size={18} />
+								</a>
+							)}
+						</>
+					)}
+					<button type="button" aria-label={t("media.close")} onClick={onClose}>
+						<CloseIcon size={16} />
+					</button>
+				</div>
+				<div className="flex flex-1 min-h-0 overflow-auto pointer-events-auto relative">
+					<button
+						type="button"
+						tabIndex={-1}
+						aria-label={t("media.close")}
+						className="absolute inset-0"
+						onClick={onClose}
+					/>
+					{src && !failed ? (
+						<button type="button" className="relative m-auto shrink-0" onClick={() => setZoom((v) => !v)}>
+							<img
+								src={src}
+								alt={t("message.image")}
+								className={
+									zoom
+										? "w-[160vw] max-w-none cursor-zoom-out"
+										: "max-w-[92vw] max-h-[78vh] object-contain cursor-zoom-in"
+								}
+								decoding="async"
+								onError={() => setFailed(true)}
+							/>
+						</button>
+					) : (
+						<span className="m-auto flex items-center gap-2 text-ui-13 text-white/80">
+							{failed && (
+								<span className="error-note-sev text-err">
+									<ErrorCircleIcon />
+								</span>
+							)}
+							{t(failed ? "message.imageLoadError" : "message.imagePending")}
 						</span>
 					)}
-					{t(failed ? "message.imageLoadError" : "message.imagePending")}
-				</span>
-			)}
-			{count > 1 && (
-				<span className="absolute top-4 right-5 rounded-full bg-black/50 px-2.5 py-1 text-ui-11 text-white/80 select-none">
-					{index + 1} / {count}
-				</span>
-			)}
-		</button>,
+				</div>
+				{count > 1 && (
+					<div className="pointer-events-auto flex justify-center items-center gap-5 p-4 text-ui-13">
+						<button
+							type="button"
+							disabled={index === 0}
+							className="disabled:opacity-40"
+							aria-label={t("media.prev")}
+							onClick={() => setIndex(index - 1)}
+						>
+							<ChevronRightIcon className="rotate-180" />
+						</button>
+						{index + 1} / {count}
+						<button
+							type="button"
+							disabled={index === count - 1}
+							className="disabled:opacity-40"
+							aria-label={t("media.next")}
+							onClick={() => setIndex(index + 1)}
+						>
+							<ChevronRightIcon />
+						</button>
+					</div>
+				)}
+			</div>
+		</dialog>,
 		document.body,
 	);
 }
