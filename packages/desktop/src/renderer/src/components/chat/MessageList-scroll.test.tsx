@@ -88,7 +88,8 @@ vi.mock("./message-rail", () => ({
 	railNodes: () => (fixture.rail ? [{ index: 0 }, { index: 1 }] : []),
 	turnsInView: () => (fixture.rail ? { from: 1, to: 1 } : null),
 }));
-vi.mock("./virtual-window", () => ({
+vi.mock("./virtual-window", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./virtual-window")>()),
 	windowFor: (positions: any, top: number) => ({
 		start: fixture.rail ? 2 : fixture.longWindow ? 0 : fixture.windowed && top >= 0 ? 1 : 0,
 		end: fixture.longWindow ? Math.min(2, positions.count) : (positions.count ?? 2),

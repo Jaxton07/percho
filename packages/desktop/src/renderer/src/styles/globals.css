@@ -1139,6 +1139,9 @@ code {
    序列化无障碍树的时间。不拆文本节点，保留整段原生查找、选择和朗读。 */
 .markdown-body[data-single-spaced-prose] .text-node {
 	white-space: normal;
+	text-rendering: optimizeSpeed;
+	font-kerning: none;
+	font-variant-ligatures: none;
 }
 .markdown-body ul,
 .markdown-body ol {

@@ -154,6 +154,7 @@ import {
 	toBranchSessionMessages,
 } from "./session/messages";
 import { autoNameSession } from "./session/naming";
+import { openSessionFile } from "./session/open-session-file";
 import { SessionProjectDeletion } from "./session/project-deletion";
 import { EventRateTracker } from "./session/rates";
 import { exportReadOnlyHtml } from "./session/read-only-html";
@@ -2401,7 +2402,7 @@ export class PiBackend {
 		await this.assertSessionDailyAllowed(filePath);
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
-		const sessionManager = SessionManager.open(filePath);
+		const sessionManager = await openSessionFile(filePath, sourceVersion);
 		await this.assertDailyAllowed(sessionManager.getCwd() || process.cwd());
 		if (this.deletingSessions.has(sessionManager.getSessionId()))
 			throw new Error("Session deletion is in progress");

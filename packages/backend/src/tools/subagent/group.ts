@@ -32,7 +32,7 @@ import { subagentLoadout } from "./tool-names";
 
 type Source = Pick<UiResult, "sourceEntryId" | "rootToolCallId" | "toolCallId" | "order">;
 type PreparedTask = { agent: SubagentDefinition; title: string; task: string };
-type Call = { source: Source; results: SingleResult[] };
+type Call = { source: Source; results: SingleResult[]; lastCheckpoint?: number };
 type Execution = {
 	call: Call;
 	index: number;
@@ -355,7 +355,10 @@ export class SubagentGroup {
 	}
 	private restoreRun(run: SubagentRunData): SubagentRunData {
 		const execution = run.shortId ? this.executions.get(run.shortId) : undefined;
-		if (execution && execution.call.results[execution.index]?.round === run.round) return run;
+		const live = execution?.call.results[execution.index];
+		if (live && live.round === run.round && isActiveSubagent(run.status)) {
+			return extractSubagentRuns({ results: [live] })?.[0] ?? run;
+		}
 		return isActiveSubagent(run.status)
 			? { ...run, status: "interrupted", error: "Execution was interrupted; not resumed automatically" }
 			: run;
@@ -640,6 +643,7 @@ export class SubagentGroup {
 		};
 		if (!this.append) throw new Error("Subagent persistence host is unavailable");
 		this.append(UI_RESULT_CUSTOM_TYPE, data);
+		call.lastCheckpoint = performance.now();
 		this.deps.onSnapshot?.(parent.sessionId, this.list(ctx));
 	}
 
@@ -736,6 +740,7 @@ export class SubagentGroup {
 		if (!identity?.shortId) throw new Error("Missing subagent identity");
 		// Progress writes the authenticated parent's facts, outside the child's extension execution scope.
 		const update = AsyncResource.bind((result: SingleResult) => {
+			const previous = call.results[index];
 			call.results[index] = {
 				...result,
 				shortId: identity.shortId,
@@ -746,7 +751,21 @@ export class SubagentGroup {
 			if (result.artifactPaths.jsonlPath && !existsSync(result.artifactPaths.jsonlPath))
 				call.results[index].artifactPaths = {};
 			try {
-				this.persist(call, ctx);
+				// A progress event updates the live view immediately. Durable checkpoints are
+				// shared across siblings; status, child identity and first readable file never wait.
+				const next = call.results[index];
+				if (
+					call.lastCheckpoint === undefined ||
+					performance.now() - call.lastCheckpoint >= 5000 ||
+					previous?.status !== next.status ||
+					previous?.childSessionId !== next.childSessionId ||
+					previous?.artifactPaths.jsonlPath !== next.artifactPaths.jsonlPath
+				) {
+					this.persist(call, ctx);
+				} else {
+					const parent = this.parent(ctx);
+					this.deps.onSnapshot?.(parent.sessionId, this.snapshot(parent));
+				}
 			} catch (error) {
 				// Parent fact failures must not interrupt the child's own SDK message persistence.
 				this.reportError(error);
