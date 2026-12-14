@@ -1,6 +1,7 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { ASK_USER_TOOL_NAME, isSubagentToolName } from "@percho/shared";
+import { ASK_USER_TOOL_NAME, isSubagentToolName, type PermissionMode } from "@percho/shared";
 import type { SubagentDefinition } from "./agents";
+import { subagentPermissionMode } from "./policy";
 
 const OPTIONAL_CHILD_TOOLS = new Set([
 	"channel_manage",
@@ -18,7 +19,11 @@ export function subagentToolNames(names: readonly string[]): string[] {
 	return names.filter((name) => !isSubagentToolName(name) && name !== ASK_USER_TOOL_NAME);
 }
 
-export function subagentLoadout(parent: AgentSession | undefined, agent: SubagentDefinition) {
+export function subagentLoadout(
+	parent: AgentSession | undefined,
+	agent: SubagentDefinition,
+	parentMode: PermissionMode = "default",
+) {
 	const inherited = parent
 		? [...new Set([...parent.getActiveToolNames(), ...parent.getCallableToolNames()])]
 		: agent.tools;
@@ -29,6 +34,7 @@ export function subagentLoadout(parent: AgentSession | undefined, agent: Subagen
 				!agent.deny?.includes(name),
 		),
 		toolRestrictions: [
+			`Permission mode at observation: ${subagentPermissionMode(parentMode, agent.permissionMode)}`,
 			"Subagent management excluded",
 			"ask_user reserved for the main session",
 			...(agent.source === "builtin"

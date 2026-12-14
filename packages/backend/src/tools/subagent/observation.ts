@@ -11,7 +11,7 @@ export function diagnosticText(text: string, limit = 400): { text: string; trunc
 			}
 		})
 		.replace(
-			/\b(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|secret|cookie|set-cookie)\b\s*[:=]\s*["']?(?:bearer\s+)?[^\s,"';}]+/giu,
+			/\b(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|secret|cookie|set-cookie)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|(?:bearer\s+)?[^\s,"';}]+)/giu,
 			"$1=[redacted]",
 		)
 		.replace(/\bBearer\s+[\w./+~=-]+/giu, "Bearer [redacted]")
@@ -93,7 +93,9 @@ export function progressSummary(run: SubagentRunData, lookup: WaitingReason) {
 	return {
 		...task,
 		waitingFor: waitingFor(run, lookup),
-		lastActivity: last && { at: last.at, event: last.event, tool: last.tool, isError: last.isError },
+		lastActivity: last
+			? { at: last.at, event: last.event, tool: last.tool, isError: last.isError }
+			: run.activity && { at: run.activity.lastActivityAt, event: "none-observed" },
 		reason: run.error ? diagnosticText(run.error, 160).text : run.cancellation,
 	};
 }

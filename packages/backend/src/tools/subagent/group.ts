@@ -364,11 +364,11 @@ export class SubagentGroup {
 	inspect(ctx: ExtensionContext, shortId?: string, round?: number): SubagentRunData[] {
 		if (round !== undefined && !shortId) throw new Error("Reading a round requires a delegation id");
 		const runs = this.list(ctx);
-		if (!shortId) return runs;
+		if (shortId === undefined) return runs;
 		const run = runs.find((run) => run.shortId === shortId);
 		if (!run)
 			throw new Error(
-				`Unknown subagent ${shortId} in this parent and branch. Use subagent_status without id to list available tasks.`,
+				`Unknown subagent ${/^A[1-9]\d*$/.test(shortId) ? shortId : "id"} in this parent and branch. Use subagent_status without id to list available tasks.`,
 			);
 		if (round !== undefined && round !== run.round) {
 			const parent = this.parent(ctx);
@@ -564,7 +564,7 @@ export class SubagentGroup {
 				thinkingLevel: undefined,
 				activity: undefined,
 				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: { tokens: 0 } },
-				...subagentLoadout(parent, agent),
+				...subagentLoadout(parent, agent, this.deps.getPermissionMode?.()),
 				exitCode: -1,
 			};
 			const execution: Execution = {
@@ -672,7 +672,7 @@ export class SubagentGroup {
 				agent: task.agent.name,
 				title: task.title,
 				task: task.task,
-				...subagentLoadout(parent, task.agent),
+				...subagentLoadout(parent, task.agent, this.deps.getPermissionMode?.()),
 				status: "queued",
 				exitCode: -1,
 				index: tasks.length > 1 ? index + 1 : undefined,

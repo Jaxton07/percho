@@ -28,6 +28,8 @@ function requestGuide(context: Context, topic: string) {
 		: textReply("done");
 }
 
+const PROMPT_BUDGET_BYTES = 33_084;
+
 // Product-owned requests only. Keep external project instructions visible to the
 // model and account for them separately. Normalize variable installation roots.
 function measurePrompt(context: Context, cwd: string) {
@@ -55,7 +57,7 @@ function measurePrompt(context: Context, cwd: string) {
 	const total = Buffer.byteLength(normalized);
 	return {
 		total,
-		delta: total - 33084,
+		delta: total - PROMPT_BUDGET_BYTES,
 		raw: bytes(messages),
 		project: bytes(messages) - bytes(product),
 		sections: product.map((m) =>
@@ -148,7 +150,27 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 		expect(system(first).includes("你运行在 Percho 桌面端")).toBe(host === "desktop");
 		const report = measurePrompt(first, app.cwd);
 		console.info("budget:", host, report.total, report.delta, "raw", report.raw, "project", report.project);
-		expect(report.total, JSON.stringify(report)).toBeLessThanOrEqual(33084);
+		expect(report.total, JSON.stringify(report)).toBeLessThanOrEqual(PROMPT_BUDGET_BYTES);
+		if (host === "desktop") {
+			// Exercise attribution against the actual request without issuing a second model call.
+			const withoutProject = structuredClone(first);
+			for (const message of withoutProject.messages) {
+				if (message.role === "system" && message.sections) delete message.sections.project_context;
+			}
+			expect(measurePrompt(withoutProject, app.cwd)).toMatchObject({ total: report.total, project: 0 });
+			const tool = declarations(withoutProject).find((t) => t.name === "subagent_wait");
+			assert(tool);
+			const growth = PROMPT_BUDGET_BYTES - report.total + 1;
+			tool.description += "x".repeat(growth);
+			const overflow = measurePrompt(withoutProject, app.cwd);
+			expect(overflow.delta).toBe(1);
+			const before = report.tools.find((t) => t.tool === tool.name);
+			assert(before);
+			expect(overflow.tools.find((t) => t.tool === tool.name)).toMatchObject({
+				description: before.description + growth,
+				schema: before.schema,
+			});
+		}
 		expect(sent).not.toContain("# Percho 使用与工具参考");
 		expect(sent).not.toContain("app/permissions.md");
 		expect(JSON.stringify(lastRead(second))).toContain("# Percho 使用与工具参考");

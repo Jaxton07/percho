@@ -312,7 +312,11 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const childSettings = SettingsManager.create(input.cwd, agentDir, {
 		projectTrusted: input.projectTrusted,
 	});
-	const { tools: safeTools, toolRestrictions } = subagentLoadout(input.parent, input.agent);
+	const { tools: safeTools, toolRestrictions } = subagentLoadout(
+		input.parent,
+		input.agent,
+		deps.getPermissionMode?.(),
+	);
 	const parent = input.parent;
 	const parentTools = parent?.getAllTools() ?? [];
 	const boundChannels = parentTools

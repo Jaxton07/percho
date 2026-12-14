@@ -1,8 +1,10 @@
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { SessionBaseline, SessionMeta } from "@percho/shared";
 import { expect, test } from "vitest";
 import { runtimeLoopback } from "./helpers/runtime-loopback";
 import {
+	type Context,
 	callReply,
 	isParentReport,
 	lastUser,
@@ -11,6 +13,8 @@ import {
 	textReply,
 	workflow,
 } from "./helpers/subagent-workflow";
+
+type ToolResultMessage = Extract<Context["messages"][number], { role: "toolResult" }>;
 
 function body(message: ToolResultMessage) {
 	const block = message.content[0];
@@ -160,3 +164,54 @@ test("remote execution can inspect a saved report after reconnect without re-run
 		await app.close();
 	}
 }, 20000);
+
+test("identical tools do not hide different approval modes and an empty cancel cannot target the list", async () => {
+	const release = latch();
+	const receipts: ToolResultMessage[] = [];
+	const app = await workflow(async (ctx) => {
+		if (lastUser(ctx).includes("CHILD_APPROVAL")) {
+			await release.promise;
+			return textReply("finished");
+		}
+		if (ctx.messages.slice(-1).some(isParentReport)) return textReply("reviewed");
+		const result = ctx.messages.slice(lastUserIndex(ctx) + 1).find((m) => m.role === "toolResult");
+		if (result) {
+			receipts.push(result);
+			return textReply("received");
+		}
+		if (lastUser(ctx).includes("cancel")) return callReply("subagent_cancel", { id: "" });
+		return callReply("subagent", {
+			tasks: ["limited", "allowed"].map((agent) => ({ agent, title: agent, task: "CHILD_APPROVAL" })),
+		});
+	});
+	try {
+		const agents = join(app.agentDir, "agents");
+		await mkdir(agents, { recursive: true });
+		for (const [name, mode] of [
+			["limited", "default"],
+			["allowed", "fullAccess"],
+		]) {
+			await writeFile(
+				join(agents, `${name}.md`),
+				`---
+name: ${name}
+tools: read
+permissionMode: ${mode}
+---
+Review only.
+`,
+			);
+		}
+		const { sessionId } = await app.create();
+		await app.backend.setSessionPermissionMode(sessionId, "fullAccess");
+		await app.run(sessionId, "delegate");
+		await app.run(sessionId, "cancel");
+		expect.soft(body(receipts[0])).toMatch(/A1: Effective tool allowance: read; .*default/);
+		expect.soft(body(receipts[0])).toMatch(/A2: Effective tool allowance: read; .*fullAccess/);
+		expect.soft(receipts[1].isError).toBe(true);
+		expect(body(receipts[1])).not.toContain("already-ended");
+	} finally {
+		release.resolve();
+		await app.close();
+	}
+});

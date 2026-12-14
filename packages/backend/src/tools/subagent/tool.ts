@@ -271,7 +271,9 @@ export function makeSubagentControlTools(
 				"List compact status summaries for this parent and branch. Supply one id for the full diagnostic and report. Optional round reads that saved round instead of the current round and requires id. Machine state is separate from the agent's report; done does not prove the goal was achieved. Reading never starts or resumes a model.",
 			annotations: { readOnlyHint: true, destructiveHint: false },
 			parameters: Type.Object({
-				id: Type.Optional(Type.String({ description: "Parent-local short id such as A1; omit to list" })),
+				id: Type.Optional(
+					Type.String({ minLength: 1, description: "Parent-local short id such as A1; omit to list" }),
+				),
 				round: Type.Optional(
 					Type.Integer({ minimum: 1, description: "Owned saved round; omit for the current round" }),
 				),
@@ -289,7 +291,12 @@ export function makeSubagentControlTools(
 			description:
 				"Interrupt only the current round of the owned delegation identified by its short id. Waits for actual runner cleanup; completed file writes are not rolled back. Siblings continue. An explicit subagent_send after cleanup requires a saved context. The actual cancellation may be reported to the still-active parent; never automatically retry cancelled work.",
 			annotations: { readOnlyHint: false, destructiveHint: true },
-			parameters: Type.Object({ id: Type.String({ description: "Parent-local short id such as A1" }) }),
+			parameters: Type.Object({
+				id: Type.String({
+					minLength: 1,
+					description: "Parent-local short id such as A1; use subagent_status without id to list",
+				}),
+			}),
 			execute: async (_id, params, _signal, _update, ctx) => {
 				const result = await group.cancel(ctx, params.id);
 				const runs = result.runs.map((run) => observeSubagent(run, waitingReason));

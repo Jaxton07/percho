@@ -259,6 +259,9 @@ test("bounded all-wait reports timeout, waits for both rounds, and rereads compl
 		console.info("timeout bytes", Buffer.byteLength(timeout.text));
 		const observation = JSON.parse(timeout.text);
 		expect(observation.pending).toHaveLength(2);
+		expect
+			.soft(observation.pending[0].lastActivity)
+			.toMatchObject({ at: expect.any(Number), event: "none-observed" });
 		expect(observation.pending[0]).not.toHaveProperty("tools");
 		expect(observation).toMatchObject({ timedOut: true, mode: "all", observedAt: expect.any(Number) });
 		expect(resultFor("OBS_TIMEOUT")?.details).toMatchObject({

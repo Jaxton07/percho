@@ -72,7 +72,7 @@ test.each(["error", "ordinary-tool-error"])(
 							...textReply(""),
 							stopReason: "error",
 							errorMessage:
-								"Upstream unavailable token=private-value https://name:password@example.test/api?key=private-value",
+								'Upstream unavailable token=private-value {"token":"hidden value","api_key":"hidden-json"} https://name:password@example.test/api?key=private-value',
 						}
 					: textReply("Partial report: an ordinary read failed, parent decides what to do");
 			}
@@ -121,6 +121,7 @@ test.each(["error", "ordinary-tool-error"])(
 			if (mode === "error") {
 				expect(returned).toContain("Upstream unavailable");
 				expect(returned).not.toContain("private-value");
+				expect(returned).not.toContain("hidden");
 				expect(returned).not.toContain("password");
 			} else expect(returned).toContain("an ordinary read failed");
 		} finally {
