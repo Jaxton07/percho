@@ -546,7 +546,11 @@ describe("SDK real offline run lifecycle", () => {
 			expect(Buffer.byteLength(jsonl)).toBeGreaterThan(4 * 1024 * 1024);
 			expect(jsonl).not.toContain("asset:");
 			expect(jsonl).toContain(original.toString("base64"));
+			// A reopened fork can live outside the SDK's inferred project directory.
+			const missing = join(f.agentDir, "sessions", "missing-project-directory");
+			vi.spyOn(fork, "getSessionDir").mockReturnValue(missing);
 			const html = await backend.exportSession(fork.getSessionId(), "html");
+			expect(existsSync(missing)).toBe(false);
 			const payload = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
 			if (!payload) throw new Error("Missing HTML data");
 			const decoded = Buffer.from(payload, "base64").toString("utf8");

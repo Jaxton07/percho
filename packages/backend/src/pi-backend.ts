@@ -4000,9 +4000,8 @@ export class PiBackend {
 				`${[manager.getHeader(), ...branch].map((node) => JSON.stringify(node)).join("\n")}\n`,
 			);
 		}
-		const directory = await mkdtemp(
-			join(entry.readOnly ? dirname(entry.session.sessionFile) : manager.getSessionDir(), ".percho-export-"),
-		);
+		// A reopened fork may have no SDK project directory. Keep export scratch files inside this agent.
+		const directory = await mkdtemp(join(getAgentDir(), ".percho-export-"));
 		try {
 			await privateDirectory(directory, true);
 			const path = await entry.session.exportToHtml(join(directory, "session.html"));
