@@ -47,3 +47,27 @@ it("shares a remote download only for the same owner and version, and discards i
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+it("evicts an expired transfer even on a request for the same path and aborts a cancelled transfer", async () => {
+	const dir = resolve("../../.local/tmp/chat-media/cache");
+	await mkdir(dir, { recursive: true });
+	const root = await mkdtemp(join(dir, "run-"));
+	const now = vi.spyOn(Date, "now");
+	try {
+		const cache = new RemoteMediaCache(root);
+		const first = cache.acquire("old", 3, async () => Buffer.from("one"));
+		await first.done;
+		cache.release("old");
+		now.mockReturnValue(Date.now() + 3600000);
+		const second = cache.acquire("old", 3, async () => Buffer.from("two"));
+		await second.done;
+		expect(await readFile(second.path, "utf8")).toBe("two");
+		const cancelled = cache.acquire("cancel", 3, async () => Buffer.from("123"));
+		cache.release("cancel");
+		await expect(cancelled.done).rejects.toThrow();
+		await expect(readFile(cancelled.path)).rejects.toThrow();
+	} finally {
+		now.mockRestore();
+		await rm(root, { recursive: true, force: true });
+	}
+});

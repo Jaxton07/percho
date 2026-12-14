@@ -26,7 +26,9 @@ export interface MediaInfo {
 	size: number;
 	version: string;
 }
+export type MediaProblem = "denied" | "missing" | "unsupported" | "failed";
 export interface MediaTicket extends MediaInfo {
+	name: string;
 	url: string;
 	received: number;
 	ready: boolean;

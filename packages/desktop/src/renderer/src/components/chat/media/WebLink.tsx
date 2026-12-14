@@ -65,7 +65,7 @@ export function WebLink({
 			link = anchor.current;
 		if (!open || !el || !link) return;
 		const position = () => {
-			const bottom = link.closest("main")?.getBoundingClientRect().bottom || innerHeight;
+			const bottom = link.closest(".chat-scrollbar, main")?.getBoundingClientRect().bottom || innerHeight;
 			const { x, y } = placeMenu(
 				anchorOfElement(link),
 				el.getBoundingClientRect(),
@@ -79,7 +79,7 @@ export function WebLink({
 		const observer = new ResizeObserver(position);
 		observer.observe(el);
 		const close = (e: Event) => {
-			if (!el.contains(e.target as Node)) show(false);
+			if (!(e.target instanceof Node) || !el.contains(e.target)) show(false);
 		};
 		const key = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {

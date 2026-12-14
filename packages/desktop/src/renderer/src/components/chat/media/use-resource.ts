@@ -1,11 +1,11 @@
-import { environmentEntityRef, type MediaTicket } from "@percho/shared";
+import { environmentEntityRef, type MediaProblem, type MediaTicket } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { getPi } from "../../../api";
 
 export function useResource(sessionId: string, target: string) {
 	const remote = environmentEntityRef(sessionId).environment.kind === "ssh";
 	const [ticket, set] = useState<MediaTicket | null>(null);
-	const [error, fail] = useState("");
+	const [error, fail] = useState<MediaProblem | "">("");
 	const [run, start] = useState({ choose: false, load: false });
 	useEffect(() => {
 		let active = true,
@@ -20,7 +20,10 @@ export function useResource(sessionId: string, target: string) {
 		async function prepare() {
 			try {
 				let value = await getPi().prepareMedia({ sessionId, target, choose: run.choose });
-				if (!value) throw Error("Denied");
+				if (!value || "problem" in value) {
+					if (active) fail(value?.problem ?? "denied");
+					return;
+				}
 				if (!active) {
 					release(value.url);
 					return;
@@ -39,8 +42,8 @@ export function useResource(sessionId: string, target: string) {
 					value = await getPi().mediaAction({ url, action: "status" });
 				}
 				throw Error("Transfer failed");
-			} catch (e) {
-				if (active) fail(String(e));
+			} catch {
+				if (active) fail("failed");
 			}
 		}
 		void prepare();
@@ -54,7 +57,7 @@ export function useResource(sessionId: string, target: string) {
 		if (ticket)
 			void getPi()
 				.mediaAction({ url: ticket.url, action: "save" })
-				.catch(() => fail("Save failed"));
+				.catch(() => fail("failed"));
 	};
 	return { ticket, error, remote, loading: run.load && !error && !ticket?.ready, start, save, fail };
 }

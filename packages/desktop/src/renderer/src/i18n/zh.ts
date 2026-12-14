@@ -2,6 +2,8 @@ import { TASK_NOTIFICATION_COPY, UI_WORKBENCH_TRUST_COPY } from "@percho/shared"
 /** 中文语言包（作为 key 的结构定义，en.ts 与之同形） */
 export const zh = {
 	media: {
+		remote: "SSH · ",
+		size: "{mb} MB",
 		play: "播放",
 		pause: "暂停",
 		seek: "进度",

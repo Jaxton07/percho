@@ -1,6 +1,8 @@
+import { environmentEntityRef } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
+import { remoteFilePath } from "../../../lib/remote-file-path";
 import { DownloadIcon } from "../../icons";
 import { useResource } from "./use-resource";
 import { Waveform } from "./Waveform";
@@ -27,7 +29,7 @@ export function Player({
 }) {
 	const t = useT();
 	const { ticket, error, remote, loading, start, save, fail } = useResource(sessionId, target);
-	const name = target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
+	const name = ticket?.name ?? target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
 	const ref = useRef<HTMLMediaElement | null>(null);
 	const [position, seek] = useState(0),
 		[duration, length] = useState(0),
@@ -50,7 +52,7 @@ export function Player({
 		if (!m) return;
 		if (m.paused)
 			void m.play().catch((e) => {
-				if (e.name !== "AbortError") fail("Unsupported");
+				if (e.name !== "AbortError") fail("unsupported");
 			});
 		else m.pause();
 	};
@@ -76,10 +78,12 @@ export function Player({
 			players.delete(video);
 		};
 	}, [players, video, url, duration]);
-	const fileAction = (action: "revealPath" | "openPath") =>
-		void getPi()
-			[action]({ target, cwd })
-			.catch(() => fail("Unavailable"));
+	const fileAction = (action: "open" | "reveal") => {
+		if (url)
+			void getPi()
+				.mediaAction({ url, action })
+				.catch(() => fail("failed"));
+	};
 	if (!ticket || !url || error)
 		return (
 			<div
@@ -87,23 +91,11 @@ export function Player({
 				className="media-file flex flex-wrap items-center gap-3 rounded-xl border border-border px-3 py-3 text-ui-13"
 			>
 				<span className="min-w-0 flex-1 truncate" title={target}>
-					{remote ? "SSH · " : ""}
+					{remote ? t("media.remote") : ""}
 					{name}
 				</span>
-				{ticket && <span>{(ticket.size / 1048576).toFixed(1)} MB</span>}
-				{error && (
-					<span role="status">
-						{t(
-							error.includes("Denied")
-								? "media.denied"
-								: error.includes("Unsupported")
-									? "media.unsupported"
-									: error.includes("ENOENT")
-										? "media.missing"
-										: "media.failed",
-						)}
-					</span>
-				)}
+				{ticket && <span>{t("media.size", { mb: (ticket.size / 1048576).toFixed(1) })}</span>}
+				{error && <span role="status">{t(`media.${error}`)}</span>}
 				{loading && ticket && <progress max={ticket.size} value={ticket.received} />}
 				{(error || remote) && (
 					<button type="button" onClick={() => start({ choose: false, load: remote && !loading })}>
@@ -111,7 +103,20 @@ export function Player({
 					</button>
 				)}
 				{remote ? (
-					<button type="button" onClick={() => void navigator.clipboard.writeText(target)}>
+					<button
+						type="button"
+						onClick={() =>
+							void navigator.clipboard
+								.writeText(
+									remoteFilePath(
+										target.replaceAll("%20", " "),
+										cwd ? environmentEntityRef(cwd).id : "/",
+										true,
+									),
+								)
+								.catch(() => fail("failed"))
+						}
+					>
 						{t("media.copy")}
 					</button>
 				) : (
@@ -122,7 +127,7 @@ export function Player({
 					)
 				)}
 				{url && !remote && (
-					<button type="button" onClick={() => fileAction("openPath")}>
+					<button type="button" onClick={() => fileAction("open")}>
 						{t("media.open")}
 					</button>
 				)}
@@ -204,7 +209,7 @@ export function Player({
 			}}
 			onPause={() => pause(true)}
 			onTimeUpdate={(e) => seek(e.currentTarget.currentTime)}
-			onError={() => fail("Unsupported")}
+			onError={() => fail("unsupported")}
 		/>
 	);
 	if (audio)
@@ -231,7 +236,7 @@ export function Player({
 			<button className="absolute inset-0" type="button" aria-label={name} onClick={play} />
 			<div className="media-actions absolute top-2 right-2 flex gap-1 rounded-lg bg-black/60">
 				{!remote && (
-					<button type="button" onClick={() => fileAction("revealPath")}>
+					<button type="button" onClick={() => fileAction("reveal")}>
 						{t("media.reveal")}
 					</button>
 				)}

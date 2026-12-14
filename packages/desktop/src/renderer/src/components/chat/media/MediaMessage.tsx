@@ -1,10 +1,11 @@
-import { mediaType } from "@percho/shared";
+import { environmentEntityRef, mediaType } from "@percho/shared";
 import { ImageNode, LinkNode, ParagraphNode, setCustomComponents } from "markstream-react";
 import {
 	type ComponentProps,
 	createContext,
 	type ReactNode,
 	useContext,
+	useEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -15,8 +16,8 @@ import {
 	type ParsedNode,
 	parseMarkdownToStructure,
 } from "stream-markdown-parser";
-import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
+import { remoteFilePath } from "../../../lib/remote-file-path";
 import { ImagePreviewOverlay } from "../ImagePreview";
 import { classifyMarkdownLink } from "../markdown-link";
 import { Player } from "./Player";
@@ -28,32 +29,43 @@ type Jump = (time: number) => void;
 function file(href: string) {
 	return classifyMarkdownLink(href).kind === "file" ? mediaType(href) : undefined;
 }
-function key(href: string) {
-	return href.replace(/^(?:\.\/)+/, "");
+function key(href: string, cwd: string | null) {
+	const base = cwd ? environmentEntityRef(cwd).id : "/";
+	try {
+		const path = href.startsWith("file:") ? href : decodeURIComponent(href);
+		const windows = /^[a-z]:[\\/]/i.test(base);
+		return remoteFilePath(
+			windows ? path.replaceAll("\\", "/") : path,
+			windows ? `/${base.replaceAll("\\", "/")}` : base,
+			true,
+		);
+	} catch {
+		return href;
+	}
 }
-function clock(href: string) {
+function clock(href: string, cwd: string | null) {
 	const match = /^(.+)#t=(\d+(?:\.\d+)?)$/.exec(href);
 	return match?.[1] && file(match[1])?.startsWith("video/")
-		? { video: key(match[1]), time: Number(match[2]) }
+		? { video: key(match[1], cwd), time: Number(match[2]) }
 		: null;
 }
 function isLink(node?: ParsedNode): node is Link {
 	return node?.type === "link" && "href" in node && typeof node.href === "string" && !node.loading;
 }
-function associations(text: string) {
+function associations(text: string, cwd: string | null) {
 	const videos = new Map<string, Frame[] | null>();
-	const grouped = new Set<string>();
+	const grouped = new Map<number, string>();
 	if (!text.includes("#t=")) return { videos, grouped };
 	let last = "";
-	const pending: { video: string; raw: string; frame: Frame }[] = [];
-	for (const block of parseMarkdownToStructure(text, getMarkdown("media"))) {
+	const pending: { video: string; index: number; raw: string; frame: Frame }[] = [];
+	for (const [index, block] of parseMarkdownToStructure(text, getMarkdown("media")).entries()) {
 		const parts =
 			block.type === "paragraph" && "children" in block
 				? (block.children as ParsedNode[]).filter((n) => n.type !== "text" || n.raw.trim())
 				: [];
 		const [first, second] = parts;
 		if (parts.length === 1 && isLink(first) && file(first.href)?.startsWith("video/")) {
-			last = key(first.href);
+			last = key(first.href, cwd);
 			videos.set(last, videos.has(last) ? null : []);
 			continue;
 		}
@@ -66,10 +78,11 @@ function associations(text: string) {
 			file(first.src)?.startsWith("image/") &&
 			isLink(second)
 		) {
-			const at = clock(second.href);
+			const at = clock(second.href, cwd);
 			if (at && at.video === last) {
 				pending.push({
 					video: last,
+					index,
 					raw: block.raw,
 					frame: { target: first.src, time: at.time, label: second.text },
 				});
@@ -78,11 +91,11 @@ function associations(text: string) {
 		}
 		last = "";
 	}
-	for (const { video, raw, frame } of pending) {
+	for (const { video, index, raw, frame } of pending) {
 		const frames = videos.get(video);
 		if (frames) {
 			frames.push(frame);
-			grouped.add(raw);
+			grouped.set(index, raw);
 		}
 	}
 	return { videos, grouped };
@@ -105,7 +118,7 @@ export function MediaMessage({
 	children: ReactNode;
 }) {
 	const players = useRef(new Map<string, Jump>());
-	const links = useMemo(() => associations(sessionId ? text : ""), [text, sessionId]);
+	const links = useMemo(() => associations(sessionId ? text : "", cwd), [text, sessionId, cwd]);
 	return (
 		<Session.Provider value={{ sessionId, cwd, links, players: players.current }}>
 			{children}
@@ -132,14 +145,23 @@ function Picture({
 	target,
 	label,
 	open,
+	registry,
 }: {
 	sessionId: string;
 	target: string;
 	label: string;
-	open?: (src: string, save: () => void) => void;
+	open?: () => void;
+	registry?: Map<string, { src: string; save: () => void }>;
 }) {
 	const { ticket, error, loading, start, save, fail } = useResource(sessionId, target);
 	const [preview, show] = useState(false);
+	useEffect(() => {
+		if (!registry || !ticket?.ready || error) return;
+		registry.set(target, { src: ticket.url, save });
+		return () => {
+			registry.delete(target);
+		};
+	}, [registry, ticket, error, target, save]);
 	const t = useT();
 	if (!ticket?.ready || error)
 		return (
@@ -149,35 +171,43 @@ function Picture({
 		);
 	return (
 		<>
-			<button
-				type="button"
-				className="media-picture"
-				onClick={() => (open ? open(ticket.url, save) : show(true))}
-			>
-				<img alt={label} src={ticket.url} onError={() => fail("Unsupported")} />
+			<button type="button" className="media-picture" onClick={() => (open ? open() : show(true))}>
+				<img alt={label} src={ticket.url} onError={() => fail("unsupported")} />
 			</button>
 			{preview && <ImagePreviewOverlay sources={[{ src: ticket.url, save }]} onClose={() => show(false)} />}
 		</>
 	);
 }
 function Frames({ frames, sessionId, video }: { frames: Frame[]; sessionId: string; video: string }) {
-	const [index, set] = useState<number | null>(null);
-	const box = useRef<HTMLDivElement>(null);
+	const registry = useRef(new Map<string, { src: string; save: () => void }>());
+	const [gallery, set] = useState<{ index: number; sources: { src: string; save: () => void }[] } | null>(
+		null,
+	);
+	function open(target: string) {
+		const loaded = frames.filter((f) => registry.current.has(f.target));
+		set({
+			index: loaded.findIndex((f) => f.target === target),
+			sources: loaded.flatMap((f) => registry.current.get(f.target) ?? []),
+		});
+	}
 	return (
-		<div className="media-stills" ref={box}>
-			{frames.map(({ target, label, time }, i) => (
+		<div className="media-stills">
+			{frames.map(({ target, label, time }) => (
 				<div className="relative" key={target + time}>
-					<Picture target={target} label={label} sessionId={sessionId} open={() => set(i)} />
+					<Picture
+						target={target}
+						label={label}
+						sessionId={sessionId}
+						registry={registry.current}
+						open={() => open(target)}
+					/>
 					<Timecode label={label} time={time} video={video} />
 				</div>
 			))}
-			{index !== null && (
+			{gallery && (
 				<ImagePreviewOverlay
-					initialIndex={index}
-					sources={frames.map((_, i) => {
-						const src = box.current?.children[i]?.querySelector("img")?.src ?? "";
-						return { src, save: () => void getPi().mediaAction({ url: src, action: "save" }) };
-					})}
+					initialIndex={gallery.index}
+					sources={gallery.sources}
 					onClose={() => set(null)}
 				/>
 			)}
@@ -190,7 +220,11 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 	const first = parts[0];
 	if (ctx?.sessionId) {
 		const { sessionId, cwd, links, players } = ctx;
-		if ("raw" in props.node && typeof props.node.raw === "string" && links.grouped.has(props.node.raw))
+		if (
+			"raw" in props.node &&
+			typeof props.node.raw === "string" &&
+			links.grouped.get(Number(String(props.indexKey).split("-").pop())) === props.node.raw
+		)
 			return null;
 		if (
 			first &&
@@ -215,7 +249,7 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 			if (external(target))
 				return <WebLink key={target} sessionId={sessionId} mode="card" url={target} label={first.text} />;
 			if (/^(video|audio)\//.test(file(target) ?? "")) {
-				const video = key(target);
+				const video = key(target, cwd);
 				const frames = links.videos.get(video);
 				return (
 					<div className="media-block">
@@ -242,7 +276,7 @@ function Hyperlink(props: ComponentProps<typeof LinkNode>) {
 	const { href, text, loading } = props.node;
 	if (ctx?.sessionId && !loading && external(href))
 		return <WebLink key={href} sessionId={ctx.sessionId} mode="inline" url={href} label={text} />;
-	const at = !loading && clock(href);
+	const at = !loading && clock(href, ctx?.cwd ?? null);
 	if (at) return ctx?.links.videos.get(at.video) ? <Timecode {...at} label={text} /> : <span>{text}</span>;
 	return <LinkNode {...props} />;
 }

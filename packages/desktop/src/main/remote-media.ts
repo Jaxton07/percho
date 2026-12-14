@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, rm } from "node:fs/promises";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 
+const ttl = 15 * 60_000;
 export interface Transfer {
 	path: string;
 	received: number;
@@ -16,14 +17,15 @@ export class RemoteMediaCache {
 	constructor(private root: string) {}
 	acquire(key: string, size: number, read: (offset: number) => Promise<Buffer>) {
 		const existing = this.items.get(key);
-		if (existing) {
+		if (existing && !existing.users && Date.now() - existing.last >= ttl) this.remove(key);
+		else if (existing) {
 			existing.users++;
 			return existing;
 		}
 		let available = 2 * 1024 ** 3;
 		for (const item of this.items.values()) available -= item.size;
 		for (const [k, v] of [...this.items].sort((a, b) => a[1].last - b[1].last)) {
-			if (!v.users && (Date.now() - v.last > 15 * 60000 || available < size)) {
+			if (!v.users && (Date.now() - v.last > ttl || available < size)) {
 				this.remove(k);
 				available += v.size;
 			}
@@ -46,11 +48,18 @@ export class RemoteMediaCache {
 		});
 		return item;
 	}
-	release(key: string, evict = false) {
+	release(key: string) {
 		const item = this.items.get(key);
 		if (!item) return;
 		item.last = Date.now();
-		if (--item.users === 0 && (!item.complete || evict)) this.remove(key);
+		if (--item.users > 0) return;
+		if (!item.complete) {
+			this.remove(key);
+			return;
+		}
+		setTimeout(() => {
+			if (this.items.get(key) === item && !item.users && Date.now() - item.last >= ttl) this.remove(key);
+		}, ttl).unref();
 	}
 	purge(prefix: string) {
 		for (const key of this.items.keys()) if (key.startsWith(prefix)) this.remove(key);
@@ -64,6 +73,7 @@ export class RemoteMediaCache {
 	}
 	private async download(item: Transfer, read: (offset: number) => Promise<Buffer>) {
 		await mkdir(this.root, { recursive: true, mode: 0o700 });
+		if (!(await lstat(this.root)).isDirectory()) throw Error("Invalid cache directory");
 		const file = await open(item.path, "wx", 0o600);
 		try {
 			while (item.received < item.size) {

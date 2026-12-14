@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { mediaBytes, type PiBackend } from "@percho/backend";
+import { mediaBytes, type PiBackend, resolvePathTarget } from "@percho/backend";
 import {
 	CHANNEL_TABLE,
 	environmentEntityRef,
 	environmentInvocation,
 	type MediaInfo,
+	type MediaProblem,
 	type MediaTicket,
+	mediaType,
 } from "@percho/shared";
-import { app, dialog, type IpcMainInvokeEvent, protocol, session } from "electron";
+import { app, dialog, type IpcMainInvokeEvent, protocol, session, shell } from "electron";
 import { environmentRouter } from "./environment-router";
 import { mediaResponse } from "./media";
 import { RemoteMediaCache, type Transfer } from "./remote-media";
@@ -35,9 +38,18 @@ export function forgetMedia(sessionId: string) {
 	for (const [url, r] of resources) if (r.sessionId === sessionId) release(url, r);
 	cache?.purge(`${sessionId}\0`);
 }
+function displayName(target: string) {
+	const name = target.split(/[\\/]/).pop() || "media";
+	try {
+		return basename(decodeURIComponent(name)).replace(/[\\/]/g, "_");
+	} catch {
+		return name;
+	}
+}
 function ticket(url: string, r: Resource): MediaTicket {
 	return {
 		...r.info,
+		name: r.selected ? basename(r.target) : displayName(r.target),
 		url,
 		ready: !r.remote || !!r.transfer?.complete,
 		received: r.transfer?.received ?? 0,
@@ -54,7 +66,16 @@ async function remoteRead(sessionId: string, target: string, version?: string, o
 		!result ||
 		!Number.isSafeInteger(result.size) ||
 		result.size < 1 ||
-		!result.version ||
+		typeof result.version !== "string" ||
+		!/^[a-f0-9]{64}$/.test(result.version) ||
+		typeof result.mime !== "string" ||
+		result.mime !== mediaType(target) ||
+		(offset === undefined
+			? result.data !== undefined
+			: typeof result.data !== "string" ||
+				result.data.length > 699052 ||
+				!result.data.length ||
+				offset >= result.size) ||
 		!/^((audio|video|image)\/[a-z0-9.+-]+)$/.test(result.mime) ||
 		(version && result.version !== version)
 	)
@@ -71,32 +92,50 @@ export function mediaHandlers(backend: PiBackend) {
 			{ sessionId, target, choose }: { sessionId: string; target: string; choose?: boolean },
 			event?: IpcMainInvokeEvent,
 		) {
-			const webId = owner(event);
-			const { environment, id } = environmentEntityRef(sessionId);
-			const remote = environment.kind === "ssh";
-			if (choose) {
-				if (remote) throw Error("Denied");
-				const { filePaths } = await dialog.showOpenDialog({ properties: ["openFile"] });
-				if (!filePaths[0]) return null;
-				target = filePaths[0];
+			try {
+				const webId = owner(event);
+				if (typeof sessionId !== "string" || !sessionId || typeof target !== "string" || !mediaType(target))
+					throw Error("Unsupported");
+				const { environment, id } = environmentEntityRef(sessionId);
+				const remote = environment.kind === "ssh";
+				if (choose) {
+					if (remote) throw Error("Denied");
+					const { filePaths } = await dialog.showOpenDialog({ properties: ["openFile"] });
+					if (!filePaths[0]) return null;
+					if (mediaType(target)?.split("/")[0] !== mediaType(filePaths[0])?.split("/")[0])
+						throw Error("Unsupported");
+					target = filePaths[0];
+				}
+				const cwd = remote ? null : backend.mediaDirectory(id, choose);
+				const { size, mime, version } = remote
+					? await remoteRead(sessionId, target)
+					: (await mediaBytes(choose ? null : cwd, { target })).info;
+				if (!event || event.sender.isDestroyed()) return null;
+				const url = `percho-media://resource/${randomUUID()}`;
+				const r = {
+					owner: webId,
+					sessionId,
+					target,
+					info: { size, mime, version },
+					remote,
+					selected: !!choose,
+					key: `${sessionId}\0${version}`,
+				};
+				resources.set(url, r);
+				return ticket(url, r);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : "";
+				const code = (error as NodeJS.ErrnoException)?.code;
+				const problem: MediaProblem =
+					code === "ENOENT" || /^(?:Error: )?ENOENT:/.test(message)
+						? "missing"
+						: code === "EACCES" || code === "EPERM" || message === "Denied"
+							? "denied"
+							: message === "Unsupported"
+								? "unsupported"
+								: "failed";
+				return { problem };
 			}
-			const cwd = remote ? null : backend.mediaDirectory(id, choose);
-			const { size, mime, version } = remote
-				? await remoteRead(sessionId, target)
-				: (await mediaBytes(choose ? null : cwd, { target })).info;
-			if (!event || event.sender.isDestroyed()) return null;
-			const url = `percho-media://resource/${randomUUID()}`;
-			const r = {
-				owner: webId,
-				sessionId,
-				target,
-				info: { size, mime, version },
-				remote,
-				selected: !!choose,
-				key: `${sessionId}\0${version}`,
-			};
-			resources.set(url, r);
-			return ticket(url, r);
 		},
 		async mediaAction({ url, action }: { url: string; action: string }, event?: IpcMainInvokeEvent) {
 			const r = resources.get(url);
@@ -109,18 +148,32 @@ export function mediaHandlers(backend: PiBackend) {
 			if (action === "load" && r.remote && !r.transfer) {
 				await remoteRead(sessionId, target, info.version);
 				if (!resources.has(url) || r.transfer) return ticket(url, r);
+				r.failed = false;
 				r.transfer = cache.acquire(r.key, info.size, async (offset) => {
 					const part = await remoteRead(sessionId, target, info.version, offset);
-					return Buffer.from(part.data ?? "", "base64");
+					if (!part.data || part.size !== info.size || part.mime !== info.mime)
+						throw Error("Invalid transfer");
+					const bytes = Buffer.from(part.data, "base64");
+					if (bytes.length > 512 * 1024 || bytes.toString("base64") !== part.data)
+						throw Error("Invalid media chunk");
+					return bytes;
 				});
 				r.transfer.done.catch(() => {
 					r.failed = true;
 					r.transfer = undefined;
 				});
 			}
+			if ((action === "open" || action === "reveal") && !r.remote) {
+				const cwd = backend.mediaDirectory(environmentEntityRef(sessionId).id, r.selected);
+				await mediaBytes(r.selected ? null : cwd, { target, version: info.version });
+				const path = r.selected ? target : resolvePathTarget(target, cwd);
+				if (action === "reveal") shell.showItemInFolder(path);
+				else if (await shell.openPath(path)) throw Error("Unavailable");
+			}
 			if (action === "save") {
 				if (!ticket(url, r).ready) throw Error("Not ready");
-				const result = await dialog.showSaveDialog({ defaultPath: basename(target) });
+				if (r.remote) await remoteRead(sessionId, target, info.version);
+				const result = await dialog.showSaveDialog({ defaultPath: ticket(url, r).name });
 				if (!result.filePath || result.canceled) return null;
 				const part = `${result.filePath}.${randomUUID()}.part`;
 				const file = await open(part, "wx", 0o600);
@@ -135,6 +188,7 @@ export function mediaHandlers(backend: PiBackend) {
 					} finally {
 						await file.close();
 					}
+					if (r.remote) await remoteRead(sessionId, target, info.version);
 					await rename(part, result.filePath);
 				} finally {
 					await rm(part, { force: true });
@@ -169,7 +223,17 @@ async function read(backend: PiBackend, url: string, r: Resource, start: number,
 }
 export function registerMediaProtocol(getBackend: () => PiBackend) {
 	const root = join(app.getPath("userData"), "chat-media-cache");
+	// A crashed process may leave unindexed private files. Never touch user-saved copies.
+	try {
+		if (lstatSync(root).isDirectory())
+			for (const entry of readdirSync(root, { withFileTypes: true }))
+				if (entry.isFile() && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(entry.name))
+					unlinkSync(join(root, entry.name));
+	} catch {
+		/* The cache may not exist yet. */
+	}
 	cache = new RemoteMediaCache(root);
+	app.on("will-quit", () => cache.purge(""));
 	app.on("web-contents-created", (_, sender) => {
 		const id = sender.id;
 		const clean = () => {

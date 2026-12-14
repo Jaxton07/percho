@@ -4,6 +4,8 @@ import type { Messages } from "./zh";
 /** English language pack (mirrors zh.ts shape) */
 export const en: Messages = {
 	media: {
+		remote: "SSH · ",
+		size: "{mb} MB",
 		play: "Play",
 		pause: "Pause",
 		seek: "Seek",

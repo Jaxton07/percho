@@ -1051,19 +1051,20 @@ export const APP_CHANNELS = {
 		"environment",
 		"mutation",
 	)<{ cwd: string; branch: string }, string>({ cwd: input.id, branch: input.text }),
-	/** 用系统浏览器打开链接（仅 http(s)，防 file:// 协议滥用） */
+
 	webPreview: ch("app:webPreview", "desktop")<
 		{ sessionId: string; url: string; load: boolean },
 		import("./chat-media").WebPreview | null
 	>(),
 	prepareMedia: ch("app:prepareMedia", "desktop")<
 		{ sessionId: string; target: string; choose?: boolean },
-		import("./chat-media").MediaTicket | null
+		import("./chat-media").MediaTicket | { problem: import("./chat-media").MediaProblem } | null
 	>(),
 	mediaAction: ch("app:mediaAction", "desktop")<
-		{ url: string; action: "release" | "load" | "status" | "save" },
+		{ url: string; action: "release" | "load" | "status" | "save" | "reveal" | "open" },
 		import("./chat-media").MediaTicket | null
 	>(),
+	/** 用系统浏览器打开链接（仅 http(s)，防 file:// 协议滥用） */
 	openExternal: ch("app:openExternal", "desktop")<{ url: string }, void>(),
 	/** 解析文件路径为绝对路径（相对/`~`/`file://`/带 `:行:列` 锚点均可；不存在抛错） */
 	resolvePath: ch(

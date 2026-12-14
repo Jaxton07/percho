@@ -91,3 +91,11 @@ it("renders external references by context and never loads third party data on f
 	expect(document.querySelector("[role=dialog]")?.textContent).toContain("example.org");
 	expect(api.webPreview).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
 });
+it("associates identical absolute and relative file links without hiding a later standalone frame", async () => {
+	const frame = "![frame](./frame.png) [00:02](/project/one.mp4#t=2)";
+	await show(`[Watch](./one.mp4)\n\n${frame}\n\nNotes\n\n${frame}`);
+	expect(host.querySelectorAll(".media-stills img")).toHaveLength(1);
+	expect(host.querySelectorAll(".media-picture img")).toHaveLength(2);
+	await show("[Watch](./one.mp4)\n\n[Duplicate](/project/one.mp4)\n\nSee [00:02](./one.mp4#t=2)");
+	expect(host.querySelector("button[data-time]")).toBeNull();
+});

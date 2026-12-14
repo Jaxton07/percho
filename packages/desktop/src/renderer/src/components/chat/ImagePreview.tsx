@@ -11,8 +11,7 @@ export function imageSrc(image: ImageInput): string {
 }
 
 /**
- * 全屏图片预览遮罩：点击任意处关闭（用户消息图片与 show_image 图片消息共用）。
- * 多图支持 ←/→ 切换、Esc 关闭，右上角显示 n / total。
+ * 用户消息、工具图片与 Markdown 图片共用预览，支持缩放和切换原图。
  * Portal 到 body：预览若挂在滚动容器（relative z-10，自成 stacking context）内，
  * fixed z-50 逃不出该 context，「回到底部」按钮（同级 z-10、DOM 靠后）会盖住预览图；
  * body 层 z-50 位于根 stacking context，遮罩永远全局顶层。
