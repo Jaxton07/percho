@@ -105,6 +105,7 @@ export {
 	resolveSshTarget,
 	sshFailureKind,
 } from "./runtime/ssh-preflight";
+export { mediaBytes } from "./session/media-file";
 export {
 	assignEntryIds,
 	blockImages,

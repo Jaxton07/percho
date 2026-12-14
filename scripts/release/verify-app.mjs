@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { extractFile } from "@electron/asar";
 import channels from "../../packages/desktop/build/app-channels.json" with { type: "json" };
 import { readAgentDocs } from "../agent-docs.mjs";
+import { readBuiltinSkills } from "../builtin-skills.mjs";
 import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { asarEntries, verifyAsarDependency } from "./asar-dependency.mjs";
 
@@ -43,6 +44,12 @@ export async function verifyApp(app, platform, release, runtimeManifest, check =
 			PI_SDK_VERSION,
 		);
 	}
+	check("Packaged video skills match the build");
+	assert.deepEqual(
+		await readBuiltinSkills(join(resources, "skills")),
+		await readBuiltinSkills(join(import.meta.dirname, "../../packages/backend/skills")),
+		"Packaged video skills",
+	);
 	check("Packaged Percho agent docs match the build");
 	assert.deepEqual(
 		await readAgentDocs(join(resources, "agent-docs")),

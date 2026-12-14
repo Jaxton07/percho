@@ -217,6 +217,7 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	}
 	const archive = join(resources, "app.asar");
 	await createPackage(source, archive);
+	await cp(join(root, "packages/backend/skills"), join(resources, "skills"), { recursive: true });
 	await cp(join(root, "packages/backend/agent-docs"), join(resources, "agent-docs"), { recursive: true });
 	await json(join(resources, "pi-package/package.json"), { version: PI_SDK_VERSION });
 	await json(join(resources, "remote-runtime/manifest.json"), { fixture: true });
@@ -247,6 +248,11 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	assert.equal(check, "Packaged remote runtime manifest is readable and matches the frozen input");
 	assert.ok(!check.includes(secret));
 	const verify = () => verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	const script = join(resources, "skills/video-creation/scripts/render.mjs");
+	const sourceScript = await readFile(script);
+	await rm(script);
+	await assert.rejects(verify(), /render.mjs/);
+	await writeFile(script, sourceScript);
 	const guide = join(resources, "agent-docs/tools/subagent.md");
 	const original = await readFile(guide, "utf8");
 	await writeFile(guide, "stale reference from a different build");

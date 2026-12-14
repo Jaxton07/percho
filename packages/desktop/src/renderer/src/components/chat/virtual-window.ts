@@ -35,3 +35,14 @@ export function windowFor(
 	}
 	return { start, end };
 }
+
+type WindowRange = { start: number; end: number };
+
+/** Keep a distant native selection mounted without rendering every intervening row.
+ * A selection spanning multiple rows always retains its entire contiguous range. */
+export function windowsWithSelection(visible: WindowRange, selection: WindowRange | null) {
+	if (!selection) return [visible];
+	if (selection.end < visible.start) return [selection, visible];
+	if (selection.start > visible.end) return [visible, selection];
+	return [{ start: Math.min(visible.start, selection.start), end: Math.max(visible.end, selection.end) }];
+}

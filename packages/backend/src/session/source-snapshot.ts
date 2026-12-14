@@ -20,7 +20,7 @@ import { displayDetails } from "./media-entries";
 import { blockImages, toBranchSessionMessages } from "./messages";
 import { measureSessionSwitch } from "./switch-diagnostics";
 
-type Fingerprint = { identity: string; stamp: string };
+export type Fingerprint = { identity: string; stamp: string };
 type Metadata = { owner: string; version: string; fingerprint: Fingerprint };
 export interface SourceSnapshot {
 	owner: string;
@@ -39,7 +39,7 @@ export interface SourceSnapshot {
 	pendingKeys: WeakMap<DisplayImage[], string>;
 }
 
-function fingerprint(file: string): Fingerprint {
+export function fingerprint(file: string): Fingerprint {
 	const info = statSync(file, { bigint: true });
 	if (!info.isFile()) throw new Error("Session source is not a regular file");
 	return { identity: `${info.dev}:${info.ino}`, stamp: `${info.size}:${info.mtimeNs}:${info.ctimeNs}` };

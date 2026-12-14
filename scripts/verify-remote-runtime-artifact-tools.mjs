@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { readAgentDocs } from "./agent-docs.mjs";
+import { videoProbe } from "./release/packaged-video.mjs";
 
 const entry = process.env.PERCHO_RUNTIME_TEST_ENTRY;
 if (
@@ -48,6 +49,7 @@ await writeFile(
 	`${root}/agent/extensions/active-tools.ts`,
 	"export default function(pi){pi.on('session_start',()=>pi.setActiveTools([...new Set([...pi.getActiveTools(),'grep','find','ls','codemode'])]));}",
 );
+const video = await videoProbe(packageRoot, cwd);
 let modelDocsRoots;
 const modelDocResults = new Map();
 const model = createServer(async (request, response) => {
@@ -102,7 +104,7 @@ const model = createServer(async (request, response) => {
 			name: "read",
 			args: { path: join(modelDocsRoots[0], topic) },
 		}));
-	}
+	} else calls = await video.next(data.messages);
 	if (calls) {
 		send({
 			tool_calls: calls.map((call, index) => ({
@@ -135,7 +137,7 @@ await writeFile(
 						contextWindow: 128000,
 						maxTokens: 1024,
 						reasoning: false,
-						input: ["text"],
+						input: ["text", "image"],
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 					},
 				],
@@ -170,6 +172,20 @@ try {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
 	assert.match(JSON.stringify(messages), /ARTIFACT_TOOLS_DONE/);
+	assert.ok((await client.invoke("closeSession", { sessionId: session.sessionId })).closed);
+	const reopened = await client.invoke("openSession", { filePath: session.sessionFile });
+	assert.equal(reopened.sessionId, session.sessionId);
+	await video.verify(client.invoke.bind(client), session.sessionId, "ARTIFACT_TOOLS_DONE");
+	const media = { sessionId: session.sessionId, target: "demo%20clip.mp4" };
+	const { version, size, mime, data } = await client.invoke("readSessionMedia", media);
+	assert.equal(mime, "video/mp4");
+	assert.equal(data, undefined);
+	const trailer = await client.invoke("readSessionMedia", { ...media, version, offset: size - 16 });
+	assert.deepEqual(
+		Buffer.from(trailer.data, "base64"),
+		(await readFile(join(cwd, "demo clip.mp4"))).subarray(-16),
+	);
+	await assert.rejects(client.invoke("readSessionMedia", { ...media, version: "old", offset: 0 }));
 	const tools = messages.flatMap((message) => message.tools ?? []);
 	for (const name of ["read", "write", "edit", "bash", "grep", "find", "ls", "codemode"]) {
 		const tool = tools.find((item) => item.name === name);
@@ -204,6 +220,7 @@ try {
 			passed: true,
 			arch: process.arch,
 			fullFileTools: true,
+			videoSkillsVerified: true,
 			agentDocsInArchive: docs.size,
 			agentDocsReadBySession: readTopics,
 			codemodeWorkerWasm: true,

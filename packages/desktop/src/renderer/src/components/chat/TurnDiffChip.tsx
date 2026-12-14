@@ -2,9 +2,11 @@ import type { TurnChanges, TurnTiming } from "@percho/shared";
 import { useEffect, useReducer, useState } from "react";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
+import { turnFilesViewKey } from "../../lib/session-view-keys";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiStore } from "../../stores/ui";
 import { ClockIcon, MoreIcon } from "../icons";
+import { DeferredDetails } from "../ui/DeferredDetails";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
 
@@ -115,74 +117,83 @@ export function TurnDiffChip({
 	const fileCount = changes.files.length;
 
 	return (
-		<details className={`turn-diff drawer-details${enterCls}`}>
-			<summary className="turn-diff-head">
-				{timing && (
+		<>
+			<DeferredDetails
+				viewKey={turnFilesViewKey(changes)}
+				className={`turn-diff drawer-details${enterCls}`}
+				summaryClassName="turn-diff-head"
+				bodyClassName="turn-diff-files"
+				summary={
 					<>
-						<TurnTimer timing={timing} running={running} />
-						<span className="turn-diff-sep" aria-hidden="true">
-							·
+						{timing && (
+							<>
+								<TurnTimer timing={timing} running={running} />
+								<span className="turn-diff-sep" aria-hidden="true">
+									·
+								</span>
+							</>
+						)}
+						<span className="turn-diff-title">
+							{t("diff.filesChanged", { count: fileCount, unit: pluralUnit(fileCount, "file", "files") })}
+						</span>
+						<span className="turn-diff-stat turn-diff-added">+{changes.totalAdded}</span>
+						<span className="turn-diff-stat turn-diff-removed">−{changes.totalRemoved}</span>
+						<span className="turn-diff-chev" aria-hidden="true">
+							<svg
+								width="11"
+								height="11"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								strokeWidth="2.2"
+								strokeLinecap="round"
+								aria-hidden="true"
+							>
+								<path d="m9 6 6 6-6 6" />
+							</svg>
 						</span>
 					</>
-				)}
-				<span className="turn-diff-title">
-					{t("diff.filesChanged", { count: fileCount, unit: pluralUnit(fileCount, "file", "files") })}
-				</span>
-				<span className="turn-diff-stat turn-diff-added">+{changes.totalAdded}</span>
-				<span className="turn-diff-stat turn-diff-removed">−{changes.totalRemoved}</span>
-				<span className="turn-diff-chev" aria-hidden="true">
-					<svg
-						width="11"
-						height="11"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth="2.2"
-						strokeLinecap="round"
-						aria-hidden="true"
-					>
-						<path d="m9 6 6 6-6 6" />
-					</svg>
-				</span>
-			</summary>
-			<div className="turn-diff-files">
-				{changes.files.map((f) => (
-					<button
-						key={f.path}
-						type="button"
-						className="turn-diff-file"
-						onClick={() => jumpTo(f.sections[0]?.toolCallKey)}
-						onContextMenu={(e) => {
-							e.preventDefault();
-							setMenu({ path: f.path, cwd, anchor: anchorOfElement(e.currentTarget) });
-						}}
-					>
-						<span className="turn-diff-path" title={f.path}>
-							{/* LRM 前缀：RTL 截断时防路径开头的 "/" 被 bidi 算法甩到行尾 */}
-							{`\u200e${f.path}`}
-						</span>
-						<span className="turn-diff-stat">
-							<span className="turn-diff-added">+{f.added}</span>{" "}
-							<span className="turn-diff-removed">−{f.removed}</span>
-						</span>
-						{/* hover 浮出的「⋯」：右键的可发现入口，与右键共用同一菜单。
-						    主操作仍是左键跳 diff，这里是冗余入口（与胶囊叉叉同款：aria-hidden 的鼠标增强）。 */}
-						<span
-							className="turn-diff-more"
-							aria-hidden="true"
-							onClick={(e) => {
-								e.stopPropagation();
+				}
+			>
+				{() =>
+					changes.files.map((f) => (
+						<button
+							key={f.path}
+							type="button"
+							className="turn-diff-file"
+							onClick={() => jumpTo(f.sections[0]?.toolCallKey)}
+							onContextMenu={(e) => {
+								e.preventDefault();
 								setMenu({ path: f.path, cwd, anchor: anchorOfElement(e.currentTarget) });
 							}}
 						>
-							<MoreIcon />
-						</span>
-					</button>
-				))}
-			</div>
+							<span className="turn-diff-path" title={f.path}>
+								{/* LRM 前缀：RTL 截断时防路径开头的 "/" 被 bidi 算法甩到行尾 */}
+								{`\u200e${f.path}`}
+							</span>
+							<span className="turn-diff-stat">
+								<span className="turn-diff-added">+{f.added}</span>{" "}
+								<span className="turn-diff-removed">−{f.removed}</span>
+							</span>
+							{/* hover 浮出的「⋯」：右键的可发现入口，与右键共用同一菜单。
+						    主操作仍是左键跳 diff，这里是冗余入口（与胶囊叉叉同款：aria-hidden 的鼠标增强）。 */}
+							<span
+								className="turn-diff-more"
+								aria-hidden="true"
+								onClick={(e) => {
+									e.stopPropagation();
+									setMenu({ path: f.path, cwd, anchor: anchorOfElement(e.currentTarget) });
+								}}
+							>
+								<MoreIcon />
+							</span>
+						</button>
+					))
+				}
+			</DeferredDetails>
 			{menu && (
 				<FilePathMenu target={menu.path} cwd={menu.cwd} anchor={menu.anchor} onClose={() => setMenu(null)} />
 			)}
-		</details>
+		</>
 	);
 }

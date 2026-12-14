@@ -98,9 +98,9 @@ jobs:
           node-version: 22
           cache: npm
       # SDK find/grep tests must not depend on downloading tools during execution.
-      - name: Install SDK search tools
+      - name: Install SDK search and media test tools
         if: ${{ needs.route.outputs.route != 'docs' }}
-        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep
+        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep ffmpeg
       - if: ${{ needs.route.outputs.route != 'docs' }}
         run: npm ci
       - if: ${{ needs.route.outputs.route != 'docs' }}

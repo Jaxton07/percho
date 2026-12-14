@@ -4,7 +4,12 @@
  */
 export interface SubagentRunSummary {
 	changedFiles: Array<{ path: string; added: number; removed: number }>;
-	commands: Array<{ command: string; isError: boolean }>;
+	/** 旧版未记录 outcome，isError 为 false 也可能缺少执行结果。 */
+	commands: Array<{
+		command: string;
+		isError: boolean;
+		outcome?: "succeeded" | "failed" | "interrupted" | "unknown";
+	}>;
 	failedCommands: number;
 	durationMs: number;
 }

@@ -4,6 +4,7 @@ import { APP_CHANNELS, environmentEntityRef } from "@percho/shared";
 import { app, BrowserWindow, dialog, nativeTheme, shell } from "electron";
 import { releaseChannel } from "../app-identity";
 import { pickBackgroundImage } from "../background";
+import { mediaHandlers } from "../chat-media";
 import { cancelComposerEditMenu, showComposerEditMenu } from "../composer-edit-menu";
 import { ensureDailyDir } from "../daily";
 import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-ui-state";
@@ -47,6 +48,7 @@ function localDirectory(cwd: string | null): string | null {
  */
 export function registerAppIpc(backend: PiBackend): void {
 	registerInvokeHandlers(APP_CHANNELS, {
+		...mediaHandlers(backend),
 		startLoginCallback,
 		cancelLoginCallback,
 		getSessionSwitchFixtures,

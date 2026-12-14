@@ -90,6 +90,7 @@ export const MessageItem = memo(function MessageItem({
 	return (
 		<div className="group">
 			<AssistantMessage
+				sessionId={sessionId}
 				cwd={cwd}
 				text={message.text}
 				thinking={message.thinking}

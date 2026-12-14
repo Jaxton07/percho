@@ -2131,6 +2131,14 @@ index 36dd4d1..c947a03 100644
      /** Append a session info entry (e.g., display name). Returns entry id. */
      appendSessionInfo(name: string): string;
      /** Get the current session name from the latest session_info entry, if any. */
+@@ -385,6 +385,7 @@ export class SessionManager {
+      * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
+      */
+     static create(cwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager;
++    static openParsed(path: string, entries: FileEntry[], missingNewline: boolean): SessionManager;
+     /**
+      * Open a specific session file.
+      * @param path Path to session file
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
 index af9485d..ca16db9 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js
@@ -2194,6 +2202,22 @@ index af9485d..ca16db9 100644
          return entry.id;
      }
      /** Append a session info entry (e.g., display name). Returns entry id. */
+@@ -1357,6 +1361,15 @@ export class SessionManager {
+     static create(cwd, sessionDir, options) {
+         return new SessionManager(cwd, sessionDir, undefined, true, options);
+     }
++    static openParsed(path, entries, missingNewline) {
++        const header = entries[0];
++        if (header?.type !== "session" || typeof header.id !== "string")
++            throw new Error("Invalid session header");
++        const resolvedPath = resolvePath(path);
++        if (missingNewline)
++            appendFileSync(resolvedPath, "\n");
++        return new SessionManager(getSessionHeaderCwd(header) ?? process.cwd(), undefined, resolvedPath, true, undefined, entries);
++    }
+     /**
+      * Open a specific session file.
+      * @param path Path to session file
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts
 index bafaa8b..7bd6ff7 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/settings-defaults.d.ts

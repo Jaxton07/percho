@@ -89,7 +89,16 @@ function readSummary(value: unknown): SubagentRunSummary | undefined {
 	return {
 		durationMs: s.durationMs,
 		failedCommands: s.failedCommands,
-		commands: s.commands.map((c) => ({ command: c.command, isError: c.isError })),
+		commands: s.commands.map(({ command, isError, outcome }) => ({
+			command,
+			isError,
+			...(outcome === "succeeded" ||
+			outcome === "failed" ||
+			outcome === "interrupted" ||
+			outcome === "unknown"
+				? { outcome }
+				: {}),
+		})),
 		changedFiles: s.changedFiles.map((f) => ({ path: f.path, added: f.added, removed: f.removed })),
 	};
 }

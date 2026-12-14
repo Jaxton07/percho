@@ -23,12 +23,14 @@ import { acquireOwner, ownerIsCurrent, type RuntimePaths } from "./paths";
 import { readRuntimeRelease } from "./release";
 
 export function createRuntimeExecution(paths: RuntimePaths) {
+	const resources = dirname(fileURLToPath(import.meta.url));
 	const backend = new PiBackend({
 		defaultCwd: paths.root,
 		validateWorkspace: true,
 		maintenanceSessionRoot: paths.agent,
 		disabledDailyAgentDir: paths.agent,
-		agentDocsDir: join(dirname(fileURLToPath(import.meta.url)), "agent-docs"),
+		agentDocsDir: join(resources, "agent-docs"),
+		builtinSkillsDir: join(resources, "skills"),
 	});
 	return {
 		backend,

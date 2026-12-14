@@ -154,6 +154,7 @@ import {
 	toBranchSessionMessages,
 } from "./session/messages";
 import { autoNameSession } from "./session/naming";
+import { openSessionFile } from "./session/open-session-file";
 import { SessionProjectDeletion } from "./session/project-deletion";
 import { EventRateTracker } from "./session/rates";
 import { exportReadOnlyHtml } from "./session/read-only-html";
@@ -262,6 +263,8 @@ export interface PiBackendOptions {
 	tools?: string[];
 	/** 当前宿主随版本分发的 Percho 手册绝对目录。 */
 	agentDocsDir?: string;
+	/** 当前执行环境的随包技能目录，仅供主会话发现。 */
+	builtinSkillsDir?: string;
 	/** 额外自定义工具 */
 	customTools?: ToolDefinition[];
 	/** 是否启用权限确认门控（false 时 confirm 直接通过） */
@@ -1528,6 +1531,7 @@ export class PiBackend {
 			buildExtensions: (cwd, confirm, modeRef) => this.buildExtensionFactories(cwd, confirm, modeRef),
 			projectTrust: options.projectTrust,
 			agentDocsDir: options.agentDocsDir,
+			builtinSkillsDir: options.builtinSkillsDir,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
 		});
@@ -1708,7 +1712,15 @@ export class PiBackend {
 				onError: (error) => log.warn("subagent facts could not be saved", error),
 			});
 			this.subagentGroups.set(modeRef, group);
-			tools.push(makeSubagentTool({ group }), ...makeSubagentControlTools(group));
+			tools.push(
+				makeSubagentTool({ group }),
+				...makeSubagentControlTools(group, (id) => {
+					const child = this.runningSubagents.get(id);
+					if (child?.gate?.listPending().length) return "permission";
+					if (child?.dialogs?.listPending().length) return "interaction";
+					return "unknown";
+				}),
+			);
 		}
 		return tools;
 	}
@@ -2390,7 +2402,7 @@ export class PiBackend {
 		await this.assertSessionDailyAllowed(filePath);
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
-		const sessionManager = SessionManager.open(filePath);
+		const sessionManager = await openSessionFile(filePath, sourceVersion);
 		await this.assertDailyAllowed(sessionManager.getCwd() || process.cwd());
 		if (this.deletingSessions.has(sessionManager.getSessionId()))
 			throw new Error("Session deletion is in progress");
@@ -3997,9 +4009,8 @@ export class PiBackend {
 				`${[manager.getHeader(), ...branch].map((node) => JSON.stringify(node)).join("\n")}\n`,
 			);
 		}
-		const directory = await mkdtemp(
-			join(entry.readOnly ? dirname(entry.session.sessionFile) : manager.getSessionDir(), ".percho-export-"),
-		);
+		// A reopened fork may have no SDK project directory. Keep export scratch files inside this agent.
+		const directory = await mkdtemp(join(getAgentDir(), ".percho-export-"));
 		try {
 			await privateDirectory(directory, true);
 			const path = await entry.session.exportToHtml(join(directory, "session.html"));
@@ -4066,6 +4077,16 @@ export class PiBackend {
 		return this.sourceSnapshots.stats();
 	}
 
+	mediaDirectory(sessionId: string, selected = false) {
+		const entry = this.requireSession(sessionId);
+		if (
+			this.sessionDisposals.has(entry) ||
+			!entry.cwd ||
+			(!selected && (this.trustStore.get(entry.cwd) === false || !this.isProjectTrusted(entry.cwd)))
+		)
+			throw Error("Denied");
+		return entry.cwd;
+	}
 	async getSessionImage(
 		sessionId: string,
 		imageId: string,

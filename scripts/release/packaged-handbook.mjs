@@ -4,6 +4,7 @@ import { mkdir, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { videoProbe } from "./packaged-video.mjs";
 
 // Use the packaged application's own session, not a standalone SDK with a fixture-supplied prompt.
 export async function checkPackagedHandbook(ui, paths, resources) {
@@ -13,6 +14,8 @@ export async function checkPackagedHandbook(ui, paths, resources) {
 		);
 	const expected = join(resources, "agent-docs");
 	const overview = await readFile(join(expected, "overview.md"), "utf8");
+	const video = await videoProbe(resources, paths.project);
+	let reviewing = false;
 	let failure,
 		requests = 0;
 	const model = createServer(async (request, response) => {
@@ -28,24 +31,24 @@ export async function checkPackagedHandbook(ui, paths, resources) {
 			assert.deepEqual(roots, [expected]);
 			assert.ok(tools.some((t) => t.function.name === "read"));
 			assert.ok(!prompt.includes("# Percho 使用与工具参考"));
-			assert.ok(++requests <= 2);
+			assert.ok(++requests <= 12);
 			const result = messages.find((m) => m.role === "tool" && m.tool_call_id === "handbook");
-			if (requests === 2) assert.equal(result?.content.trimEnd(), overview.trimEnd());
-			const delta = result
-				? { content: "HANDBOOK_OK" }
-				: {
-						tool_calls: [
-							{
-								index: 0,
-								id: "handbook",
-								type: "function",
-								function: {
-									name: "read",
-									arguments: JSON.stringify({ path: join(roots[0], "overview.md") }),
-								},
-							},
-						],
-					};
+			if (!reviewing && requests === 2) assert.equal(result?.content.trimEnd(), overview.trimEnd());
+			const calls = reviewing
+				? await video.next(messages)
+				: result
+					? undefined
+					: [{ id: "handbook", name: "read", args: { path: join(roots[0], "overview.md") } }];
+			const delta = calls
+				? {
+						tool_calls: calls.map(({ id, name, args }, index) => ({
+							id,
+							index,
+							type: "function",
+							function: { name, arguments: JSON.stringify(args) },
+						})),
+					}
+				: { content: reviewing ? "VIDEO_OK" : "HANDBOOK_OK" };
 			response.writeHead(200, { "Content-Type": "text/event-stream" });
 			const send = (change, finish_reason = null) =>
 				response.write(
@@ -59,7 +62,7 @@ export async function checkPackagedHandbook(ui, paths, resources) {
 				);
 			send({ role: "assistant" });
 			send(delta);
-			send({}, result ? "stop" : "tool_calls");
+			send({}, calls ? "tool_calls" : "stop");
 			response.end("data: [DONE]\n\n");
 		} catch (error) {
 			failure = error;
@@ -79,7 +82,7 @@ export async function checkPackagedHandbook(ui, paths, resources) {
 				api: "openai-completions",
 				apiKey: "offline-fixture",
 				baseUrl: `http://127.0.0.1:${model.address().port}/v1`,
-				models: [{ id: "fixture", contextWindow: 128000, maxTokens: 1024 }],
+				models: [{ id: "fixture", imageInput: true, contextWindow: 128000, maxTokens: 1024 }],
 			},
 		});
 		// Force a real trust decision even on hosts without ancestor skills. Never load checkout resources.
@@ -115,6 +118,19 @@ export async function checkPackagedHandbook(ui, paths, resources) {
 		}
 		assert.equal(requests, 2);
 		assert.ok((await realpath(sessionFile)).startsWith(sessions + sep));
+		await invoke("closeSession", { sessionId });
+		const reopened = await invoke("openSession", { filePath: sessionFile });
+		assert.equal(reopened.sessionId, sessionId);
+		reviewing = true;
+		await invoke("setPermissionMode", { sessionId, mode: "fullAccess" });
+		await invoke("prompt", { sessionId, text: "Render and inspect the sample" });
+		const videoDeadline = Date.now() + 60000;
+		while (!JSON.stringify(await invoke("getSessionBaseline", { sessionId })).includes("VIDEO_OK")) {
+			if (failure) throw failure;
+			assert.ok(Date.now() < videoDeadline, `Video request timed out after ${requests} requests`);
+			await pause(100);
+		}
+		await video.verify(invoke, sessionId, "VIDEO_OK");
 		await invoke("closeSession", { sessionId });
 	} finally {
 		model.closeAllConnections();

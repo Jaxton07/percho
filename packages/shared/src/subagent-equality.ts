@@ -23,7 +23,11 @@ function sameSummary(a: SubagentRunSummary | undefined, b: SubagentRunSummary | 
 			!!b &&
 			a.durationMs === b.durationMs &&
 			a.failedCommands === b.failedCommands &&
-			sameArray(a.commands, b.commands, (x, y) => x.command === y.command && x.isError === y.isError) &&
+			sameArray(
+				a.commands,
+				b.commands,
+				(x, y) => x.command === y.command && x.isError === y.isError && x.outcome === y.outcome,
+			) &&
 			sameArray(
 				a.changedFiles,
 				b.changedFiles,

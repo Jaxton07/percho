@@ -52,7 +52,7 @@ import { scrollIntentIsCurrent } from "./scroll-intent";
 import { TurnDiffChip } from "./TurnDiffChip";
 import { useNativeSelectionRange } from "./use-native-selection-range";
 import { restoreRowAnchor, useRowGeometry } from "./use-row-geometry";
-import { windowFor } from "./virtual-window";
+import { windowFor, windowsWithSelection } from "./virtual-window";
 
 /** 距底 ≤ 此值视为「在底部」，自动恢复跟随 */
 const BOTTOM_THRESHOLD = 48;
@@ -321,20 +321,25 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			: -1;
 	const start = Math.min(
 		normalWindow.start,
-		selectionRange?.start ?? normalWindow.start,
 		anchorIndex >= 0 ? anchorIndex : normalWindow.start,
 		geometryAnchorIndex >= 0 ? geometryAnchorIndex : normalWindow.start,
 	);
 	const end = Math.max(
 		normalWindow.end,
-		selectionRange?.end ?? normalWindow.end,
 		anchorIndex >= 0 ? anchorIndex + 1 : normalWindow.end,
 		geometryAnchorIndex >= 0 ? geometryAnchorIndex + 1 : normalWindow.end,
 	);
-	const topSpacer = positions.offsetOf(start);
+	const ranges = windowsWithSelection({ start, end }, selectionRange);
+	const rendered = ranges.flatMap(({ start: from, end: to }, index) => {
+		const previous = ranges[index - 1]?.end ?? 0;
+		const height = positions.offsetOf(from) - positions.offsetOf(previous) - ROW_GAP;
+		const items: (ChatRow | { kind: "spacer"; height: number; key: string })[] = rows.slice(from, to);
+		if (from > previous) items.unshift({ kind: "spacer", height, key: `gap-${from}` });
+		return items;
+	});
+	const last = ranges.at(-1)?.end ?? 0;
 	const bottomSpacer =
-		end > 0 && end < rows.length ? positions.total() - positions.offsetOf(end) + ROW_GAP : 0;
-	const rendered = rows.slice(start, end);
+		last > 0 && last < rows.length ? positions.total() - positions.offsetOf(last) + ROW_GAP : 0;
 	const windowRef = useRef({ start, end });
 	windowRef.current = normalWindow;
 	void layoutTick;
@@ -395,6 +400,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			geometryAnchorRef.current = key ? { key, owner: positions } : null;
 		},
 		() => intentRef.current.kind === "reading",
+		selectionRange ? `${selectionRange.start}:${selectionRange.end}` : undefined,
 	);
 
 	// 首次进入/切会话：窗口按「跟随=锁尾」计算；首帧后读真实视口
@@ -892,19 +898,21 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 					>
 						<HistoryImageRootProvider root={historyImageRoot}>
 							{/* 占位不参与原生滚动锚定选锚，锚点只会是真实行（否则窗口移动时锚定会钉在占位上失效） */}
-							{topSpacer > 0 && (
-								<div
-									aria-hidden="true"
-									data-chat-spacer
-									className="[overflow-anchor:none]"
-									style={{ height: topSpacer - ROW_GAP, flexShrink: 0 }}
-								/>
+							{rendered.map((row) =>
+								row.kind === "spacer" ? (
+									<div
+										key={row.key}
+										aria-hidden="true"
+										data-chat-spacer
+										className="[overflow-anchor:none]"
+										style={{ height: row.height, flexShrink: 0 }}
+									/>
+								) : (
+									<div key={`${activeSessionId}:${row.key}`} data-chat-row-key={row.key} className="contents">
+										{renderRow(row)}
+									</div>
+								),
 							)}
-							{rendered.map((row) => (
-								<div key={`${activeSessionId}:${row.key}`} data-chat-row-key={row.key} className="contents">
-									{renderRow(row)}
-								</div>
-							))}
 							{bottomSpacer > 0 && (
 								<div
 									aria-hidden="true"

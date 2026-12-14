@@ -71,6 +71,7 @@ npx asar extract "packages/desktop/dist/releases/0.6.8-beta.1/darwin/build.noind
 - Windows 托盘位图必须显式作为 `desktop-icons` 运行时资源随包携带；安装包从 `process.resourcesPath` 读取，不能把生成安装器图标的 `build/` 当作已包含的应用资源。开发态和安装态路径分别回归。
 - main 的 workspace backend/shared 需按现有 Vite 配置打入 bundle，避免被 externalize 当普通外部包；SDK 保持既有 external 边界。
 - electron-builder 从 desktop 依赖树收包，需要的生产依赖不能只放根 devDependencies；只在渲染进程使用、由 Vite 打包的库放在 devDependencies。Electron 使用精确版本。
+- 视频 Skill 由 `packages/backend/skills/` 维护，桌面资源在 ASAR 外，SSH 运行包携带自己的副本。变更文件清单时同步 `scripts/builtin-skills.mjs` 和 electron-builder 的额外资源过滤规则。两端的安装包会话验收需要 PATH 上的 Node.js、ffmpeg（含 libx264、AAC）和 ffprobe，这些媒体依赖不随产品分发。
 - Percho 手册源为 `packages/backend/agent-docs/`。新增主题时同步总览、`scripts/agent-docs.mjs` 发布清单和适用的按需入口；桌面安装包放在 ASAR 外，SSH 运行包使用自己的副本。不要把文档正文加入常驻提示或用项目目录解析相对路径。
 - `PI_PACKAGE_DIR` 指向随包 `pi-package`，相关 docs/examples、主题和导出资源需一起带入；不要只复制文档漏掉运行时资源。
 - esbuild 等需要 spawn 的二进制不能在 asar 内执行；保留 `asarUnpack` 和 `ESBUILD_BINARY_PATH` 处理。

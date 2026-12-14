@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { summarize } from "../report-conversation-minimap.mjs";
+import { runChatMedia } from "./chat-media.mjs";
 import { desktopOverrides, withDesktop } from "./desktop.mjs";
 import { runLargeText } from "./large-text.mjs";
 import { measurementFingerprint } from "./measurement.mjs";
@@ -10,7 +11,7 @@ import { summarizeRenderingRuns } from "./rendering-report.mjs";
 import { runSubagent } from "./subagent.mjs";
 import { runTraceResources } from "./trace-resources.mjs";
 
-export const SUITES = [
+const standardSuites = [
 	"minimap",
 	"rendering",
 	"large-text",
@@ -20,8 +21,9 @@ export const SUITES = [
 	"images",
 	"catalog",
 ];
+export const SUITES = ["chat-media", ...standardSuites];
 export const defaults = (profile) =>
-	profile === "full" ? [...SUITES] : ["minimap", "large-text", "catalog"];
+	profile === "full" ? [...standardSuites] : ["minimap", "large-text", "catalog"];
 export const metric = (name, value, unit = "ms", lowerIsBetter = true) => ({
 	name,
 	value,
@@ -351,6 +353,7 @@ async function catalog(context) {
 }
 export async function runSuite(name, context) {
 	const runners = {
+		"chat-media": runChatMedia,
 		minimap,
 		rendering,
 		switch: (ctx) => switchSuite(ctx),

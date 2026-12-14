@@ -180,7 +180,7 @@ async function startDesktop(
 	assert(["built-renderer", "dev"].includes(mode), "Unknown desktop mode");
 	assert(
 		(mode === "built-renderer"
-			? ["minimap", "rendering", "large-text", "subagent"]
+			? ["chat-media", "minimap", "rendering", "large-text", "subagent"]
 			: ["switch", "images"]
 		).includes(kind),
 		"Unsupported desktop kind",

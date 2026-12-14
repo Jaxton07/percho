@@ -8,6 +8,7 @@ import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } fr
 import { releaseChannel } from "./app-identity";
 import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
+import { registerMediaProtocol } from "./chat-media";
 import { initializeIdleSleepPrevention } from "./idle-sleep-prevention";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
@@ -16,6 +17,7 @@ import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
 import { captureScheduledRunNotification } from "./task-notifications";
+import { desktopPrompt } from "./ui-plugins/desktop-prompt";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
 import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
@@ -60,22 +62,14 @@ process.on("unhandledRejection", (reason) => {
 	log.error("未处理的 Promise rejection", reason);
 });
 
-/**
- * 追加进每次会话系统提示词的桌面端段落（每次调用都付费，保持精简）。
- * 让 agent 知道自己跑在 Percho 桌面端、界面可被 UI 插件定制、以及定制流程与信任门。
- */
-function desktopPrompt(): string[] {
-	return [
-		"你运行在 Percho 桌面端（Electron 图形界面），用户通过图形聊天界面与你交互，不是 CLI 终端。",
-		`定制界面时读 ${join(pluginsDir(), "SPEC.md")}（示例在同目录 _examples/）。只问能力时不要创建插件。`,
-		"插件保存后自动构建、热重载；引导用户在「设置 → 外观 → UI 插件」打开总开关并启用，不能代为确认。",
-	];
-}
-
 /** renderer 加载自定义背景图的协议（pi-bg://background/<文件名>，只读 userData/backgrounds/） */
 const BG_PROTOCOL = "pi-bg";
 
 protocol.registerSchemesAsPrivileged([
+	{
+		scheme: "percho-media",
+		privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+	},
 	{ scheme: BG_PROTOCOL, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 
@@ -87,6 +81,7 @@ nativeTheme.on("updated", () => applyChromeTheme(nativeTheme.themeSource));
 app.whenReady().then(async () => {
 	// 必须早于 prepareLocalStorage：它会创建并加载首个文档，后补 handler 对该文档不生效。
 	// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
+	registerMediaProtocol(() => backend);
 	protocol.handle(BG_PROTOCOL, (request) => {
 		const name = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
 		if (!/^[\w.-]+$/.test(name)) return new Response("invalid background name", { status: 400 });
@@ -105,19 +100,21 @@ app.whenReady().then(async () => {
 		initLogging(join(app.getPath("userData"), "logs"));
 		log.info("app ready", { version: app.getVersion(), userData: app.getPath("userData") });
 
+		// 隔离验收的主进程位置不同。开发态从 workspace 包定位，安装后使用 ASAR 外的文件。
+		const resources = app.isPackaged
+			? process.resourcesPath
+			: fileURLToPath(new URL("../", import.meta.resolve("@percho/backend")));
 		backend = new PiBackend({
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
-			// 开发与隔离验收的主进程位置不同，从 workspace 包定位配套手册。
-			agentDocsDir: app.isPackaged
-				? join(process.resourcesPath, "agent-docs")
-				: fileURLToPath(new URL("../agent-docs", import.meta.resolve("@percho/backend"))),
+			agentDocsDir: join(resources, "agent-docs"),
+			builtinSkillsDir: join(resources, "skills"),
 			// Windows 同时启用 Bash 与 PowerShell；只做增量选择，保留其他默认工具与扩展工具。
 			tools: process.platform === "win32" ? ["+bash", "+powershell"] : undefined,
 			// 桌面端集成：UI 插件技能目录和系统提示词段落
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),
 			desktopIntegration: {
-				appendSystemPrompt: desktopPrompt(),
+				appendSystemPrompt: desktopPrompt(pluginsDir()),
 				additionalSkillPaths: [join(uiPluginsResourcesDir(), "skills")],
 			},
 		});

@@ -21,6 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import nodePolicy from "../packages/shared/src/runtime-node-policy.json" with { type: "json" };
 import { stageAgentDocs } from "./agent-docs.mjs";
+import { stageBuiltinSkills } from "./builtin-skills.mjs";
 import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 import { currentRelease } from "./release/plan.mjs";
 import {
@@ -67,6 +68,7 @@ const run = (command, argv, cwd = stage) =>
 try {
 	await mkdir(stage);
 	await stageAgentDocs(join(repo, "packages/backend/agent-docs"), stage);
+	await stageBuiltinSkills(join(repo, "packages/backend/skills"), stage);
 	const selected = runtimeBuildLock(
 		JSON.parse(await readFile(join(repo, "package-lock.json"), "utf8")),
 		release.version,
@@ -101,6 +103,7 @@ try {
 			cli: "packages/backend/src/runtime/cli.ts",
 			client: "packages/backend/src/runtime/client.ts",
 			server: "packages/backend/src/runtime/server.ts",
+			"session-open-worker": "packages/backend/src/session/session-open-worker.ts",
 			"session-media-worker": "packages/backend/src/session/media-maintenance-worker.ts",
 			"session-catalog-worker": "packages/backend/src/session/catalog-worker.ts",
 			"channels-worker": "packages/backend/src/tools/channels/worker.ts",
@@ -176,6 +179,7 @@ try {
 	await access(sdkRequire.resolve("@silvia-odwyer/photon-node/photon_rs_bg.wasm"));
 	await access(sdkRequire.resolve("quickjs-wasi/quickjs.wasm"));
 	for (const file of [
+		"session-open-worker.mjs",
 		"session-media-worker.mjs",
 		"session-catalog-worker.mjs",
 		"channels-worker.mjs",

@@ -312,7 +312,11 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const childSettings = SettingsManager.create(input.cwd, agentDir, {
 		projectTrusted: input.projectTrusted,
 	});
-	const { tools: safeTools, toolRestrictions } = subagentLoadout(input.parent, input.agent);
+	const { tools: safeTools, toolRestrictions } = subagentLoadout(
+		input.parent,
+		input.agent,
+		deps.getPermissionMode?.(),
+	);
 	const parent = input.parent;
 	const parentTools = parent?.getAllTools() ?? [];
 	const boundChannels = parentTools
@@ -440,6 +444,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		usage: structuredClone(EMPTY_USAGE),
 		artifactPaths: { jsonlPath: session.sessionFile },
 	};
+	const runningCommands = new Set<string>();
 	let aborted = false;
 	const activity = result.activity as SubagentActivity;
 	const recordActivity = (
@@ -517,6 +522,10 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
 			let observed = false;
 			if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+				if (event.toolName === "bash" && !aborted) {
+					if (event.type === "tool_execution_start") runningCommands.add(event.toolCallId);
+					else runningCommands.delete(event.toolCallId);
+				}
 				recordActivity(event.type, {
 					tool: event.toolName,
 					...(event.type === "tool_execution_end" ? { isError: event.isError } : {}),
@@ -617,7 +626,11 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		try {
 			unsubscribeEvents?.();
 			input.signal?.removeEventListener("abort", abort);
-			result.summary = summarizeSubagentRun({ getBranch: currentBranch }, Date.now() - startedAt);
+			result.summary = summarizeSubagentRun(
+				{ getBranch: currentBranch },
+				Date.now() - startedAt,
+				aborted ? runningCommands : undefined,
+			);
 			deps.traces.recordCustom?.(session.sessionId, "subagent_summary", result.summary, session);
 			await deps.traces.stop(session.sessionId, session);
 		} finally {

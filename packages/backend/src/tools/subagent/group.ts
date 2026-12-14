@@ -32,7 +32,7 @@ import { subagentLoadout } from "./tool-names";
 
 type Source = Pick<UiResult, "sourceEntryId" | "rootToolCallId" | "toolCallId" | "order">;
 type PreparedTask = { agent: SubagentDefinition; title: string; task: string };
-type Call = { source: Source; results: SingleResult[] };
+type Call = { source: Source; results: SingleResult[]; lastCheckpoint?: number };
 type Execution = {
 	call: Call;
 	index: number;
@@ -355,7 +355,10 @@ export class SubagentGroup {
 	}
 	private restoreRun(run: SubagentRunData): SubagentRunData {
 		const execution = run.shortId ? this.executions.get(run.shortId) : undefined;
-		if (execution && execution.call.results[execution.index]?.round === run.round) return run;
+		const live = execution?.call.results[execution.index];
+		if (live && live.round === run.round && isActiveSubagent(run.status)) {
+			return extractSubagentRuns({ results: [live] })?.[0] ?? run;
+		}
 		return isActiveSubagent(run.status)
 			? { ...run, status: "interrupted", error: "Execution was interrupted; not resumed automatically" }
 			: run;
@@ -364,9 +367,12 @@ export class SubagentGroup {
 	inspect(ctx: ExtensionContext, shortId?: string, round?: number): SubagentRunData[] {
 		if (round !== undefined && !shortId) throw new Error("Reading a round requires a delegation id");
 		const runs = this.list(ctx);
-		if (!shortId) return runs;
+		if (shortId === undefined) return runs;
 		const run = runs.find((run) => run.shortId === shortId);
-		if (!run) throw new Error(`Unknown subagent ${shortId} in this parent and branch`);
+		if (!run)
+			throw new Error(
+				`Unknown subagent ${/^A[1-9]\d*$/.test(shortId) ? shortId : "id"} in this parent and branch. Use subagent_status without id to list available tasks.`,
+			);
 		if (round !== undefined && round !== run.round) {
 			const parent = this.parent(ctx);
 			const source = this.snapshots(parent).find(
@@ -393,7 +399,10 @@ export class SubagentGroup {
 						)
 				: [];
 			const saved = history.findLast((item) => !isActiveSubagent(item.status)) ?? history.at(-1);
-			if (!saved) throw new Error(`Unknown subagent ${shortId} round ${round} in this parent and branch`);
+			if (!saved)
+				throw new Error(
+					`Unknown subagent ${shortId} round ${round} in this parent and branch. Check the current round with subagent_status by id.`,
+				);
 			return [this.restoreRun(saved)];
 		}
 		return [run];
@@ -491,7 +500,9 @@ export class SubagentGroup {
 		const run = this.inspect(ctx, shortId)[0];
 		if (!run?.round || !run.title) throw new Error("Subagent has no resumable identity");
 		if (run.status === "cancelling")
-			throw new Error("Subagent interruption is still settling; retry after cleanup completes");
+			throw new Error(
+				`${shortId}: message not accepted. Wait for interruption cleanup before considering an explicit continuation.`,
+			);
 		const active = this.executions.get(shortId);
 		const message: SubagentInputMessage = {
 			receiptId: randomUUID(),
@@ -501,11 +512,16 @@ export class SubagentGroup {
 			text,
 		};
 		if (active) {
-			if (!active.send) throw new Error("Subagent has not started; retry when it is running");
+			if (!active.send)
+				throw new Error(
+					`${shortId}: message not accepted. The task has not started. Wait until running before steering.`,
+				);
 			await active.send(message);
 		} else {
 			if (!run.sessionFile || !existsSync(run.sessionFile))
-				throw new Error("Saved child context is unavailable; not restarted");
+				throw new Error(
+					`${shortId}: Saved child context is unavailable; not restarted. Check prior changes before considering a replacement.`,
+				);
 			const record = this.snapshots(parent).find(
 				(record) =>
 					record.data.payload.kind === "subagent" &&
@@ -524,7 +540,9 @@ export class SubagentGroup {
 				this.inspect(ctx, shortId)[0]?.round !== run.round ||
 				this.inspect(ctx, shortId)[0]?.status !== run.status
 			)
-				throw new Error("Subagent changed while preparing continuation; retry");
+				throw new Error(
+					`${shortId}: state changed before continuation was accepted. Check subagent_status before deciding whether to send again.`,
+				);
 			// Reuse the current call object when a sibling still writes its snapshot.
 			const sibling = [...this.executions.values()].find(
 				(execution) =>
@@ -549,7 +567,7 @@ export class SubagentGroup {
 				thinkingLevel: undefined,
 				activity: undefined,
 				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, totalTokens: { tokens: 0 } },
-				...subagentLoadout(parent, agent),
+				...subagentLoadout(parent, agent, this.deps.getPermissionMode?.()),
 				exitCode: -1,
 			};
 			const execution: Execution = {
@@ -625,6 +643,7 @@ export class SubagentGroup {
 		};
 		if (!this.append) throw new Error("Subagent persistence host is unavailable");
 		this.append(UI_RESULT_CUSTOM_TYPE, data);
+		call.lastCheckpoint = performance.now();
 		this.deps.onSnapshot?.(parent.sessionId, this.list(ctx));
 	}
 
@@ -657,7 +676,7 @@ export class SubagentGroup {
 				agent: task.agent.name,
 				title: task.title,
 				task: task.task,
-				...subagentLoadout(parent, task.agent),
+				...subagentLoadout(parent, task.agent, this.deps.getPermissionMode?.()),
 				status: "queued",
 				exitCode: -1,
 				index: tasks.length > 1 ? index + 1 : undefined,
@@ -721,6 +740,7 @@ export class SubagentGroup {
 		if (!identity?.shortId) throw new Error("Missing subagent identity");
 		// Progress writes the authenticated parent's facts, outside the child's extension execution scope.
 		const update = AsyncResource.bind((result: SingleResult) => {
+			const previous = call.results[index];
 			call.results[index] = {
 				...result,
 				shortId: identity.shortId,
@@ -731,7 +751,21 @@ export class SubagentGroup {
 			if (result.artifactPaths.jsonlPath && !existsSync(result.artifactPaths.jsonlPath))
 				call.results[index].artifactPaths = {};
 			try {
-				this.persist(call, ctx);
+				// A progress event updates the live view immediately. Durable checkpoints are
+				// shared across siblings; status, child identity and first readable file never wait.
+				const next = call.results[index];
+				if (
+					call.lastCheckpoint === undefined ||
+					performance.now() - call.lastCheckpoint >= 5000 ||
+					previous?.status !== next.status ||
+					previous?.childSessionId !== next.childSessionId ||
+					previous?.artifactPaths.jsonlPath !== next.artifactPaths.jsonlPath
+				) {
+					this.persist(call, ctx);
+				} else {
+					const parent = this.parent(ctx);
+					this.deps.onSnapshot?.(parent.sessionId, this.snapshot(parent));
+				}
 			} catch (error) {
 				// Parent fact failures must not interrupt the child's own SDK message persistence.
 				this.reportError(error);
@@ -792,12 +826,28 @@ export class SubagentGroup {
 		}
 	}
 
-	async cancel(ctx: ExtensionContext, shortId: string): Promise<SubagentRunData[]> {
-		this.inspect(ctx, shortId);
+	async cancel(ctx: ExtensionContext, shortId: string) {
+		const current = this.inspect(ctx, shortId);
 		this.targetStops.set(shortId, (this.targetStops.get(shortId) ?? 0) + 1);
 		const execution = this.executions.get(shortId);
-		if (execution) await this.stopExecution(execution);
-		return this.inspect(ctx, shortId);
+		if (!execution) return { runs: current, outcome: "already-ended" };
+		const target = execution.call.results[execution.index] as SingleResult;
+		const before = target.status;
+		if (before === "cancelling") await execution.completion;
+		else await this.stopExecution(execution);
+		// A continuation can be accepted once cleanup settles. Keep this receipt on its original round.
+		const runs = this.inspect(ctx, shortId, target.round);
+		const stopped = runs[0]?.status === "aborted";
+		return {
+			runs,
+			outcome: !stopped
+				? "already-ended"
+				: before === "queued"
+					? "withdrawn"
+					: before === "cancelling"
+						? "already-stopping"
+						: "stopped",
+		};
 	}
 	private async stopExecution(execution: Execution): Promise<void> {
 		const { call, index, ctx, controller } = execution;
