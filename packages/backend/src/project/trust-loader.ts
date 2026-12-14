@@ -2,6 +2,7 @@ import type { InlineExtension, McpRuntimeSnapshot, ProjectTrustStore } from "@ea
 import { DefaultResourceLoader, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { agentDocsPrompt } from "../agent-docs";
 import { createLogger } from "../log";
+import { MEDIA_PRESENTATION_PROMPT } from "../media-prompt";
 import type { PermissionConfirm, PermissionModeRef } from "../permissions/extension";
 import { bindComposerInputBridge, createComposerInputBridge } from "../session/composer-input";
 import { builtinExtensions } from "./builtin-extensions";
@@ -101,6 +102,7 @@ export class ProjectResourceLoader {
 			appendSystemPromptOverride: (base) => [
 				...(this.deps.desktopIntegration?.appendSystemPrompt ?? []),
 				...agentDocsPrompt(this.deps.agentDocsDir),
+				MEDIA_PRESENTATION_PROMPT,
 				...base,
 			],
 		});
