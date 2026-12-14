@@ -7,6 +7,7 @@ import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { outputDigest } from "../desktop-verification/artifacts.mjs";
 import { createCheckpoint } from "./checkpoint.mjs";
 import { desktopOverrides, withDesktop } from "./desktop.mjs";
+import { validateWorkPath } from "./paths.mjs";
 import { SUBAGENT_PROVIDER, subagentHistory } from "./subagent-fixture.mjs";
 import { subagentModel } from "./subagent-model.mjs";
 import {
@@ -387,7 +388,11 @@ export async function runSubagent({
 											cwd,
 											writeContent,
 											[...latest.values()].filter((run) => run.title?.startsWith("Live delegate")),
-											file,
+											// The SDK writes traces in its project session directory, even for a flat fixture.
+											validateWorkPath(
+												repo,
+												await main.eval("__subMeasure.group.boundParent.sessionManager.getSessionDir()"),
+											),
 										)
 									: undefined;
 								if (traceScenario) {

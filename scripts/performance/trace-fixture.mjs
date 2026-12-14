@@ -214,7 +214,7 @@ export async function inspectTraceBehavior(host, wait, signal) {
 	return { retained, child, returned };
 }
 
-export async function verifyTraceFiles(cwd, content, runs, parentFile) {
+export async function verifyTraceFiles(cwd, content, runs, parentSessionDir) {
 	const files = (await readdir(cwd)).filter((name) => name.startsWith("trace-write-"));
 	if (content) {
 		assert(files.length >= 5, "Each real delegate must successfully write a complete file");
@@ -232,7 +232,7 @@ export async function verifyTraceFiles(cwd, content, runs, parentFile) {
 		gapRows = 0,
 		traceBytes = 0;
 	for (const folder of new Set(
-		[parentFile, ...runs.map((run) => run.sessionFile)].map((file) => join(dirname(file), "traces")),
+		[parentSessionDir, ...runs.map((run) => dirname(run.sessionFile))].map((dir) => join(dir, "traces")),
 	)) {
 		for (const file of await readdir(folder)) {
 			const data = await readFile(join(folder, file));
