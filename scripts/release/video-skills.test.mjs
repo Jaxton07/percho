@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
 import { readBuiltinSkills, stageBuiltinSkills } from "../builtin-skills.mjs";
-import { verifySample } from "./packaged-video.mjs";
+import { frameSyncArgs, verifySample } from "./packaged-video.mjs";
 import { root } from "./plan.mjs";
 
 async function setup(t) {
@@ -67,8 +67,7 @@ test(
 			"color=white:s=160x240:r=30:d=1",
 			"-vf",
 			"drawbox=color=black:t=fill:enable='eq(n,5)',select='not(between(n,2,3))'",
-			"-vsync",
-			"vfr",
+			...frameSyncArgs("vfr"),
 			"-c:v",
 			"libx264",
 			clip,

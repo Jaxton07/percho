@@ -66,6 +66,11 @@ const width = 352,
 	footer = 28;
 const bytes = width * height * 3;
 const frames = [];
+// Probe once per clip. Ubuntu 22.04 only has -vsync, newer FFmpeg removed it.
+const syncArgs =
+	spawnSync("ffmpeg", ["-fps_mode", "passthrough", "-version"], { stdio: "ignore" }).status === 0
+		? ["-fps_mode", "passthrough"]
+		: ["-vsync", "0"];
 function sample(at, limit, last = false) {
 	const filter = values.full
 		? "showinfo"
@@ -88,8 +93,7 @@ function sample(at, limit, last = false) {
 			"0:V:0",
 			"-vf",
 			filter,
-			"-vsync",
-			"0",
+			...syncArgs,
 			"-frames:v",
 			String(limit),
 			...(values.full

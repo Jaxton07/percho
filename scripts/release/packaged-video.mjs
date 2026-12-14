@@ -1,6 +1,6 @@
 // Offline model responses shared by packaged desktop and isolated Linux runtime sessions.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -10,6 +10,11 @@ function run(id, script, ...args) {
 	const windows = process.platform === "win32";
 	const quoted = [script, ...args].map((s) => `'${s.replaceAll("'", windows ? "''" : "'\\''")}'`);
 	return { id, name: windows ? "powershell" : "bash", args: { command: `node ${quoted.join(" ")}` } };
+}
+
+export function frameSyncArgs(mode) {
+	const modern = spawnSync("ffmpeg", ["-fps_mode", mode, "-version"], { stdio: "ignore" });
+	return modern.status === 0 ? ["-fps_mode", mode] : ["-vsync", mode === "passthrough" ? "0" : mode];
 }
 
 // Decode the exported example independently of the sampler and the model.
@@ -33,8 +38,7 @@ export function verifySample(file, { silent = false, maxDuration = 2 } = {}) {
 		"scale=16:9",
 		"-pix_fmt",
 		"gray",
-		"-vsync",
-		"0",
+		...frameSyncArgs("passthrough"),
 		"-f",
 		"rawvideo",
 	);
