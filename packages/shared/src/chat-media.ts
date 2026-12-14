@@ -34,8 +34,3 @@ export interface MediaTicket extends MediaInfo {
 	ready: boolean;
 	failed?: boolean;
 }
-export interface WebPreview {
-	title?: string;
-	description?: string;
-	image?: string;
-}

@@ -1052,10 +1052,6 @@ export const APP_CHANNELS = {
 		"mutation",
 	)<{ cwd: string; branch: string }, string>({ cwd: input.id, branch: input.text }),
 
-	webPreview: ch("app:webPreview", "desktop")<
-		{ sessionId: string; url: string; load: boolean },
-		import("./chat-media").WebPreview | null
-	>(),
 	prepareMedia: ch("app:prepareMedia", "desktop")<
 		{ sessionId: string; target: string; choose?: boolean },
 		import("./chat-media").MediaTicket | { problem: import("./chat-media").MediaProblem } | null

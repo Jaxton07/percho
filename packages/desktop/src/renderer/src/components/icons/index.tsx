@@ -1134,3 +1134,40 @@ export function ChannelIcon({ size = 13, className }: IconProps) {
 		</svg>
 	);
 }
+
+export function VolumeIcon({ muted, size = 17 }: IconProps & { muted: boolean }) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 9h4l5-4v14l-5-4H3z" />
+			{muted ? <path d="m16 10 5 5m0-5-5 5" /> : <path d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />}
+		</svg>
+	);
+}
+
+export function FullscreenIcon({ active, size = 17 }: IconProps & { active: boolean }) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			{active ? (
+				<path d="M3 8h5V3m8 0v5h5M3 16h5v5m8 0v-5h5" />
+			) : (
+				<path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5" />
+			)}
+		</svg>
+	);
+}

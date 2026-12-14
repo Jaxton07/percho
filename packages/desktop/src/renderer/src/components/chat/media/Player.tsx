@@ -2,8 +2,11 @@ import { environmentEntityRef } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
-import { remoteFilePath } from "../../../lib/remote-file-path";
-import { DownloadIcon } from "../../icons";
+import { environmentLabel } from "../../../lib/environment-label";
+import { useRemoteConnectionStore } from "../../../stores/remote-connection";
+import { pushToast } from "../../../stores/toasts";
+import { CopyIcon, DownloadIcon, FolderOpenIcon, FullscreenIcon, VolumeIcon } from "../../icons";
+import { mediaPath } from "./media-path";
 import { useResource } from "./use-resource";
 import { Waveform } from "./Waveform";
 import "./media.css";
@@ -14,6 +17,28 @@ export function time(seconds: number) {
 		.join(":");
 }
 let playing: HTMLMediaElement | null = null;
+function RemotePath({ sessionId, target, cwd }: { sessionId: string; target: string; cwd: string | null }) {
+	const t = useT();
+	const records = useRemoteConnectionStore((s) => s.catalog.records);
+	const label = environmentLabel(
+		environmentEntityRef(sessionId).environment,
+		records,
+		"",
+		t("remote.unavailableEnvironment"),
+	);
+	const path = mediaPath(target, cwd);
+	const title = [label, path].join(" · ");
+	return (
+		<button
+			type="button"
+			aria-label={t("media.copy")}
+			title={title}
+			onClick={() => void navigator.clipboard.writeText(path).catch(() => pushToast("error", "media.failed"))}
+		>
+			<CopyIcon size={15} />
+		</button>
+	);
+}
 export function Player({
 	target,
 	sessionId,
@@ -28,25 +53,31 @@ export function Player({
 	cwd: string | null;
 }) {
 	const t = useT();
-	const { ticket, error, remote, loading, start, save, fail } = useResource(sessionId, target);
+	const { ticket, error, remote, replaced, loading, start, save, fail } = useResource(sessionId, target);
 	const name = ticket?.name ?? target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
 	const ref = useRef<HTMLMediaElement | null>(null);
+	const [fullscreen, setFullscreen] = useState(false);
 	const [position, seek] = useState(0),
 		[duration, length] = useState(0),
 		[paused, pause] = useState(true),
 		[muted, mute] = useState(false),
 		[rate, speed] = useState(1);
 	const url = ticket?.ready ? ticket.url : undefined;
+	const playable = error ? undefined : url;
 	useEffect(() => {
-		if (!url) return;
+		if (!playable) return;
 		const m = ref.current;
+		const film = m?.closest(".media-film");
+		const syncFullscreen = () => setFullscreen(document.fullscreenElement === film);
+		if (film) document.addEventListener("fullscreenchange", syncFullscreen);
 		return () => {
+			document.removeEventListener("fullscreenchange", syncFullscreen);
 			if (m) {
 				m.pause();
 				if (playing === m) playing = null;
 			}
 		};
-	}, [url]);
+	}, [playable]);
 	const play = () => {
 		const m = ref.current;
 		if (!m) return;
@@ -59,6 +90,10 @@ export function Player({
 	const pending = useRef<number | null>(null);
 	const block = useRef<HTMLDivElement>(null);
 	useEffect(() => {
+		if (replaced) {
+			pending.current = null;
+			return;
+		}
 		function jump(time: number) {
 			const m = ref.current;
 			if (!m || !Number.isFinite(m.duration) || !m.duration) {
@@ -77,13 +112,14 @@ export function Player({
 		return () => {
 			players.delete(video);
 		};
-	}, [players, video, url, duration]);
+	}, [players, video, url, duration, replaced]);
 	const fileAction = (action: "open" | "reveal") => {
 		if (url)
 			void getPi()
 				.mediaAction({ url, action })
-				.catch(() => fail("failed"));
+				.catch(() => pushToast("error", "media.failed"));
 	};
+	const copyPath = remote ? <RemotePath sessionId={sessionId} target={target} cwd={cwd} /> : null;
 	if (!ticket || !url || error)
 		return (
 			<div
@@ -102,29 +138,11 @@ export function Player({
 						{t(loading ? "media.cancel" : error ? "media.retry" : "media.load")}
 					</button>
 				)}
-				{remote ? (
-					<button
-						type="button"
-						onClick={() =>
-							void navigator.clipboard
-								.writeText(
-									remoteFilePath(
-										target.replaceAll("%20", " "),
-										cwd ? environmentEntityRef(cwd).id : "/",
-										true,
-									),
-								)
-								.catch(() => fail("failed"))
-						}
-					>
-						{t("media.copy")}
+				{copyPath}
+				{!remote && error && (
+					<button type="button" onClick={() => start({ choose: true, load: false })}>
+						{t("media.choose")}
 					</button>
-				) : (
-					error && (
-						<button type="button" onClick={() => start({ choose: true, load: false })}>
-							{t("media.choose")}
-						</button>
-					)
 				)}
 				{url && !remote && (
 					<button type="button" onClick={() => fileAction("open")}>
@@ -142,6 +160,7 @@ export function Player({
 		<input
 			type="range"
 			aria-label={t("media.seek")}
+			style={{ "--played": `${duration ? (position / duration) * 100 : 0}%` } as React.CSSProperties}
 			min={0}
 			max={duration}
 			step={0.01}
@@ -152,10 +171,13 @@ export function Player({
 			}}
 		/>
 	);
+	const soundLabel = t(muted ? "media.sound" : "media.mute");
+	const fullLabel = t(fullscreen ? "media.exitFull" : "media.full");
 	const toggle = (
 		<button
 			type="button"
 			className="media-play"
+			title={t(paused ? "media.play" : "media.pause")}
 			aria-label={t(paused ? "media.play" : "media.pause")}
 			onClick={play}
 		>
@@ -183,7 +205,7 @@ export function Player({
 		</button>
 	);
 	const download = (
-		<button type="button" title={t("media.save")} onClick={save}>
+		<button type="button" title={t("media.save")} aria-label={t("media.save")} onClick={save}>
 			<DownloadIcon size={16} />
 		</button>
 	);
@@ -227,6 +249,7 @@ export function Player({
 					{timeline}
 				</Waveform>
 				{speeds}
+				{copyPath}
 				{download}
 			</div>
 		);
@@ -235,9 +258,15 @@ export function Player({
 			{player}
 			<button className="absolute inset-0" type="button" aria-label={name} onClick={play} />
 			<div className="media-actions absolute top-2 right-2 flex gap-1 rounded-lg bg-black/60">
+				{copyPath}
 				{!remote && (
-					<button type="button" onClick={() => fileAction("reveal")}>
-						{t("media.reveal")}
+					<button
+						type="button"
+						title={t("media.reveal")}
+						aria-label={t("media.reveal")}
+						onClick={() => fileAction("reveal")}
+					>
+						<FolderOpenIcon size={16} />
 					</button>
 				)}
 				{download}
@@ -247,19 +276,27 @@ export function Player({
 				<div className="flex items-center gap-2">
 					{toggle}
 					{clock}
-					<button className="ml-auto" type="button" onClick={() => mute(!muted)}>
-						{t(muted ? "media.sound" : "media.mute")}
+					<button
+						className="ml-auto"
+						type="button"
+						title={soundLabel}
+						aria-label={soundLabel}
+						onClick={() => mute(!muted)}
+					>
+						<VolumeIcon muted={muted} />
 					</button>
 					{speeds}
 					<button
 						type="button"
+						title={fullLabel}
+						aria-label={fullLabel}
 						onClick={(e) =>
 							document.fullscreenElement
 								? document.exitFullscreen()
 								: e.currentTarget.closest(".media-film")?.requestFullscreen()
 						}
 					>
-						{t("media.full")}
+						<FullscreenIcon active={fullscreen} />
 					</button>
 				</div>
 			</div>

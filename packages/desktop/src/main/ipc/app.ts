@@ -28,7 +28,6 @@ import {
 	installUpdate,
 } from "../updater";
 import { getUsageStatsEnabled, setUsageStatsEnabled } from "../usage-stats";
-import { WebPreviews } from "../web-preview";
 import { windowLifecycle } from "../window-lifecycle";
 import { registerInvokeHandlers } from "./invoke";
 
@@ -48,9 +47,7 @@ function localDirectory(cwd: string | null): string | null {
  * tabs/ui-state 持久化、背景图、更新、文件/目录对话框、git 分支、外链与应用信息。
  */
 export function registerAppIpc(backend: PiBackend): void {
-	const previews = new WebPreviews();
 	registerInvokeHandlers(APP_CHANNELS, {
-		webPreview: (args) => previews.preview(args),
 		...mediaHandlers(backend),
 		startLoginCallback,
 		cancelLoginCallback,

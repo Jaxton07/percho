@@ -26,8 +26,6 @@
 		"@percho/shared": "*",
 		"electron-updater": "^6.8.9",
 		"esbuild": "0.25.12",
-		"ipaddr.js": "^2.3.0",
-		"parse5": "^7.3.0",
 		"qrcode": "^1.5.4",
 		"stream-markdown-parser": "^1.1.4"
 	},

@@ -1,4 +1,4 @@
-import { environmentEntityRef, mediaType } from "@percho/shared";
+import { mediaType } from "@percho/shared";
 import { ImageNode, LinkNode, ParagraphNode, setCustomComponents } from "markstream-react";
 import {
 	type ComponentProps,
@@ -17,9 +17,10 @@ import {
 	parseMarkdownToStructure,
 } from "stream-markdown-parser";
 import { useT } from "../../../i18n";
-import { remoteFilePath } from "../../../lib/remote-file-path";
 import { ImagePreviewOverlay } from "../ImagePreview";
 import { classifyMarkdownLink } from "../markdown-link";
+import { useImageMenu } from "../use-image-menu";
+import { mediaPath } from "./media-path";
 import { Player } from "./Player";
 import { useResource } from "./use-resource";
 import { external, WebLink } from "./WebLink";
@@ -29,24 +30,10 @@ type Jump = (time: number) => void;
 function file(href: string) {
 	return classifyMarkdownLink(href).kind === "file" ? mediaType(href) : undefined;
 }
-function key(href: string, cwd: string | null) {
-	const base = cwd ? environmentEntityRef(cwd).id : "/";
-	try {
-		const path = href.startsWith("file:") ? href : decodeURIComponent(href);
-		const windows = /^[a-z]:[\\/]/i.test(base);
-		return remoteFilePath(
-			windows ? path.replaceAll("\\", "/") : path,
-			windows ? `/${base.replaceAll("\\", "/")}` : base,
-			true,
-		);
-	} catch {
-		return href;
-	}
-}
 function clock(href: string, cwd: string | null) {
 	const match = /^(.+)#t=(\d+(?:\.\d+)?)$/.exec(href);
 	return match?.[1] && file(match[1])?.startsWith("video/")
-		? { video: key(match[1], cwd), time: Number(match[2]) }
+		? { video: mediaPath(match[1], cwd), time: Number(match[2]) }
 		: null;
 }
 function isLink(node?: ParsedNode): node is Link {
@@ -65,7 +52,7 @@ function associations(text: string, cwd: string | null) {
 				: [];
 		const [first, second] = parts;
 		if (parts.length === 1 && isLink(first) && file(first.href)?.startsWith("video/")) {
-			last = key(first.href, cwd);
+			last = mediaPath(first.href, cwd);
 			videos.set(last, videos.has(last) ? null : []);
 			continue;
 		}
@@ -154,6 +141,7 @@ function Picture({
 	registry?: Map<string, { src: string; save: () => void }>;
 }) {
 	const { ticket, error, loading, start, save, fail } = useResource(sessionId, target);
+	const copy = useImageMenu(ticket?.url);
 	const [preview, show] = useState(false);
 	useEffect(() => {
 		if (!registry || !ticket?.ready || error) return;
@@ -171,9 +159,21 @@ function Picture({
 		);
 	return (
 		<>
-			<button type="button" className="media-picture" onClick={() => (open ? open() : show(true))}>
-				<img alt={label} src={ticket.url} onError={() => fail("unsupported")} />
+			<button
+				type="button"
+				onContextMenu={copy.onContextMenu}
+				className="media-picture"
+				onClick={() => (open ? open() : show(true))}
+			>
+				<img
+					loading="lazy"
+					decoding="async"
+					alt={label}
+					src={ticket.url}
+					onError={() => fail("unsupported")}
+				/>
 			</button>
+			{copy.menu}
 			{preview && <ImagePreviewOverlay sources={[{ src: ticket.url, save }]} onClose={() => show(false)} />}
 		</>
 	);
@@ -239,17 +239,16 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 					{first.raw}
 					{parts.filter(isLink).map((n, i) => (
 						// biome-ignore lint/suspicious/noArrayIndexKey: duplicate references retain their source order
-						<WebLink key={n.href + i} sessionId={sessionId} mode="source" url={n.href} label={n.text} />
+						<WebLink key={n.href + i} mode="source" url={n.href} label={n.text} />
 					))}
 				</div>
 			);
 		}
 		if (parts.length === 1 && isLink(first)) {
 			const target = first.href;
-			if (external(target))
-				return <WebLink key={target} sessionId={sessionId} mode="card" url={target} label={first.text} />;
+			if (external(target)) return <WebLink key={target} mode="card" url={target} label={first.text} />;
 			if (/^(video|audio)\//.test(file(target) ?? "")) {
-				const video = key(target, cwd);
+				const video = mediaPath(target, cwd);
 				const frames = links.videos.get(video);
 				return (
 					<div className="media-block">
@@ -275,7 +274,7 @@ function Hyperlink(props: ComponentProps<typeof LinkNode>) {
 	const ctx = useContext(Session);
 	const { href, text, loading } = props.node;
 	if (ctx?.sessionId && !loading && external(href))
-		return <WebLink key={href} sessionId={ctx.sessionId} mode="inline" url={href} label={text} />;
+		return <WebLink key={href} mode="inline" url={href} label={text} />;
 	const at = !loading && clock(href, ctx?.cwd ?? null);
 	if (at) return ctx?.links.videos.get(at.video) ? <Timecode {...at} label={text} /> : <span>{text}</span>;
 	return <LinkNode {...props} />;

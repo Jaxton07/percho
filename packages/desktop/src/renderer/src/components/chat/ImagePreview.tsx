@@ -5,6 +5,7 @@ import { useT } from "../../i18n";
 import { ChevronRightIcon, CloseIcon, DownloadIcon, ErrorCircleIcon } from "../icons";
 import { subscribeImageInvalidation } from "./history-image/image-invalidation";
 import { imageReader } from "./history-image/image-reader";
+import { useImageMenu } from "./use-image-menu";
 
 export function imageSrc(image: ImageInput): string {
 	return `data:${image.mimeType};base64,${image.data}`;
@@ -104,6 +105,7 @@ export function ImagePreviewOverlay({
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			// 焦点可能仍在 Composer 输入框：拦下默认行为，避免 ←/→ 同时移动输入光标
+			if (box.current?.querySelector('[role="menu"]')) return;
 			if (e.key === "Escape") {
 				e.preventDefault();
 				onCloseRef.current();
@@ -119,8 +121,6 @@ export function ImagePreviewOverlay({
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [count]);
 
-	if (count === 0) return null;
-	if (!current && !sources) return null;
 	const src = sources
 		? sources[index]?.src
 		: !current
@@ -131,6 +131,8 @@ export function ImagePreviewOverlay({
 					: null
 				: imageSrc(current);
 
+	const copy = useImageMenu(failed || !src ? null : (current ?? src));
+	if (!count || (!current && !sources)) return null;
 	return createPortal(
 		// biome-ignore lint/a11y/useKeyWithClickEvents: Escape and the close button handle keyboard dismissal.
 		<dialog
@@ -143,25 +145,26 @@ export function ImagePreviewOverlay({
 			}}
 		>
 			<div className="flex h-full flex-col pointer-events-none">
-				<div className="pointer-events-auto flex items-center justify-end gap-4 p-4 text-ui-14">
-					{src && !failed && (
-						<>
-							<button type="button" onClick={() => setZoom((v) => !v)}>
-								{t("media.zoom")}
+				<div className="pointer-events-auto flex items-center justify-end gap-2 p-3 text-ui-14">
+					{src &&
+						!failed &&
+						(sources ? (
+							<button type="button" title={t("media.save")} onClick={sources[index]?.save}>
+								<DownloadIcon size={18} />
 							</button>
-							{sources ? (
-								<button type="button" title={t("media.save")} onClick={sources[index]?.save}>
-									<DownloadIcon size={18} />
-								</button>
-							) : (
-								<a download="image" href={src} title={t("media.save")}>
-									<DownloadIcon size={18} />
-								</a>
-							)}
-						</>
-					)}
-					<button type="button" aria-label={t("media.close")} onClick={onClose}>
-						<CloseIcon size={16} />
+						) : (
+							<a download="image" href={src} title={t("media.save")}>
+								<DownloadIcon size={18} />
+							</a>
+						))}
+					<button
+						type="button"
+						className="grid size-8 place-items-center rounded-lg hover:bg-white/10"
+						title={t("media.close")}
+						aria-label={t("media.close")}
+						onClick={onClose}
+					>
+						<CloseIcon size={12} />
 					</button>
 				</div>
 				<div className="flex flex-1 min-h-0 overflow-auto pointer-events-auto relative">
@@ -173,7 +176,12 @@ export function ImagePreviewOverlay({
 						onClick={onClose}
 					/>
 					{src && !failed ? (
-						<button type="button" className="relative m-auto shrink-0" onClick={() => setZoom((v) => !v)}>
+						<button
+							type="button"
+							onContextMenu={copy.onContextMenu}
+							className="relative m-auto shrink-0"
+							onClick={() => setZoom((v) => !v)}
+						>
 							<img
 								src={src}
 								alt={t("message.image")}
@@ -221,6 +229,7 @@ export function ImagePreviewOverlay({
 					</div>
 				)}
 			</div>
+			{copy.menu}
 		</dialog>,
 		document.body,
 	);

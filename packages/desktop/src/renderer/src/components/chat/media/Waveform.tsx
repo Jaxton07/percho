@@ -62,7 +62,7 @@ export function Waveform({
 					style={{
 						height,
 						background:
-							i < (position / duration) * peaks.length ? "var(--color-accent)" : "var(--color-ink-faint)",
+							i < (position / duration) * peaks.length ? "var(--color-ink)" : "var(--color-ink-faint)",
 					}}
 				/>
 			))}

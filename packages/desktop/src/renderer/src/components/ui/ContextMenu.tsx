@@ -30,12 +30,15 @@ export function ContextMenu({
 	items,
 	onClose,
 	keyboard = false,
+	portalRoot = document.body,
 	focusFallback,
 }: {
 	anchor: MenuAnchor;
 	items: ContextMenuItem[];
 	onClose: () => void;
 	keyboard?: boolean;
+	/** Native modal dialogs sit above portals mounted to body. */
+	portalRoot?: HTMLElement;
 	focusFallback?: () => void;
 }) {
 	const ref = useRef<HTMLDivElement>(null);
@@ -163,6 +166,6 @@ export function ContextMenu({
 		>
 			{items.map(renderRow)}
 		</div>,
-		document.body,
+		portalRoot,
 	);
 }

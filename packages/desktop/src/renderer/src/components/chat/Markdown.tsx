@@ -197,7 +197,7 @@ export function Markdown({
 					key={isolated ? "isolated" : sessionId}
 					cwd={cwd}
 					sessionId={isolated ? null : sessionId}
-					text={text}
+					text={streaming ? "" : text}
 				>
 					<MarkdownContent
 						key={`code-font-${codeFontSize}`}

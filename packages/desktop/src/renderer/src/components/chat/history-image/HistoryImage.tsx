@@ -2,6 +2,7 @@ import type { DisplayImage } from "@percho/shared";
 import { type Ref, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../../../i18n";
 import { ErrorCircleIcon } from "../../icons";
+import { useImageMenu } from "../use-image-menu";
 import { createHistoryImageBinding, type HistoryImageBinding, INERT_SNAPSHOT } from "./history-image-binding";
 import { historyImageObserver } from "./history-image-observer";
 import { useHistoryImageRoot } from "./history-image-root";
@@ -42,6 +43,7 @@ export function HistoryImage({
 	onOpen,
 	service,
 }: HistoryImageProps) {
+	const copy = useImageMenu(image);
 	const root = useHistoryImageRoot();
 	const targetRef = useRef<HTMLSpanElement | null>(null);
 	const [binding, setBinding] = useState<HistoryImageBinding | null>(null);
@@ -87,18 +89,22 @@ export function HistoryImage({
 	}, [binding]);
 
 	return (
-		<HistoryImageSurface
-			elementRef={targetRef}
-			rootConnected={root !== null}
-			bindingReady={binding !== null}
-			snapshot={snapshot}
-			boxClass={boxClass}
-			imgClass={imgClass}
-			extraClass={extraClass}
-			alt={alt}
-			onOpen={onOpen}
-			onRetry={retry}
-		/>
+		<>
+			{copy.menu}
+			<HistoryImageSurface
+				onContextMenu={copy.onContextMenu}
+				elementRef={targetRef}
+				rootConnected={root !== null}
+				bindingReady={binding !== null}
+				snapshot={snapshot}
+				boxClass={boxClass}
+				imgClass={imgClass}
+				extraClass={extraClass}
+				alt={alt}
+				onOpen={onOpen}
+				onRetry={retry}
+			/>
+		</>
 	);
 }
 
@@ -114,6 +120,7 @@ export function HistoryImageSurface({
 	alt,
 	onOpen,
 	onRetry,
+	onContextMenu,
 }: {
 	/** 观察目标（外盒元素）：由接线层传入，SSR 里为 undefined */
 	elementRef?: Ref<HTMLSpanElement | null>;
@@ -128,6 +135,7 @@ export function HistoryImageSurface({
 	alt: string;
 	onOpen: () => void;
 	onRetry: () => void;
+	onContextMenu?: React.MouseEventHandler<HTMLButtonElement>;
 }) {
 	const t = useT();
 	const waiting = snapshot.status !== "ready" && snapshot.status !== "error";
@@ -178,7 +186,13 @@ export function HistoryImageSurface({
 				</span>
 			)}
 			{/* 主点：任何状态都能尝试打开原图预览（失败态也不封死原图入口） */}
-			<button type="button" className="absolute inset-0 cursor-pointer" aria-label={label} onClick={onOpen} />
+			<button
+				type="button"
+				className="absolute inset-0 cursor-pointer"
+				aria-label={label}
+				onClick={onOpen}
+				onContextMenu={onContextMenu}
+			/>
 			{snapshot.status === "error" ? (
 				// 独立小 ghost 重试：绝对定位，不改变外盒尺寸；点击不冒泡到主点
 				<button

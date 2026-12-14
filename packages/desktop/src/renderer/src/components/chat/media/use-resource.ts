@@ -1,6 +1,7 @@
 import { environmentEntityRef, type MediaProblem, type MediaTicket } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { getPi } from "../../../api";
+import { pushToast } from "../../../stores/toasts";
 
 export function useResource(sessionId: string, target: string) {
 	const remote = environmentEntityRef(sessionId).environment.kind === "ssh";
@@ -57,7 +58,16 @@ export function useResource(sessionId: string, target: string) {
 		if (ticket)
 			void getPi()
 				.mediaAction({ url: ticket.url, action: "save" })
-				.catch(() => fail("failed"));
+				.catch(() => pushToast("error", "media.failed"));
 	};
-	return { ticket, error, remote, loading: run.load && !error && !ticket?.ready, start, save, fail };
+	return {
+		ticket,
+		error,
+		remote,
+		replaced: run.choose,
+		loading: run.load && !error && !ticket?.ready,
+		start,
+		save,
+		fail,
+	};
 }

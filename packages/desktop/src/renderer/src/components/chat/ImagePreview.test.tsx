@@ -56,3 +56,56 @@ it("zooms the selected image and resets zoom on navigation", async () => {
 	expect(document.querySelector("[data-image-preview] img")?.className).not.toContain("zoom-out");
 	expect(document.querySelector("[data-image-preview] img")?.getAttribute("src")).toContain("BAUG");
 });
+
+it("opens the copy menu inside the modal and dismisses it before the preview", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const close = vi.fn();
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	await act(() =>
+		root.render(<ImagePreviewOverlay image={{ mimeType: "image/png", data: "AQID" }} onClose={close} />),
+	);
+	const dialog = document.querySelector("dialog");
+	expect(dialog?.textContent).not.toContain("media.zoom");
+	await act(() => {
+		dialog
+			?.querySelector("img")
+			?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+	});
+	expect(dialog?.querySelector('[role="menuitem"]')?.textContent).toContain("media.copyImage");
+	await act(() => {
+		window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+	});
+	expect(dialog?.querySelector('[role="menu"]')).toBeNull();
+	expect(close).not.toHaveBeenCalled();
+});
+it("copies an inline original without fetching a data URL blocked by packaged CSP", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const fetch = vi.fn().mockRejectedValue(Error("blocked"));
+	vi.stubGlobal("fetch", fetch);
+	const write = vi.fn(async ([item]) => await item["image/png"].catch(() => null));
+	vi.stubGlobal(
+		"ClipboardItem",
+		class {
+			constructor(data: object) {
+				Object.assign(this, data);
+			}
+		},
+	);
+	vi.stubGlobal("navigator", { clipboard: { write } });
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+	await act(() =>
+		root.render(<ImagePreviewOverlay image={{ mimeType: "image/png", data: "AQID" }} onClose={() => {}} />),
+	);
+	await act(() => {
+		document.querySelector("dialog img")?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+	});
+	await act(async () => {
+		document.querySelector<HTMLButtonElement>("dialog [role=menuitem]")?.click();
+	});
+	expect(fetch).not.toHaveBeenCalled();
+	expect(await write.mock.results[0]?.value).toMatchObject({ type: "image/png", size: 3 });
+});

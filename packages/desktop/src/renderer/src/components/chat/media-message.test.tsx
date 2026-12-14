@@ -10,7 +10,12 @@ const api = vi.hoisted(() => ({
 	prepareMedia: vi.fn(async ({ target }: { target: string }) => ({
 		ready: true,
 		url: "percho-media://resource/abc",
-		mime: target.endsWith(".wav") ? "audio/wav" : target.endsWith(".png") ? "image/png" : "video/mp4",
+		mime:
+			target.endsWith(".wav") || target.endsWith(".mp3")
+				? "audio/wav"
+				: target.endsWith(".png")
+					? "image/png"
+					: "video/mp4",
 		size: 10,
 	})),
 	mediaAction: vi.fn(async () => null),
@@ -89,7 +94,24 @@ it("renders external references by context and never loads third party data on f
 		host.querySelector<HTMLElement>(".media-inline")?.focus();
 	});
 	expect(document.querySelector("[role=dialog]")?.textContent).toContain("example.org");
-	expect(api.webPreview).not.toHaveBeenCalledWith(expect.objectContaining({ load: true }));
+	expect(host.querySelectorAll(".media-card button")).toHaveLength(1);
+	expect(document.querySelectorAll("[role=dialog] button")).toHaveLength(2);
+	await act(() => {
+		host.querySelector<HTMLElement>(".media-source")?.focus();
+	});
+	expect(document.querySelectorAll("[role=dialog] button")).toHaveLength(2);
+	expect(api.webPreview).not.toHaveBeenCalled();
+});
+it("recognizes bare web URLs but only embeds standalone file links", async () => {
+	await show("https://example.org/");
+	expect(host.querySelector(".media-card a")?.getAttribute("href")).toBe("https://example.org/");
+	await show(
+		"https://example.org/demo.mp4\n\n./movie.mp4\n\n试听 [music](./music.mp3)。\n\n[视频](./movie.mp4)\n\n[音频](./music.mp3)",
+	);
+	expect(host.querySelector(".media-card a")?.getAttribute("href")).toBe("https://example.org/demo.mp4");
+	expect(host.querySelectorAll("video")).toHaveLength(1);
+	expect(host.querySelectorAll("audio")).toHaveLength(1);
+	expect(api.prepareMedia).toHaveBeenCalledTimes(2);
 });
 it("associates identical absolute and relative file links without hiding a later standalone frame", async () => {
 	const frame = "![frame](./frame.png) [00:02](/project/one.mp4#t=2)";
@@ -98,4 +120,71 @@ it("associates identical absolute and relative file links without hiding a later
 	expect(host.querySelectorAll(".media-picture img")).toHaveLength(2);
 	await show("[Watch](./one.mp4)\n\n[Duplicate](/project/one.mp4)\n\nSee [00:02](./one.mp4#t=2)");
 	expect(host.querySelector("button[data-time]")).toBeNull();
+});
+
+it("labels the video icons and updates them when muted or exiting fullscreen", async () => {
+	await show("[Watch](./clip.mp4)");
+	const film = host.querySelector(".media-film");
+	if (!film) throw Error("Missing video");
+	const buttons = film.querySelectorAll("button");
+	const [reveal, save, play, sound, full] = [...buttons].filter((button) => button.querySelector("svg"));
+	for (const button of [reveal, save, play, sound, full]) {
+		expect(button?.title).toBeTruthy();
+		expect(button?.getAttribute("aria-label")).toEqual(button?.title);
+	}
+	if (!sound || !full) throw Error("Missing video controls");
+	const before = [sound.title, full.title];
+	await act(() => sound.click());
+	expect(sound.title).not.toEqual(before[0]);
+	expect(film.querySelector("video")?.muted).toBe(true);
+	Object.defineProperty(document, "fullscreenElement", { configurable: true, value: film });
+	try {
+		await act(() => {
+			document.dispatchEvent(new Event("fullscreenchange"));
+		});
+		expect(full.title).not.toEqual(before[1]);
+		Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
+		await act(() => {
+			document.dispatchEvent(new Event("fullscreenchange"));
+		});
+		expect(full.title).toEqual(before[1]);
+	} finally {
+		Reflect.deleteProperty(document, "fullscreenElement");
+	}
+});
+it("keeps playback controls mounted when saving fails", async () => {
+	await show("[Music](./music.wav)");
+	const audio = host.querySelector("audio");
+	api.mediaAction.mockRejectedValueOnce(new Error("Disk full"));
+	await act(async () => {
+		host.querySelector<HTMLButtonElement>(".media-audio button:last-child")?.click();
+	});
+	expect(audio).toBeTruthy();
+	expect(host.querySelector("audio")).toBe(audio);
+});
+it("does not apply a previous clip's timecodes to a manual replacement", async () => {
+	await show("[Watch](./old.mp4)\n\n[00:02](./old.mp4#t=2)");
+	await act(() => {
+		host.querySelector("video")?.dispatchEvent(new Event("error"));
+	});
+	await act(async () => {
+		host.querySelectorAll("button")[1]?.click();
+	});
+	const replacement = host.querySelector("video");
+	if (!replacement) throw Error("Missing replacement");
+	Object.defineProperty(replacement, "duration", { value: 10 });
+	const play = vi.spyOn(replacement, "play").mockResolvedValue();
+	await act(() => {
+		host.querySelector<HTMLButtonElement>("button[data-time]")?.click();
+	});
+	expect(play).not.toHaveBeenCalled();
+});
+it("keeps an inline video mounted while the final keyframes are grouped", async () => {
+	const text = "[Watch](./one.mp4)\n\n![frame](./frame.png) [00:02](./one.mp4#t=2)";
+	await show(text, true);
+	const film = host.querySelector("video");
+	expect(film).toBeTruthy();
+	await show(text);
+	expect(host.querySelector("video")).toBe(film);
+	expect(host.querySelectorAll(".media-stills img")).toHaveLength(1);
 });

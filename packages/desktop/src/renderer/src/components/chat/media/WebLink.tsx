@@ -1,4 +1,3 @@
-import type { WebPreview } from "@percho/shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getPi } from "../../../api";
@@ -15,12 +14,10 @@ export function external(href: string) {
 	}
 }
 export function WebLink({
-	sessionId,
 	url,
 	label,
 	mode,
 }: {
-	sessionId: string;
 	url: string;
 	label: string;
 	mode: "inline" | "source" | "card";
@@ -31,10 +28,13 @@ export function WebLink({
 	const panel = useRef<HTMLDivElement>(null);
 	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const [open, show] = useState(false);
-	const [data, set] = useState<WebPreview | null>(null);
-	const [state, change] = useState<"idle" | "loading" | "failed">("idle");
-	const [copied, copy] = useState(false);
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 	const card = mode === "card";
+	useEffect(() => {
+		if (copyState === "idle") return;
+		const reset = setTimeout(() => setCopyState("idle"), 1800);
+		return () => clearTimeout(reset);
+	}, [copyState]);
 	function cancel() {
 		clearTimeout(timer.current);
 	}
@@ -47,19 +47,6 @@ export function WebLink({
 		timer.current = setTimeout(() => show(false), 220);
 	}
 	useEffect(() => () => clearTimeout(timer.current), []);
-	useEffect(() => {
-		if (!open && !card) return;
-		let active = true;
-		void getPi()
-			.webPreview({ sessionId, url, load: false })
-			.then((v) => {
-				if (active && v) set(v);
-			})
-			.catch(() => {});
-		return () => {
-			active = false;
-		};
-	}, [open, card, sessionId, url]);
 	useLayoutEffect(() => {
 		const el = panel.current,
 			link = anchor.current;
@@ -99,50 +86,40 @@ export function WebLink({
 		};
 	}, [open]);
 	if (!host) return <span>{label}</span>;
-	const load = async () => {
-		change("loading");
-		try {
-			const result = await getPi().webPreview({ sessionId, url, load: true });
-			set(result);
-			change(result ? "idle" : "failed");
-		} catch {
-			change("failed");
-		}
-	};
-	const actions = (
-		<>
-			{!data && (
-				<button type="button" disabled={state === "loading"} onClick={load}>
-					{t(state === "loading" ? "media.loading" : state === "failed" ? "media.retry" : "media.metadata")}
-				</button>
-			)}
-			<button
-				type="button"
-				title={t("media.copyLink")}
-				className="flex items-center gap-1"
-				onClick={async () => {
-					try {
-						await navigator.clipboard.writeText(url);
-						copy(true);
-					} catch {
-						change("failed");
-					}
-				}}
-			>
-				<CopyIcon size={14} />
-				{copied ? t("media.copied") : card ? null : t("media.copyLink")}
-			</button>
-		</>
+	const copyLabel = t(
+		copyState === "copied"
+			? "media.copied"
+			: copyState === "failed"
+				? "media.copyLinkFailed"
+				: "media.copyLink",
+	);
+	const copyButton = (
+		<button
+			type="button"
+			title={copyLabel}
+			aria-label={copyLabel}
+			className="flex items-center gap-1"
+			onClick={async () => {
+				try {
+					await navigator.clipboard.writeText(url);
+					setCopyState("copied");
+				} catch {
+					setCopyState("failed");
+				}
+			}}
+		>
+			<CopyIcon size={14} />
+			{card && copyState === "idle" ? null : copyLabel}
+		</button>
 	);
 	const details = (
-		<>
-			{data?.image && <img className="max-h-32 rounded-lg object-cover" alt="" src={data.image} />}
-			<span className="flex flex-col min-w-0 gap-1">
-				<strong className="line-clamp-2 break-all text-ui-15">{data?.title || label || host}</strong>
-				{data?.description && <span className="line-clamp-3 text-ui-13 text-ink-2">{data.description}</span>}
-				<span className="truncate text-ink-dim text-ui-12">{host} ↗</span>
+		<span className="flex flex-col min-w-0 gap-1">
+			<strong className="line-clamp-2 break-all text-ui-15">{label || host}</strong>
+			<span className="truncate text-ink-dim text-ui-12">
+				{host}
+				{new URL(url).pathname.replace(/\/$/, "")} ↗
 			</span>
-		</>
+		</span>
 	);
 	if (card)
 		return (
@@ -150,7 +127,7 @@ export function WebLink({
 				<a className="flex min-w-0 flex-1 items-center gap-3" href={url}>
 					{details}
 				</a>
-				{actions}
+				{copyButton}
 			</div>
 		);
 	return (
@@ -166,7 +143,12 @@ export function WebLink({
 				}}
 				onMouseLeave={leave}
 				onFocus={enter}
-				onBlur={leave}
+				onBlur={(e) => {
+					if (e.relatedTarget && !panel.current?.contains(e.relatedTarget)) {
+						cancel();
+						show(false);
+					} else leave();
+				}}
 				onKeyDown={(e) => {
 					if (open && e.key === "Tab" && !e.shiftKey) {
 						e.preventDefault();
@@ -191,7 +173,7 @@ export function WebLink({
 					>
 						{details}
 						<div className="flex flex-wrap items-center gap-3 justify-between border-t border-border pt-2 text-ui-12">
-							{actions}
+							{copyButton}
 							<button type="button" onClick={() => void getPi().openExternal({ url })}>
 								{t("media.browse")} ↗
 							</button>
