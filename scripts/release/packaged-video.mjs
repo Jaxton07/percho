@@ -52,6 +52,22 @@ export function verifySample(file, { silent = false, maxDuration = 2 } = {}) {
 		);
 }
 
+function body(files, name) {
+	return files
+		.get(`${name}/SKILL.md`)
+		.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+		.trim();
+}
+
+export function verifySkillExpansion(input, requested, files) {
+	// SDK slash commands normalize CRLF. Composer references preserve the file's line endings.
+	const text = input.replaceAll("\r\n", "\n");
+	for (const name of Object.keys(videoSkills)) {
+		const expanded = text.includes(body(files, name).replaceAll("\r\n", "\n"));
+		assert.equal(expanded, name === requested, `Unexpected expansion state for ${name}`);
+	}
+}
+
 export async function videoProbe(resources, cwd) {
 	const root = join(resources, "skills");
 	const files = await readBuiltinSkills(root);
@@ -59,11 +75,6 @@ export async function videoProbe(resources, cwd) {
 	const sheet = join(cwd, "shot review");
 	const png = join(sheet, "sheet.png");
 	const scripts = {};
-	const body = (name) =>
-		files
-			.get(`${name}/SKILL.md`)
-			.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
-			.trim();
 	let done = false;
 	let explicitInput;
 	return {
@@ -92,7 +103,7 @@ export async function videoProbe(resources, cwd) {
 				assert.deepEqual(locations, [join(root, name, "SKILL.md")]);
 				const [location] = locations;
 				const entry = files.get(`${name}/SKILL.md`);
-				assert.ok(!prompt.includes(body(name).split("\n")[0]));
+				assert.ok(!prompt.includes(body(files, name).split(/\r?\n/)[0]));
 				if (!results.has(name)) {
 					reads.push({ id: name, name: "read", args: { path: location } });
 					continue;
@@ -168,10 +179,8 @@ export async function videoProbe(resources, cwd) {
 					assert.ok(Date.now() < deadline, `Missing explicit Skill request for ${name}`);
 					await pause(50);
 				}
-				assert.ok(explicitInput.includes(body(name)), `Missing ${name} body`);
+				verifySkillExpansion(explicitInput, name, files);
 				assert.ok(explicitInput.includes("sample request"));
-				for (const other of Object.keys(videoSkills))
-					if (other !== name) assert.ok(!explicitInput.includes(body(other)), "Unrequested Skill expanded");
 			}
 		},
 	};

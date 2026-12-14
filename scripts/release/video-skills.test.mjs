@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
 import { readBuiltinSkills, stageBuiltinSkills } from "../builtin-skills.mjs";
-import { frameSyncArgs, verifySample } from "./packaged-video.mjs";
+import { frameSyncArgs, verifySample, verifySkillExpansion } from "./packaged-video.mjs";
 import { root } from "./plan.mjs";
 
 async function setup(t) {
@@ -38,6 +38,18 @@ test("shipping requires each entry, guide and script but discovery needs no medi
 		await assert.rejects(readBuiltinSkills(skills), { code: "ENOENT", path: file });
 		await writeFile(file, body);
 	}
+});
+
+test("Windows Skill expansion accepts SDK and composer line endings but requires only the full requested body", () => {
+	const files = new Map([
+		["video-creation/SKILL.md", "---\r\nname: video-creation\r\n---\r\nCreate\r\nExport\r\n"],
+		["video-understanding/SKILL.md", "Inspect\r\nReview\r\n"],
+	]);
+	const verify = (input) => verifySkillExpansion(input, "video-creation", files);
+	verify("Create\nExport");
+	verify("Create\r\nExport");
+	assert.throws(() => verify("Create"), /video-creation/);
+	assert.throws(() => verify("Create\nExport\nInspect\nReview"), /video-understanding/);
 });
 
 const media = ["ffmpeg", "ffprobe"].every((cmd) => spawnSync(cmd, ["-version"]).status === 0);
