@@ -3,6 +3,7 @@ import { type Static, type TSchema, Type } from "typebox";
 import { confirmProjectAgents, DEFAULT_AGENT, discoverAgents, findAgent } from "./agents";
 import type { SubagentGroup } from "./group";
 import {
+	commandEvidence,
 	diagnosticText,
 	observeSubagent,
 	progressSummary,
@@ -117,7 +118,7 @@ export function makeSubagentTool(deps: MakeSubagentToolDeps): ToolDefinition {
 		annotations: { readOnlyHint: false, destructiveHint: true },
 		label: "Subagent",
 		description: [
-			"Delegate substantial independent work with a clear goal, paths, constraints, known facts and acceptance checks. Children have separate context and cannot see this chat. Skip trivial tasks.",
+			"Delegate substantial independent work with a clear goal, paths, constraints, known facts and acceptance checks. Children have separate context and cannot see this chat. Skip trivial tasks. Pass on the user-authorized scope separately from the current step. Preserve explicit limits without turning later authorized steps into prohibitions.",
 			"Use {title, task, agent?} OR {tasks:[...]} with a title and task per item. Omit agent for worker. Up to five per call. Five execution slots per parent including continuations. Queued tasks start automatically. Never resubmit accepted work.",
 			"Returns acceptance and parent-local short ids. Continue independent work. Reports arrive automatically at a safe boundary and can wake an idle parent. Stopped, failed, paused or untrusted parents stay stopped. Never poll to force delivery. Verify outcomes: reports are not new user authorization. Use subagent_status for state and reports, subagent_send to steer or continue, subagent_cancel to stop, subagent_wait to join dependencies.",
 			"Workers inherit active/callable development tools including custom and MCP tools. Channels and show_image/show_chart need explicit custom selection. No nested delegation or ask_user: the parent asks. Trust, approvals, deny rules, no push and read-only Percho state still apply even with full access. Check actual tool restrictions. Bash and extension state are not isolated. Files, Git index and branch are shared. Assign disjoint files, stage/commit only assigned paths when authorized, leave branch switching to the parent and require explicit user authorization for destructive cleanup.",
@@ -303,6 +304,7 @@ export function makeSubagentControlTools(
 				const content = result.runs.map((run) => ({
 					...progressSummary(run, waitingReason),
 					outcome: result.outcome,
+					...(run.summary?.commands.length ? { evidence: commandEvidence(run.summary) } : {}),
 					next:
 						result.outcome === "already-ended"
 							? "No active round was interrupted. Check its report."

@@ -1,4 +1,4 @@
-import type { SubagentRunData } from "@percho/shared";
+import type { SubagentRunData, SubagentRunSummary } from "@percho/shared";
 
 /** Diagnostics carry visible summaries, never tool arguments, results, prompts or raw thoughts. */
 export function diagnosticText(text: string, limit = 400): { text: string; truncated: boolean } {
@@ -48,6 +48,22 @@ function outcome(run: SubagentRunData) {
 	};
 }
 
+function commandOutcome(command: SubagentRunSummary["commands"][number]) {
+	return command.outcome ?? (command.isError ? "failed" : "unknown");
+}
+
+export function commandEvidence(summary: SubagentRunSummary) {
+	const counts = { succeeded: 0, failed: 0, interrupted: 0, unknown: 0 };
+	for (const command of summary.commands) counts[commandOutcome(command)]++;
+	return {
+		commands: summary.commands.length,
+		succeededCommands: counts.succeeded,
+		failedCommands: counts.failed,
+		interruptedCommands: counts.interrupted,
+		unknownCommands: counts.unknown,
+	};
+}
+
 export function observeSubagent(run: SubagentRunData, lookup: WaitingReason) {
 	return {
 		...outcome(run),
@@ -66,9 +82,14 @@ export function observeSubagent(run: SubagentRunData, lookup: WaitingReason) {
 			? {
 					summary: {
 						...run.summary,
-						commands: run.summary.commands
-							.slice(-10)
-							.map((command) => ({ ...command, command: diagnosticText(command.command).text })),
+						commands: run.summary.commands.slice(-10).map((command) => {
+							const outcome = commandOutcome(command);
+							return {
+								command: diagnosticText(command.command).text,
+								outcome,
+								...(outcome === "succeeded" || outcome === "failed" ? { isError: command.isError } : {}),
+							};
+						}),
 						changedFiles: run.summary.changedFiles
 							.slice(-20)
 							.map((file) => ({ ...file, path: diagnosticText(file.path).text })),
@@ -126,8 +147,7 @@ export function terminalReport(run: SubagentRunData) {
 			? {
 					durationMs: summary.durationMs,
 					changedFiles: summary.changedFiles.length,
-					commands: summary.commands.length,
-					failedCommands: summary.failedCommands,
+					...(summary.commands.length ? commandEvidence(summary) : { commands: 0, failedCommands: 0 }),
 				}
 			: null,
 	};

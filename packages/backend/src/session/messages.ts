@@ -336,7 +336,10 @@ export function toSessionMessages(
 				const content = Array.isArray(raw.content) ? raw.content : [];
 				const toolBlocks = blockToolCalls(content);
 				const tools = toolBlocks.map((b) => b.tool);
-				for (const tool of tools) toolById.set(tool.id, tool);
+				for (const tool of tools) {
+					tool.missingResult = true;
+					toolById.set(tool.id, tool);
+				}
 				const text = blockText(raw.content);
 				const generation = modelGenerationStats(raw);
 				const errorFields = {
@@ -394,6 +397,7 @@ export function toSessionMessages(
 			if (raw.role === "toolResult") {
 				const tool = raw.toolCallId ? toolById.get(raw.toolCallId) : undefined;
 				if (tool) {
+					delete tool.missingResult;
 					tool.output = blockText(raw.content);
 					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;

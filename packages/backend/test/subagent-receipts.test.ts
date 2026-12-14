@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionBaseline, SessionMeta } from "@percho/shared";
 import { expect, test } from "vitest";
@@ -215,3 +215,42 @@ Review only.
 		await app.close();
 	}
 });
+
+test.skipIf(process.platform === "win32")(
+	"cancelling an executing shell command reports interruption without claiming completion or failure",
+	async () => {
+		const app = await workflow((ctx) => {
+			if (lastUser(ctx).includes("CHILD_SLEEP"))
+				return callReply("bash", { command: "echo started > started.txt && sleep 20" });
+			if (
+				ctx.messages.slice(-1).some(isParentReport) ||
+				ctx.messages.slice(lastUserIndex(ctx) + 1).some((m) => m.role === "toolResult")
+			)
+				return textReply("acknowledged");
+			if (lastUser(ctx).includes("cancel")) return callReply("subagent_cancel", { id: "A1" });
+			return callReply("subagent", { title: "sleep", task: "CHILD_SLEEP" });
+		});
+		try {
+			const { sessionId } = await app.create();
+			await app.run(sessionId, "delegate");
+			await expect
+				.poll(() => readFile(join(app.cwd, "started.txt"), "utf8").catch(() => ""))
+				.toContain("started");
+			await app.run(sessionId, "cancel");
+			const result = app.requests
+				.flatMap((ctx) => ctx.messages)
+				.find((m) => m.role === "toolResult" && m.toolName === "subagent_cancel");
+			if (result?.role !== "toolResult") throw new Error("Missing cancellation receipt");
+			expect(JSON.parse(body(result))).toMatchObject([
+				{
+					status: "aborted",
+					outcome: "stopped",
+					evidence: { succeededCommands: 0, failedCommands: 0, interruptedCommands: 1, unknownCommands: 0 },
+				},
+			]);
+		} finally {
+			await app.close();
+		}
+	},
+	15000,
+);

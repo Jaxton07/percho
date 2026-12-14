@@ -112,7 +112,12 @@ declare module "@percho/plugin-api" {
 
 	export interface SubagentRunSummary {
 		changedFiles: Array<{ path: string; added: number; removed: number }>;
-		commands: Array<{ command: string; isError: boolean }>;
+		/** 旧记录可能没有 outcome。仅 succeeded 表示已确认成功。 */
+		commands: Array<{
+			command: string;
+			isError: boolean;
+			outcome?: "succeeded" | "failed" | "interrupted" | "unknown";
+		}>;
 		failedCommands: number;
 		durationMs: number;
 	}
