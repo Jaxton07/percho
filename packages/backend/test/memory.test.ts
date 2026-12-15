@@ -150,6 +150,8 @@ test("an open local chat refreshes core and tool access only while enabled", asy
 	expect(enabled.systemPrompt).toContain("prefer visible options");
 	expect(enabled.systemPrompt).toContain("撤销例外");
 	expect(enabled.systemPrompt).toContain("范围归属不明");
+	expect(enabled.systemPrompt).toContain("提问顺序");
+	expect(enabled.systemPrompt).toContain("限定措辞");
 	expect(tools(enabled)).toContain("memory_save");
 	writeFileSync(join(directory, "CORE.md"), "new rule");
 	expect((await send("refresh")).systemPrompt).toContain("new rule");
@@ -194,6 +196,7 @@ test("save is accepted from a real chat, writes in a separate session and does n
 	expect(JSON.stringify(getCurrentSystemMessage(requests[0].messages))).toContain(custom);
 	const guidance = JSON.stringify(requests[0].messages.at(-1));
 	expect(guidance).toContain("现行结论");
+	expect(guidance).toContain(".git");
 	expect(guidance).toContain("无新增");
 	expect(guidance).toContain("新会话");
 	expect(guidance).not.toContain("confirm=");
@@ -320,6 +323,7 @@ test("preview is local, daily windows skip disabled time and completed history i
 	expect(guides).toHaveLength(2);
 	for (const guide of guides) {
 		expect(guide).toContain("新会话");
+		expect(guide).toContain(".git");
 		expect(guide).toContain("confirm=");
 		expect(guide).not.toContain("DECLINED");
 	}
