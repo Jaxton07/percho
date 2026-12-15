@@ -1,5 +1,6 @@
 import {
 	type AvailableModel,
+	isThinkingLevel,
 	LOCAL_ENVIRONMENT,
 	MEMORY_PLAN_ID,
 	type MemoryCommand,
@@ -10,22 +11,35 @@ import {
 	THINKING_LEVELS,
 	type ThinkingLevel,
 } from "@percho/shared";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
+import { useEdgeFade } from "../../lib/use-edge-fade";
 import { changeMemory, useMemory } from "../../stores/memory";
 import { openScheduledHistory, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { Select } from "../ui/Select";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 
-const button =
-	"rounded-lg border border-border px-3 py-1.5 text-ui-12 font-medium text-ink hover:bg-hover disabled:opacity-50";
+const button = "rounded-lg px-3 py-1.5 text-ui-12 font-medium text-ink hover:bg-hover disabled:opacity-50";
 const primary = "rounded-lg bg-ink px-3 py-1.5 text-ui-12 font-medium text-canvas disabled:opacity-50";
-const section = "flex flex-col gap-3 border-t border-border pt-4";
+const section = "flex flex-col gap-3 pt-4";
 const date = (time: number) => new Date(time).toLocaleString();
 
+function SessionLog({ entries }: { entries: MemoryLogEntry[] }) {
+	const t = useT();
+	const ref = useRef<HTMLPreElement>(null);
+	useEdgeFade(ref);
+	return (
+		<pre
+			ref={ref}
+			className="edge-fade max-h-80 w-full overflow-auto rounded-lg bg-hover p-3 whitespace-pre-wrap"
+		>
+			{entries.map((l) => `${t(`memory.${l.role}`)}\n${l.text}`).join("\n\n") || t("memory.emptyLog")}
+		</pre>
+	);
+}
 function Execution({
 	task,
 	enabled,
@@ -36,14 +50,15 @@ function Execution({
 	send: (c: MemoryCommand) => void;
 }) {
 	const t = useT();
+	const [source, setSource] = useState<string | null>();
 	const [log, setLog] = useState<MemoryLogEntry[]>();
 	const [error, setError] = useState("");
 	const tokens = task.attempts.reduce((sum, a) => sum + a.tokens, 0);
 	return (
-		<details className="border-b border-border py-3 text-ui-12">
+		<details className="py-3 text-ui-12">
 			<summary className="cursor-pointer text-ink-2">
 				{t(`memory.${task.kind}`)} · {t(`memory.${task.status}`)} · {date(task.createdAt)} · {task.completed}/
-				{task.total} · {tokens} tokens
+				{task.total} · {tokens} {t("memory.tokens")}
 			</summary>
 			<div className="mt-3 flex flex-col items-start gap-2 break-words text-ink-dim select-text">
 				{task.source && (
@@ -51,6 +66,20 @@ function Execution({
 						{task.source.cwd} · {task.source.sessionId} / {task.source.entryId}
 					</p>
 				)}
+				{task.source && (
+					<button
+						className={button}
+						type="button"
+						onClick={() =>
+							void getPi()
+								.memorySource({ id: task.id })
+								.then(setSource, (e) => setError(String(e)))
+						}
+					>
+						{t("memory.source")}
+					</button>
+				)}
+				{source !== undefined && <p className="whitespace-pre-wrap">{source ?? t("memory.missing")}</p>}
 				{task.content && <p>{task.content}</p>}
 				{task.kind === "backfill" && (
 					<p>
@@ -103,16 +132,12 @@ function Execution({
 								.then(setLog, (e) => setError(String(e)))
 						}
 					>
-						{t("memory.inspect")} · {a.model} · {date(a.startedAt)} · {a.tokens} tokens · $
+						{t("memory.inspect")} · {a.model} · {date(a.startedAt)} · {a.tokens} {t("memory.tokens")} · $
 						{a.cost?.toFixed(4) ?? "—"}
 					</button>
 				))}
 				{error && <p role="alert">{error}</p>}
-				{log && (
-					<pre className="max-h-80 w-full overflow-auto rounded-lg bg-hover p-3 whitespace-pre-wrap">
-						{log.map((l) => `${l.role}\n${l.text}`).join("\n\n") || t("memory.emptyLog")}
-					</pre>
-				)}
+				{log && <SessionLog entries={log} />}
 			</div>
 		</details>
 	);
@@ -239,9 +264,9 @@ export function MemoryPanel() {
 									value={settings.thinkingLevel ?? ""}
 									options={[
 										fallback,
-										...(selected?.thinkingLevels ?? THINKING_LEVELS).map((value) => ({
+										...(selected?.thinkingLevels ?? THINKING_LEVELS).filter(isThinkingLevel).map((value) => ({
 											value,
-											label: value,
+											label: t(`thinkingLevels.${value}`),
 										})),
 									]}
 									onChange={(value) =>

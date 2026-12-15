@@ -1,7 +1,7 @@
 import type { ScheduledPlan, ScheduleRun } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useI18nStore, useT } from "../../i18n";
-import { formatScheduledTime, scheduleDiagnostic } from "../../lib/scheduled-display";
+import { formatScheduledTime, scheduleDiagnostic, scheduledPlanName } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { type ScheduledUnavailable, scheduledRunUnavailable } from "../../stores/scheduled-tasks";
 import { ChevronRightIcon } from "../icons";
@@ -100,9 +100,7 @@ export function RunHistory({
 				<header className="mb-6 flex flex-wrap items-end justify-between gap-3">
 					<div>
 						<p className="mb-1 text-ui-13 text-ink-dim">{t("scheduledTasks.history")}</p>
-						<h1 className="text-ui-19 font-semibold text-ink">
-							{plan.mode === "memory" ? t("memory.daily") : plan.name}
-						</h1>
+						<h1 className="text-ui-19 font-semibold text-ink">{scheduledPlanName(t, plan)}</h1>
 						<p className="mt-1 text-ui-13 text-ink-dim">
 							{t("scheduledTasks.historyRange", { zone: plan.timeZone })}
 						</p>

@@ -38,6 +38,8 @@ export interface MemoryTask {
 	from?: number;
 	to?: number;
 	outcomes?: string[];
+	approvedModel?: SessionModelRef;
+	outcome?: "written" | "existing" | "declined";
 	delivered?: boolean;
 	summary?: string;
 	error?: string;
@@ -70,4 +72,15 @@ export type MemoryCommand =
 export interface MemoryLogEntry {
 	role: "user" | "assistant" | "tool";
 	text: string;
+}
+
+export function readMemoryTaskId(tool: string, details: unknown) {
+	if (
+		(tool === "memory_save" || tool === "memory_query") &&
+		details &&
+		typeof details === "object" &&
+		"memoryTaskId" in details &&
+		typeof details.memoryTaskId === "string"
+	)
+		return details.memoryTaskId;
 }

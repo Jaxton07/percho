@@ -525,6 +525,7 @@ export class ScheduleEngine {
 			const wasWaiting = run.status === "approval";
 			try {
 				const patch = await this.options.recover?.(structuredClone(run));
+				if (run.planId === MEMORY_PLAN_ID && patch?.status === "running") continue;
 				if (patch && settled(patch.status)) applyRunPatch(run, plan, patch, now);
 			} catch (error) {
 				log.warn("Could not verify scheduled run after restart", run.id, error);
@@ -885,7 +886,7 @@ export class ScheduleEngine {
 			const next = structuredClone(this.state);
 			let plan = next.plans.find((p) => p.id === MEMORY_PLAN_ID);
 			if (!enabled) {
-				if (!plan || plan.status !== "active") return;
+				if (plan?.status !== "active") return;
 				paused(plan, "Memory disabled");
 			} else {
 				const now = this.now();

@@ -10,16 +10,12 @@ export function MemoryReceipt({ tool, details = false }: { tool: UIToolCall; det
 	const { snapshot } = useMemory(local);
 	const [error, setError] = useState("");
 	if (!local) return null;
-	const task = snapshot?.tasks.find(
-		(item) => item.source?.toolCallId === tool.id && tool.output.includes(item.id),
-	);
+	const task = tool.memoryTaskId
+		? snapshot?.tasks.find((item) => item.id === tool.memoryTaskId && item.source?.toolCallId === tool.id)
+		: undefined;
 	const state =
-		task?.status === "done" && task.kind === "save"
-			? task.changed.length
-				? "written"
-				: task.summary?.startsWith("EXISTING")
-					? "existing"
-					: "declined"
+		task?.status === "done" && task.outcome
+			? task.outcome
 			: (task?.status ?? (tool.state === "error" ? "rejected" : "pending"));
 	if (!details) return <span className="shrink-0 text-ui-12 text-ink-dim">{t(`memory.${state}`)}</span>;
 	if (!task) return null;

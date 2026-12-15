@@ -4,6 +4,11 @@ import type { Messages } from "./zh";
 /** English language pack (mirrors zh.ts shape) */
 export const en: Messages = {
 	memory: {
+		source: "View original message",
+		user: "User",
+		assistant: "Keeper",
+		tool: "Tool",
+		tokens: "tokens",
 		title: "Use long-term memory on this device",
 		notice:
 			"Percho will review new local chats in the background and save Markdown files on this device. All local projects and daily chats share memory. SSH is excluded. Chat and subagent models receive core context. The keeper may send material to its model and look up public information, at additional cost.",

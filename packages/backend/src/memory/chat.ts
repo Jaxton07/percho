@@ -64,13 +64,17 @@ export function memoryTools(memory: MemoryService) {
 						e.message.content.some((c) => c.type === "toolCall" && c.id === toolCallId),
 				);
 				if (!user || !call) throw new Error("Cannot identify original request");
-				const task = await memory.submit(kind, content, {
-					sessionId: manager.getSessionId(),
-					entryId: user.id,
-					callId: call.id,
-					toolCallId,
-					cwd: manager.getCwd(),
-					timestamp: Date.parse(user.timestamp),
+				const task = await memory.submit({
+					kind,
+					content,
+					source: {
+						sessionId: manager.getSessionId(),
+						entryId: user.id,
+						callId: call.id,
+						toolCallId,
+						cwd: manager.getCwd(),
+						timestamp: Date.parse(user.timestamp),
+					},
 				});
 				return {
 					content: [

@@ -12,6 +12,7 @@ import {
 	readAskUserReceipt,
 	readChartDetails,
 	readComposerDocument,
+	readMemoryTaskId,
 	readSubagentInputText,
 	type SessionMessage,
 	type SessionToolCall,
@@ -401,6 +402,8 @@ export function toSessionMessages(
 					tool.output = blockText(raw.content);
 					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;
+					const memoryTaskId = !tool.isError && readMemoryTaskId(tool.name, raw.details);
+					if (memoryTaskId) tool.memoryTaskId = memoryTaskId;
 					if (tool.name === "show_chart") {
 						delete tool.chart;
 						const chart = !tool.isError ? readChartDetails(raw.details) : null;

@@ -8,6 +8,7 @@ export interface MemoryHost {
 	list: () => Promise<import("@percho/shared").SessionMeta[]>;
 	accessible: (file: string, id: string) => Promise<void>;
 	finished: (task: MemoryTask) => void;
+	bindQuery: (id: string) => (task: MemoryTask) => void;
 }
 export interface MemoryState {
 	settings: MemorySettings;
@@ -15,5 +16,6 @@ export interface MemoryState {
 	tasks: MemoryTask[];
 	unfinished?: string[];
 	processed: string[];
-	pendingVersion?: { id: string; files: Record<string, string> };
+	approved?: Record<string, string[]>;
+	pendingVersion?: { id: string; files: Record<string, string>; confirmations?: [string, string][] };
 }

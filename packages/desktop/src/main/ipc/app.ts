@@ -50,6 +50,7 @@ export function registerAppIpc(backend: PiBackend): void {
 	registerInvokeHandlers(APP_CHANNELS, {
 		...mediaHandlers(backend),
 		previewMemory: ({ range }) => backend.previewMemory(range),
+		memorySource: ({ id }) => backend.memorySource(id),
 		memoryLog: ({ id }) => backend.memoryLog(id),
 		getMemory: () => backend.getMemory(),
 		memoryCommand: ({ command }) => backend.memoryCommand(command),

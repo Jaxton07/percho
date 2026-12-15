@@ -2,6 +2,11 @@ import { TASK_NOTIFICATION_COPY, UI_WORKBENCH_TRUST_COPY } from "@percho/shared"
 /** 中文语言包（作为 key 的结构定义，en.ts 与之同形） */
 export const zh = {
 	memory: {
+		source: "查看原消息",
+		user: "用户",
+		assistant: "管理员",
+		tool: "工具",
+		tokens: "Token",
 		title: "在本机使用长期记忆",
 		notice:
 			"开启后，后台会从现在起阅读本机会话，并将记忆保存为本地 Markdown 文档。所有本地项目和日常空间共享记忆，SSH 除外。核心背景会发给聊天和子代理的模型，管理员也可能向所选模型发送会话材料并检索公开网页，产生额外费用。",

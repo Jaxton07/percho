@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { defineTool, parseSessionEntries, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { MemoryTask, SessionMeta } from "@percho/shared";
+import { type MemoryTask, type SessionMeta, SUBAGENT_REPORT_CUSTOM_TYPE } from "@percho/shared";
 import { Type } from "typebox";
 import type { MemoryHost, MemoryState } from "./contracts";
 
@@ -14,7 +14,7 @@ export function redact(text: string) {
 		);
 }
 
-async function history(host: MemoryHost, meta: SessionMeta) {
+export async function history(host: MemoryHost, meta: SessionMeta) {
 	const file = meta.sessionFile;
 	if (!file || meta.readOnly || meta.archivedAt) throw new Error("Source unavailable");
 	await host.accessible(file, meta.sessionId);
@@ -26,8 +26,18 @@ async function history(host: MemoryHost, meta: SessionMeta) {
 	);
 	const messages = [];
 	for (const entry of entries) {
-		if (entry.type !== "message") continue;
-		const msg = entry.message;
+		const msg =
+			entry.type === "message"
+				? entry.message
+				: entry.type === "custom_message" && entry.customType === SUBAGENT_REPORT_CUSTOM_TYPE
+					? {
+							role: "toolResult" as const,
+							toolName: "subagent",
+							content: entry.content,
+							timestamp: Date.parse(entry.timestamp),
+						}
+					: undefined;
+		if (!msg || entry.type === "session") continue;
 		if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "toolResult") continue;
 		const replacement = edits.get(entry.id);
 		if (replacement === null) continue;
@@ -57,26 +67,36 @@ type Message = Awaited<ReturnType<typeof history>>[number];
 interface Page {
 	meta: SessionMeta;
 	messages: Message[];
+	allowed: Set<string>;
 }
-export async function candidates(host: MemoryHost, state: MemoryState, from: number | undefined, to: number) {
+export async function candidates(
+	host: MemoryHost,
+	state: MemoryState,
+	from: number | undefined,
+	to: number,
+	approved?: string[],
+) {
 	const pages: Page[] = [];
 	const known = new Set(state.processed);
+	const scope = approved && new Set(approved);
 	for (const meta of await host.list()) {
 		if (meta.readOnly || meta.archivedAt || !meta.sessionFile) continue;
 		const all = await history(host, meta);
 		if (!all.some((m) => m.role === "user")) continue;
-		const messages = all.filter((m) => {
-			if (m.tool || m.at > to || known.has(m.key)) return false;
-			if (
-				from !== undefined
-					? m.at < from
-					: !state.periods.some((w) => m.at >= w.from && (w.to === undefined || m.at < w.to))
-			)
-				return false;
+		const eligible = all.filter(
+			(m) =>
+				m.at <= to &&
+				(from !== undefined
+					? m.at >= from
+					: state.periods.some((w) => m.at >= w.from && (w.to === undefined || m.at < w.to))) &&
+				(!scope || scope.has(m.key)),
+		);
+		const messages = eligible.filter((m) => {
+			if (m.tool || known.has(m.key)) return false;
 			known.add(m.key);
 			return true;
 		});
-		if (messages.length) pages.push({ meta, messages });
+		if (messages.length) pages.push({ meta, messages, allowed: new Set(eligible.map((m) => m.key)) });
 	}
 	return pages;
 }
@@ -131,7 +151,8 @@ export function evidenceTools(
 				const meta = source?.meta ?? (await host.list()).find((s) => s.sessionId === sessionId);
 				if (!meta?.sessionFile || (!source && sessionId !== task.source?.sessionId && !params.entryId))
 					throw new Error("Source unavailable. Specify an exact citation.");
-				const current = await history(host, meta);
+				if (batch && !source) throw new Error("Outside this batch");
+				const current = (await history(host, meta)).filter((m) => !batch || source?.allowed.has(m.key));
 				const available = new Set(current.map((m) => m.key));
 				if (params.confirm) {
 					if (!batch || !source || !params.outcome?.trim()) throw new Error("Provide a batch outcome");

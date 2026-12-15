@@ -332,6 +332,8 @@ export class PiBackend {
 	private mcpRestartRequired = false;
 	private readonly registry = new SessionRegistry();
 	private memory?: MemoryService;
+	private memoryEpoch = 0;
+	private readonly queryEpoch = new WeakMap<object, number>();
 	private readonly memoryChanged = new Emitter<null>();
 	async startMemory(directory = join(getAgentDir(), "memory")) {
 		this.assertRunning();
@@ -347,16 +349,17 @@ export class PiBackend {
 			accessible: async (file, id) => {
 				await (await this.archives()).assertOpen(file, id);
 			},
+			bindQuery: (id) => this.bindQuery(id),
 			finished: (task) => {
 				if (task.runId)
 					void this.schedules?.engine
 						.patchRun(task.runId, this.memoryResult(task))
 						.catch((error) => log.warn("Memory schedule result failed", error));
-				else this.deliverMemory(task);
 			},
 		});
 		await memory.start();
 		this.memory = memory;
+		if (this.schedules) memory.schedulerReady();
 	}
 	private localMemory() {
 		this.assertRunning();
@@ -369,13 +372,44 @@ export class PiBackend {
 	async memoryLog(id: string) {
 		return this.localMemory().log(id);
 	}
-	private deliverMemory(task: MemoryTask) {
+	async memorySource(id: string) {
+		return this.localMemory().source(id);
+	}
+	private bindQuery(id: string) {
+		const owner = this.registry.get(id);
+		if (!owner || owner.readOnly) return () => {};
+		const epoch = this.queryEpoch.get(owner),
+			generation = this.memoryEpoch;
+		const directory = this.checkWakeDirectory(owner.cwd);
+		const current = () => {
+			try {
+				this.checkWakeDirectory(owner.cwd, directory);
+				return (
+					generation === this.memoryEpoch &&
+					this.queryEpoch.get(owner) === epoch &&
+					this.registry.get(id) === owner &&
+					!this.stopping &&
+					!this.sessionDisposals.has(owner) &&
+					!this.projectDeletion?.isDeleting(owner.cwd) &&
+					owner.session.settingsManager.isProjectTrusted() &&
+					this.trustStore.get(owner.cwd) !== false
+				);
+			} catch {
+				return false;
+			}
+		};
+		return (task: MemoryTask) => {
+			if (current()) this.deliverMemory(task, current);
+		};
+	}
+	private deliverMemory(task: MemoryTask, current: () => boolean) {
 		const { source } = task;
 		if (!source || task.kind !== "query" || task.status !== "done" || !task.summary) return;
 		const id = source.sessionId;
 		const owner = this.registry.get(id);
 		if (!owner || owner.readOnly) return;
 		const valid = () =>
+			current() &&
 			!!this.memory?.enabled &&
 			this.registry.get(id) === owner &&
 			!this.wakePauses.has(id) &&
@@ -423,6 +457,7 @@ export class PiBackend {
 			await this.schedules.engine.syncMemory(memory.host.directory, true, command.time);
 			return memory.snapshot();
 		}
+		if (command.action === "disable") this.memoryEpoch++;
 		const result = await memory.command(command);
 		if (command.action === "enable" || command.action === "disable")
 			await this.schedules?.engine.syncMemory(memory.host.directory, memory.enabled);
@@ -460,7 +495,7 @@ export class PiBackend {
 		const schedules = new ScheduledSessions({
 			memoryEnabled: () => !!this.memory?.enabled,
 			memoryRun: async (id) => {
-				await this.localMemory().submit("consolidate", undefined, undefined, id);
+				await this.localMemory().submit({ kind: "consolidate", runId: id });
 			},
 			dir: getAgentDir(),
 			registry: this.registry,
@@ -531,7 +566,10 @@ export class PiBackend {
 			recover: async (run) => {
 				if (run.planId === MEMORY_PLAN_ID) {
 					const task = this.memory?.snapshot().tasks.find((t) => t.runId === run.id);
-					return task && !["queued", "running"].includes(task.status) ? this.memoryResult(task) : undefined;
+					if (!task) return;
+					return task.status === "queued" || task.status === "running"
+						? { status: "running" }
+						: this.memoryResult(task);
 				}
 				if (!run.session) return;
 				const { sessionFile, sessionId } = run.session;
@@ -549,6 +587,7 @@ export class PiBackend {
 		try {
 			await schedules.start();
 			if (this.memory) await schedules.engine.syncMemory(this.memory.host.directory, this.memory.enabled);
+			this.memory?.schedulerReady();
 		} catch (error) {
 			this.schedules = undefined;
 			await schedules.engine.stop();
@@ -840,6 +879,8 @@ export class PiBackend {
 		file: string | undefined,
 		pause: ChannelWakePause | null,
 	): Promise<void> {
+		const owner = this.registry.get(id);
+		if (pause && owner) this.queryEpoch.set(owner, (this.queryEpoch.get(owner) ?? 0) + 1);
 		if (pause) this.wakePauses.set(id, pause);
 		else this.wakePauses.delete(id);
 		this.channelWake.clear(id);

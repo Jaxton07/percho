@@ -17,8 +17,9 @@ async function refresh() {
 	}
 }
 export async function changeMemory(command: MemoryCommand) {
+	const request = ++version;
 	const snapshot = await getPi().memoryCommand({ command });
-	++version;
+	if (request !== version) return;
 	store.setState({ snapshot, error: undefined });
 }
 export function useMemory(active = true) {

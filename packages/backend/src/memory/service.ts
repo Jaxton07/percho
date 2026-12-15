@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { MemoryCommand, MemoryPreview, MemoryRange, MemorySnapshot } from "@percho/shared";
-import { isThinkingLevel, type MemoryKind, type MemorySource, type MemoryTask } from "@percho/shared";
+import { isThinkingLevel, type MemorySource, type MemoryTask } from "@percho/shared";
 import { JsonStore } from "../json-store";
 import type { MemoryHost, MemoryState } from "./contracts";
-import { candidates, evidenceTools, redact } from "./evidence";
+import { candidates, evidenceTools, history, redact } from "./evidence";
 import { keeperModel, ModelUnavailable, runKeeper } from "./keeper";
 import { memoryLog } from "./log";
 import { initialize } from "./repository";
@@ -14,6 +14,26 @@ import { digest, ensureGit, snapshot, watchDocuments } from "./versions";
 export class MemoryService {
 	private readonly store: JsonStore<MemoryState>;
 	private git = false;
+	private scheduling = false;
+	private readonly queries = new Map<string, (task: MemoryTask) => void>();
+	schedulerReady() {
+		this.scheduling = true;
+		this.pump();
+	}
+	async source(id: string) {
+		const source = this.state.tasks.find((t) => t.id === id)?.source;
+		if (!source) return null;
+		try {
+			const meta = (await this.host.list()).find((s) => s.sessionId === source.sessionId);
+			if (!meta) return null;
+			return (
+				(await history(this.host, meta)).find((m) => m.id === source.entryId && m.role === "user")?.text ??
+				null
+			);
+		} catch {
+			return null;
+		}
+	}
 	private state!: MemoryState;
 	async log(id: string) {
 		if (!this.state.tasks.some((t) => t.attempts.some((a) => a.sessionId === id)))
@@ -31,6 +51,7 @@ export class MemoryService {
 			path: join(host.agentDir, "memory-state", "tasks.json"),
 			mode: 0o600,
 			durable: true,
+			parse: parseMemory,
 			defaultValue: () => ({ settings: { enabled: false }, periods: [], tasks: [], processed: [] }),
 		});
 	}
@@ -63,8 +84,9 @@ export class MemoryService {
 		this.state = await this.store.update(fn);
 		this.host.changed();
 	}
-	private pendingPreview?: MemoryPreview;
+	private pendingPreview?: { preview: MemoryPreview; keys: string[] };
 	async preview(range: MemoryRange) {
+		this.pendingPreview = undefined;
 		if (!this.enabled || ![7, 30, "all"].includes(range)) throw new Error("Invalid history range");
 		const to = Date.now();
 		const model = await keeperModel(this.host, this.state.settings);
@@ -73,8 +95,9 @@ export class MemoryService {
 			range === "all"
 				? pages.reduce((min, p) => p.messages.reduce((n, m) => Math.min(n, m.at), min), to)
 				: to - range * 86400000;
-		this.pendingPreview = { range, from, to, count: pages.length, model: `${model.provider}/${model.id}` };
-		return { ...this.pendingPreview };
+		const preview = { range, from, to, count: pages.length, model: `${model.provider}/${model.id}` };
+		this.pendingPreview = { preview, keys: pages.flatMap((p) => [...p.allowed]) };
+		return { ...preview };
 	}
 	private stopping = false;
 	private live = new Map<string, { controller: AbortController; write: boolean; result: Promise<void> }>();
@@ -84,23 +107,34 @@ export class MemoryService {
 		await Promise.allSettled([...this.live.values()].map((run) => run.result));
 	}
 	async submit(
-		kind: MemoryKind,
-		content?: string,
-		source?: MemorySource,
-		runId?: string,
-		from?: number,
-		to = Date.now(),
+		input:
+			| { kind: "save" | "query"; content: string; source: MemorySource }
+			| { kind: "consolidate"; runId?: string }
+			| {
+					kind: "backfill";
+					from: number;
+					to: number;
+					model: NonNullable<MemoryTask["approvedModel"]>;
+					keys: string[];
+			  },
 	) {
+		const { kind } = input;
+		const source = "source" in input ? input.source : undefined;
+		const runId = input.kind === "consolidate" ? input.runId : undefined;
+		const approval = input.kind === "backfill" ? input : undefined;
+		const deliver = kind === "query" && source ? this.host.bindQuery(source.sessionId) : undefined;
+		const id = randomUUID();
 		let job: MemoryTask = {
-			id: randomUUID(),
+			approvedModel: approval?.model,
+			id,
 			createdAt: Date.now(),
 			status: "queued",
 			kind,
-			content: content && redact(content),
+			content: "content" in input ? redact(input.content) : undefined,
 			source,
 			runId,
-			from,
-			to,
+			from: approval?.from,
+			to: approval?.to ?? Date.now(),
 			attempts: [],
 			completed: 0,
 			total: 0,
@@ -117,15 +151,22 @@ export class MemoryService {
 						t.source.toolCallId === source.toolCallId,
 			);
 			if (prior) job = prior;
-			else d.tasks.push(job);
+			else {
+				d.tasks.push(job);
+				if (approval) {
+					d.approved ??= {};
+					d.approved[job.id] = approval.keys;
+				}
+			}
 		});
+		if (deliver && job.id === id && this.enabled) this.queries.set(job.id, deliver);
 		this.pump();
 		return job;
 	}
 	private pump() {
 		if (!this.enabled || this.stopping) return;
 		for (const task of this.state.tasks) {
-			if (task.status !== "queued" || this.live.has(task.id)) continue;
+			if ((task.runId && !this.scheduling) || task.status !== "queued" || this.live.has(task.id)) continue;
 			const write = task.kind !== "query";
 			if (write && [...this.live.values()].some((r) => r.write)) continue;
 			const controller = new AbortController();
@@ -135,6 +176,7 @@ export class MemoryService {
 					console.error("Memory state persistence failed", error);
 				})
 				.finally(() => {
+					this.queries.delete(task.id);
 					this.live.delete(task.id);
 					this.pump();
 				});
@@ -149,13 +191,25 @@ export class MemoryService {
 		const cwd = this.host.directory;
 		const files = Object.keys(pending.files);
 		for (const file of files) {
-			if ((await digest(join(cwd, file))) !== pending.files[file])
+			if ((await digest(join(cwd, file))) !== pending.files[file]) {
+				// The original snapshot can no longer be attributed to the keeper. Preserve it for review.
+				await this.update((d) => {
+					const task = d.tasks.find((t) => t.id === pending.id);
+					if (task) {
+						task.status = "failed";
+						task.error = `Pending memory version changed. Review ${file}`;
+					}
+					d.pendingVersion = undefined;
+				});
 				throw new Error(`Pending memory version changed. Review ${file}`);
+			}
 		}
 		const commit = await snapshot(cwd, `Memory ${owner.kind} ${owner.id}`, files);
 		await this.update((d) => {
 			const job = d.tasks.find((t) => t.id === pending.id);
 			if (job) {
+				if (pending.confirmations?.length) recordProgress(d, job, pending.confirmations);
+				if (d.approved) delete d.approved[job.id];
 				job.commit = commit;
 				job.status = "done";
 				job.error = undefined;
@@ -169,7 +223,10 @@ export class MemoryService {
 		const patch = (fn: (t: MemoryTask) => void) =>
 			this.update((d) => {
 				const t = d.tasks.find((x) => x.id === task.id);
-				if (t) fn(t);
+				if (t) {
+					fn(t);
+					if (t.status === "done" && d.approved) delete d.approved[t.id];
+				}
 			});
 		let admitted = false;
 		await patch((t) => {
@@ -191,28 +248,32 @@ export class MemoryService {
 			}
 			const batch = task.kind === "consolidate" || task.kind === "backfill";
 			const pages = batch
-				? await candidates(this.host, this.state, task.from, task.to ?? task.createdAt)
+				? await candidates(
+						this.host,
+						this.state,
+						task.from,
+						task.to ?? task.createdAt,
+						this.state.approved?.[task.id],
+					)
 				: [];
 			const count = pages.reduce((n, p) => n + p.messages.length, 0);
 			if (batch)
 				await patch((t) => {
 					t.total = t.completed + count;
 				});
-			const tools = evidenceTools(this.host, task, pages, async (keys, outcome) => {
+			const pending = new Map<string, string>();
+			const confirm = async (keys: string[], outcome: string) => {
 				signal.throwIfAborted();
 				await this.update((d) => {
 					const t = d.tasks.find((x) => x.id === task.id);
 					if (t?.status !== "running") throw new Error("Task paused");
-					const known = new Set(d.processed);
-					for (const key of keys)
-						if (!known.has(key)) {
-							d.processed.push(key);
-							t.completed++;
-						}
-					t.outcomes ??= [];
-					t.outcomes.push(redact(outcome).slice(0, 500));
+					recordProgress(
+						d,
+						t,
+						keys.map((key) => [key, outcome]),
+					);
 				});
-			});
+			};
 			const cwd = this.host.directory;
 			const write = task.kind !== "query";
 			if (write) {
@@ -233,12 +294,17 @@ export class MemoryService {
 						}),
 					)
 				: undefined;
+			const tools = evidenceTools(this.host, task, pages, async (keys, outcome) => {
+				if ((await watch?.changes())?.length) {
+					for (const key of keys) pending.set(key, outcome);
+				} else await confirm(keys, outcome);
+			});
 			const summary =
 				batch && !count
 					? ""
 					: await runKeeper(
 							this.host,
-							this.state.settings,
+							{ ...this.state.settings, model: task.approvedModel ?? this.state.settings.model },
 							task,
 							signal,
 							tools,
@@ -250,23 +316,31 @@ export class MemoryService {
 								}),
 							watch ? [watch.extension] : [],
 						);
+			signal.throwIfAborted();
 			const changed = (await watch?.changes()) ?? [];
+			if (pending.size && !changed.length) throw new Error("Expected memory changes are missing");
+
 			await patch((t) => {
 				t.changed = [...new Set([...t.changed, ...changed])];
 				t.summary = summary;
+				if (t.kind === "save")
+					t.outcome = changed.length ? "written" : /^EXISTING\b/.test(summary) ? "existing" : "declined";
 			});
 			const progress = this.state.tasks.find((t) => t.id === task.id);
-			if (progress && progress.completed < progress.total)
+			if (progress && progress.completed + pending.size < progress.total) {
+				if (pending.size) await confirm([...pending.keys()], [...new Set(pending.values())].join("\n"));
 				throw new Error("Unconfirmed messages remain. Resume to process them.");
+			}
 			if (this.git && changed.length) {
 				const files = Object.fromEntries(
 					await Promise.all(changed.map(async (path) => [path, await digest(join(cwd, path))] as const)),
 				);
 				await this.update((d) => {
-					d.pendingVersion = { id: task.id, files };
+					d.pendingVersion = { id: task.id, files, confirmations: [...pending] };
 				});
 				await this.finishVersion();
 			} else {
+				if (pending.size) await confirm([...pending.keys()], [...new Set(pending.values())].join("\n"));
 				if (write)
 					await this.update((d) => {
 						d.unfinished = [];
@@ -294,7 +368,10 @@ export class MemoryService {
 			});
 		}
 		const finished = this.state.tasks.find((t) => t.id === task.id);
-		if (finished) this.host.finished(finished);
+		if (finished) {
+			if (finished.kind === "query") this.queries.get(task.id)?.(finished);
+			else this.host.finished(finished);
+		}
 	}
 	async command(command: MemoryCommand) {
 		if (this.stopping) throw new Error("Memory service unavailable");
@@ -311,6 +388,7 @@ export class MemoryService {
 			});
 		} else if (command.action === "disable") {
 			this.pendingPreview = undefined;
+			this.queries.clear();
 			await this.update((d) => {
 				const current = d.periods.at(-1);
 				if (current && d.settings.enabled) current.to = Date.now();
@@ -324,26 +402,28 @@ export class MemoryService {
 		} else if (command.action === "configure") {
 			this.pendingPreview = undefined;
 			const { model, thinkingLevel } = command;
-			if (
-				(model !== undefined &&
-					(!model || typeof model.provider !== "string" || typeof model.modelId !== "string")) ||
-				(model && (!model.provider?.trim() || !model.modelId?.trim())) ||
-				(thinkingLevel !== undefined && !isThinkingLevel(thinkingLevel))
-			)
+			if (!validModel(model) || (thinkingLevel !== undefined && !isThinkingLevel(thinkingLevel)))
 				throw new Error("Invalid memory model");
 			await this.update((d) => {
 				d.settings = { enabled: d.settings.enabled, model, thinkingLevel };
 			});
 		} else if (command.action === "backfill") {
-			const preview = this.pendingPreview;
-			if (!preview || !isDeepStrictEqual(command.preview, preview))
+			const { preview, keys } = this.pendingPreview ?? {};
+			if (!preview || !keys || !isDeepStrictEqual(command.preview, preview))
 				throw new Error("Preview again before importing");
 			const model = await keeperModel(this.host, this.state.settings);
+			if (this.pendingPreview?.preview !== preview) throw new Error("Preview expired");
 			if (preview.model !== `${model.provider}/${model.id}`) throw new Error("Model changed. Preview again.");
 			this.pendingPreview = undefined;
-			await this.submit("backfill", undefined, undefined, undefined, preview.from, preview.to);
+			await this.submit({
+				kind: "backfill",
+				from: preview.from,
+				to: preview.to,
+				model: { provider: model.provider, modelId: model.id },
+				keys,
+			});
 		} else if (command.action === "consolidate") {
-			await this.submit("consolidate");
+			await this.submit({ kind: "consolidate" });
 		} else if (command.action === "pause" || command.action === "resume" || command.action === "retry") {
 			const pause = command.action === "pause";
 			await this.update((d) => {
@@ -367,4 +447,83 @@ export class MemoryService {
 		this.pump();
 		return this.snapshot();
 	}
+}
+
+function recordProgress(d: MemoryState, t: MemoryTask, entries: [string, string][]) {
+	const known = new Set(d.processed);
+	const outcomes = new Set<string>();
+	for (const [key, outcome] of entries)
+		if (!known.has(key)) {
+			known.add(key);
+			d.processed.push(key);
+			t.completed++;
+			outcomes.add(redact(outcome).slice(0, 500));
+		}
+	if (outcomes.size) {
+		t.outcomes ??= [];
+		t.outcomes.push(...outcomes);
+	}
+}
+
+function parseMemory(raw: string): MemoryState {
+	const state: MemoryState = JSON.parse(raw);
+	const strings = (xs: unknown): xs is string[] =>
+		Array.isArray(xs) && xs.every((x) => typeof x === "string");
+
+	const path = (name: string) =>
+		/\.md$/.test(name) &&
+		!name.split(/[\\/]/).some((part) => !part || part.startsWith(".") || part.includes(":"));
+	const settings = state?.settings,
+		pending = state?.pendingVersion;
+	if (
+		typeof settings?.enabled !== "boolean" ||
+		!validModel(settings.model) ||
+		(settings.thinkingLevel !== undefined && !isThinkingLevel(settings.thinkingLevel)) ||
+		!strings(state.processed) ||
+		!Array.isArray(state.periods) ||
+		!state.periods.every(
+			(w, i) =>
+				Number.isFinite(w.from) &&
+				(w.to === undefined
+					? settings.enabled && i === state.periods.length - 1
+					: Number.isFinite(w.to) && w.to >= w.from),
+		) ||
+		(settings.enabled && (!state.periods.length || state.periods.at(-1)?.to !== undefined)) ||
+		!Array.isArray(state.tasks) ||
+		!state.tasks.every(
+			(t) =>
+				typeof t.id === "string" &&
+				Number.isFinite(t.createdAt) &&
+				Number.isInteger(t.total) &&
+				Number.isInteger(t.completed) &&
+				["query", "save", "consolidate", "backfill"].includes(t.kind) &&
+				["running", "queued", "interrupted", "paused", "failed", "done"].includes(t.status) &&
+				Array.isArray(t.attempts) &&
+				t.attempts.every((a) => typeof a.sessionId === "string" && Number.isFinite(a.tokens)) &&
+				strings(t.changed) &&
+				validModel(t.approvedModel) &&
+				(t.kind !== "backfill" || (t.approvedModel && Number.isFinite(t.from) && Number.isFinite(t.to))),
+		) ||
+		(state.unfinished !== undefined && (!strings(state.unfinished) || !state.unfinished.every(path))) ||
+		(state.approved !== undefined && !Object.values(state.approved).every(strings)) ||
+		(pending &&
+			(!state.tasks.some((t) => t.id === pending.id) ||
+				!Object.keys(pending.files).every(path) ||
+				!strings(Object.values(pending.files)) ||
+				pending.confirmations?.some((pair) => !strings(pair) || pair.length !== 2)))
+	)
+		throw new Error("Invalid memory state");
+	return state;
+}
+
+function validModel(m: MemoryTask["approvedModel"]) {
+	return (
+		m === undefined ||
+		!!(
+			typeof m?.provider === "string" &&
+			m.provider.trim() &&
+			typeof m.modelId === "string" &&
+			m.modelId.trim()
+		)
+	);
 }

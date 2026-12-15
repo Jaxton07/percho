@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { useI18nStore } from "../../i18n";
+import { MemoryReceipt } from "../chat/MemoryReceipt";
 import { MemoryPanel } from "./MemoryPanel";
 
 vi.stubGlobal("React", React);
@@ -12,7 +13,9 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 it.each(["zh", "en"] as const)("requires consent before enabling local memory (%s)", async (language) => {
 	useI18nStore.getState().setLanguage(language);
 	const initial = { settings: { enabled: false }, directory: "/private/memory", git: false, tasks: [] };
+	const preview = { model: "fixture/test", from: 1, to: 2, count: 1, range: 7 };
 	const pi = {
+		previewMemory: vi.fn(async () => preview),
 		onMemoryChanged: () => () => {},
 		getMemory: async () => initial,
 		memoryCommand: vi.fn(async () => ({ ...initial, settings: { enabled: true } })),
@@ -33,7 +36,78 @@ it.each(["zh", "en"] as const)("requires consent before enabling local memory (%
 		await act(async () => button?.click());
 		expect(pi.memoryCommand).toHaveBeenCalledWith({ command: { action: "enable" } });
 		expect(div.textContent).toContain(initial.directory);
+		const click = async (text: string) => {
+			const target = [...div.querySelectorAll("button")].find((b) => b.textContent === text);
+			expect(target).toBeDefined();
+			await act(async () => target?.click());
+		};
+		await click(language === "zh" ? "预览历史回溯" : "Preview backfill");
+		expect(div.textContent).toContain(preview.model);
+		expect(pi.memoryCommand).toHaveBeenCalledTimes(1);
+		await click(language === "zh" ? "确认回溯" : "Start backfill");
+		expect(pi.memoryCommand).toHaveBeenLastCalledWith({ command: { action: "backfill", preview } });
 	} finally {
 		await act(async () => root.unmount());
 	}
 });
+
+it.each(["zh", "en"] as const)(
+	"uses the saved task identity even when tool output is empty and the source has gone (%s)",
+	async (language) => {
+		useI18nStore.getState().setLanguage(language);
+		const task = {
+			id: "original",
+			kind: "save",
+			status: "done",
+			createdAt: 1,
+			source: { toolCallId: "same", cwd: "project", sessionId: "source", entryId: "message" },
+			completed: 0,
+			total: 0,
+			outcome: "existing",
+			attempts: [{ sessionId: "attempt", tokens: 3, model: "fixture", startedAt: 2 }],
+			changed: [],
+		};
+		const pi = {
+			onMemoryChanged: () => () => {},
+			getMemory: async () => ({
+				settings: { enabled: false },
+				directory: "/private/memory",
+				git: false,
+				tasks: [{ ...task, id: "different", outcome: "declined" }, task],
+			}),
+			memorySource: vi.fn(async () => null),
+			memoryLog: vi.fn(async () => [{ role: "assistant", text: "audit fixture" }]),
+		};
+		vi.stubGlobal("pi", pi);
+		const div = document.createElement("div");
+		const root = createRoot(div);
+		try {
+			await act(async () =>
+				root.render(
+					<MemoryReceipt
+						tool={{
+							id: "same",
+							key: "k",
+							name: "memory_save",
+							args: "",
+							output: "",
+							state: "done",
+							memoryTaskId: "original",
+						}}
+					/>,
+				),
+			);
+			expect(div.textContent).toBe(language === "zh" ? "已有记录" : "Already recorded");
+			await act(async () => root.render(<MemoryPanel />));
+			const buttons = [...div.querySelectorAll<HTMLButtonElement>("details button")].slice(0, 2);
+			await act(async () => buttons[0]?.click());
+			expect(pi.memorySource).toHaveBeenCalledWith({ id: "original" });
+			expect(div.textContent).toContain(language === "zh" ? "来源不可用" : "Source unavailable");
+			await act(async () => buttons[1]?.click());
+			expect(pi.memoryLog).toHaveBeenCalledWith({ id: "attempt" });
+			expect(div.textContent).toContain("audit fixture");
+		} finally {
+			await act(async () => root.unmount());
+		}
+	},
+);

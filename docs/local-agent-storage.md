@@ -8,6 +8,10 @@
 
 agent 保存会话、轨迹、账号、模型、MCP、资源、权限和信任，与 Pi CLI 的 `~/.pi/agent` 分离。正式/开发版沿用各自的 Electron userData；Beta 使用独立 userData（macOS 为 `~/Library/Application Support/Percho Beta/`），不自动导入正式版或 Pi CLI 数据。曾使用正式身份的旧内测包仍把数据留在原处。应用身份见[构建与验包](build-release.md)。
 
+## 长期记忆
+
+默认关闭。启用后，正式版的 Markdown 文档和本地 Git 历史在 `~/.percho/memory`，开发、Beta 和自定义实例各用自己的 `<agent>/memory`。任务、去重进度和管理员会话位于各实例的 `<agent>/memory-state`。关闭保留这些资料，删除原聊天也会保留独立记忆。需要连同进度一起备份时，在应用退出后同时保存文档和对应实例状态。
+
 ## 自定义路径与隔离测试
 
 - 桌面用绝对 `PERCHO_AGENT_DIR`（支持 `~`），不自动寻找旧数据。只设置旧的 `PI_CODING_AGENT_DIR` 会阻止桌面启动；这个变量供 SDK 内部和独立 SDK 测试使用，不是桌面启动参数。

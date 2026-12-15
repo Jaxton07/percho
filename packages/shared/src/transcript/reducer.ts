@@ -3,6 +3,7 @@ import { channelWakeDetails } from "../channel-wakeup";
 import { readChartDetails } from "../chart";
 import { readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
+import { readMemoryTaskId } from "../memory";
 import { modelGenerationStats } from "../model-generation";
 import { type ImageInput, readLegacyCompactionPause, type SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
@@ -796,6 +797,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
 			const details = (event.result as { details?: unknown } | undefined)?.details;
+			const memoryTaskId = !event.isError && readMemoryTaskId(event.toolName, details);
 			const chart = event.toolName === "show_chart" && !event.isError ? readChartDetails(details) : null;
 			const receipt =
 				event.toolName === ASK_USER_TOOL_NAME && !event.isError ? readAskUserReceipt(details) : null;
@@ -806,6 +808,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
 				...(event.toolName === "show_chart" ? { chart: reuseChart(t, chart ?? undefined) } : {}),
+				...(memoryTaskId ? { memoryTaskId } : {}),
 				...(receipt ? { askUser: reuseAskUser(t, receipt) } : {}),
 			}));
 			// show_image：图片先入 pendingImages 缓冲，turn_end 固化时排在 assistant 消息之后

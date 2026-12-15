@@ -129,7 +129,7 @@ export async function runKeeper(
 		await session.prompt(prompt);
 		signal.throwIfAborted();
 		const last = session.messages.findLast((msg) => msg.role === "assistant");
-		if (!last || last.role !== "assistant" || last.stopReason !== "stop")
+		if (last?.role !== "assistant" || last.stopReason !== "stop")
 			throw new Error((last?.role === "assistant" && last.errorMessage) || "Incomplete response");
 		return redact(session.getLastAssistantText() ?? "");
 	} catch (error) {

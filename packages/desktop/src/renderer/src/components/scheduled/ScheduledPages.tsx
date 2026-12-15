@@ -1,7 +1,7 @@
 import type { ScheduleCommand, ScheduledPlan, ScheduleRun, ScheduleSession } from "@percho/shared";
 import { type ReactNode, useRef, useState } from "react";
 import { type Translate, useI18nStore, useT } from "../../i18n";
-import { formatScheduledTime, scheduleDiagnostic } from "../../lib/scheduled-display";
+import { formatScheduledTime, scheduleDiagnostic, scheduledPlanName } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { changeMemory } from "../../stores/memory";
 import { type ScheduledUnavailable, scheduledRunUnavailable } from "../../stores/scheduled-tasks";
@@ -153,7 +153,9 @@ export function PlanCards({
 		.filter(
 			(plan) =>
 				(filter === "all" ? plan.status !== "deleted" : plan.status === filter) &&
-				`${plan.name}\n${plan.prompt}\n${plan.cwd}`.toLocaleLowerCase(language).includes(query),
+				`${scheduledPlanName(t, plan)}\n${plan.prompt}\n${plan.cwd}`
+					.toLocaleLowerCase(language)
+					.includes(query),
 		)
 		.sort((a, b) => {
 			if (sort === "sortName") return a.name.localeCompare(b.name, language);
@@ -204,7 +206,7 @@ export function PlanCards({
 			<div className="scheduled-cards">
 				{cards.map((plan) => {
 					const target = targetForPlan(plan, runs);
-					const name = plan.mode === "memory" ? t("memory.daily") : plan.name;
+					const name = scheduledPlanName(t, plan);
 					const reason = target ? availability?.get(target.sessionId) : "firstRun";
 					const next =
 						plan.nextAt !== undefined && plan.status === "active"

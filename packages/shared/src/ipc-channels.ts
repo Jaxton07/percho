@@ -991,6 +991,7 @@ export const APP_CHANNELS = {
 		{ range: import("./memory").MemoryRange },
 		import("./memory").MemoryPreview
 	>(),
+	memorySource: ch("memory:source", "desktop", "read")<{ id: string }, string | null>(),
 	memoryLog: ch("memory:log", "desktop", "read")<{ id: string }, import("./memory").MemoryLogEntry[]>(),
 	getMemory: ch("memory:get", "desktop", "read")<void, import("./memory").MemorySnapshot>(),
 	memoryCommand: ch("memory:command", "desktop")<
