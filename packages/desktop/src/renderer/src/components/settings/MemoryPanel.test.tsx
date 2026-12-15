@@ -16,6 +16,7 @@ it.each(["zh", "en"] as const)("requires consent before enabling local memory (%
 	const preview = { model: "fixture/test", from: 1, to: 2, count: 1, range: 7 };
 	const pi = {
 		previewMemory: vi.fn(async () => preview),
+		openPath: vi.fn(async () => {}),
 		onMemoryChanged: () => () => {},
 		getMemory: async () => initial,
 		memoryCommand: vi.fn(async () => ({ ...initial, settings: { enabled: true } })),
@@ -26,21 +27,41 @@ it.each(["zh", "en"] as const)("requires consent before enabling local memory (%
 	const root = createRoot(div);
 	try {
 		await act(async () => root.render(<MemoryPanel />));
-		expect(div.textContent).toContain(language === "zh" ? "费用" : "cost");
+		const visibleText = () => {
+			const copy = div.cloneNode(true) as HTMLElement;
+			for (const tooltip of copy.querySelectorAll('[role="tooltip"]')) tooltip.remove();
+			return copy.textContent;
+		};
+		expect(visibleText()).toMatch(/tokens?/i);
+		expect(visibleText()).toContain(language === "zh" ? "费用" : "cost");
+		const warning = language === "zh" ? "密钥" : "API keys";
+		expect(visibleText()).not.toContain(warning);
 		await act(async () => div.querySelector<HTMLElement>('[role="switch"]')?.click());
 		expect(pi.memoryCommand).not.toHaveBeenCalled();
+		expect(visibleText()).toContain(warning);
 		const button = [...div.querySelectorAll("button")].find(
 			(b) => b.textContent === (language === "zh" ? "确认开启" : "Enable memory"),
 		);
 		expect(button).toBeDefined();
 		await act(async () => button?.click());
 		expect(pi.memoryCommand).toHaveBeenCalledWith({ command: { action: "enable" } });
-		expect(div.textContent).toContain(initial.directory);
+		expect(visibleText()).not.toContain(warning);
+		expect(visibleText()).toMatch(/tokens?/i);
+		expect(visibleText()).not.toContain(initial.directory);
+		expect(visibleText()).not.toContain("Git");
+		expect(visibleText()).not.toContain(language === "zh" ? "执行记录" : "Activity");
+		expect(
+			[...div.querySelectorAll('[role="tooltip"]')].some(
+				(tip) => tip.textContent?.includes(initial.directory) && tip.textContent.includes("Git"),
+			),
+		).toBe(true);
 		const click = async (text: string) => {
 			const target = [...div.querySelectorAll("button")].find((b) => b.textContent === text);
 			expect(target).toBeDefined();
 			await act(async () => target?.click());
 		};
+		await click(language === "zh" ? "打开目录" : "Open folder");
+		expect(pi.openPath).toHaveBeenCalledWith({ target: initial.directory, cwd: null });
 		await click(language === "zh" ? "预览历史回溯" : "Preview backfill");
 		expect(div.textContent).toContain(preview.model);
 		expect(pi.memoryCommand).toHaveBeenCalledTimes(1);

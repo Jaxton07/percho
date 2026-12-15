@@ -9,11 +9,13 @@ export const en: Messages = {
 		assistant: "Keeper",
 		tool: "Tool",
 		tokens: "tokens",
-		title: "Use long-term memory on this device",
+		title: "Use long-term memory",
 		notice:
-			"Percho will review new local chats in the background and save Markdown files on this device. All local projects and daily chats share memory. SSH is excluded. Chat and subagent models receive core context. The keeper may send material to its model and look up public information, at additional cost.",
+			"Local projects and daily chats share memory. Using and organizing it may increase token usage and costs.",
 		retention:
-			"Keep credentials out. Turning memory off pauses processing and retains files, versions and activity. Sent data cannot be recalled. Deleting a chat keeps its memories.",
+			"Memories stay on this device and are excluded from SSH sessions. Turning memory off or deleting a chat keeps existing memories.",
+		consent:
+			"Percho will review new local chats in the background. Relevant content may go to the models used by chats, subagents and the memory keeper. Keep passwords and API keys out of memory.",
 		enable: "Enable memory",
 		repository: "Memory folder",
 		open: "Open folder",
@@ -33,7 +35,6 @@ export const en: Messages = {
 		risk: "{count} chats, including history from when memory was off. This may consume many tokens and incur substantial costs.",
 		history: "Activity",
 		inspect: "View session",
-		never: "No activity yet",
 		emptyLog: "No visible messages",
 		empty: "No new messages",
 		queryError: {

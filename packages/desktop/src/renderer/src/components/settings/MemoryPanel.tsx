@@ -14,12 +14,14 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
-import { useT } from "../../i18n";
+import { useI18nStore, useT } from "../../i18n";
+import { formatScheduledTime } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { changeMemory, memoryResultText, useMemory } from "../../stores/memory";
 import { openScheduledHistory, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { Select } from "../ui/Select";
+import { HintIcon } from "./HintIcon";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 
 const button = "rounded-lg px-3 py-1.5 text-ui-12 font-medium text-ink hover:bg-hover disabled:opacity-50";
@@ -145,6 +147,7 @@ function Execution({
 export function MemoryPanel() {
 	const t = useT();
 	const { snapshot, error } = useMemory();
+	const language = useI18nStore((s) => s.language);
 	const [failure, fail] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [confirm, setConfirm] = useState(false);
@@ -187,25 +190,28 @@ export function MemoryPanel() {
 			<section className="flex flex-col gap-2">
 				<SettingsSwitchRow
 					title={t("memory.title")}
+					hint={t("memory.retention")}
 					checked={enabled}
 					disabled={busy}
 					onCheckedChange={(on) => (on ? setConfirm(true) : send({ action: "disable" }))}
 				/>
 				<p className="text-ui-12 leading-relaxed text-ink-dim">{t("memory.notice")}</p>
-				<p className="text-ui-12 leading-relaxed text-ink-dim">{t("memory.retention")}</p>
-				{confirm && (
-					<div className="flex gap-2">
-						<button
-							type="button"
-							className={primary}
-							disabled={busy}
-							onClick={() => send({ action: "enable" })}
-						>
-							{t("memory.enable")}
-						</button>
-						<button type="button" className={button} onClick={() => setConfirm(false)}>
-							{t("media.cancel")}
-						</button>
+				{confirm && !enabled && (
+					<div className="space-y-2 rounded-xl bg-hover p-3 text-ui-12">
+						<p className="leading-relaxed text-ink-2">{t("memory.consent")}</p>
+						<div className="flex gap-2">
+							<button
+								type="button"
+								className={primary}
+								disabled={busy}
+								onClick={() => send({ action: "enable" })}
+							>
+								{t("memory.enable")}
+							</button>
+							<button type="button" className={button} onClick={() => setConfirm(false)}>
+								{t("media.cancel")}
+							</button>
+						</div>
 					</div>
 				)}
 			</section>
@@ -218,7 +224,12 @@ export function MemoryPanel() {
 				<>
 					<section className={section}>
 						<div className="flex items-center justify-between">
-							<h3 className="font-medium">{t("memory.repository")}</h3>
+							<div className="flex items-center gap-1.5">
+								<h3 className="font-medium">{t("memory.repository")}</h3>
+								<HintIcon
+									label={`${snapshot.directory} · ${t(snapshot.git ? "memory.git" : "memory.noGit")}`}
+								/>
+							</div>
 							<button
 								className={button}
 								type="button"
@@ -227,9 +238,6 @@ export function MemoryPanel() {
 								{t("memory.open")}
 							</button>
 						</div>
-						<p className="text-ui-12 break-all text-ink-dim select-text">
-							{snapshot.directory} · {t(snapshot.git ? "memory.git" : "memory.noGit")}
-						</p>
 						<div className="grid grid-cols-2 gap-3">
 							<div className="min-w-0">
 								<p className="mb-2">{t("memory.model")}</p>
@@ -305,7 +313,9 @@ export function MemoryPanel() {
 									/>
 								)}
 								{plan.nextAt
-									? t("scheduledTasks.next", { when: date(plan.nextAt) })
+									? t("scheduledTasks.next", {
+											when: formatScheduledTime(plan.nextAt, plan.timeZone, language),
+										})
 									: t(`scheduledTasks.${plan.status}`)}
 								<button
 									className={button}
@@ -377,17 +387,15 @@ export function MemoryPanel() {
 					</section>
 				</>
 			)}
-			{(enabled || snapshot.tasks.length > 0) && (
+			{snapshot.tasks.length > 0 && (
 				<section className={section}>
 					<h3 className="font-medium">{t("memory.history")}</h3>
-					{snapshot.tasks.length ? (
-						snapshot.tasks
-							.slice()
-							.reverse()
-							.map((task) => <Execution key={task.id} task={task} enabled={enabled} send={send} />)
-					) : (
-						<p className="text-ui-12 text-ink-dim">{t("memory.never")}</p>
-					)}
+					{snapshot.tasks
+						.slice()
+						.reverse()
+						.map((task) => (
+							<Execution key={task.id} task={task} enabled={enabled} send={send} />
+						))}
 				</section>
 			)}
 		</div>
