@@ -586,6 +586,7 @@ export type { PiAgentSessionEvent as AgentSessionEvent };
 export type SessionEvent =
 	| Exclude<PiAgentSessionEvent, { type: "turn_end" }>
 	| (Extract<PiAgentSessionEvent, { type: "turn_end" }> & {
+			markdownImages?: import("./chat-media").MarkdownImages;
 			/** Percho 转发附加：失败响应的持久化 entry，供错误卡精确核验（不靠毫秒时间判唯一）。 */
 			retryEntryId?: string;
 	  })

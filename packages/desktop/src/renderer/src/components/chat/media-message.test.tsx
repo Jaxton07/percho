@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
+import { environmentEntityKey } from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { HistoryImageRootProvider } from "./history-image/history-image-root";
+import { invalidateImageEnvironment } from "./history-image/image-lifetime";
 import { Markdown } from "./Markdown";
 import { SavedPictures } from "./media/MediaMessage";
 
@@ -10,6 +13,7 @@ const api = vi.hoisted(() => ({
 	webPreview: vi.fn(async () => null),
 	prepareMedia: vi.fn(async ({ target }: { target: string }) => ({
 		url: "percho-media://resource/abc",
+		version: target,
 		mime:
 			target.endsWith(".wav") || target.endsWith(".mp3")
 				? "audio/wav"
@@ -312,54 +316,156 @@ it("binds the saved image to the matching path even when Markdown encodes the fi
 	expect(host.querySelectorAll("img")).toHaveLength(2);
 });
 
-it("samples only visible videos, keeps the main playhead still and releases generated previews", async () => {
-	let enter = () => {};
-	const original = window.IntersectionObserver;
-	class Visible extends original {
-		constructor(callback: IntersectionObserverCallback) {
-			super(callback);
-			this.observe = (target) => {
-				if (target.classList.contains("media-stage"))
-					enter = () => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
-			};
+it.each(["success", "error"])(
+	"reserves four slots before sampling a visible video and handles decoder %s",
+	async (result) => {
+		let enter = () => {};
+		const original = window.IntersectionObserver;
+		class Visible extends original {
+			constructor(callback: IntersectionObserverCallback) {
+				super(callback);
+				this.observe = (target) => {
+					if (target.classList.contains("media-stage"))
+						enter = () => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
+				};
+			}
 		}
-	}
-	vi.stubGlobal("IntersectionObserver", Visible);
-	let ids = 0;
-	const create = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:test-${++ids}`);
-	const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-	const canvas = vi
-		.spyOn(HTMLCanvasElement.prototype, "getContext")
-		.mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
-	const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(new Blob()));
-	const make = vi.spyOn(document, "createElement");
-	try {
-		await show("[Movie](./movie.mp4)");
-		const film = host.querySelector("video");
-		const decoder = make.mock.results
-			.map((r) => r.value)
-			.find((el): el is HTMLVideoElement => el instanceof HTMLVideoElement && el !== film);
-		expect(film).toBeTruthy();
-		expect(decoder).not.toBe(film);
-		if (!decoder || !film) throw Error("missing video");
-		expect(decoder.src).toBe("");
-		Object.defineProperties(decoder, {
-			duration: { value: 60 },
-			videoWidth: { value: 1920 },
-			videoHeight: { value: 1080 },
-		});
-		enter();
-		const sample = decoder;
-		await act(async () => {
-			sample.dispatchEvent(new Event("loadedmetadata"));
-			for (let i = 0; i < 4; i++) sample.dispatchEvent(new Event("seeked"));
-		});
-		expect(host.querySelectorAll(".media-stills img")).toHaveLength(4);
-		expect(film.currentTime).toBe(0);
-		expect(film.getAttribute("poster")).toContain("blob:test-");
-		await show("done");
-		expect(revoke).toHaveBeenCalledTimes(4);
-	} finally {
-		for (const spy of [create, revoke, canvas, encode, make]) spy.mockRestore();
-	}
+		vi.stubGlobal("IntersectionObserver", Visible);
+		let ids = 0;
+		const create = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:test-${++ids}`);
+		const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+		const canvas = vi
+			.spyOn(HTMLCanvasElement.prototype, "getContext")
+			.mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+		const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(new Blob()));
+		const make = vi.spyOn(document, "createElement");
+		try {
+			const text = `[Movie](./movie-${result}.mp4)`;
+			await show(text);
+			const film = host.querySelector("video");
+			const decoders = () =>
+				make.mock.results
+					.map((r) => r.value)
+					.filter((el): el is HTMLVideoElement => el instanceof HTMLVideoElement && !el.isConnected);
+			if (!film) throw Error("missing video");
+			expect(decoders()).toHaveLength(0);
+			// The container query needs four slots on the first paint, before decoding starts.
+			expect(host.querySelectorAll(".media-stills > *")).toHaveLength(4);
+			expect(host.querySelector(".media-stills button")).toBeNull();
+			await act(() => enter());
+			const decoder = decoders()[0];
+			if (!decoder) throw Error("missing decoder");
+			Object.defineProperties(decoder, {
+				duration: { value: 60 },
+				videoWidth: { value: 1920 },
+				videoHeight: { value: 1080 },
+			});
+			const sample = decoder;
+			if (result === "error") {
+				await act(async () => {
+					sample.dispatchEvent(new Event("error"));
+				});
+				expect(host.querySelector(".media-stills")).toBeNull();
+				expect(host.querySelector("video")).toBe(film);
+				return;
+			}
+			await act(async () => {
+				sample.dispatchEvent(new Event("loadedmetadata"));
+				expect(sample.currentTime).toBeCloseTo(39.6);
+				sample.dispatchEvent(new Event("seeked"));
+			});
+			expect(film.getAttribute("poster")).toBe("blob:test-1");
+			expect(host.querySelectorAll(".media-still-placeholder")).toHaveLength(4);
+			await show("away");
+			expect(api.mediaAction).not.toHaveBeenCalled();
+			api.prepareMedia.mockResolvedValueOnce({
+				url: "percho-media://resource/next",
+				version: "./movie-success.mp4",
+				mime: "video/mp4",
+				size: 10,
+			});
+			await show(text);
+			expect(host.querySelector("video")?.getAttribute("poster")).toBe("blob:test-1");
+			await act(async () => {
+				for (let i = 0; i < 3; i++) sample.dispatchEvent(new Event("seeked"));
+			});
+			expect(host.querySelectorAll(".media-stills img")).toHaveLength(4);
+			expect(film.currentTime).toBe(0);
+			expect(api.mediaAction).toHaveBeenCalledWith({ url: "percho-media://resource/abc", action: "release" });
+			const thumbnails = () =>
+				Array.from(host.querySelectorAll<HTMLImageElement>(".media-stills img"), (i) => i.src);
+			expect(thumbnails()).toEqual(["blob:test-2", "blob:test-3", "blob:test-1", "blob:test-4"]);
+			await show("done");
+			await show(text);
+			expect(thumbnails()).toHaveLength(4);
+			expect(host.querySelector("video")?.getAttribute("poster")).toBe("blob:test-1");
+			expect(encode).toHaveBeenCalledTimes(4);
+			expect(revoke).not.toHaveBeenCalled();
+			await show("away");
+			api.prepareMedia.mockResolvedValueOnce({
+				url: "percho-media://resource/new-version",
+				version: "changed",
+				mime: "video/mp4",
+				size: 10,
+			});
+			await show(text);
+			expect(thumbnails()).toHaveLength(0);
+			expect(host.querySelector("video")?.getAttribute("poster")).toBeFalsy();
+		} finally {
+			for (const spy of [create, revoke, canvas, encode, make]) spy.mockRestore();
+		}
+	},
+);
+
+it("waits for the conversation viewport before preparing a saved image", async () => {
+	await act(async () =>
+		root.render(
+			<HistoryImageRootProvider root={null}>
+				<Markdown text="![cover](./cover.png)" sessionId="one" cwd="/project" />
+			</HistoryImageRootProvider>,
+		),
+	);
+	expect(api.prepareMedia).not.toHaveBeenCalled();
+	await act(async () => host.querySelector<HTMLButtonElement>(".media-picture")?.click());
+	expect(api.prepareMedia).toHaveBeenCalledOnce();
+});
+it("reserves the small SSH video grid before playback and again on retry", async () => {
+	const sessionId = environmentEntityKey(
+		{ kind: "ssh", connectionId: "ssh", environmentId: "remote" },
+		"one",
+	);
+	await act(async () =>
+		root.render(<Markdown text="[clip](./small.mp4)" sessionId={sessionId} cwd="/project" />),
+	);
+	const slots = () => host.querySelectorAll(".media-stills[data-deferred] > *");
+	expect(slots()).toHaveLength(4);
+	const v = host.querySelector("video");
+	if (!v) throw Error("Missing SSH video");
+	Object.defineProperty(v, "duration", { value: 10 });
+	await act(() => {
+		v.dispatchEvent(new Event("durationchange"));
+	});
+	expect(slots()).toHaveLength(0);
+	await act(() => {
+		v.dispatchEvent(new Event("error"));
+	});
+	await act(async () => host.querySelector<HTMLButtonElement>(".media-file [role=status] + button")?.click());
+	expect(slots()).toHaveLength(4);
+	expect(host.querySelector("video")?.preload).toBe("none");
+});
+
+it("drops a buffered SSH video immediately on disconnect and retries without preloading", async () => {
+	const environment = { kind: "ssh", connectionId: "ssh", environmentId: "remote" } as const;
+	const sessionId = environmentEntityKey(environment, "one");
+	await act(async () =>
+		root.render(<Markdown text="[clip](./disconnect.mp4)" sessionId={sessionId} cwd="/project" />),
+	);
+	expect(host.querySelector("video")).toBeTruthy();
+	await act(() => invalidateImageEnvironment(environment));
+	expect(host.querySelector("video")).toBeNull();
+	expect(host.querySelector(".media-file [role=status]")).toBeTruthy();
+	expect(api.mediaAction).toHaveBeenCalledTimes(1);
+	await act(async () => host.querySelector<HTMLButtonElement>(".media-file [role=status] + button")?.click());
+	expect(host.querySelector("video")?.preload).toBe("none");
+	expect(api.prepareMedia).toHaveBeenCalledTimes(2);
 });

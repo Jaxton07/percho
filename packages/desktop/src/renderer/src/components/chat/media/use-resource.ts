@@ -2,6 +2,8 @@ import { environmentEntityRef, type MediaProblem, type MediaTicket } from "@perc
 import { useEffect, useState } from "react";
 import { getPi } from "../../../api";
 import { pushToast } from "../../../stores/toasts";
+import { subscribeMediaInvalidation } from "../history-image/image-invalidation";
+import { videoPreviews } from "./video-preview";
 
 export function useResource(sessionId: string, target: string, asset?: string) {
 	const remote = environmentEntityRef(sessionId).environment.kind === "ssh";
@@ -39,10 +41,21 @@ export function useResource(sessionId: string, target: string, asset?: string) {
 				if (active) fail("failed");
 			}
 		}
+		const dispose = () => {
+			active = false;
+			const source = url;
+			url = undefined;
+			if (source) videoPreviews.release(source, () => release(source));
+		};
+		const unsubscribe = subscribeMediaInvalidation(sessionId, () => {
+			dispose();
+			set(null);
+			fail("failed");
+		});
 		void prepare();
 		return () => {
-			active = false;
-			if (url) release(url);
+			unsubscribe();
+			dispose();
 		};
 	}, [sessionId, target, run, asset]);
 	const save = () => {

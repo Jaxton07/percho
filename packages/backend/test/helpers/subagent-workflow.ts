@@ -7,7 +7,12 @@ import {
 	createAssistantMessageEventStream,
 	type JsonObject,
 } from "@earendil-works/pi-ai";
-import { getAgentDir, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	getAgentDir,
+	ModelRuntime,
+	ProjectTrustStore,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import { PiBackend, type PiBackendOptions } from "../../src/pi-backend";
 
@@ -160,6 +165,7 @@ export async function workflow(
 		cwd,
 		agentDir,
 		requests,
+		trustProject: () => new ProjectTrustStore(agentDir).set(cwd, true),
 		create: () => backend.createSession({ cwd, provider: "async-fixture", modelId: "fixture" }),
 		async run(id: string, text: string) {
 			const settled = latch();

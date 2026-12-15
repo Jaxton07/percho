@@ -11,7 +11,10 @@ const listeners = new Set<(event: Invalidation) => void>();
 /** 只持有挂载消费者的订阅，不建立持久图片/环境身份表。 */
 export function subscribeImageInvalidation(image: DisplayImage, invalidate: () => void): () => void {
 	if (!isReferenceImage(image)) return () => {};
-	const owner = image.ownerSessionId;
+	return subscribeMediaInvalidation(image.ownerSessionId, invalidate);
+}
+
+export function subscribeMediaInvalidation(owner: string, invalidate: () => void): () => void {
 	const listener = (event: Invalidation) => {
 		if ("ownerSessionId" in event) {
 			if (owner === event.ownerSessionId) invalidate();

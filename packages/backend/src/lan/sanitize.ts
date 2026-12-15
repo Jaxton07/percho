@@ -264,8 +264,9 @@ export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
 		return { ...event, message: sanitizeAgentMessage(event.message) as typeof event.message };
 	}
 	if (event.type === "turn_end") {
+		const { markdownImages: _snapshots, ...publicEvent } = event;
 		return {
-			...event,
+			...publicEvent,
 			message: sanitizeAgentMessage(event.message) as typeof event.message,
 			toolResults: event.toolResults.map(
 				(result) => sanitizeAgentMessage(result) as (typeof event.toolResults)[number],

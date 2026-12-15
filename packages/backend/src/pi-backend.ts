@@ -15,6 +15,7 @@ import {
 	hasTrustRequiringProjectResources,
 	ModelRuntime,
 	ProjectTrustStore,
+	resizeImage,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -139,7 +140,7 @@ import { type SelectedHistory, SessionHistoryPager } from "./session/history-pag
 import { SessionHydrationGate } from "./session/hydration-gate";
 import { LiveTranscript } from "./session/live-transcript";
 import { maintenancePaths } from "./session/maintenance-paths";
-import { markdownImages } from "./session/markdown-images";
+import { liveMarkdownImages, markdownImages } from "./session/markdown-images";
 import { displayImageEntryIds, inlineSessionAssets } from "./session/media-entries";
 import { readMediaFile } from "./session/media-file";
 import { prepareMediaFork } from "./session/media-fork";
@@ -216,6 +217,9 @@ import { makeTodoReminderExtension } from "./tools/todo-reminder";
 import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 import { makeWebSearchTool, readWebSearchOverride } from "./tools/websearch";
+
+export type { InlineExtension } from "@earendil-works/pi-coding-agent";
+export type ResizeMediaImage = typeof resizeImage;
 
 const log = createLogger("backend");
 
@@ -2151,6 +2155,10 @@ export class PiBackend {
 				followUp: event.followUp.map(composerQueueText),
 			};
 		this.eventRates.tick(sessionId);
+		if (event.type === "turn_end" && event.message.role === "assistant") {
+			const snapshots = liveMarkdownImages(event.message);
+			if (snapshots) event = { ...event, markdownImages: snapshots };
+		}
 		if (
 			event.type === "turn_end" &&
 			event.message.role === "assistant" &&
@@ -4101,7 +4109,7 @@ export class PiBackend {
 	}
 	async readSessionMedia(sessionId: string, request: import("@percho/shared").MediaRequest) {
 		const cwd = this.mediaDirectory(sessionId);
-		return readMediaFile(cwd, request, (digest) => this.media.readForDisplay(sessionId, digest));
+		return readMediaFile(cwd, request, (digest) => this.media.readForDisplay(sessionId, digest), resizeImage);
 	}
 	async getSessionImage(
 		sessionId: string,

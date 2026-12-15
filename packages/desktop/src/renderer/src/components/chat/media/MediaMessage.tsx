@@ -18,6 +18,9 @@ import {
 } from "stream-markdown-parser";
 import { useT } from "../../../i18n";
 import { CloseIcon } from "../../icons";
+import { Tooltip } from "../../ui/Tooltip";
+import { historyImageObserver } from "../history-image/history-image-observer";
+import { useMessageImageRoot } from "../history-image/history-image-root";
 import { ImagePreviewOverlay } from "../ImagePreview";
 import { useImageMenu } from "../use-image-menu";
 import { mediaFile as file, mediaParseOptions, mediaReference, pictureGroup } from "./media-lines";
@@ -123,7 +126,24 @@ function Timecode({ video, time, label }: { video: string; time: number; label: 
 		</button>
 	);
 }
-function Picture({
+function Picture(props: ComponentProps<typeof ReadyPicture>) {
+	const root = useMessageImageRoot();
+	const target = useRef<HTMLButtonElement>(null);
+	const [near, setNear] = useState(false);
+	useEffect(() => {
+		if (!root || near || !target.current) return;
+		return historyImageObserver(root).observe(target.current, ({ inLoadRange }) => {
+			if (inLoadRange) setNear(true);
+		});
+	}, [root, near]);
+	if (root === undefined || near) return <ReadyPicture {...props} />;
+	return (
+		<button type="button" ref={target} className="media-picture" onClick={() => setNear(true)}>
+			{props.label}
+		</button>
+	);
+}
+function ReadyPicture({
 	sessionId,
 	target,
 	label,
@@ -312,14 +332,16 @@ function InlineMedia({ href, label, startTime }: { href: string; label: string; 
 	if (!ctx?.sessionId) return null;
 	return (
 		<>
-			<button
-				type="button"
-				title={t("media.play")}
-				className="media-inline-play media-time"
-				onClick={() => setOpen(true)}
-			>
-				▶ {label || href}
-			</button>
+			<Tooltip label={t("media.play")}>
+				<button
+					type="button"
+					aria-label={t("media.play")}
+					className="media-inline-play media-time"
+					onClick={() => setOpen(true)}
+				>
+					▶ {label || href}
+				</button>
+			</Tooltip>
 			{open &&
 				createPortal(
 					<dialog

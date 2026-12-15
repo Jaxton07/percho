@@ -141,6 +141,15 @@
 	gap: 8px;
 	align-content: start;
 }
+/* Remote previews only start decoding on demand. Reserve the wide layout without a loading indicator. */
+.media-stills[data-deferred] {
+	display: none;
+}
+.media-still-placeholder {
+	aspect-ratio: 16 / 9;
+	border-radius: 12px;
+	background: var(--color-hover);
+}
 .media-picture {
 	display: block;
 	overflow: hidden;
@@ -152,6 +161,13 @@
 	display: block;
 	margin: 0;
 	max-height: 56vh;
+}
+.media-picture:not(.media-gallery *, .media-stills *) {
+	width: fit-content;
+	max-width: min(320px, 100%);
+}
+.media-picture:not(.media-gallery *, .media-stills *) img {
+	max-height: min(240px, 40vh);
 }
 .media-stills .media-picture {
 	outline: 1px solid var(--color-hover);
@@ -265,7 +281,7 @@
 }
 
 .media-film[data-remote-idle="true"] {
-	background: #19191c;
+	background: var(--color-overlay);
 }
 .media-film[data-remote-idle="true"] > button span {
 	display: block;

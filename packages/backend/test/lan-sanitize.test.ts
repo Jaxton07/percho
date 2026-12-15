@@ -8,6 +8,16 @@ import { describe, expect, it } from "vitest";
 import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitize";
 
 describe("sanitizeSessionMessage", () => {
+	it("keeps snapshot paths and asset revisions out of live LAN events", () => {
+		const result = sanitizeSessionEvent({
+			type: "turn_end",
+			message: { role: "assistant", content: [], timestamp: 1 } as never,
+			toolResults: [],
+			markdownImages: [{ path: "/private/cover.png", asset: "a".repeat(64) }],
+		});
+		expect(result?.type).toBe("turn_end");
+		expect(result).not.toHaveProperty("markdownImages");
+	});
 	it.each(["subagent_status", "subagent_cancel", "subagent_wait"])(
 		"%s的真实控制结果不旁带内部归属、路径与报告",
 		(toolName) => {

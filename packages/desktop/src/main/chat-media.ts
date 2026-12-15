@@ -134,7 +134,11 @@ export function mediaHandlers(backend: PiBackend) {
 				const info: MediaChunk = remote
 					? await remoteRead({ sessionId, target, asset })
 					: asset
-						? await backend.readSessionMedia(id, { target, asset })
+						? await backend.readSessionMedia(id, {
+								target,
+								asset,
+								thumbnail: mediaType(target) !== "image/gif",
+							})
 						: (await mediaBytes(choose ? null : backend.mediaDirectory(id), { target })).info;
 				const { size, mime, version, thumbnail } = info;
 				if (!event || event.sender.isDestroyed()) return null;

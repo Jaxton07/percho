@@ -1,5 +1,5 @@
 import { environmentEntityRef } from "@percho/shared";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
 import { environmentLabel } from "../../../lib/environment-label";
@@ -60,7 +60,7 @@ export function Player({
 	cwd: string | null;
 }) {
 	const t = useT();
-	const { ticket, error, remote, replaced, start, save, fail } = useResource(sessionId, target);
+	const { ticket, error, remote, replaced, start: prepare, save, fail } = useResource(sessionId, target);
 	const name = ticket?.name ?? target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
 	const ref = useRef<HTMLMediaElement | null>(null);
 	const [poster, setPoster] = useState<string>();
@@ -97,13 +97,17 @@ export function Player({
 	};
 	const pending = useRef<number | null>(null);
 	const block = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		if (inline) return;
-		if (replaced) {
-			pending.current = null;
-			return;
-		}
-		function jump(time: number) {
+	function start(run: { choose: boolean }) {
+		pending.current = null;
+		seek(0);
+		length(0);
+		pause(true);
+		speed(1);
+		setFullscreen(false);
+		prepare(run);
+	}
+	const jump = useCallback(
+		(time: number) => {
 			const m = ref.current;
 			if (!m || !Number.isFinite(m.duration) || !m.duration) {
 				pending.current = time;
@@ -119,13 +123,21 @@ export function Player({
 			m.scrollIntoView?.({ block: "nearest" });
 			m.currentTime = time;
 			void m.play().catch(() => {});
+		},
+		[remote],
+	);
+	useEffect(() => {
+		if (inline) return;
+		if (replaced) {
+			pending.current = null;
+			return;
 		}
 		players.set(video, jump);
 		if (pending.current !== null && url && (duration || remote)) jump(pending.current);
 		return () => {
 			players.delete(video);
 		};
-	}, [players, video, url, duration, replaced, inline, remote]);
+	}, [players, video, url, duration, replaced, inline, remote, jump]);
 	const fileAction = (action: "open" | "reveal") => {
 		if (url)
 			void getPi()
@@ -281,9 +293,9 @@ export function Player({
 			<div className="media-film" data-playing={!paused} data-remote-idle={remote && !duration}>
 				{player}
 				<button className="absolute inset-0" type="button" aria-label={name} onClick={play}>
-					{remote && !duration && (
+					{remote && !duration && !poster && (
 						<span>
-							{name} · {(ticket.size / 1048576).toFixed(1)} MB
+							{name} · {t("media.size", { mb: (ticket.size / 1048576).toFixed(1) })}
 						</span>
 					)}
 				</button>
@@ -334,18 +346,15 @@ export function Player({
 			{!inline &&
 				(stills && !replaced ? (
 					stills
-				) : remote && (!duration || ticket.size > 4 * 1024 * 1024) ? null : (
+				) : remote && ticket.size > 4 * 1024 * 1024 ? null : (
 					<AutomaticFrames
+						cacheKey={`${sessionId}\0${ticket.version || url}`}
+						cacheOnly={remote && !duration}
 						onPoster={setPoster}
 						key={url}
 						url={url}
 						format={time}
-						jump={(seconds) => {
-							const m = ref.current;
-							if (!m) return;
-							m.currentTime = seconds;
-							void m.play().catch(() => {});
-						}}
+						jump={jump}
 					/>
 				))}
 		</div>

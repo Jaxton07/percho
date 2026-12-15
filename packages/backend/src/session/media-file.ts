@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
-import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { type MediaChunk, type MediaInfo, type MediaRequest, mediaType } from "@percho/shared";
 import { resolvePathTarget } from "../path-target";
+import type { ResizeMediaImage } from "../pi-backend";
 
 function matches(mime: string, bytes: Buffer) {
 	const text = bytes.toString("latin1");
@@ -97,7 +97,7 @@ export async function mediaBytes(
 }
 // Limit concurrent decoders even for a reply containing many images.
 let resizing = Promise.resolve();
-async function thumbnail(load: () => Promise<Buffer>, mime: string) {
+async function thumbnail(resizeImage: ResizeMediaImage, load: () => Promise<Buffer>, mime: string) {
 	const work = resizing.then(async () => {
 		const image = await resizeImage(await load(), mime, {
 			maxWidth: 480,
@@ -117,6 +117,7 @@ export async function readMediaFile(
 	cwd: string,
 	request: MediaRequest,
 	readAsset?: (digest: string) => Promise<{ bytes: Buffer; mimeType: string }>,
+	resizeImage?: ResizeMediaImage,
 ): Promise<MediaChunk> {
 	const { asset, target, version, offset } = request;
 	if (asset !== undefined) {
@@ -126,7 +127,9 @@ export async function readMediaFile(
 		if (mime !== mediaType(target) || !mime.startsWith("image/")) throw Error("Unsupported");
 		const info = { size: bytes.length, mime, version: asset };
 		if (offset === undefined)
-			return request.thumbnail ? { ...info, thumbnail: await thumbnail(async () => bytes, mime) } : info;
+			return request.thumbnail && resizeImage
+				? { ...info, thumbnail: await thumbnail(resizeImage, async () => bytes, mime) }
+				: info;
 		if (version !== asset || !Number.isSafeInteger(offset) || offset < 0 || offset >= bytes.length)
 			throw Error("Invalid range");
 		return { ...info, data: bytes.subarray(offset, offset + 512 * 1024).toString("base64") };
@@ -134,17 +137,22 @@ export async function readMediaFile(
 	const { info, bytes } = await mediaBytes(cwd, request);
 	if (
 		request.thumbnail &&
+		resizeImage &&
 		offset === undefined &&
 		info.mime.startsWith("image/") &&
 		info.size <= 10 * 1024 * 1024
 	) {
 		return {
 			...info,
-			thumbnail: await thumbnail(async () => {
-				const { bytes } = await mediaBytes(cwd, { target, version: info.version, offset: 0 }, info.size);
-				if (!bytes || bytes.length !== info.size) throw Error("Truncated");
-				return bytes;
-			}, info.mime),
+			thumbnail: await thumbnail(
+				resizeImage,
+				async () => {
+					const { bytes } = await mediaBytes(cwd, { target, version: info.version, offset: 0 }, info.size);
+					if (!bytes || bytes.length !== info.size) throw Error("Truncated");
+					return bytes;
+				},
+				info.mime,
+			),
 		};
 	}
 	return { ...info, data: bytes?.toString("base64") };

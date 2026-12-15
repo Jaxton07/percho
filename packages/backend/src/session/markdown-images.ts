@@ -1,6 +1,12 @@
-import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import { MARKDOWN_IMAGES, mediaType, mediaTypes, type ReferenceImage } from "@percho/shared";
+import {
+	MARKDOWN_IMAGES,
+	type MarkdownImages,
+	mediaType,
+	mediaTypes,
+	type ReferenceImage,
+} from "@percho/shared";
 import { marked, type Token } from "marked";
+import type { InlineExtension } from "../pi-backend";
 import { mediaBytes } from "./media-file";
 import { DISPLAY_IMAGE_BYTES, type SessionMediaStore } from "./media-store";
 
@@ -57,6 +63,13 @@ export function imageTargets(text: string) {
 	return paths;
 }
 
+// The SDK passes the same message to its turn boundary and public turn_end event.
+// Do not decorate the SDK message itself: it also goes back to the model.
+const liveSnapshots = new WeakMap<object, MarkdownImages>();
+export function liveMarkdownImages(message: object) {
+	return liveSnapshots.get(message);
+}
+
 // Keep snapshots out of the assistant text and model context. Missing files stay retryable links.
 export function markdownImages(
 	store: SessionMediaStore,
@@ -77,7 +90,7 @@ export function markdownImages(
 					.getBranch()
 					.findLast((e) => e.type === "message" && e.message.role === "assistant");
 				if (entry?.type !== "message" || entry.message.timestamp !== event.message.timestamp) return;
-				const paths: string[] = [],
+				const snapshots: MarkdownImages = [],
 					images: ReferenceImage[] = [];
 				const lease = store.lease(id, () => alive(id));
 				for (const target of targets) {
@@ -88,18 +101,21 @@ export function markdownImages(
 						if (info.size > DISPLAY_IMAGE_BYTES) continue;
 						const { bytes } = await mediaBytes(cwd, { target, version: info.version, offset: 0 }, info.size);
 						if (bytes?.length !== info.size) continue;
-						images.push(await store.put(lease, bytes, info.mime));
-						paths.push(target);
+						const image = await store.put(lease, bytes, info.mime);
+						images.push(image);
+						snapshots.push({ path: target, asset: image.revision });
 					} catch {
 						/* A broken image must not interrupt the turn. */
 					}
 				}
-				if (images.length && alive(id))
+				if (images.length && alive(id)) {
 					pi.appendEntry(MARKDOWN_IMAGES, {
 						version: 1,
 						sourceEntryId: entry.id,
-						payload: { kind: "image", paths, images },
+						payload: { kind: "image", paths: snapshots.map(({ path }) => path), images },
 					});
+					liveSnapshots.set(event.message, snapshots);
+				}
 			});
 		},
 	};
