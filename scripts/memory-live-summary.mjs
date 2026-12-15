@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
+import { cases, scoreRecall } from "./memory-large-fixture.mjs";
+
 const study = process.argv[2];
 assert(study && /^[a-z0-9-]+$/.test(study));
 const base = join(process.cwd(), ".local/tmp/memory-live", study);
@@ -12,8 +14,9 @@ const ledger = readdirSync(join(base, "ledger"))
 	.filter((f) => f.endsWith(".json"))
 	.map((f) => json(join(base, "ledger", f)));
 const rows = [];
+const largeSnapshots = new Set();
 for (const id of readdirSync(base)
-	.filter((name) => /^(T\d\d|control)$/.test(name))
+	.filter((name) => /^(T\d\d|L\d{3}|control)$/.test(name))
 	.sort()) {
 	const snapshots = new Set();
 	for (const name of readdirSync(join(base, id))) {
@@ -22,11 +25,20 @@ for (const id of readdirSync(base)
 		const result = json(file);
 		assert.equal(result.id, id);
 		const { calls, tasks = [], frozen } = result;
+		let recall;
+		if (id.startsWith("L")) {
+			const item = cases.find((x) => x.id === id);
+			assert.equal(json(join(base, id, name, "case.json")).question, item.question);
+			recall = scoreRecall(item, result);
+			assert.match(result.history, /^[0-9a-f]{64}$/);
+			largeSnapshots.add(result.history + frozen);
+			assert.equal(largeSnapshots.size, 1);
+		}
 		if (["B", "C", "single", "natural"].includes(name.split("-")[0])) {
 			assert.match(frozen, /^[0-9a-f]{64}$/);
 			snapshots.add(frozen);
 		}
-		if (/^(C|single|natural)-/.test(name)) {
+		if (/^(B|C|single|natural)-/.test(name)) {
 			const [, main, keeper] = name.split("-");
 			for (const call of calls) assert.equal(call.effort, call.keeper ? keeper : main);
 		}
@@ -40,6 +52,7 @@ for (const id of readdirSync(base)
 			id,
 			name,
 			ok: result.ok,
+			recall,
 			ms: result.ms,
 			calls: calls.length,
 			keeper: keeper.length,
@@ -96,6 +109,26 @@ const totals = (items) =>
 			.sort()
 			.map((name) => [name, aggregate(items.filter((r) => r.name === name))]),
 	);
+function largeResults(items) {
+	const groups = totals(items);
+	for (const [name, stats] of Object.entries(groups)) {
+		stats.byCategory = {};
+		const subset = items.filter((r) => r.name === name);
+		for (const category of new Set(subset.map((r) => r.recall.category))) {
+			const trials = subset.filter((r) => r.recall.category === category);
+			const count = (fn) => trials.filter(fn).length;
+			stats.byCategory[category] = {
+				n: trials.length,
+				hit: count((r) => r.recall.hit),
+				completeHit: count((r) => r.recall.hit && r.ok && !r.truncated),
+				read: count((r) => r.recall.read),
+				keeperFound: count((r) => r.recall.keeperFound),
+				missed: trials.filter((r) => !r.recall.hit).map((r) => r.id),
+			};
+		}
+	}
+	return groups;
+}
 const spent = ledger.reduce((n, entry) => n + entry.cny, 0);
 const all = aggregate(rows);
 console.log(
@@ -107,7 +140,8 @@ console.log(
 			unassigned: Number((spent - all.cny).toFixed(12)),
 			all,
 			totals: totals(rows),
-			paired: totals(rows.filter((r) => r.id !== "control")),
+			paired: totals(rows.filter((r) => r.id.startsWith("T"))),
+			large: largeResults(rows.filter((r) => r.id.startsWith("L"))),
 			rows,
 		},
 		null,

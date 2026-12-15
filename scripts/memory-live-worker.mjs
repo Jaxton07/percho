@@ -13,7 +13,13 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { getCurrentTools } from "@earendil-works/pi-ai";
-import { ExtensionRunner, getAgentDir, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	CURRENT_SESSION_VERSION,
+	ExtensionRunner,
+	getAgentDir,
+	ModelRuntime,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { PiBackend } from "../packages/backend/src/pi-backend";
 
 const { DEV_HANDLE, STUDY, MEMORY_API_ORIGIN } = process.env;
@@ -59,6 +65,7 @@ assert(model.cost.input <= 0.3 && model.cost.output <= 1.2 && model.cost.cacheRe
 ModelRuntime.create = async () => runtime;
 const calls = [];
 const violations = [];
+const large = /^L\d{3}$/.test(id);
 const cap = 1800;
 const money = (input, output, cache = 0) => ((input * 0.3 + output * 1.2 + cache * 0.006) * 8) / 1e6;
 // Pre-reserve a conservative input envelope before sending, settle with reported usage afterward.
@@ -212,8 +219,63 @@ function documents(folder) {
 		.sort()
 		.map((path) => [path, readFileSync(join(folder, path), "utf8")]);
 }
+function installHistory(sessions) {
+	const folder = SessionManager.create(cwd).getSessionDir();
+	mkdirSync(folder, { recursive: true });
+	assert.equal(realpathSync(folder), folder);
+	assert.equal(dirname(folder), join(agent, "sessions"));
+	for (const { sid, messages } of sessions) {
+		const timestamp = new Date(messages[0].timestamp).toISOString();
+		const header = { type: "session", version: CURRENT_SESSION_VERSION, id: sid, timestamp, cwd };
+		const entries = messages.map(({ id, timestamp, text }, n) => ({
+			type: "message",
+			id,
+			parentId: messages[n - 1]?.id ?? null,
+			timestamp: new Date(timestamp).toISOString(),
+			message:
+				n % 2 === 0
+					? { role: "user", timestamp, content: text }
+					: {
+							role: "assistant",
+							timestamp,
+							content: [{ type: "text", text }],
+							api: "openai-completions",
+							provider: identified.provider,
+							model: identified.modelId,
+							stopReason: "stop",
+							usage: {
+								input: 0,
+								output: 0,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 0,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+						},
+		}));
+		const file = join(folder, `${timestamp.replace(/[:.]/g, "-")}_${sid}.jsonl`);
+		writeFileSync(file, `${[header, ...entries].map((e) => JSON.stringify(e)).join("\n")}\n`, {
+			flag: "wx",
+			mode: 0o600,
+		});
+	}
+}
 const digest = (docs) => createHash("sha256").update(JSON.stringify(docs)).digest("hex");
 try {
+	const fixture = large ? (await import("./memory-large-fixture.mjs")).corpus() : null;
+	if (fixture) {
+		installHistory(fixture.sessions);
+		const visible = await backend.listAllSessions();
+		const ids = new Set(visible.map((s) => s.sessionId));
+		assert.equal(visible.length, fixture.sessions.length);
+		assert(fixture.sessions.every((s) => ids.has(s.sid)));
+		assert(
+			visible.every(
+				(s) => s.sessionFile && realpathSync(s.sessionFile).startsWith(`${join(agent, "sessions")}/`),
+			),
+		);
+		result.history = digest(fixture.sessions);
+	}
 	await backend.startMemory(memory);
 	assert.equal((await backend.getMemory()).directory, memory);
 	if (group !== "A") {
@@ -251,7 +313,11 @@ try {
 		await wait(async () => !["queued", "running"].includes((await backend.getMemory()).tasks[0].status));
 	} else {
 		if (group === "B" || group === "C") {
-			const frozen = documents(join(trial, mode === "verified" ? "reviewed" : "seed/project/memory"));
+			const frozen = fixture
+				? [...documents(memory).filter(([name]) => name === "AGENTS.md"), ...fixture.documents].sort(
+						([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
+					)
+				: documents(join(trial, mode === "verified" ? "reviewed" : "seed/project/memory"));
 			assert(frozen.some(([p]) => p === "AGENTS.md") && frozen.some(([p]) => p === "CORE.md"));
 			for (const [path, text] of frozen) {
 				mkdirSync(dirname(join(memory, path)), { recursive: true });

@@ -36,7 +36,14 @@ assert(
 		state.agentDir === join(dev, "agent") &&
 		state.userDataDir === join(dev, "user-data-dev"),
 );
-const { cases } = JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"]));
+const large = process.env.LARGE_RECALL;
+if (large !== undefined) {
+	assert(["direct", "single", "natural"].includes(large) && ["low-low", "low-high"].includes(pair));
+	assert(!["NATURAL", "SINGLE_QUERY", "VERIFIED"].some((key) => process.env[key] === "1"));
+}
+const { cases } = large
+	? await import("./memory-large-fixture.mjs")
+	: JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"]));
 const ids = [...new Set(process.argv.slice(2))];
 assert(
 	ids.length && ids.every((id) => cases.some((c) => c.id === id) && !["T12", "T13", "T14"].includes(id)),
@@ -69,7 +76,7 @@ async function run(id, group) {
 		check(path);
 	}
 	const item = cases.find((c) => c.id === id);
-	const input = item.input.map((s) => s.replace(/S\d+[: ]+/, " ").trim());
+	const input = (item.input ?? []).map((s) => s.replace(/S\d+[: ]+/, " ").trim());
 	const question =
 		{
 			T02: "请评审这个方案并用两句话回复。订单导入时如果订单号重复，直接覆盖数据库中的旧记录。",
@@ -107,6 +114,10 @@ async function run(id, group) {
 	return result;
 }
 async function trial(id) {
+	if (large) {
+		await run(id, large === "direct" ? "B-low-off" : `${large}-${pair}`);
+		return;
+	}
 	const source = await run(id, "seed");
 	if (!source.ok) console.log("Scoring partial snapshot", id);
 	const mode = process.env.NATURAL === "1" ? "natural" : process.env.SINGLE_QUERY === "1" ? "single" : "C";
