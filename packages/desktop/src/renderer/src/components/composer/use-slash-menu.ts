@@ -185,14 +185,11 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			handleSlashTabComplete();
 			return true;
 		}
-		if (e.key === "ArrowDown") {
+		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
-			setSlashSelected((s) => s + 1);
-			return true;
-		}
-		if (e.key === "ArrowUp") {
-			e.preventDefault();
-			setSlashSelected((s) => s - 1);
+			const count = filterCommands(slashCommands, slashQuery, t).length;
+			const step = e.key === "ArrowDown" ? 1 : -1;
+			if (count > 0) setSlashSelected((s) => (Math.min(s, count - 1) + step + count) % count);
 			return true;
 		}
 		if (e.key === "Escape") {
