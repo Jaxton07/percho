@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { cases, scoreFlow } from "./memory-flow-fixture.mjs";
+import { cases, scoreFlow, sharedCases } from "./memory-flow-fixture.mjs";
 
 // Actual SDK chat + memory commands. Unsubmitted evidence is seeded as messages, never documents.
 export async function runFlow({
@@ -95,14 +95,18 @@ export async function runFlow({
 	};
 	assert.equal((await checkSessions()).length, 0);
 	assert.equal(documents(memory).length, 3);
-	const saveCount = shared ? input.length - question.length : mode === "digest" ? 0 : 1;
+	const backfill = shared && sharedCases.find((item) => item.id === id).backfill;
+	let saveCount = 0;
+	if (shared && !backfill) saveCount = input.length - question.length;
+	if (mode === "instant" || mode === "mixed") saveCount = 1;
 	for (const text of input.slice(0, saveCount)) {
 		await stage("save", () => chat(text));
 		await checkSessions();
 	}
 	if (mode !== "instant") {
 		const unsubmitted = input.slice(saveCount);
-		const sessions = unsubmitted.map((text) => {
+		const sessions = unsubmitted.map((source) => {
+			const { text, timestamp } = backfill ? source : { text: source, timestamp: Date.now() - 1 };
 			const sid = randomUUID();
 			previous.add(sid);
 			return {
@@ -110,17 +114,22 @@ export async function runFlow({
 				messages: [text, "收到。"].map((text, index) => ({
 					id: randomUUID().slice(0, 8),
 					text,
-					timestamp: Date.now() - 1 + index,
+					timestamp: timestamp + index,
 				})),
 			};
 		});
 		installHistory(sessions);
 		await cold();
-		const consolidate = () => backend.memoryCommand({ action: "consolidate" });
-		const batch = await stage("consolidate", consolidate);
+		const consolidate = async (expectedSessions) => {
+			if (!backfill) return backend.memoryCommand({ action: "consolidate" });
+			const preview = await backend.previewMemory("all");
+			assert.equal(preview.count, expectedSessions);
+			await backend.memoryCommand({ action: "backfill", preview });
+		};
+		const batch = await stage("consolidate", () => consolidate(sessions.length));
 		assert.equal(batch.tasks.length, 1);
 		if (batch.tasks[0].status === "done") {
-			const repeat = await stage("repeat", consolidate);
+			const repeat = await stage("repeat", () => consolidate(0));
 			result.idempotent =
 				repeat.hash === batch.hash &&
 				repeat.tasks[0]?.status === "done" &&

@@ -192,7 +192,11 @@ test("save is accepted from a real chat, writes in a separate session and does n
 	const archive = `events/${at.getFullYear()}/${String(at.getMonth() + 1).padStart(2, "0")}/${String(at.getDate()).padStart(2, "0")}.md`;
 	expect(JSON.stringify(requests[0].messages)).toContain(archive);
 	expect(JSON.stringify(getCurrentSystemMessage(requests[0].messages))).toContain(custom);
-	expect(JSON.stringify(requests[0].messages.at(-1))).toContain("现行结论");
+	const guidance = JSON.stringify(requests[0].messages.at(-1));
+	expect(guidance).toContain("现行结论");
+	expect(guidance).toContain("无新增");
+	expect(guidance).toContain("新会话");
+	expect(guidance).not.toContain("confirm=");
 	expect(readFileSync(join(directory, "AGENTS.md"), "utf8")).toBe(custom);
 	expect(
 		JSON.stringify(
@@ -243,6 +247,8 @@ test("deep research is read-only and returns exactly once to the requesting sess
 	const request = JSON.stringify(outputs[0].messages.at(-1));
 	expect(request).toContain("规则推断");
 	expect(request).toContain("目标对象");
+	expect(request).toContain("证据缺口");
+	expect(request).not.toContain("confirm=");
 	expect(request).toContain("session_read");
 	expect(request).not.toContain("新建");
 	const task = (await backend.getMemory()).tasks[0];
@@ -277,13 +283,17 @@ test("preview is local, daily windows skip disabled time and completed history i
 	expect((await backend.getMemory()).tasks[0].total).toBe(0);
 	await send("after");
 	const pages: string[] = [];
+	const guides: string[] = [];
 	let step = 0;
 	fake.stream.mockImplementation((_model, ctx: Context) => {
 		const result = ctx.messages.at(-1);
 		const value = result?.role === "toolResult" ? result.content[0].text : "";
 		const next = (name: string, args: Record<string, unknown>) =>
 			reply([{ type: "toolCall", name, id: `history-${step++}`, arguments: args }]);
-		if (!value) return next("session_list", {});
+		if (!value) {
+			guides.push(JSON.stringify(result));
+			return next("session_list", {});
+		}
 		const data = JSON.parse(value);
 		if (data.sessions) return next("session_read", { sessionId: data.sessions[0].sessionId });
 		if (data.messages) {
@@ -307,6 +317,12 @@ test("preview is local, daily windows skip disabled time and completed history i
 	await backend.memoryCommand({ action: "backfill", preview });
 	await wait(2);
 	expect(pages.at(-1)).toContain("before");
+	expect(guides).toHaveLength(2);
+	for (const guide of guides) {
+		expect(guide).toContain("新会话");
+		expect(guide).toContain("confirm=");
+		expect(guide).not.toContain("DECLINED");
+	}
 	await command("consolidate");
 	await wait(3);
 	expect((await backend.getMemory()).tasks[3].total).toBe(0);

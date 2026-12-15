@@ -36,6 +36,23 @@ test("shared trial schedules three saves followed by one additional chat and pro
 		assert.equal(q.question, flowInput(expected, q.mode).question);
 	}
 });
+test("shared backfill separates initial decisions from later changes across six local dates", () => {
+	const { input, question } = sharedInput("S02");
+	assert.equal(input.length, 24);
+	assert.equal(question.length, 12);
+	assert.equal(
+		new Set(input.map((e) => new Date(e.timestamp + 8 * 3600000).toISOString().slice(0, 10))).size,
+		6,
+	);
+	for (const [i, q] of question.entries()) {
+		assert.equal(q.mode, "mixed");
+		assert.equal(input[i].text, cases[i].fact);
+		assert.equal(input[i + 12].text, cases[i].update);
+		assert(input[i].timestamp < input[i + 12].timestamp);
+		assert.equal(q.question, flowInput(cases[i], "mixed").question);
+	}
+});
+
 test("strict scores reject a superseded answer and values only present in citations", () => {
 	assert(!scoreFlow(cases[0], "instant", "无法确认。\n依据：运单号"));
 	assert(!scoreFlow(cases[0], "mixed", "运单号，箱签号"));

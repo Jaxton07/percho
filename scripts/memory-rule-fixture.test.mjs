@@ -23,10 +23,34 @@ test("a correct event alone cannot stand in for an indexed topic with supporting
 	const event = ["events/day.md", "海棠东区"],
 		index = ["INDEX.md", "[海棠东区](topics/a.md)"],
 		topic = ["topics/a.md", "海棠东区 [证据](../events/day.md#one)"];
-	assert.deepEqual(topicCoverage([index, event], "海棠东区"), { topic: false, linkedTopic: false });
-	assert.deepEqual(topicCoverage([index, topic], "海棠东区"), { topic: true, linkedTopic: false });
+	assert.deepEqual(topicCoverage([index, event], "海棠东区"), {
+		topic: false,
+		linkedTopic: false,
+		reopened: false,
+	});
+	assert.deepEqual(topicCoverage([index, topic], "海棠东区"), {
+		topic: true,
+		linkedTopic: false,
+		reopened: false,
+	});
 	assert(topicCoverage([index, event, topic], "海棠东区").linkedTopic);
 });
+test("topic rereads count only a later call on the same document after the last edit", () => {
+	const docs = [["topics/a.md", "海棠东区"]];
+	const write = { name: "write", path: "topics/a.md" };
+	const read = { name: "read", path: "./topics/a.md" };
+	const check = (...turns) =>
+		topicCoverage(
+			docs,
+			"海棠东区",
+			turns.map((tools) => ({ tools })),
+		).reopened;
+	assert(check([write], [read]));
+	assert(!check([write, read]));
+	assert(!check([write], [read], [{ ...write, name: "edit" }]));
+	assert(!check([write], [{ ...read, path: "INDEX.md" }]));
+});
+
 test("six decisions each cover ten distinct projects and two source checks", () => {
 	assert.equal(cases.length, 60);
 	assert.equal(new Set(cases.map((c) => c.project)).size, 60);

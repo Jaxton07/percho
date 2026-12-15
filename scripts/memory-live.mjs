@@ -54,7 +54,7 @@ if (rules)
 const flowFixture = flow && !rules ? await import("./memory-flow-fixture.mjs") : null;
 async function loadCases() {
 	if (rules) return (await import("./memory-rule-fixture.mjs")).cases;
-	if (flow === "shared") return [{ id: "S01" }];
+	if (flow === "shared") return flowFixture.sharedCases;
 	if (flowFixture) return flowFixture.cases;
 	if (large) return (await import("./memory-large-fixture.mjs")).cases;
 	return JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"])).cases;
@@ -106,7 +106,7 @@ async function run(id, group) {
 		join(dir, "case.json"),
 		JSON.stringify(
 			flow === "shared"
-				? flowFixture.sharedInput()
+				? flowFixture.sharedInput(id)
 				: flowFixture
 					? flowFixture.flowInput(item, flow)
 					: { input, question },

@@ -156,8 +156,24 @@ export function scoreFlow(item, mode, answer = "") {
 	return at >= 0 && (item.retained ? position(item.retained) > at : position(item.first) < 0);
 }
 
-// One shared repository: three explicit saves, then twelve independent source chats.
-export function sharedInput() {
+// S01 combines live saves with daily consolidation. S02 imports a dated archive.
+export const sharedCases = [
+	{ id: "S01", backfill: false },
+	{ id: "S02", backfill: true },
+];
+export function sharedInput(id = "S01") {
+	if (sharedCases.find((item) => item.id === id).backfill) {
+		const input = [...cases.map((item) => item.fact), ...cases.map((item) => item.update)].map((text, i) => ({
+			text,
+			timestamp: Date.UTC(2026, 10, 1 + Math.floor(i / 4), 2, i % 4),
+		}));
+		const question = cases.map((item) => ({
+			id: item.id,
+			mode: "mixed",
+			question: flowInput(item, "mixed").question,
+		}));
+		return { input, question };
+	}
 	const subjects = cases.map((item) => ({
 		id: item.id,
 		mode: ["F01", "F05", "F10"].includes(item.id) ? "mixed" : "digest",

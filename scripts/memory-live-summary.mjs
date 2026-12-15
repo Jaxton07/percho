@@ -1,7 +1,7 @@
 // Offline review. Do not include answers or trace paths in a shared report.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import {
 	cases as flowCases,
@@ -71,7 +71,7 @@ function checkCorpus(snapshots, result) {
 	assert.equal(snapshots.size, 1);
 }
 for (const id of readdirSync(base)
-	.filter((name) => /^([TF]\d\d|S01|[LR]\d{3}|control)$/.test(name))
+	.filter((name) => /^([TF]\d\d|S0[12]|[LR]\d{3}|control)$/.test(name))
 	.sort()) {
 	const snapshots = new Set();
 	for (const name of readdirSync(join(base, id))) {
@@ -86,18 +86,18 @@ for (const id of readdirSync(base)
 			const [mode] = name.split("-");
 			assert.match(name, /^(instant|digest|mixed|shared)-high-low-sync(?:-[a-z0-9]+)?$/);
 			const item = flowCases.find((x) => x.id === id);
-			const fixture = id === "S01" ? sharedInput() : flowInput(item, mode);
+			const fixture = mode === "shared" ? sharedInput(id) : flowInput(item, mode);
 			assert.deepEqual(json(join(base, id, name, "case.json")), fixture);
 			flow = flowMetrics(result);
 			if (result.status) {
 				const probes = result.phases.filter((p) => p.name === "recall");
-				const expected = id === "S01" ? fixture.question : [{ id, mode }];
+				const expected = mode === "shared" ? fixture.question : [{ id, mode }];
 				assert.equal(probes.length, expected.length);
 				assert.equal(result.sessionCount, fixture.input.length + probes.length);
 				for (const [i, probe] of probes.entries()) {
 					const test = expected[i];
 					assert.equal(
-						id === "S01" ? probe.hit : result.hit,
+						mode === "shared" ? probe.hit : result.hit,
 						scoreFlow(
 							flowCases.find((x) => x.id === test.id),
 							test.mode,
@@ -124,7 +124,14 @@ for (const id of readdirSync(base)
 						assert.equal(realpathSync(file), file);
 						return [path, readFileSync(file, "utf8")];
 					});
-					Object.assign(flow, topicCoverage(docs, item.project));
+					const batch = result.phases.find((phase) => phase.name === "consolidate");
+					const batchCalls = calls.slice(batch.from, batch.to).map((call) => ({
+						tools: call.tools.map(({ name, path }) => ({
+							name,
+							path: path && relative(memory, resolve(memory, path)),
+						})),
+					}));
+					Object.assign(flow, topicCoverage(docs, item.project, batchCalls));
 					assert.equal(result.hit, recall.hit);
 					assert.equal(result.sessionCount, input.length + 1);
 				}

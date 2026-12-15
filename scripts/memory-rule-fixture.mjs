@@ -108,7 +108,7 @@ export function scoreRule(item, answer = "") {
 }
 
 // Navigation is measured separately from answer quality. Never follow model-supplied links.
-export function topicCoverage(documents, project) {
+export function topicCoverage(documents, project, calls = []) {
 	const topics = documents.filter(
 		([path, body]) =>
 			!["AGENTS.md", "INDEX.md", "CORE.md"].includes(path) &&
@@ -121,8 +121,18 @@ export function topicCoverage(documents, project) {
 		[...body.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)].some(
 			([, target]) => posix.normalize(posix.join(posix.dirname(from), target)) === to,
 		);
+	// A tool request is observable. Whether the model understood the file is a separate question.
+	const reopened = topics.some(([path]) => {
+		const touches = (call, names) =>
+			call.tools.some(
+				(tool) => names.includes(tool.name) && tool.path && posix.normalize(tool.path) === path,
+			);
+		const last = calls.findLastIndex((call) => touches(call, ["write", "edit"]));
+		return last >= 0 && calls.slice(last + 1).some((call) => touches(call, ["read"]));
+	});
 	return {
 		topic: topics.length > 0,
+		reopened,
 		linkedTopic: topics.some(
 			([path, body]) => links(index, "INDEX.md", path) && events.some(([event]) => links(body, path, event)),
 		),
