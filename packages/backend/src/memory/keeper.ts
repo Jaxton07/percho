@@ -14,6 +14,7 @@ import { makeWebFetchTool } from "../tools/webfetch";
 import { makeWebSearchTool, readWebSearchOverride } from "../tools/websearch";
 import type { MemoryHost } from "./contracts";
 import { redact, sourceTime } from "./evidence";
+import { keeperInstructions } from "./instructions";
 import { readRules } from "./repository";
 
 function protectMaterial(task: MemoryTask): InlineExtension {
@@ -129,12 +130,7 @@ export async function runKeeper(
 			from: task.from === undefined ? undefined : sourceTime(task.from).localTime,
 			to: task.to === undefined ? undefined : sourceTime(task.to).localTime,
 			previous: task.error,
-			instructions: query
-				? "只读核验。要求核对原消息时，即使文档有答案也必须按事件引用用 session_read 读取原对话。核对每个目标，引用实际包含答案的消息，区分原文明确陈述和上下文推断。只返回简短结论、必要原话、日期、来源和疑点。未读到目标原文就明确说明未核实和原因。"
-				: "先查已有记录，重试时避免重复写入。事件按来源的 localTime 获知，直接使用对应 eventPath 归档，另记实际发生时间。" +
-					(task.kind === "save"
-						? "使用 source 标明的来源。无需修改时回复以 EXISTING 或 DECLINED 开头。"
-						: '用 session_list 和 session_read 按 next 翻完所有页。每个会话处理完并核实写入或无新增后，用 session_read 传 sessionId、confirm="read" 和 outcome 说明处置，覆盖已读的用户和助手消息，包括无需归档的回执。只有部分处理完才传 ID 数组。每个会话 remaining 为 0 才算完成。'),
+			instructions: keeperInstructions(task.kind),
 		});
 		await session.prompt(prompt);
 		signal.throwIfAborted();

@@ -148,18 +148,23 @@ test("an open local chat refreshes core and tool access only while enabled", asy
 	writeFileSync(join(directory, "CORE.md"), "prefer visible options");
 	const enabled = await send("design");
 	expect(enabled.systemPrompt).toContain("prefer visible options");
+	expect(enabled.systemPrompt).toContain("撤销例外");
+	expect(enabled.systemPrompt).toContain("范围归属不明");
 	expect(tools(enabled)).toContain("memory_save");
 	writeFileSync(join(directory, "CORE.md"), "new rule");
 	expect((await send("refresh")).systemPrompt).toContain("new rule");
 	await command("disable");
 	const after = await send("after");
 	expect(after.systemPrompt).not.toContain("new rule");
+	expect(after.systemPrompt).not.toContain("撤销例外");
 	expect(tools(after)).not.toContain("memory_query");
 });
 
 test("save is accepted from a real chat, writes in a separate session and does not wake the chat", async () => {
 	const { directory } = await command("enable");
 	writeFileSync(join(directory, "note.md"), "手改");
+	const custom = "使用我的项目目录规范";
+	writeFileSync(join(directory, "AGENTS.md"), custom);
 	const send = await chat();
 	const requests: Context[] = [];
 	fake.stream.mockImplementation((_model, ctx: Context) => {
@@ -186,6 +191,9 @@ test("save is accepted from a real chat, writes in a separate session and does n
 	const at = new Date(task.source.timestamp);
 	const archive = `events/${at.getFullYear()}/${String(at.getMonth() + 1).padStart(2, "0")}/${String(at.getDate()).padStart(2, "0")}.md`;
 	expect(JSON.stringify(requests[0].messages)).toContain(archive);
+	expect(JSON.stringify(getCurrentSystemMessage(requests[0].messages))).toContain(custom);
+	expect(JSON.stringify(requests[0].messages.at(-1))).toContain("现行结论");
+	expect(readFileSync(join(directory, "AGENTS.md"), "utf8")).toBe(custom);
 	expect(
 		JSON.stringify(
 			fake.stream.mock.calls
@@ -232,6 +240,10 @@ test("deep research is read-only and returns exactly once to the requesting sess
 	});
 	await send("history?");
 	expect(getCurrentTools(outputs[0].messages).map((t) => t.name)).not.toContain("write");
+	const request = JSON.stringify(outputs[0].messages.at(-1));
+	expect(request).toContain("规则推断");
+	expect(request).toContain("session_read");
+	expect(request).not.toContain("新建");
 	const task = (await backend.getMemory()).tasks[0];
 	expect(task.status).toBe("done");
 	expect(fake.stream).toHaveBeenCalledTimes(3);
