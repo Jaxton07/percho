@@ -464,3 +464,110 @@ it("immediately settles and cancels playback even during entry", async () => {
 	await act(() => old?.finish());
 	expect(host?.querySelector(".status-particles")).toBeNull();
 });
+
+function liveCodeMode() {
+	let state = emptyTranscript();
+	function send(event: unknown) {
+		state = reduceEvent(state, event as AgentSessionEvent);
+	}
+	send({ type: "agent_start" });
+	send({ type: "turn_start" });
+	send({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			content: [{ type: "toolCall", name: "codemode", id: "root", arguments: {} }],
+		},
+	});
+	send({ type: "tool_execution_start", toolName: "codemode", toolCallId: "root", args: {} });
+	return {
+		start(id: string, command: string, parentToolCallId = "root", toolName = "bash") {
+			send({ type: "tool_execution_start", toolName, toolCallId: id, parentToolCallId, args: { command } });
+		},
+		end(id: string, isError = false) {
+			send({
+				type: "tool_execution_end",
+				toolName: id === "root" ? "codemode" : "bash",
+				toolCallId: id,
+				isError,
+				result: {},
+			});
+		},
+		async show() {
+			const row = buildChatRows(state, "live").findLast((r) => r.kind === "metaGroup");
+			assert(row?.kind === "metaGroup");
+			await act(() => root?.render(<MetaGroup items={row.items} working={row.working} />));
+		},
+	};
+}
+
+it("keeps the newest running child across duplicate starts, errors and late events", async () => {
+	mount();
+	const group = liveCodeMode();
+	group.start("a", "rg pattern");
+	group.start("b", "npm test");
+	group.start("a", "rg pattern");
+	await group.show();
+	expect(text()).toBe("Running project tests");
+	await finish();
+	group.end("b", true);
+	group.start("b", "npm test");
+	group.start("x", "git push", "unrelated");
+	await group.show();
+	await finish();
+	expect(text()).toBe("Searching code");
+	group.start("c", "git diff");
+	group.end("a");
+	await group.show();
+	await finish();
+	await finish();
+	expect(text()).toBe("Reviewing project changes");
+	group.end("root", true);
+	group.start("late", "git push");
+	await group.show();
+	await finish();
+	await finish();
+	expect(text()).toBe("Running a command");
+});
+
+it("restores original clocks for nested commands and their parent", async () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(1000);
+	vi.spyOn(window, "matchMedia").mockReturnValue({
+		matches: true,
+		addEventListener() {},
+		removeEventListener() {},
+	} as unknown as MediaQueryList);
+	mount();
+	const group = liveCodeMode();
+	await act(() => vi.advanceTimersByTime(15000));
+	group.start("a", "unknown");
+	await group.show();
+	expect(text()).toBe("Running a command");
+	await act(() => vi.advanceTimersByTime(10000));
+	expect(text()).toBe("Running a command");
+	group.start("b", "cd project && npm test");
+	group.start("image", "", "root", "show_image");
+	await group.show();
+	await act(() => vi.advanceTimersByTime(12000));
+	expect(text()).toBe("Running project tests");
+	group.end("b");
+	await group.show();
+	expect(text()).toBe("Waiting for the command to finish");
+	group.start("c", "unknown");
+	await group.show();
+	expect(text()).toBe("Running a command");
+	group.end("a");
+	group.end("c");
+	await group.show();
+	expect(text()).toBe("Waiting for the command to finish");
+});
+
+it("keeps a derived chart card from masking later Code Mode activity", async () => {
+	mount();
+	const group = liveCodeMode();
+	group.start("root/1", "", "root", "show_chart");
+	group.start("root/2", "git diff");
+	await group.show();
+	expect(text()).toBe("Reviewing project changes");
+});

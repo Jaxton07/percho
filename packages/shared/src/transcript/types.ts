@@ -185,6 +185,8 @@ export interface StreamingState {
 	tools: UIToolCall[];
 	/** 当前轮已收到终态的工具调用，用于过滤事件重放。 */
 	finishedToolCallIds?: string[];
+	/** Live only, in start order. No script or tool results are retained. */
+	nestedActivities?: Array<{ rootId: string; id: string; name: string; args?: string; startedAt: number }>;
 	/** show_image 发图缓冲：tool_execution_end 先入缓冲，turn_end 固化时排在 assistant 消息之后（与历史回放顺序一致） */
 	pendingImages: { images: DisplayImage[]; paths: string[]; toolCallId?: string; blockIndex?: number }[];
 	/** 子代理运行缓冲：tool_execution_start 建占位（工作中），end 用 details 完善，turn_end 固化为独立消息 */

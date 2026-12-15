@@ -1,77 +1,70 @@
 import type { Translate } from "../../i18n";
 import { displayName } from "./tool-label";
 
-export type ActivityStatusKind =
-	| "inspect"
-	| "edit"
-	| "command"
-	| "commandWaiting"
-	| "web"
-	| "subagent"
-	| "subagentSend"
-	| "subagentWait"
-	| "subagentStatus"
-	| "subagentCancel"
-	| "todo"
-	| "askUser"
-	| "toolSearch"
-	| "packageSearch"
-	| "chart"
-	| "chartReady"
-	| "chartError"
-	| "channelRead"
-	| "channelPost"
-	| "channelManage"
-	| "channelSubscribe"
-	| "channelUnsubscribe"
-	| "channelList"
-	| "thinking"
-	| "working"
-	| "test"
-	| "quality"
-	| "build"
-	| "install"
-	| "changes"
-	| "commit"
-	| "dev";
 export type ActivityStatus = { kind: ActivityStatusKind } | { kind: "legacy"; name: string };
 
-export const STATUS = Object.fromEntries(
-	[
-		"inspect",
-		"edit",
-		"command",
-		"commandWaiting",
-		"web",
-		"subagent",
-		"subagentSend",
-		"subagentWait",
-		"subagentStatus",
-		"subagentCancel",
-		"todo",
-		"askUser",
-		"toolSearch",
-		"packageSearch",
-		"chart",
-		"chartReady",
-		"chartError",
-		"channelRead",
-		"channelPost",
-		"channelManage",
-		"channelSubscribe",
-		"channelUnsubscribe",
-		"channelList",
-		"thinking",
-		"working",
-		"test",
-		"quality",
-		"build",
-		"install",
-		"changes",
-		"commit",
-		"dev",
-	].map((kind) => [kind, { kind }]),
-) as { [K in ActivityStatusKind]: { kind: K } };
+const kinds = [
+	"inspect",
+	"edit",
+	"command",
+	"findFiles",
+	"searchCode",
+	"browseDirectory",
+	"readFile",
+	"countFile",
+	"diskUsage",
+	"processes",
+	"openFiles",
+	"request",
+	"locateProgram",
+	"mkdir",
+	"copy",
+	"move",
+	"permissions",
+	"gitHistory",
+	"gitShow",
+	"gitBranch",
+	"gitFetch",
+	"gitPush",
+	"gitRebase",
+	"prView",
+	"prChecks",
+	"ciWatch",
+	"containers",
+	"commandWaiting",
+	"web",
+	"subagent",
+	"subagentSend",
+	"subagentWait",
+	"subagentStatus",
+	"subagentCancel",
+	"todo",
+	"askUser",
+	"toolSearch",
+	"packageSearch",
+	"chart",
+	"chartReady",
+	"chartError",
+	"channelRead",
+	"channelPost",
+	"channelManage",
+	"channelSubscribe",
+	"channelUnsubscribe",
+	"channelList",
+	"thinking",
+	"working",
+	"test",
+	"quality",
+	"build",
+	"install",
+	"changes",
+	"commit",
+	"dev",
+] as const;
+type ActivityStatusKind = (typeof kinds)[number];
+export const STATUS = Object.fromEntries(kinds.map((kind) => [kind, { kind }])) as {
+	[K in ActivityStatusKind]: { kind: K };
+};
 
 const tools: Record<string, ActivityStatusKind> = {
 	read: "inspect",
@@ -102,6 +95,76 @@ const tools: Record<string, ActivityStatusKind> = {
 	channel_list: "channelList",
 };
 
+const actions = new Map<string, ActivityStatusKind>([
+	["rg", "searchCode"],
+	["grep", "searchCode"],
+	["ag", "searchCode"],
+	["fd", "findFiles"],
+	["find", "findFiles"],
+	["ls", "browseDirectory"],
+	["tree", "browseDirectory"],
+	["cat", "readFile"],
+	["head", "readFile"],
+	["tail", "readFile"],
+	["wc", "countFile"],
+	["du", "diskUsage"],
+	["df", "diskUsage"],
+	["ps", "processes"],
+	["pgrep", "processes"],
+	["lsof", "openFiles"],
+	["curl", "request"],
+	["wget", "request"],
+	["which", "locateProgram"],
+	["whereis", "locateProgram"],
+	["mkdir", "mkdir"],
+	["cp", "copy"],
+	["mv", "move"],
+	["chmod", "permissions"],
+	["git status", "changes"],
+	["git diff", "changes"],
+	["git commit", "commit"],
+	["git log", "gitHistory"],
+	["git show", "gitShow"],
+	["git branch", "gitBranch"],
+	["git fetch", "gitFetch"],
+	["git push", "gitPush"],
+	["git rebase", "gitRebase"],
+	["gh pr view", "prView"],
+	["gh pr checks", "prChecks"],
+	["gh run watch", "ciWatch"],
+	["docker ps", "containers"],
+	["cargo test", "test"],
+	["cargo check", "quality"],
+]);
+
+// Only remove literal wrappers. Keep quoted operators as data until the structure is known.
+function commandWords(command: string): string[] {
+	if (/[\r\n]/.test(command)) return [];
+	const literal =
+		/(?:2>\/dev\/null|&&|\||[\w./@:=+,-]+|(?:[a-zA-Z_]\w*=)?(?:"[^"$\x60\\]*"|'[^']*'))(?=[ \t]|$)/y;
+	const input = command.trim();
+	const words: string[] = [];
+	for (let i = 0; i < input.length; ) {
+		literal.lastIndex = i;
+		const token = literal.exec(input);
+		if (!token) return [];
+		words.push(token[0]);
+		i = literal.lastIndex;
+		while (input[i] === " " || input[i] === "\t") i++;
+	}
+	if (words[0] === "cd" && words[2] === "&&") words.splice(0, 3);
+	const start = words.findIndex((word) => !/^[_a-zA-Z]\w*=/.test(word));
+	if (start < 0) return [];
+	const pipe = words.indexOf("|");
+	if (pipe >= 0) {
+		if (!/^(head|tail)( -\d+| -n \d+)?$/.test(words.slice(pipe + 1).join(" "))) return [];
+		words.length = pipe;
+	}
+	if (words.at(-1) === "2>/dev/null") words.pop();
+	if (words.some((word) => word === "&&" || word === "2>/dev/null")) return [];
+	return words.slice(start).map((word) => (/^["']/.test(word) ? word.slice(1, -1) : word));
+}
+
 function classifyCommand(args?: string): ActivityStatus {
 	if (!args?.trimEnd().endsWith("}")) return STATUS.command;
 	let command: unknown;
@@ -110,28 +173,40 @@ function classifyCommand(args?: string): ActivityStatus {
 	} catch {
 		return STATUS.command;
 	}
-	// Only complete literal words/quotes: never interpret shell expansion or operators.
-	if (
-		typeof command !== "string" ||
-		!/^\s*(?:[\w./@:=+,-]+|"[^"$`\\\n\r]*"|\x27[^\x27\\\n\r]*\x27)(?:\s+(?:[\w./@:=+,-]+|"[^"$`\\\n\r]*"|\x27[^\x27\\\n\r]*\x27))*\s*$/.test(
-			command,
-		)
-	)
-		return STATUS.command;
-	const words =
-		command
-			.match(/"[^"]*"|\x27[^\x27]*\x27|[^\s]+/g)
-			?.map((word) => (/^["\x27]/.test(word) ? word.slice(1, -1) : word)) ?? [];
+	if (typeof command !== "string") return STATUS.command;
+	const words = commandWords(command);
 	let [program, ...rest] = words;
 	if (program === "npx" || program === "bunx") {
 		if (rest[0] === "--yes" || rest[0] === "-y") rest.shift();
 		[program, ...rest] = rest;
 	}
 	if (!program) return STATUS.command;
-	if (program === "git") {
-		if (rest[0] === "status" || rest[0] === "diff") return STATUS.changes;
-		if (rest[0] === "commit") return STATUS.commit;
+	if (rest.includes("--help") || rest.includes("--version")) return STATUS.command;
+	if (program === "git" && (rest[0] === "push" || rest[0] === "commit") && rest.includes("--dry-run"))
 		return STATUS.command;
+	if (program === "rg") {
+		for (const arg of rest) {
+			if (arg === "--files") return STATUS.findFiles;
+			if (!["--hidden", "--no-ignore", "-u", "-uu", "-uuu"].includes(arg)) break;
+		}
+	}
+	if (program === "find" && rest.some((word) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf)/.test(word)))
+		return STATUS.command;
+	if (program === "fd" && rest.some((word) => /^(-[xX]|--exec)/.test(word))) return STATUS.command;
+	if (
+		program === "sed" &&
+		rest[0] === "-n" &&
+		/^\d+(?:,\d+)?p$/.test(rest[1] ?? "") &&
+		rest.slice(2).every((word) => !word.startsWith("-"))
+	)
+		return STATUS.readFile;
+
+	for (const length of [3, 2, 1]) {
+		if (rest.length + 1 < length) continue;
+		const prefix = [program, ...rest.slice(0, length - 1)];
+		if (prefix.some((word) => /\s/.test(word))) continue;
+		const action = actions.get(prefix.join(" "));
+		if (action) return STATUS[action];
 	}
 	if (["npm", "pnpm", "yarn", "bun"].includes(program)) {
 		let action = rest[0] ?? "";
@@ -162,8 +237,12 @@ function classifyCommand(args?: string): ActivityStatus {
 	return STATUS.command;
 }
 
+export function contributesActivity(name: string) {
+	return name !== "show_image" && name !== "parallel";
+}
+
 export function activityStatus(name: string, args?: string): ActivityStatus | null {
-	if (name === "show_image" || name === "parallel") return null;
+	if (!contributesActivity(name)) return null;
 	if (name === "bash") return classifyCommand(args);
 	const kind = Object.hasOwn(tools, name) ? tools[name] : undefined;
 	return kind ? STATUS[kind] : { kind: "legacy", name };
