@@ -82,6 +82,20 @@ type Entry = {
 export class VideoPreviewCache {
 	private active = new Map<string, Entry>();
 	private idle = new Map<string, Preview>();
+	// Large SSH videos have no sampled frames. Keep their geometry independently so
+	// remounting can size the player before the next user-initiated media request.
+	private ratios = new Map<string, number>();
+	getRatio(key: string) {
+		return this.ratios.get(key);
+	}
+	rememberRatio(key: string, ratio: number) {
+		this.ratios.delete(key);
+		this.ratios.set(key, ratio);
+		if (this.ratios.size > 64) {
+			const oldest = this.ratios.keys().next().value;
+			if (oldest !== undefined) this.ratios.delete(oldest);
+		}
+	}
 	constructor(
 		private readonly maxCount = 12,
 		private readonly maxBytes = 16 * 1024 * 1024,
@@ -142,6 +156,9 @@ export class VideoPreviewCache {
 	}
 	// Source invalidation is final even for jobs in the tab-switch grace period.
 	invalidate(matches: (sessionId: string) => boolean) {
+		for (const key of this.ratios.keys()) {
+			if (matches(key.split("\0", 1)[0] ?? "")) this.ratios.delete(key);
+		}
 		for (const [key, preview] of this.idle) {
 			if (!matches(key.split("\0", 1)[0] ?? "")) continue;
 			this.idle.delete(key);

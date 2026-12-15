@@ -9,6 +9,7 @@ import { CopyIcon, DownloadIcon, FolderOpenIcon, FullscreenIcon, VolumeIcon } fr
 import { AutomaticFrames } from "./AutomaticFrames";
 import { mediaPath } from "./media-path";
 import { useResource } from "./use-resource";
+import { videoPreviews } from "./video-preview";
 import { Waveform } from "./Waveform";
 import "./media.css";
 
@@ -63,6 +64,7 @@ export function Player({
 	const { ticket, error, remote, replaced, start: prepare, save, fail } = useResource(sessionId, target);
 	const name = ticket?.name ?? target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
 	const ref = useRef<HTMLMediaElement | null>(null);
+	const [geometry, setGeometry] = useState<{ key: string; ratio: number }>();
 	const [poster, setPoster] = useState<string>();
 	const [fullscreen, setFullscreen] = useState(false);
 	const [position, seek] = useState(0),
@@ -213,7 +215,8 @@ export function Player({
 	);
 	const clock = (
 		<span className="tabular-nums text-ui-12">
-			{time(position)} / {time(duration)}
+			{time(position)}
+			<span className="media-total"> / {time(duration)}</span>
 		</span>
 	);
 	const speeds = (
@@ -236,6 +239,15 @@ export function Player({
 	);
 	const audio = ticket.mime.startsWith("audio/");
 	const Element = audio ? "audio" : "video";
+	const cacheKey = `${sessionId}\0${ticket.version || url}`;
+	const ratio = geometry?.key === cacheKey ? geometry.ratio : videoPreviews.getRatio(cacheKey);
+	function measure(media: HTMLMediaElement) {
+		if (!(media instanceof HTMLVideoElement) || !media.videoWidth || !media.videoHeight) return;
+		const next = media.videoWidth / media.videoHeight;
+		if (geometry?.key === cacheKey && geometry.ratio === next) return;
+		videoPreviews.rememberRatio(cacheKey, next);
+		setGeometry({ key: cacheKey, ratio: next });
+	}
 	const player = (
 		<Element
 			ref={(m) => {
@@ -248,7 +260,9 @@ export function Player({
 			preload={remote ? "none" : "metadata"}
 			muted={muted}
 			aria-label={name}
+			onResize={({ currentTarget }) => measure(currentTarget)}
 			onLoadedMetadata={({ currentTarget }) => {
+				measure(currentTarget);
 				if (startTime !== undefined && !replaced && startTime < currentTarget.duration)
 					currentTarget.currentTime = startTime;
 			}}
@@ -289,7 +303,11 @@ export function Player({
 			</div>
 		);
 	return (
-		<div className="media-stage">
+		<div
+			className="media-stage"
+			style={{ "--media-ratio": ratio } as React.CSSProperties}
+			data-portrait={(ratio !== undefined && ratio < 1) || undefined}
+		>
 			<div className="media-film" data-playing={!paused} data-remote-idle={remote && !duration}>
 				{player}
 				<button className="absolute inset-0" type="button" aria-label={name} onClick={play}>
@@ -348,7 +366,7 @@ export function Player({
 					stills
 				) : remote && ticket.size > 4 * 1024 * 1024 ? null : (
 					<AutomaticFrames
-						cacheKey={`${sessionId}\0${ticket.version || url}`}
+						cacheKey={cacheKey}
 						cacheOnly={remote && !duration}
 						onPoster={setPoster}
 						key={url}

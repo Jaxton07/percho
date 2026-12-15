@@ -469,3 +469,45 @@ it("drops a buffered SSH video immediately on disconnect and retries without pre
 	expect(host.querySelector("video")?.preload).toBe("none");
 	expect(api.prepareMedia).toHaveBeenCalledTimes(2);
 });
+
+it("uses the decoded display ratio for the player and stills, scoped to the SSH file version", async () => {
+	const environment = { kind: "ssh", connectionId: "portrait", environmentId: "remote" } as const;
+	const sessionId = environmentEntityKey(environment, "one");
+	async function mount(version: string) {
+		api.prepareMedia.mockResolvedValueOnce({
+			url: `percho-media://resource/${version}`,
+			version,
+			mime: "video/mp4",
+			size: 9 * 1024 * 1024,
+		});
+		await act(async () =>
+			root.render(<Markdown text="[clip](./portrait.mp4)" sessionId={sessionId} cwd="/project" />),
+		);
+		const video = host.querySelector("video");
+		if (!video) throw Error("Missing video");
+		return video;
+	}
+	const ratio = () =>
+		host.querySelector<HTMLElement>(".media-stage")?.style.getPropertyValue("--media-ratio");
+	const film = await mount("first");
+	expect(film.preload).toBe("none");
+	await act(() => {
+		film.dispatchEvent(new Event("loadedmetadata"));
+	});
+	expect(ratio()).toBe("");
+	Object.defineProperties(film, { videoWidth: { value: 720 }, videoHeight: { value: 1280 } });
+	await act(() => {
+		film.dispatchEvent(new Event("loadedmetadata"));
+	});
+	expect(Number(ratio())).toBe(9 / 16);
+	await show("away");
+	expect((await mount("first")).preload).toBe("none");
+	expect(Number(ratio())).toBe(9 / 16);
+	await show("away");
+	await mount("changed");
+	expect(ratio()).toBe("");
+	await show("away");
+	invalidateImageEnvironment(environment);
+	await mount("first");
+	expect(ratio()).toBe("");
+});
