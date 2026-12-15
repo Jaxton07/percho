@@ -56,6 +56,8 @@ for (const id of readdirSync(base)
 			ms: result.ms,
 			calls: calls.length,
 			keeper: keeper.length,
+			requestLimit: result.requestLimit === undefined ? 24 : result.requestLimit,
+			denied: result.blockedRequests?.length,
 			thinking: calls.filter((c) => c.thinking).length,
 			mainReasoningTokens: calls.reduce((n, c) => n + (c.keeper ? 0 : (c.reasoningTokens ?? 0)), 0),
 			keeperReasoningTokens: keeper.reduce((n, c) => n + (c.reasoningTokens ?? 0), 0),
@@ -99,7 +101,7 @@ const aggregate = (items) => {
 		untruncated: items.filter((r) => r.ok && r.truncated === 0).length,
 		queried: items.filter((r) => r.queries > 0).length,
 		repeated: items.filter((r) => r.queries > 1).length,
-		cap: items.filter((r) => r.calls >= 24).length,
+		cap: items.filter((r) => r.requestLimit !== null && r.calls >= r.requestLimit).length,
 		failed: items.filter((r) => !r.ok).map((r) => r.id),
 	};
 };

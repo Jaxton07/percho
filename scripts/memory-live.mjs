@@ -38,13 +38,16 @@ assert(
 );
 const large = process.env.LARGE_RECALL;
 if (large !== undefined) {
-	assert(["direct", "single", "natural"].includes(large) && ["low-low", "low-high"].includes(pair));
+	assert(["direct", "single", "natural"].includes(large) && /^(low|high)-(low|high)$/.test(pair));
 	assert(!["NATURAL", "SINGLE_QUERY", "VERIFIED"].some((key) => process.env[key] === "1"));
 }
 const { cases } = large
 	? await import("./memory-large-fixture.mjs")
 	: JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"]));
 const ids = [...new Set(process.argv.slice(2))];
+const uncapped = process.env.UNCAPPED_RECALL === "1";
+if (uncapped)
+	assert(large === "natural" && ids.length === 1, "Uncapped runs require one natural recall case");
 assert(
 	ids.length && ids.every((id) => cases.some((c) => c.id === id) && !["T12", "T13", "T14"].includes(id)),
 );
@@ -97,6 +100,7 @@ async function run(id, group) {
 		DEV_HANDLE,
 		MEMORY_API_ORIGIN,
 		STUDY,
+		MEMORY_BUDGET_CNY: process.env.MEMORY_BUDGET_CNY,
 	};
 	const child = spawn(
 		process.execPath,
@@ -115,7 +119,10 @@ async function run(id, group) {
 }
 async function trial(id) {
 	if (large) {
-		await run(id, large === "direct" ? "B-low-off" : `${large}-${pair}`);
+		await run(
+			id,
+			large === "direct" ? `B-${pair.split("-")[0]}-off` : `${large}-${pair}${uncapped ? "-uncapped" : ""}`,
+		);
 		return;
 	}
 	const source = await run(id, "seed");

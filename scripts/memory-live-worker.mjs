@@ -28,7 +28,8 @@ assert(process.env.PI_CODING_AGENT_DIR);
 
 const agent = getAgentDir();
 const dir = dirname(agent);
-const [mode, mainLevel = "off", keeperLevel = "off"] = basename(dir).split("-");
+const [mode, mainLevel = "off", keeperLevel = "off", variant] = basename(dir).split("-");
+const requestLimit = variant === "uncapped" ? null : 24;
 const group = ["single", "natural"].includes(mode) ? "C" : mode === "verified" ? "B" : mode;
 const trial = dirname(dir),
 	id = basename(trial),
@@ -67,6 +68,9 @@ const calls = [];
 const violations = [];
 const large = /^L\d{3}$/.test(id);
 const cap = 1800;
+const budget = Number(process.env.MEMORY_BUDGET_CNY ?? 20);
+assert(Number.isFinite(budget) && budget > 0);
+const settled = new Map();
 const money = (input, output, cache = 0) => ((input * 0.3 + output * 1.2 + cache * 0.006) * 8) / 1e6;
 // Pre-reserve a conservative input envelope before sending, settle with reported usage afterward.
 async function reserve(bytes) {
@@ -83,9 +87,14 @@ async function reserve(bytes) {
 	try {
 		const used = readdirSync(ledger)
 			.filter((f) => f.endsWith(".json"))
-			.reduce((s, f) => s + json(join(ledger, f)).cny, 0);
+			.reduce((s, f) => {
+				if (settled.has(f)) return s + settled.get(f);
+				const entry = json(join(ledger, f));
+				if (!entry.reserved) settled.set(f, entry.cny);
+				return s + entry.cny;
+			}, 0);
 		const cny = money(bytes * 2 + 4096, cap);
-		assert(used + cny < 20, "budget limit");
+		assert(used + cny < budget, "budget limit");
 		const path = join(ledger, `${randomUUID()}.json`);
 		write(path, { id, group: basename(dir), cny, reserved: true });
 		return path;
@@ -124,8 +133,11 @@ ExtensionRunner.prototype.emitToolCall = async function (e) {
 };
 runtime.streamSimple = (m, ctx, opts) => {
 	assert(m.id === identified.modelId && m.provider === identified.provider);
-	assert(calls.length < 24, "turn cap");
 	const keeper = getCurrentTools(ctx.messages).some((t) => t.name === "session_read");
+	if (requestLimit !== null && calls.length >= requestLimit) {
+		result.blockedRequests.push({ keeper, at: Date.now() - start });
+		throw Error("turn cap");
+	}
 	const allowed = keeper ? allowedKeeper : allowedMain;
 	const messages = ctx.messages.map((msg) => {
 		if (msg.role !== "system") return msg;
@@ -203,7 +215,16 @@ write(join(agent, "settings.json"), {
 });
 write(join(agent, "codemode.json"), { enabled: false });
 const backend = new PiBackend({ projectTrust: false, tools: allowedMain, webFetch: false });
-const result = { id, group, calls, violations, ok: false, single: mode === "single" };
+const result = {
+	id,
+	group,
+	calls,
+	violations,
+	requestLimit,
+	blockedRequests: [],
+	ok: false,
+	single: mode === "single",
+};
 async function wait(check) {
 	for (let i = 0; i < 3600; i++) {
 		if (await check()) return;
