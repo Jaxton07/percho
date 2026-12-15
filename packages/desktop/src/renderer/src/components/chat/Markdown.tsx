@@ -1,6 +1,7 @@
 import { environmentEntityRef } from "@percho/shared";
 import MarkdownRender, { type SmoothMarkdownStreamOptions } from "markstream-react";
 import { MediaMessage } from "./media/MediaMessage";
+import { mediaParseOptions } from "./media/media-lines";
 import "markstream-react/index.css";
 // KaTeX 只在公式出现时才会被 markstream 动态 import（mermaid 的依赖里也有 katex）；
 // 它的 CSS 必须显式引入：缺了它 katex-mathml 层不会被隐藏，公式会重影地多一份 MathML 文本。
@@ -206,7 +207,9 @@ export function Markdown({
 						final={!streaming}
 						customId={isolated ? "channel-observation" : sessionId ? "percho-chat" : undefined}
 						htmlPolicy={isolated ? "escape" : undefined}
-						parseOptions={isolated ? isolatedParseOptions : markdownParseOptions}
+						parseOptions={
+							isolated ? isolatedParseOptions : sessionId ? mediaParseOptions : markdownParseOptions
+						}
 						fade={false}
 						smoothStreaming={smoothableRef.current}
 						smoothStreamingOptions={SMOOTH_OPTIONS}

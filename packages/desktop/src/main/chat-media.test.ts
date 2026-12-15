@@ -26,7 +26,7 @@ function sender(id: number) {
 		sender: { id, mainFrame, isDestroyed: () => false },
 	} as unknown as IpcMainInvokeEvent;
 }
-it("requires explicit remote loading, retries after interruption, isolates windows and checks the version before saving", async () => {
+it("streams remote ranges on demand, retries after interruption, isolates windows and checks the version before saving", async () => {
 	const dir = resolve("../../.local/tmp/chat-media/bridge");
 	await mkdir(dir, { recursive: true });
 	host.root = await mkdtemp(join(dir, "run-"));
@@ -60,19 +60,12 @@ it("requires explicit remote loading, retries after interruption, isolates windo
 		if (!ticket || "problem" in ticket) throw Error("No media");
 		const { url } = ticket;
 		expect(reads).toBe(0);
-		expect(await mediaAction({ url, action: "load" }, sender(2))).toBeNull();
-		await mediaAction({ url, action: "load" }, owner);
-		await vi.waitFor(async () =>
-			expect((await mediaAction({ url, action: "status" }, owner))?.failed).toBe(true),
-		);
+		expect(await mediaAction({ url, action: "save" }, sender(2))).toBeNull();
+		const range = new Request(url, { headers: { Range: "bytes=1-2" } });
+		await expect((await host.serve(range)).text()).rejects.toThrow("disconnected");
 		offline = false;
-		await mediaAction({ url, action: "load" }, owner);
-		await vi.waitFor(async () =>
-			expect(await mediaAction({ url, action: "status" }, owner)).toMatchObject({
-				ready: true,
-				failed: false,
-			}),
-		);
+		expect(await (await host.serve(range)).text()).toBe("em");
+		expect(reads).toBe(2);
 		expect(await (await host.serve(new Request(url))).text()).toBe("demo");
 		const filePath = join(host.root, "copy.mp4");
 		host.save.mockResolvedValue({ filePath });

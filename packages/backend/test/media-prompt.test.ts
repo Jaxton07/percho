@@ -1,5 +1,7 @@
+import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { SessionMeta } from "@percho/shared";
+import { emptyTranscript, reduceEvent } from "@percho/shared";
 import { expect, test, vi } from "vitest";
 import { MEDIA_PRESENTATION_PROMPT } from "../src/media-prompt";
 import { runtimeLoopback } from "./helpers/runtime-loopback";
@@ -49,3 +51,39 @@ test.each(["desktop", "ssh"] as const)(
 		}
 	},
 );
+
+test("live Markdown pictures keep their saved version when the source changes", async () => {
+	const app = await workflow(() => textReply("![cover](./cover.png)"));
+	const png = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
+		"base64",
+	);
+	try {
+		app.trustProject();
+		await writeFile(resolve(app.cwd, "cover.png"), png);
+		const { sessionId } = await app.create();
+		let transcript = emptyTranscript();
+		const off = app.backend.onEvent((id, event) => {
+			if (id === sessionId) transcript = reduceEvent(transcript, event);
+		});
+		try {
+			await app.run(sessionId, "Show cover");
+		} finally {
+			off();
+		}
+		const reply = transcript.messages.findLast((m) => m.kind === "assistant" && m.text);
+		if (reply?.kind !== "assistant") throw Error("Missing reply");
+		const snapshot = reply.markdownImages?.[0];
+		expect(snapshot?.path).toBe("./cover.png");
+		await writeFile(resolve(app.cwd, "cover.png"), "replaced");
+		const data = await app.backend.readSessionMedia(sessionId, {
+			target: "./cover.png",
+			asset: snapshot?.asset,
+			version: snapshot?.asset,
+			offset: 0,
+		});
+		expect(data.data).toEqual(png.toString("base64"));
+	} finally {
+		await app.close();
+	}
+});

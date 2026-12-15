@@ -203,7 +203,11 @@ function applyAssistantMessageUpdate(streaming: StreamingState, e: AssistantStre
 	}
 }
 
-function finalizeStreaming(state: SessionTranscriptState, response?: unknown): SessionTranscriptState {
+function finalizeStreaming(
+	state: SessionTranscriptState,
+	response?: unknown,
+	markdownImages?: import("../chat-media").MarkdownImages,
+): SessionTranscriptState {
 	const { streaming } = state;
 	if (!streaming) return state;
 	const hasResponse = (response as { role?: unknown } | undefined)?.role === "assistant";
@@ -247,6 +251,7 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 				kind: "assistant",
 				id: streaming.id,
 				text: streaming.text,
+				...(markdownImages ? { markdownImages } : {}),
 				thinking: "",
 				tools: [],
 				...(hasMeta ? { generation: null } : generation ? { generation } : {}),
@@ -257,6 +262,7 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 				kind: "assistant",
 				id: streaming.id,
 				text: streaming.text,
+				...(markdownImages ? { markdownImages } : {}),
 				thinking: streaming.thinking,
 				tools: preTools,
 				...(generation ? { generation } : {}),
@@ -843,7 +849,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			return { ...state, retrying: null };
 		case "turn_end": {
 			const withResults = event.toolResults?.reduce(applyDisplayToolResult, state) ?? state;
-			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message);
+			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message, event.markdownImages);
 			// LLM 错误轮：不当场落卡，挂 pending 等 agent_end 的 willRetry 判定（决策 D1：
 			// SDK 每个 retry 轮都发 turn_end(error)，只有最终失败才落卡；判定与 replay 路径
 			// 共用 isLlmErrorRound——live/replay 唯一事实源，llm-errors.ts）

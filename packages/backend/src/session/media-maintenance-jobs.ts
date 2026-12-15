@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
 import type { SessionMediaJob, SessionMediaPreview, SessionMediaTransaction } from "@percho/shared";
-import { UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION } from "@percho/shared";
+import { MARKDOWN_IMAGES, UI_RESULT_CUSTOM_TYPE, UI_RESULT_VERSION } from "@percho/shared";
 
 const QUEUE_LIMIT = 4;
 const HISTORY_LIMIT = 32;
@@ -204,6 +204,7 @@ export class SessionMediaMaintenanceJobs {
 					kind: "preview",
 					file: job.sessionFile,
 					currentVersion: CURRENT_SESSION_VERSION,
+					markdownImages: MARKDOWN_IMAGES,
 					uiResultCustomType: UI_RESULT_CUSTOM_TYPE,
 					uiResultVersion: UI_RESULT_VERSION,
 				},

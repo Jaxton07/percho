@@ -18,56 +18,32 @@ it("serves only the requested video bytes, including suffix ranges", async () =>
 	expect(range("bytes=10-").status).toBe(416);
 });
 
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
 import { vi } from "vitest";
 import { RemoteMediaCache } from "./remote-media";
 
-it("shares a remote download only for the same owner and version, and discards interrupted transfers", async () => {
-	const dir = resolve("../../.local/tmp/chat-media/cache");
-	await mkdir(dir, { recursive: true });
-	const root = await mkdtemp(join(dir, "run-"));
-	try {
-		const cache = new RemoteMediaCache(root);
-		const read = vi.fn(async () => Buffer.from("data"));
-		const a = cache.acquire("a", 4, read);
-		const b = cache.acquire("a", 4, read);
-		await Promise.all([a.done, b.done]);
-		expect(read).toHaveBeenCalledTimes(1);
-		expect(await readFile(a.path, "utf8")).toBe("data");
-		const bad = cache.acquire("b", 4, async () => {
-			throw Error("offline");
-		});
-		await expect(bad.done).rejects.toThrow("offline");
-		await expect(readFile(bad.path)).rejects.toThrow();
-		const retry = cache.acquire("b", 4, read);
-		await retry.done;
-		expect(read).toHaveBeenCalledTimes(2);
-	} finally {
-		await rm(root, { recursive: true, force: true });
-	}
+it("shares only aligned chunks of the same session and version, and retries failed reads", async () => {
+	const cache = new RemoteMediaCache();
+	const block = 512 * 1024;
+	const load = vi.fn(async (offset: number) => Buffer.alloc(block, offset / block));
+	const read = (key: string, start: number) => cache.read(key, block * 3, start, start + 12, load);
+	const [a, b] = await Promise.all([read("a", block + 12), read("a", block + 24)]);
+	expect(load).toHaveBeenCalledExactlyOnceWith(block);
+	expect(a).toEqual(Buffer.alloc(13, 1));
+	expect(b).toEqual(a);
+	await read("b", block + 12);
+	cache.purge("a");
+	await read("a", block + 12);
+	expect(load).toHaveBeenCalledTimes(3);
+	load.mockRejectedValueOnce(Error("offline"));
+	await expect(read("a", 0)).rejects.toThrow("offline");
+	expect(await read("a", 0)).toEqual(Buffer.alloc(13));
+	expect((await read("a", block - 1)).length).toBe(1);
+	expect(load).toHaveBeenCalledTimes(5);
 });
-
-it("evicts an expired transfer even on a request for the same path and aborts a cancelled transfer", async () => {
-	const dir = resolve("../../.local/tmp/chat-media/cache");
-	await mkdir(dir, { recursive: true });
-	const root = await mkdtemp(join(dir, "run-"));
-	const now = vi.spyOn(Date, "now");
-	try {
-		const cache = new RemoteMediaCache(root);
-		const first = cache.acquire("old", 3, async () => Buffer.from("one"));
-		await first.done;
-		cache.release("old");
-		now.mockReturnValue(Date.now() + 3600000);
-		const second = cache.acquire("old", 3, async () => Buffer.from("two"));
-		await second.done;
-		expect(await readFile(second.path, "utf8")).toBe("two");
-		const cancelled = cache.acquire("cancel", 3, async () => Buffer.from("123"));
-		cache.release("cancel");
-		await expect(cancelled.done).rejects.toThrow();
-		await expect(readFile(cancelled.path)).rejects.toThrow();
-	} finally {
-		now.mockRestore();
-		await rm(root, { recursive: true, force: true });
-	}
+it("evicts the oldest block at the memory cap", async () => {
+	const cache = new RemoteMediaCache();
+	const load = vi.fn(async () => Buffer.from("a"));
+	for (let i = 0; i < 65; i++) await cache.read(String(i), 1, 0, 0, load);
+	await cache.read("0", 1, 0, 0, load);
+	expect(load).toHaveBeenCalledTimes(66);
 });

@@ -15,6 +15,7 @@ import {
 	hasTrustRequiringProjectResources,
 	ModelRuntime,
 	ProjectTrustStore,
+	resizeImage,
 	type SessionEntry,
 	type SessionInfo,
 	SessionManager,
@@ -139,7 +140,9 @@ import { type SelectedHistory, SessionHistoryPager } from "./session/history-pag
 import { SessionHydrationGate } from "./session/hydration-gate";
 import { LiveTranscript } from "./session/live-transcript";
 import { maintenancePaths } from "./session/maintenance-paths";
+import { liveMarkdownImages, markdownImages } from "./session/markdown-images";
 import { displayImageEntryIds, inlineSessionAssets } from "./session/media-entries";
+import { readMediaFile } from "./session/media-file";
 import { prepareMediaFork } from "./session/media-fork";
 import { SessionMediaMaintenanceJobs } from "./session/media-maintenance-jobs";
 import { SessionMediaTransactions } from "./session/media-maintenance-transactions";
@@ -203,7 +206,6 @@ import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
 import { makeShowChartTool } from "./tools/show-chart";
-import { makeShowImageTool } from "./tools/show-image";
 import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
 import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
@@ -215,6 +217,9 @@ import { makeTodoReminderExtension } from "./tools/todo-reminder";
 import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 import { makeWebSearchTool, readWebSearchOverride } from "./tools/websearch";
+
+export type { InlineExtension } from "@earendil-works/pi-coding-agent";
+export type ResizeMediaImage = typeof resizeImage;
 
 const log = createLogger("backend");
 
@@ -1556,7 +1561,7 @@ export class PiBackend {
 		};
 	}
 
-	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + show_chart + todo + ask_user + subagent + web_search（有 DeepSeek key 才注册） */
+	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_chart + todo + ask_user + subagent + web_search（有 DeepSeek key 才注册） */
 	private buildCustomTools(
 		gate: PermissionGate,
 		preferBuiltin: boolean,
@@ -1587,23 +1592,6 @@ export class PiBackend {
 		if (readWebSearchOverride(getAgentDir()).apiKey) {
 			tools.push(makeWebSearchTool({ agentDir: getAgentDir() }));
 		}
-		tools.push(
-			makeShowImageTool((owner, file) => {
-				const entry = this.registry.get(owner);
-				const child = this.runningSubagents.get(owner);
-				const parent = child?.parentSessionId ? this.registry.get(child.parentSessionId) : undefined;
-				let alive: () => boolean;
-				if (child && parent?.modeRef === modeRef && child.getSource?.().sessionFile === file) {
-					alive = () => this.runningSubagents.get(owner) === child && !this.deletingSessions.has(owner);
-				} else {
-					if (!entry || entry.readOnly || entry.modeRef !== modeRef || entry.session.sessionFile !== file)
-						throw new Error("Image owner is not the current writable SDK session");
-					alive = () => this.registry.get(owner) === entry && !this.sessionDisposals.has(entry);
-				}
-				const lease = this.media.lease(owner, () => !this.stopping && alive());
-				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
-			}),
-		);
 		tools.push(
 			makeShowChartTool(),
 			makeTodoTool(),
@@ -1641,6 +1629,18 @@ export class PiBackend {
 				createExtensions: (sessionId, cwd, names) => {
 					let cleanup: (() => void) | undefined;
 					const extensions = [
+						markdownImages(
+							this.media,
+							() => {
+								if (this.trustStore.get(cwd) === false || !this.isProjectTrusted(cwd)) throw Error("Denied");
+								return cwd;
+							},
+							(id) =>
+								!this.stopping &&
+								id === sessionId &&
+								this.runningSubagents.has(id) &&
+								!this.deletingSessions.has(id),
+						),
 						makeUiResultsExtension({
 							isAlive: (id) => id === sessionId && this.runningSubagents.has(id),
 							onError: (source, error) => log.warn("subagent UI result append failed", source, error),
@@ -1802,6 +1802,22 @@ export class PiBackend {
 			}),
 		);
 		factories.push(
+			markdownImages(
+				this.media,
+				(id) => this.mediaDirectory(id),
+				(id) => {
+					const entry = this.registry.get(id);
+					return (
+						!!entry &&
+						!!modeRef &&
+						entry.modeRef === modeRef &&
+						!entry.readOnly &&
+						!this.stopping &&
+						!this.sessionDisposals.has(entry) &&
+						!this.deletingSessions.has(id)
+					);
+				},
+			),
 			makeUiResultsExtension({
 				onHost: (append) => {
 					if (modeRef) this.subagentGroups.get(modeRef)?.bindHost(append);
@@ -2139,6 +2155,10 @@ export class PiBackend {
 				followUp: event.followUp.map(composerQueueText),
 			};
 		this.eventRates.tick(sessionId);
+		if (event.type === "turn_end" && event.message.role === "assistant") {
+			const snapshots = liveMarkdownImages(event.message);
+			if (snapshots) event = { ...event, markdownImages: snapshots };
+		}
 		if (
 			event.type === "turn_end" &&
 			event.message.role === "assistant" &&
@@ -4086,6 +4106,10 @@ export class PiBackend {
 		)
 			throw Error("Denied");
 		return entry.cwd;
+	}
+	async readSessionMedia(sessionId: string, request: import("@percho/shared").MediaRequest) {
+		const cwd = this.mediaDirectory(sessionId);
+		return readMediaFile(cwd, request, (digest) => this.media.readForDisplay(sessionId, digest), resizeImage);
 	}
 	async getSessionImage(
 		sessionId: string,

@@ -3,13 +3,7 @@ import { ASK_USER_TOOL_NAME, isSubagentToolName, type PermissionMode } from "@pe
 import type { SubagentDefinition } from "./agents";
 import { subagentPermissionMode } from "./policy";
 
-const OPTIONAL_CHILD_TOOLS = new Set([
-	"channel_manage",
-	"channel_post",
-	"channel_read",
-	"show_image",
-	"show_chart",
-]);
+const OPTIONAL_CHILD_TOOLS = new Set(["channel_manage", "channel_post", "channel_read", "show_chart"]);
 
 /**
  * The current runner and its capability description share the same exclusions: the management family,
