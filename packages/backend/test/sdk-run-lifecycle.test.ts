@@ -30,6 +30,7 @@ import {
 	projectComposerMessage,
 	skillResourceId,
 } from "../src/session/composer-input";
+import { markdownImages } from "../src/session/markdown-images";
 import { prepareMediaFork } from "../src/session/media-fork";
 import { SessionMediaStore } from "../src/session/media-store";
 import { readSessionMessagesFromContent, toBranchSessionMessages } from "../src/session/messages";
@@ -65,6 +66,7 @@ async function fixture(
 	extension: InlineExtension | ((paths: { agentDir: string; cwd: string }) => InlineExtension[]),
 	noTools: "all" | "builtin" = "all",
 	providedManager?: SessionManager,
+	answer = "done",
 ) {
 	const fixtureRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../.local/tmp/sdk-lifecycle");
 	mkdirSync(fixtureRoot, { recursive: true });
@@ -144,7 +146,7 @@ async function fixture(
 			...(failure ? { errorMessage: failure } : {}),
 			content: tool
 				? [{ type: "toolCall", id: `call-${requests.length}`, ...tool }]
-				: [{ type: "text", text: "done" }],
+				: [{ type: "text", text: answer }],
 			usage: {
 				input: 1,
 				output: 1,
@@ -376,96 +378,69 @@ describe("SDK real offline run lifecycle", () => {
 		expect(enabled.starts).toBe(1);
 		expect(enabled.requests).toHaveLength(1);
 	});
-	it("原字节show_image新写入只持久化私有asset引用；真实provider编码仍只发送轻量文本", async () => {
-		let media!: SessionMediaStore, backend!: PiBackend;
-		const modeRef = { current: "default" as const };
-		const bytes = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
-			"base64",
-		);
-		const f = await fixture(({ agentDir }) => {
-			media = new SessionMediaStore(join(agentDir, "session-media"));
-			backend = new PiBackend({
-				projectTrust: false,
-				permissionGates: false,
-				webFetch: false,
-				sessionMediaStore: media,
-			});
-			backends.push(backend);
-			const tools = (
-				backend as unknown as {
-					buildCustomTools(
-						gate: unknown,
-						builtin: boolean,
-						getMode: () => string,
-						mode: typeof modeRef,
-					): ToolDefinition[];
-				}
-			).buildCustomTools({}, false, () => "default", modeRef);
-			const tool = tools.find((tool) => tool.name === "show_image");
-			if (!tool) throw new Error("Missing production show_image");
-			return [{ name: "show-assets", factory: (pi) => pi.registerTool(tool) }];
-		}, "builtin");
-		(backend as unknown as { registry: SessionRegistry }).registry.add({
-			session: f.session,
-			cwd: f.cwd,
-			unsubscribe: () => {},
-			gate: { dispose: () => {} } as never,
-			dialogs: { dispose: () => {} } as never,
-			modeRef,
-		});
-		writeFileSync(join(f.cwd, "actual.png"), bytes);
-		const originalStream = f.session.agent.streamFunction,
-			bodies: unknown[] = [];
-		const forbiddenNetwork = vi.fn(async () => {
-			throw new Error("Network is forbidden in this offline test");
-		});
-		f.session.agent.streamFunction = async (requested, context, options) => {
-			if (
-				!context.messages.some(
-					(message) => message.role === "toolResult" && message.toolName === "show_image",
-				)
-			)
-				return originalStream(requested, context, options);
-			return streamSimple(requested, context, {
-				...options,
-				apiKey: "synthetic-test-only",
-				transport: "sse",
-				fetch: forbiddenNetwork,
-				onPayload: (payload) => {
-					bodies.push(structuredClone(payload));
-					throw new Error("CAPTURE_ONLY");
+	it.each(["![Example](./actual.png)", "[Example](./actual.png)"])(
+		"Markdown 图片按会话留存，provider 编码只包含原始 Markdown %s",
+		async (answer) => {
+			let media!: SessionMediaStore;
+			const bytes = Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
+				"base64",
+			);
+			const f = await fixture(
+				({ agentDir, cwd }) => {
+					media = new SessionMediaStore(join(agentDir, "session-media"));
+					return [
+						markdownImages(
+							media,
+							() => cwd,
+							() => true,
+						),
+					];
 				},
+				"builtin",
+				undefined,
+				answer,
+			);
+			writeFileSync(join(f.cwd, "actual.png"), bytes);
+			await f.session.prompt("Show image");
+			const entry = f.session.sessionManager
+				.getBranch()
+				.find((e) => e.type === "custom" && e.customType === "percho-markdown-images");
+			if (entry?.type !== "custom") throw Error("Missing snapshot");
+			const reference = (
+				entry.data as { payload: { images: { id: string; revision: string; ownerSessionId: string }[] } }
+			).payload.images[0];
+			if (!reference) throw Error("Missing asset");
+			const bodies: unknown[] = [];
+			const forbiddenNetwork = vi.fn(async () => {
+				throw new Error("Network is forbidden in this offline test");
 			});
-		};
-		const result = await f.callTool("show_image", { paths: ["actual.png"] });
-		expect(result?.isError).toBe(false);
-		if (!result) throw new Error("Missing tool result");
-		const reference = (
-			result.details as { images: { id: string; revision: string; ownerSessionId: string }[] }
-		).images[0];
-		if (!reference) throw new Error("Missing asset reference");
-		expect(reference.id).toMatch(/^asset:[a-f0-9]{64}$/);
-		expect(reference.ownerSessionId).toBe(f.session.sessionId);
-		expect((await media.read(f.session.sessionId, reference.id, reference.revision)).data).toBe(
-			bytes.toString("base64"),
-		);
-		expect(readFileSync(f.session.sessionFile as string, "utf8")).not.toContain(bytes.toString("base64"));
-		expect(bodies, JSON.stringify(f.session.messages.at(-1))).toHaveLength(1);
-		expect(JSON.stringify(bodies)).not.toContain("asset:");
-		expect(JSON.stringify(bodies)).not.toContain(bytes.toString("base64"));
-		expect(forbiddenNetwork).not.toHaveBeenCalled();
-		expect(result?.content.every((block) => block.type === "text")).toBe(true);
-		const registeredOwner = (backend as unknown as { registry: SessionRegistry }).registry.get(
-			f.session.sessionId,
-		);
-		if (!registeredOwner) throw new Error("Missing production owner");
-		registeredOwner.modeRef = { current: "default" };
-		f.session.agent.streamFunction = originalStream;
-		const denied = await f.callTool("show_image", { paths: ["actual.png"] });
-		expect(denied?.isError).toBe(true);
-		expect(JSON.stringify(denied?.content)).toContain("current writable SDK session");
-	});
+			f.session.agent.streamFunction = async (requested, context, options) => {
+				return streamSimple(requested, context, {
+					...options,
+					apiKey: "synthetic-test-only",
+					transport: "sse",
+					fetch: forbiddenNetwork,
+					onPayload: (payload) => {
+						bodies.push(structuredClone(payload));
+						throw new Error("CAPTURE_ONLY");
+					},
+				});
+			};
+			await f.session.prompt("Continue");
+			expect(JSON.stringify(bodies)).toContain(answer);
+			expect(reference.id).toMatch(/^asset:[a-f0-9]{64}$/);
+			expect(reference.ownerSessionId).toBe(f.session.sessionId);
+			expect((await media.read(f.session.sessionId, reference.id, reference.revision)).data).toBe(
+				bytes.toString("base64"),
+			);
+			expect(readFileSync(f.session.sessionFile as string, "utf8")).not.toContain(bytes.toString("base64"));
+			expect(bodies, JSON.stringify(f.session.messages.at(-1))).toHaveLength(1);
+			expect(JSON.stringify(bodies)).not.toContain("asset:");
+			expect(JSON.stringify(bodies)).not.toContain(bytes.toString("base64"));
+			expect(forbiddenNetwork).not.toHaveBeenCalled();
+		},
+	);
 	it("媒体分叉不改变源manager；删源后以分叉owner导出自包含JSONL/HTML，超过4MiB的只读传输可往返", async () => {
 		let media!: SessionMediaStore;
 		const original = Buffer.alloc(4 * 1024 * 1024, 17);

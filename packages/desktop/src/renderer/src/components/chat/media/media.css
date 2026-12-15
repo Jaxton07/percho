@@ -1,3 +1,7 @@
+.media-stage {
+	--media-ratio: calc(16 / 9);
+	--film-limit: calc(60vh * var(--media-ratio));
+}
 .media-film {
 	position: relative;
 	isolation: isolate;
@@ -6,12 +10,16 @@
 	background: transparent;
 	color: var(--color-on-accent);
 	font-size: var(--text-ui-12);
-	aspect-ratio: 16 / 9;
+	aspect-ratio: var(--media-ratio);
 	max-height: 60vh;
+	max-width: var(--film-limit);
+	align-self: start;
+	container: film / inline-size;
 }
 .media-film:fullscreen {
 	background: black;
 	max-height: none;
+	max-width: none;
 	border-radius: 0;
 }
 .media-film video {
@@ -25,6 +33,22 @@
 	inset: auto 0 0;
 	background: linear-gradient(transparent, rgba(0, 0, 0, 0.86));
 	padding: 32px 14px 10px;
+}
+@container film (width < 280px) {
+	.media-controls {
+		padding-inline: 6px;
+	}
+	.media-controls > div {
+		gap: 2px;
+	}
+}
+@container film (width < 220px) {
+	.media-controls .media-total {
+		display: none;
+	}
+	.media-controls > div {
+		flex-wrap: wrap;
+	}
 }
 .media-film input {
 	display: block;
@@ -127,18 +151,28 @@
 	container-type: inline-size;
 	margin-block: 12px;
 }
-.media-grid {
+.media-stage:has(> .media-stills) {
 	display: grid;
 	grid-template-columns: minmax(0, 2.07fr) minmax(0, 1fr);
 	gap: 8px;
 }
-.media-grid .media-film {
+.media-stage:has(> .media-stills) .media-film {
+	width: 100%;
 	margin: 0;
 }
 .media-stills {
 	display: grid;
 	gap: 8px;
 	align-content: start;
+}
+/* Remote previews only start decoding on demand. Reserve the wide layout without a loading indicator. */
+.media-stills[data-deferred] {
+	display: none;
+}
+.media-still-placeholder {
+	aspect-ratio: var(--media-ratio);
+	border-radius: 12px;
+	background: var(--color-hover);
 }
 .media-picture {
 	display: block;
@@ -152,6 +186,13 @@
 	margin: 0;
 	max-height: 56vh;
 }
+.media-picture:not(.media-gallery *, .media-stills *) {
+	width: fit-content;
+	max-width: min(320px, 100%);
+}
+.media-picture:not(.media-gallery *, .media-stills *) img {
+	max-height: min(240px, 40vh);
+}
 .media-stills .media-picture {
 	outline: 1px solid var(--color-hover);
 	outline-offset: -1px;
@@ -159,7 +200,7 @@
 .media-stills .media-picture,
 .media-stills .media-picture img {
 	width: 100%;
-	aspect-ratio: 16 / 9;
+	aspect-ratio: var(--media-ratio);
 	object-fit: cover;
 }
 .media-time {
@@ -179,27 +220,36 @@
 	font-size: var(--text-ui-11);
 }
 @container (width > 610px) {
-	.media-grid:has(.media-stills > :nth-child(3)) {
-		/* Balance the two thumbnail rows and their 8px gap against the 16:9 player. */
-		grid-template-columns: calc(50% - 1px) minmax(0, 1fr);
+	.media-stage:has(> .media-stills) {
+		max-width: calc(1.5 * var(--film-limit) + 8px);
+	}
+	.media-stage:has(> .media-stills):has(.media-stills > :nth-child(3)) {
+		/* Match two thumbnail rows plus the 8px gap to the player's height. */
+		--offset: calc(8px - 4px * var(--media-ratio));
+		max-width: calc(2 * (var(--film-limit) + var(--offset)));
+		grid-template-columns: minmax(0, calc(50% - var(--offset))) minmax(0, 1fr);
 	}
 	.media-stills:has(> :nth-child(3)) {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
-	.media-grid:has(.media-stills > :nth-child(5)) {
+	.media-stage:has(> .media-stills):has(.media-stills > :nth-child(5)) {
 		grid-template-columns: minmax(0, 1fr);
+		max-width: var(--film-limit);
 	}
 	.media-stills:has(> :nth-child(5)) {
 		grid-template-columns: repeat(4, minmax(0, 1fr));
 	}
 }
 @container (width <= 610px) {
-	.media-grid {
+	.media-stage:has(> .media-stills) {
 		display: block;
 	}
 	.media-stills {
 		grid-template-columns: 1fr 1fr;
 		margin-top: 8px;
+	}
+	.media-stage[data-portrait] .media-stills:has(> :nth-child(3)) {
+		grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
 	}
 	.media-audio {
 		flex-wrap: wrap;
@@ -207,6 +257,13 @@
 	.media-wave {
 		flex-basis: 100%;
 		order: 5;
+	}
+}
+@container (width < 340px) {
+	.media-stage[data-portrait] .media-stills .media-time {
+		left: 3px;
+		bottom: 4px;
+		padding-inline: 3px;
 	}
 }
 .markdown-body a.media-inline,
@@ -243,4 +300,33 @@
 .media-card button:hover,
 .media-file button:hover {
 	color: var(--color-accent);
+}
+.media-gallery {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-block: 12px;
+}
+.media-gallery > div {
+	min-width: 0;
+	flex: 0 1 auto;
+	max-width: calc(50% - 4px);
+}
+.media-gallery .media-picture img {
+	height: auto;
+	width: auto;
+	max-height: 176px;
+	max-width: 100%;
+}
+
+.media-film[data-remote-idle="true"] {
+	background: var(--color-overlay);
+}
+.media-film[data-remote-idle="true"] > button span {
+	display: block;
+	padding: 0 20px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }

@@ -59,7 +59,7 @@ And for those who prefer a GUI over a TUI:
 - Unified error system — in-chat error cards with one-click retry, an auto-retry status line, and full-page renderer crash recovery
 - Solid session workspace — fork from assistant turns or selected context, recall your own message back into the composer, todo panel, per-turn diff sidebar, slash-command menu and @-file completion
 - Streaming markdown rendering, image previews, message copy
-- Agent-initiated image display — a built-in `show_image` tool lets the agent deliberately show you images inline (single or grouped), without turning every tool result into noise
+- Inline media — Markdown images, videos and audio appear directly in local and SSH conversations. Open an image at full size or play media in place.
 - Custom background image with adjustable overlay dimming, light/dark/system themes
 - Cross-device — monitor sessions from a phone or tablet browser via QR code; optionally enable remote prompts, stop generation, and allow-once/deny approval decisions
 

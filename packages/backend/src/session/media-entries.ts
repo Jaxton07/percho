@@ -1,5 +1,6 @@
 import {
 	isReferenceImage,
+	MARKDOWN_IMAGES,
 	type ReferenceImage,
 	UI_RESULT_CUSTOM_TYPE,
 	UI_RESULT_VERSION,
@@ -14,7 +15,7 @@ function assertSupportedUiResult(entry: unknown): void {
 	if (
 		record(entry) &&
 		entry.type === "custom" &&
-		entry.customType === UI_RESULT_CUSTOM_TYPE &&
+		(entry.customType === UI_RESULT_CUSTOM_TYPE || entry.customType === MARKDOWN_IMAGES) &&
 		(!record(entry.data) || entry.data.version !== UI_RESULT_VERSION)
 	)
 		throw new Error("Unsupported UI result version");
@@ -25,7 +26,7 @@ export function displayDetails(entry: unknown, byId: ReadonlyMap<string, unknown
 	if (
 		record(entry) &&
 		entry.type === "custom" &&
-		entry.customType === UI_RESULT_CUSTOM_TYPE &&
+		(entry.customType === UI_RESULT_CUSTOM_TYPE || entry.customType === MARKDOWN_IMAGES) &&
 		record(entry.data) &&
 		entry.data.version === UI_RESULT_VERSION &&
 		record(entry.data.payload) &&
@@ -95,7 +96,7 @@ export function displayImageEntryIds(entries: readonly unknown[]): string[] {
 		.map((entry) => entry.id as string);
 }
 
-/** 所有保留记录而不是只看当前branch；未知字段和非show_image内容不动。 */
+/** 所有保留记录而不是只看当前branch；未知字段和非展示图片内容不动。 */
 export function collectSessionAssets(entries: readonly unknown[]): ReferenceImage[] {
 	const byId = index(entries),
 		found = new Map<string, ReferenceImage>();

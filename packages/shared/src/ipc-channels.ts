@@ -445,12 +445,11 @@ export const SESSION_CHANNELS = {
 		"session:readMedia",
 		"environment",
 		"read",
-	)<
-		{ sessionId: string; target: string; version?: string; offset?: number },
-		import("./chat-media").MediaInfo & { data?: string }
-	>({
+	)<{ sessionId: string } & import("./chat-media").MediaRequest, import("./chat-media").MediaChunk>({
 		sessionId: input.id,
 		target: input.id,
+		asset: input.optional(input.id),
+		thumbnail: input.optional(input.boolean),
 		version: input.optional(input.id),
 		offset: input.optional(input.nonNegativeInt),
 	}),
@@ -1064,11 +1063,11 @@ export const APP_CHANNELS = {
 	)<{ cwd: string; branch: string }, string>({ cwd: input.id, branch: input.text }),
 
 	prepareMedia: ch("app:prepareMedia", "desktop")<
-		{ sessionId: string; target: string; choose?: boolean },
+		{ sessionId: string; target: string; asset?: string; choose?: boolean },
 		import("./chat-media").MediaTicket | { problem: import("./chat-media").MediaProblem } | null
 	>(),
 	mediaAction: ch("app:mediaAction", "desktop")<
-		{ url: string; action: "release" | "load" | "status" | "save" | "reveal" | "open" },
+		{ url: string; action: "release" | "save" | "reveal" | "open" },
 		import("./chat-media").MediaTicket | null
 	>(),
 	/** 用系统浏览器打开链接（仅 http(s)，防 file:// 协议滥用） */

@@ -1,13 +1,15 @@
 import { environmentEntityRef } from "@percho/shared";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
 import { environmentLabel } from "../../../lib/environment-label";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { pushToast } from "../../../stores/toasts";
 import { CopyIcon, DownloadIcon, FolderOpenIcon, FullscreenIcon, VolumeIcon } from "../../icons";
+import { AutomaticFrames } from "./AutomaticFrames";
 import { mediaPath } from "./media-path";
 import { useResource } from "./use-resource";
+import { videoPreviews } from "./video-preview";
 import { Waveform } from "./Waveform";
 import "./media.css";
 
@@ -40,12 +42,18 @@ function RemotePath({ sessionId, target, cwd }: { sessionId: string; target: str
 	);
 }
 export function Player({
+	stills,
+	inline = false,
+	startTime,
 	target,
 	sessionId,
 	cwd,
 	players,
 	video,
 }: {
+	stills?: ReactNode;
+	inline?: boolean;
+	startTime?: number;
 	players: Map<string, (time: number) => void>;
 	video: string;
 	target: string;
@@ -53,16 +61,18 @@ export function Player({
 	cwd: string | null;
 }) {
 	const t = useT();
-	const { ticket, error, remote, replaced, loading, start, save, fail } = useResource(sessionId, target);
+	const { ticket, error, remote, replaced, start: prepare, save, fail } = useResource(sessionId, target);
 	const name = ticket?.name ?? target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
 	const ref = useRef<HTMLMediaElement | null>(null);
+	const [geometry, setGeometry] = useState<{ key: string; ratio: number }>();
+	const [poster, setPoster] = useState<string>();
 	const [fullscreen, setFullscreen] = useState(false);
 	const [position, seek] = useState(0),
 		[duration, length] = useState(0),
 		[paused, pause] = useState(true),
 		[muted, mute] = useState(false),
 		[rate, speed] = useState(1);
-	const url = ticket?.ready ? ticket.url : undefined;
+	const url = ticket?.url;
 	const playable = error ? undefined : url;
 	useEffect(() => {
 		if (!playable) return;
@@ -89,15 +99,24 @@ export function Player({
 	};
 	const pending = useRef<number | null>(null);
 	const block = useRef<HTMLDivElement>(null);
-	useEffect(() => {
-		if (replaced) {
-			pending.current = null;
-			return;
-		}
-		function jump(time: number) {
+	function start(run: { choose: boolean }) {
+		pending.current = null;
+		seek(0);
+		length(0);
+		pause(true);
+		speed(1);
+		setFullscreen(false);
+		prepare(run);
+	}
+	const jump = useCallback(
+		(time: number) => {
 			const m = ref.current;
 			if (!m || !Number.isFinite(m.duration) || !m.duration) {
 				pending.current = time;
+				if (m && remote && !m.readyState) {
+					m.preload = "metadata";
+					m.load();
+				}
 				block.current?.scrollIntoView?.({ block: "nearest" });
 				return;
 			}
@@ -106,13 +125,21 @@ export function Player({
 			m.scrollIntoView?.({ block: "nearest" });
 			m.currentTime = time;
 			void m.play().catch(() => {});
+		},
+		[remote],
+	);
+	useEffect(() => {
+		if (inline) return;
+		if (replaced) {
+			pending.current = null;
+			return;
 		}
 		players.set(video, jump);
-		if (pending.current !== null && url && duration) jump(pending.current);
+		if (pending.current !== null && url && (duration || remote)) jump(pending.current);
 		return () => {
 			players.delete(video);
 		};
-	}, [players, video, url, duration, replaced]);
+	}, [players, video, url, duration, replaced, inline, remote, jump]);
 	const fileAction = (action: "open" | "reveal") => {
 		if (url)
 			void getPi()
@@ -132,15 +159,15 @@ export function Player({
 				</span>
 				{ticket && <span>{t("media.size", { mb: (ticket.size / 1048576).toFixed(1) })}</span>}
 				{error && <span role="status">{t(`media.${error}`)}</span>}
-				{loading && ticket && <progress max={ticket.size} value={ticket.received} />}
-				{(error || remote) && (
-					<button type="button" onClick={() => start({ choose: false, load: remote && !loading })}>
-						{t(loading ? "media.cancel" : error ? "media.retry" : "media.load")}
+
+				{error && (
+					<button type="button" onClick={() => start({ choose: false })}>
+						{t("media.retry")}
 					</button>
 				)}
 				{copyPath}
 				{!remote && error && (
-					<button type="button" onClick={() => start({ choose: true, load: false })}>
+					<button type="button" onClick={() => start({ choose: true })}>
 						{t("media.choose")}
 					</button>
 				)}
@@ -188,7 +215,8 @@ export function Player({
 	);
 	const clock = (
 		<span className="tabular-nums text-ui-12">
-			{time(position)} / {time(duration)}
+			{time(position)}
+			<span className="media-total"> / {time(duration)}</span>
 		</span>
 	);
 	const speeds = (
@@ -211,16 +239,33 @@ export function Player({
 	);
 	const audio = ticket.mime.startsWith("audio/");
 	const Element = audio ? "audio" : "video";
+	const cacheKey = `${sessionId}\0${ticket.version || url}`;
+	const ratio = geometry?.key === cacheKey ? geometry.ratio : videoPreviews.getRatio(cacheKey);
+	function measure(media: HTMLMediaElement) {
+		if (!(media instanceof HTMLVideoElement) || !media.videoWidth || !media.videoHeight) return;
+		const next = media.videoWidth / media.videoHeight;
+		if (geometry?.key === cacheKey && geometry.ratio === next) return;
+		videoPreviews.rememberRatio(cacheKey, next);
+		setGeometry({ key: cacheKey, ratio: next });
+	}
 	const player = (
 		<Element
 			ref={(m) => {
 				ref.current = m;
 			}}
 			src={url}
+			poster={audio || stills ? undefined : poster}
 			playsInline
-			preload="metadata"
+			autoPlay={inline}
+			preload={remote ? "none" : "metadata"}
 			muted={muted}
 			aria-label={name}
+			onResize={({ currentTarget }) => measure(currentTarget)}
+			onLoadedMetadata={({ currentTarget }) => {
+				measure(currentTarget);
+				if (startTime !== undefined && !replaced && startTime < currentTarget.duration)
+					currentTarget.currentTime = startTime;
+			}}
 			onDurationChange={(e) =>
 				length(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)
 			}
@@ -245,7 +290,11 @@ export function Player({
 					</div>
 					<div className="text-ink-dim">{clock}</div>
 				</div>
-				<Waveform ticket={ticket} position={position} duration={duration}>
+				<Waveform
+					ticket={ticket}
+					position={position}
+					duration={remote && ticket.size > 2 * 1024 * 1024 ? 0 : duration}
+				>
 					{timeline}
 				</Waveform>
 				{speeds}
@@ -254,52 +303,78 @@ export function Player({
 			</div>
 		);
 	return (
-		<div className="media-film" data-playing={!paused}>
-			{player}
-			<button className="absolute inset-0" type="button" aria-label={name} onClick={play} />
-			<div className="media-actions absolute top-2 right-2 flex gap-1 rounded-lg bg-black/60">
-				{copyPath}
-				{!remote && (
-					<button
-						type="button"
-						title={t("media.reveal")}
-						aria-label={t("media.reveal")}
-						onClick={() => fileAction("reveal")}
-					>
-						<FolderOpenIcon size={16} />
-					</button>
-				)}
-				{download}
-			</div>
-			<div className="media-controls">
-				{timeline}
-				<div className="flex items-center gap-2">
-					{toggle}
-					{clock}
-					<button
-						className="ml-auto"
-						type="button"
-						title={soundLabel}
-						aria-label={soundLabel}
-						onClick={() => mute(!muted)}
-					>
-						<VolumeIcon muted={muted} />
-					</button>
-					{speeds}
-					<button
-						type="button"
-						title={fullLabel}
-						aria-label={fullLabel}
-						onClick={(e) =>
-							document.fullscreenElement
-								? document.exitFullscreen()
-								: e.currentTarget.closest(".media-film")?.requestFullscreen()
-						}
-					>
-						<FullscreenIcon active={fullscreen} />
-					</button>
+		<div
+			className="media-stage"
+			style={{ "--media-ratio": ratio } as React.CSSProperties}
+			data-portrait={(ratio !== undefined && ratio < 1) || undefined}
+		>
+			<div className="media-film" data-playing={!paused} data-remote-idle={remote && !duration}>
+				{player}
+				<button className="absolute inset-0" type="button" aria-label={name} onClick={play}>
+					{remote && !duration && !poster && (
+						<span>
+							{name} · {t("media.size", { mb: (ticket.size / 1048576).toFixed(1) })}
+						</span>
+					)}
+				</button>
+				<div className="media-actions absolute top-2 right-2 flex gap-1 rounded-lg bg-black/60">
+					{copyPath}
+					{!remote && (
+						<button
+							type="button"
+							title={t("media.reveal")}
+							aria-label={t("media.reveal")}
+							onClick={() => fileAction("reveal")}
+						>
+							<FolderOpenIcon size={16} />
+						</button>
+					)}
+					{download}
+				</div>
+				<div className="media-controls">
+					{timeline}
+					<div className="flex items-center gap-2">
+						{toggle}
+						{clock}
+						<button
+							className="ml-auto"
+							type="button"
+							title={soundLabel}
+							aria-label={soundLabel}
+							onClick={() => mute(!muted)}
+						>
+							<VolumeIcon muted={muted} />
+						</button>
+						{speeds}
+						<button
+							type="button"
+							title={fullLabel}
+							aria-label={fullLabel}
+							onClick={(e) =>
+								document.fullscreenElement
+									? document.exitFullscreen()
+									: e.currentTarget.closest(".media-film")?.requestFullscreen()
+							}
+						>
+							<FullscreenIcon active={fullscreen} />
+						</button>
+					</div>
 				</div>
 			</div>
+			{!inline &&
+				(stills && !replaced ? (
+					stills
+				) : remote && ticket.size > 4 * 1024 * 1024 ? null : (
+					<AutomaticFrames
+						cacheKey={cacheKey}
+						cacheOnly={remote && !duration}
+						onPoster={setPoster}
+						key={url}
+						url={url}
+						format={time}
+						jump={jump}
+					/>
+				))}
 		</div>
 	);
 }

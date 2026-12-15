@@ -80,6 +80,9 @@ export function runtimeBuildLock(lock, version) {
 		throw new Error("Shared semver build dependency changed; update the explicit runtime build alias");
 	devDependencies["percho-semver-build"] = `npm:semver@${semver.version}`;
 	packages["node_modules/percho-semver-build"] = { ...semver, name: "semver", dev: true };
+	const marked = lock.packages[locate("packages/backend", "marked")];
+	devDependencies["percho-marked-build"] = `npm:marked@${marked.version}`;
+	packages["node_modules/percho-marked-build"] = { ...marked, name: "marked", dev: true };
 	const jsonc = lock.packages[locate("packages/backend", "jsonc-parser")];
 	if (Object.keys(jsonc.dependencies ?? {}).length || Object.keys(jsonc.optionalDependencies ?? {}).length)
 		throw new Error("Backend jsonc-parser build dependency changed; update the explicit runtime build alias");
@@ -120,6 +123,7 @@ export function runtimeBuildAliases(repo, stage) {
 		"@percho/shared": join(repo, "packages/shared/src/index.ts"),
 		"@earendil-works/pi-mcp": join(stage, "node_modules/@earendil-works/pi-mcp"),
 		typebox: join(stage, "node_modules/percho-typebox-build"),
+		marked: join(stage, "node_modules/percho-marked-build"),
 		semver: join(stage, "node_modules/percho-semver-build"),
 		// main 指向 UMD 版，其动态 require 在 ESM 输出里不可执行；直接指向 ESM 入口。
 		"jsonc-parser": join(stage, "node_modules/percho-jsonc-parser-build/lib/esm/main.js"),

@@ -7,6 +7,7 @@ import {
 	extractSubagentRuns,
 	type ImageInput,
 	isReferenceImage,
+	MARKDOWN_IMAGES,
 	modelGenerationStats,
 	parseExpandedSkillInvocation,
 	readAskUserReceipt,
@@ -256,6 +257,28 @@ export function toBranchSessionMessages(
 	}
 	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), uiResultSource, ownerSessionId);
 	assignEntryIds(messages, branch);
+	const snapshots = new Map<string, import("@percho/shared").MarkdownImages>();
+	for (const entry of uiResultSource) {
+		if (entry.type !== "custom" || entry.customType !== MARKDOWN_IMAGES) continue;
+		const data = entry.data as { version?: number; sourceEntryId?: string; payload?: unknown } | null;
+		if (data?.version !== 1 || !data.sourceEntryId) continue;
+		const payload = displayImagesFromDetails(data.payload);
+		if (!payload) continue;
+		snapshots.set(
+			data.sourceEntryId,
+			payload.images.flatMap((image, i) => {
+				const path = payload.paths?.[i];
+				return path && isReferenceImage(image) && image.id === `asset:${image.revision}`
+					? [{ path, asset: image.revision }]
+					: [];
+			}),
+		);
+	}
+	if (snapshots.size)
+		for (const m of messages) {
+			if (m.role === "assistant" && m.text && m.entryId && snapshots.has(m.entryId))
+				m.markdownImages = snapshots.get(m.entryId);
+		}
 	return messages;
 }
 

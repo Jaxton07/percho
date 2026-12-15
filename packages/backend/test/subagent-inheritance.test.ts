@@ -24,7 +24,7 @@ async function explicitAgent(agentDir: string, name: string, tools: string[]) {
 }
 
 test("default worker omits channel and presentation tools while the parent keeps them", async () => {
-	const optional = ["channel_manage", "channel_post", "channel_read", "show_image", "show_chart"];
+	const optional = ["channel_manage", "channel_post", "channel_read", "show_chart"];
 	let parentTools: string[] = [];
 	let receipt: ToolResultMessage | undefined;
 	const app = await workflow(
@@ -880,13 +880,9 @@ test("inherited channel tools start unsubscribed and publish with the child part
 	}
 }, 15_000);
 
-test("explicit image publication leases child media and remains readable from its saved child history", async () => {
-	let receipt: ToolResultMessage | undefined;
+test("Markdown image snapshots belong to the child and remain readable from saved history", async () => {
 	const app = await workflow((context) => {
-		if (lastUser(context).includes("CHILD_IMAGE")) {
-			receipt = context.messages.find((message) => message.role === "toolResult");
-			return receipt ? textReply("Image published") : callReply("show_image", { paths: ["private.png"] });
-		}
+		if (lastUser(context).includes("CHILD_IMAGE")) return textReply("![Private](./private.png)");
 		return context.messages.some((message) => message.role === "toolResult")
 			? textReply("Parent idle")
 			: callReply("subagent", { title: "Child image", agent: "visual", task: "CHILD_IMAGE" });
@@ -895,20 +891,19 @@ test("explicit image publication leases child media and remains readable from it
 		const png =
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==";
 		await writeFile(join(app.cwd, "private.png"), Buffer.from(png, "base64"));
-		await explicitAgent(app.agentDir, "visual", ["read", "show_image"]);
+		new ProjectTrustStore(app.agentDir).set(app.cwd, true);
+		await explicitAgent(app.agentDir, "visual", ["read"]);
 		const parent = await app.create();
 		await app.run(parent.sessionId, "Delegate private image publication");
 		await expect
 			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
 			.toBe("done");
-		expect(receipt?.isError, JSON.stringify(receipt)).toBe(false);
 		const child = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
 		const saved = (await readFile(child?.sessionFile as string, "utf8"))
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line));
-		const image = saved.find((entry) => entry.type === "message" && entry.message.role === "toolResult")
-			.message.details.images[0];
+		const image = saved.find((entry) => entry.customType === "percho-markdown-images").data.payload.images[0];
 		expect(image).toMatchObject({ kind: "reference", ownerSessionId: saved[0].id, mimeType: "image/png" });
 		expect(image.ownerSessionId).not.toBe(parent.sessionId);
 		const opened = await app.backend.openSession(child?.sessionFile as string);

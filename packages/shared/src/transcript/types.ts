@@ -84,6 +84,7 @@ export type UIMessage =
 	  })
 	| (UIBaseMessage & {
 			kind: "assistant";
+			markdownImages?: import("../chat-media").MarkdownImages;
 			/** undefined = 真实回复统计未知；null = 同一回复拆出的展示片段。 */
 			generation?: ModelGenerationStats | null;
 			thinking: string;
