@@ -42,6 +42,15 @@ for (const id of readdirSync(base)
 			const [, main, keeper] = name.split("-");
 			for (const call of calls) assert.equal(call.effort, call.keeper ? keeper : main);
 		}
+		if (name.endsWith("-sync")) {
+			assert.equal(result.requestLimit, null);
+			assert.equal(result.blockedRequests.length, 0);
+			if (result.ok)
+				assert.deepEqual(
+					calls.findLast((c) => !c.keeper)?.queryResults,
+					tasks.map(() => "ok"),
+				);
+		}
 		const total = (field) => calls.reduce((n, c) => n + (c.usage?.[field] ?? 0), 0);
 		const keeper = calls.filter((c) => c.keeper);
 		const completed = keeper.filter((c) => c.stop === "stop");

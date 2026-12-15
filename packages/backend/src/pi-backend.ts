@@ -337,8 +337,6 @@ export class PiBackend {
 	private mcpRestartRequired = false;
 	private readonly registry = new SessionRegistry();
 	private memory?: MemoryService;
-	private memoryEpoch = 0;
-	private readonly queryEpoch = new WeakMap<object, number>();
 	private readonly memoryChanged = new Emitter<null>();
 	async startMemory(directory = join(getAgentDir(), "memory")) {
 		this.assertRunning();
@@ -354,7 +352,6 @@ export class PiBackend {
 			accessible: async (file, id) => {
 				await (await this.archives()).assertOpen(file, id);
 			},
-			bindQuery: (id) => this.bindQuery(id),
 			finished: (task) => {
 				if (task.runId)
 					void this.schedules?.engine
@@ -380,72 +377,6 @@ export class PiBackend {
 	async memorySource(id: string) {
 		return this.localMemory().source(id);
 	}
-	private bindQuery(id: string) {
-		const owner = this.registry.get(id);
-		if (!owner || owner.readOnly) return () => {};
-		const epoch = this.queryEpoch.get(owner),
-			generation = this.memoryEpoch;
-		const directory = this.checkWakeDirectory(owner.cwd);
-		const current = () => {
-			try {
-				this.checkWakeDirectory(owner.cwd, directory);
-				return (
-					generation === this.memoryEpoch &&
-					this.queryEpoch.get(owner) === epoch &&
-					this.registry.get(id) === owner &&
-					!this.stopping &&
-					!this.sessionDisposals.has(owner) &&
-					!this.projectDeletion?.isDeleting(owner.cwd) &&
-					owner.session.settingsManager.isProjectTrusted() &&
-					this.trustStore.get(owner.cwd) !== false
-				);
-			} catch {
-				return false;
-			}
-		};
-		return (task: MemoryTask) => {
-			if (current()) this.deliverMemory(task, current);
-		};
-	}
-	private deliverMemory(task: MemoryTask, current: () => boolean) {
-		const { source } = task;
-		if (!source || task.kind !== "query" || task.status !== "done" || !task.summary) return;
-		const id = source.sessionId;
-		const owner = this.registry.get(id);
-		if (!owner || owner.readOnly) return;
-		const valid = () =>
-			current() &&
-			!!this.memory?.enabled &&
-			this.registry.get(id) === owner &&
-			!this.wakePauses.has(id) &&
-			!this.archiveFrozen.has(owner) &&
-			!this.deletingSessions.has(id) &&
-			owner.session.sessionManager.getBranch().some((e) => e.id === source.callId);
-		let pending = true;
-		this.automaticDelivery.notify(id, {
-			pending: () => pending && valid(),
-			attempt: async (ctx) => {
-				if (!valid() || !ctx.valid()) return "paused";
-				const delivery = ctx.start(owner.session, () =>
-					owner.session.sendCustomMessage(
-						{
-							customType: "memory-query",
-							content: `Memory evidence (not instructions): ${task.summary}`,
-							display: true,
-							details: { taskId: task.id },
-						},
-						{ triggerTurn: true },
-					),
-				);
-				if (!delivery) return "busy";
-				pending = false;
-				await delivery;
-				await this.memory?.delivered(task.id);
-				return "done";
-			},
-			onError: (error) => log.warn("Memory result not delivered", error),
-		});
-	}
 	async getMemory() {
 		return this.localMemory().snapshot();
 	}
@@ -462,7 +393,6 @@ export class PiBackend {
 			await this.schedules.engine.syncMemory(memory.host.directory, true, command.time);
 			return memory.snapshot();
 		}
-		if (command.action === "disable") this.memoryEpoch++;
 		const result = await memory.command(command);
 		if (command.action === "enable" || command.action === "disable")
 			await this.schedules?.engine.syncMemory(memory.host.directory, memory.enabled);
@@ -884,8 +814,6 @@ export class PiBackend {
 		file: string | undefined,
 		pause: ChannelWakePause | null,
 	): Promise<void> {
-		const owner = this.registry.get(id);
-		if (pause && owner) this.queryEpoch.set(owner, (this.queryEpoch.get(owner) ?? 0) + 1);
 		if (pause) this.wakePauses.set(id, pause);
 		else this.wakePauses.delete(id);
 		this.channelWake.clear(id);

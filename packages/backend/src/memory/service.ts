@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { MemoryCommand, MemoryPreview, MemoryRange, MemorySnapshot } from "@percho/shared";
-import { isThinkingLevel, type MemorySource, type MemoryTask } from "@percho/shared";
+import {
+	isThinkingLevel,
+	MEMORY_QUERY_TIMEOUT_MINUTES,
+	type MemorySource,
+	type MemoryTask,
+} from "@percho/shared";
 import { JsonStore } from "../json-store";
 import type { MemoryHost, MemoryState } from "./contracts";
 import { candidates, evidenceTools, history, redact } from "./evidence";
@@ -15,7 +20,6 @@ export class MemoryService {
 	private readonly store: JsonStore<MemoryState>;
 	private git = false;
 	private scheduling = false;
-	private readonly queries = new Map<string, (task: MemoryTask) => void>();
 	schedulerReady() {
 		this.scheduling = true;
 		this.pump();
@@ -39,12 +43,6 @@ export class MemoryService {
 		if (!this.state.tasks.some((t) => t.attempts.some((a) => a.sessionId === id)))
 			throw new Error("Unknown attempt");
 		return memoryLog(this.host.agentDir, id);
-	}
-	async delivered(id: string) {
-		await this.update((d) => {
-			const task = d.tasks.find((t) => t.id === id);
-			if (task) task.delivered = true;
-		});
 	}
 	constructor(readonly host: MemoryHost) {
 		this.store = new JsonStore<MemoryState>({
@@ -122,7 +120,6 @@ export class MemoryService {
 		const source = "source" in input ? input.source : undefined;
 		const runId = input.kind === "consolidate" ? input.runId : undefined;
 		const approval = input.kind === "backfill" ? input : undefined;
-		const deliver = kind === "query" && source ? this.host.bindQuery(source.sessionId) : undefined;
 		const id = randomUUID();
 		let job: MemoryTask = {
 			approvedModel: approval?.model,
@@ -159,9 +156,42 @@ export class MemoryService {
 				}
 			}
 		});
-		if (deliver && job.id === id && this.enabled) this.queries.set(job.id, deliver);
 		this.pump();
 		return job;
+	}
+	/** A query belongs to the requesting tool call. Writes continue independently. */
+	async waitForQuery(id: string, signal?: AbortSignal) {
+		const run = this.live.get(id);
+		if (run) {
+			const cancel = () => run.controller.abort();
+			const timeout = new Error(`Memory query timed out after ${MEMORY_QUERY_TIMEOUT_MINUTES} minutes`);
+			const timer = setTimeout(() => run.controller.abort(timeout), MEMORY_QUERY_TIMEOUT_MINUTES * 60_000);
+			const abort = run.controller.signal;
+			const interrupted = new Promise<void>((resolve) => {
+				abort.addEventListener("abort", () => resolve(), { once: true });
+			});
+			signal?.addEventListener("abort", cancel, { once: true });
+			try {
+				if (signal?.aborted) cancel();
+				if (!abort.aborted) await Promise.race([run.result, interrupted]);
+				if (abort.aborted) {
+					await this.update((d) => {
+						const task = d.tasks.find((t) => t.id === id);
+						if (!task || task.status === "done") return;
+						task.status = "interrupted";
+						task.error = abort.reason === timeout ? timeout.message : "Memory query cancelled";
+						task.endedAt = Date.now();
+					});
+				}
+			} finally {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", cancel);
+			}
+		}
+		const task = this.state.tasks.find((t) => t.id === id);
+		if (!task || task.status === "running" || task.status === "queued")
+			throw new Error("Memory query unavailable");
+		return task;
 	}
 	private pump() {
 		if (!this.enabled || this.stopping) return;
@@ -176,7 +206,6 @@ export class MemoryService {
 					console.error("Memory state persistence failed", error);
 				})
 				.finally(() => {
-					this.queries.delete(task.id);
 					this.live.delete(task.id);
 					this.pump();
 				});
@@ -317,6 +346,7 @@ export class MemoryService {
 							watch ? [watch.extension] : [],
 						);
 			signal.throwIfAborted();
+			if (task.kind === "query" && !summary.trim()) throw new Error("Memory query returned no response");
 			const changed = (await watch?.changes()) ?? [];
 			if (pending.size && !changed.length) throw new Error("Expected memory changes are missing");
 
@@ -360,7 +390,7 @@ export class MemoryService {
 					? task.kind === "query"
 						? "interrupted"
 						: "paused"
-					: error instanceof ModelUnavailable
+					: error instanceof ModelUnavailable && task.kind !== "query"
 						? "paused"
 						: "failed";
 				t.error = redact(String(error));
@@ -368,10 +398,7 @@ export class MemoryService {
 			});
 		}
 		const finished = this.state.tasks.find((t) => t.id === task.id);
-		if (finished) {
-			if (finished.kind === "query") this.queries.get(task.id)?.(finished);
-			else this.host.finished(finished);
-		}
+		if (finished && finished.kind !== "query") this.host.finished(finished);
 	}
 	async command(command: MemoryCommand) {
 		if (this.stopping) throw new Error("Memory service unavailable");
@@ -388,7 +415,6 @@ export class MemoryService {
 			});
 		} else if (command.action === "disable") {
 			this.pendingPreview = undefined;
-			this.queries.clear();
 			await this.update((d) => {
 				const current = d.periods.at(-1);
 				if (current && d.settings.enabled) current.to = Date.now();

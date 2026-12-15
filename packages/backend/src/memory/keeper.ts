@@ -123,14 +123,20 @@ export async function runKeeper(
 			from: task.from,
 			to: task.to,
 			previous: task.error,
-			instructions:
-				"For batches use session_list and session_read. Confirm processed IDs with session_read only after verifying writes or no new facts. For retries inspect existing evidence before any write. For save with no edits, begin reply with EXISTING or DECLINED.",
+			instructions: query
+				? "只读核验。已有引用时优先用 session_read 核对对应原文及上下文，引用实际包含答案的消息。区分已核实、未找到、证据不足和来源不可用。仅返回简短结论、必要原话、日期、来源和疑点。未能核实不要猜测。"
+				: "For batches use session_list and session_read. Confirm processed IDs with session_read only after verifying writes or no new facts. For retries inspect existing evidence before any write. For save with no edits, begin reply with EXISTING or DECLINED.",
 		});
 		await session.prompt(prompt);
 		signal.throwIfAborted();
 		const last = session.messages.findLast((msg) => msg.role === "assistant");
 		if (last?.role !== "assistant" || last.stopReason !== "stop")
-			throw new Error((last?.role === "assistant" && last.errorMessage) || "Incomplete response");
+			throw new Error(
+				(last?.role === "assistant" && last.errorMessage) ||
+					(last?.role === "assistant" && last.stopReason === "length"
+						? "Memory response was truncated"
+						: "Incomplete response"),
+			);
 		return redact(session.getLastAssistantText() ?? "");
 	} catch (error) {
 		attempt.error = redact(String(error));

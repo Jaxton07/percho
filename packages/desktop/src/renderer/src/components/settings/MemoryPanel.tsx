@@ -57,8 +57,8 @@ function Execution({
 	return (
 		<details className="py-3 text-ui-12">
 			<summary className="cursor-pointer text-ink-2">
-				{t(`memory.${task.kind}`)} · {t(`memory.${task.status}`)} · {date(task.createdAt)} · {task.completed}/
-				{task.total} · {tokens} {t("memory.tokens")}
+				{t(`memory.${task.kind}`)} · {t(`memory.${task.status}`)} · {date(task.createdAt)}
+				{task.total > 0 && ` · ${task.completed}/${task.total}`} · {tokens} {t("memory.tokens")}
 			</summary>
 			<div className="mt-3 flex flex-col items-start gap-2 break-words text-ink-dim select-text">
 				{task.source && (
@@ -89,7 +89,6 @@ function Execution({
 				<p className="whitespace-pre-wrap">
 					{task.error || task.summary || (task.status === "done" && !task.total ? t("memory.empty") : null)}
 				</p>
-				{task.kind === "query" && <span>{t(task.delivered ? "memory.sent" : "memory.unsent")}</span>}
 				{task.changed.length > 0 && (
 					<p>
 						{task.changed.join(" · ")} {task.commit?.slice(0, 10)}

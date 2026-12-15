@@ -111,3 +111,42 @@ it.each(["zh", "en"] as const)(
 		}
 	},
 );
+
+it.each(["zh", "en"] as const)("shows query progress and timeout while waiting (%s)", async (language) => {
+	useI18nStore.getState().setLanguage(language);
+	const task = {
+		id: "query",
+		kind: "query",
+		status: "running",
+		source: { toolCallId: "ask" },
+		createdAt: Date.now() - 5000,
+		attempts: [{ model: "fixture/fast" }],
+	};
+	vi.stubGlobal("pi", { onMemoryChanged: () => () => {}, getMemory: async () => ({ tasks: [task] }) });
+	const div = document.createElement("div");
+	const root = createRoot(div);
+	const tool = {
+		id: "ask",
+		key: "k",
+		name: "memory_query",
+		args: "",
+		output: "",
+		state: "running" as const,
+		memoryTaskId: "query",
+	};
+	try {
+		await act(async () =>
+			root.render(
+				<>
+					<MemoryReceipt tool={tool} />
+					<MemoryReceipt tool={tool} details />
+				</>,
+			),
+		);
+		expect(div.textContent).toContain(language === "zh" ? "正在查证" : "Checking memory");
+		expect(div.textContent).toContain("fixture/fast");
+		expect(div.textContent).toContain(language === "zh" ? "30 分钟" : "30 minutes");
+	} finally {
+		await act(async () => root.unmount());
+	}
+});

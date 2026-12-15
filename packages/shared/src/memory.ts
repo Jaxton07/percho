@@ -1,6 +1,7 @@
 import type { SessionModelRef } from "./session";
 import type { ThinkingLevel } from "./thinking";
 
+export const MEMORY_QUERY_TIMEOUT_MINUTES = 30;
 export const MEMORY_PLAN_ID = "percho-memory-daily";
 export type MemoryKind = "save" | "query" | "consolidate" | "backfill";
 export type MemoryStatus = "queued" | "running" | "paused" | "failed" | "done" | "interrupted";
@@ -40,7 +41,6 @@ export interface MemoryTask {
 	outcomes?: string[];
 	approvedModel?: SessionModelRef;
 	outcome?: "written" | "existing" | "declined";
-	delivered?: boolean;
 	summary?: string;
 	error?: string;
 	completed: number;

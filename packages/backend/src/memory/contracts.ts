@@ -8,7 +8,6 @@ export interface MemoryHost {
 	list: () => Promise<import("@percho/shared").SessionMeta[]>;
 	accessible: (file: string, id: string) => Promise<void>;
 	finished: (task: MemoryTask) => void;
-	bindQuery: (id: string) => (task: MemoryTask) => void;
 }
 export interface MemoryState {
 	settings: MemorySettings;

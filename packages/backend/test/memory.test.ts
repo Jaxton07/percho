@@ -221,15 +221,17 @@ test("deep research is read-only and returns exactly once to the requesting sess
 		]);
 	});
 	await send("history?");
-	await vi.waitFor(
-		() =>
-			expect(
-				fake.stream.mock.calls.some(([, ctx]) => JSON.stringify(ctx.messages).includes("Evidence E09")),
-			).toBe(true),
-		{ timeout: 3000 },
-	);
 	expect(getCurrentTools(outputs[0].messages).map((t) => t.name)).not.toContain("write");
-	await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0].delivered).toBe(true));
+	const task = (await backend.getMemory()).tasks[0];
+	expect(task.status).toBe("done");
+	expect(fake.stream).toHaveBeenCalledTimes(3);
+	expect(fake.stream.mock.calls[2][1].messages.at(-1)).toMatchObject({
+		role: "toolResult",
+		toolName: "memory_query",
+		isError: false,
+		content: [{ type: "text", text: expect.stringContaining("Evidence E09") }],
+		details: { memoryTaskId: task.id },
+	});
 });
 
 test("preview is local, daily windows skip disabled time and completed history is not reprocessed", async () => {
@@ -628,46 +630,109 @@ test("scheduled recovery waits for the scheduler lock and settles its original r
 	expect((await backend.getSchedule()).plans[0].status).toBe("active");
 	expect((await backend.getMemory()).tasks).toHaveLength(1);
 });
-test.each(["stop", "reopen"])("a late query cannot wake a replacement turn after %s", async (action) => {
-	await command("enable");
-	const send = await chat();
-	let release!: () => void;
-	const gate = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	fake.stream.mockImplementation(async (_model, ctx: Context) => {
-		if (getCurrentTools(ctx.messages).some((t) => t.name === "session_read")) {
-			await gate;
-			return reply([{ type: "text", text: "late evidence" }]);
+test.each(["stop", "timeout", "disable"])(
+	"query progress and cancellation during %s prevent a late reply",
+	async (action) => {
+		await command("enable");
+		const { sessionId } = await backend.createSession({ cwd, provider: "fixture", modelId: "fast" });
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let keeperSignal: AbortSignal | undefined;
+		const progress: unknown[] = [];
+		const off = backend.onEvent((id, event) => {
+			if (id === sessionId && event.type === "tool_execution_update") progress.push(event.partialResult);
+		});
+		fake.stream.mockImplementation(async (_model, ctx: Context, opts) => {
+			if (getCurrentTools(ctx.messages).some((t) => t.name === "session_read")) {
+				keeperSignal = opts.signal;
+				await gate;
+				return reply([{ type: "text", text: "late evidence" }]);
+			}
+			if (ctx.messages.some((m) => m.role === "toolResult")) return reply();
+			return reply([
+				{ type: "toolCall", name: "memory_query", id: "late", arguments: { content: "Earlier?" } },
+			]);
+		});
+		const timers = vi.spyOn(globalThis, "setTimeout");
+		try {
+			await backend.prompt(sessionId, "history?");
+			await vi.waitFor(() => expect(keeperSignal).toBeDefined(), { timeout: 5000 });
+			const task = (await backend.getMemory()).tasks[0];
+			expect(task.status).toBe("running");
+			expect(progress).toContainEqual(expect.objectContaining({ details: { memoryTaskId: task.id } }));
+			expect(fake.stream).toHaveBeenCalledTimes(2);
+			if (action === "stop") await backend.abort(sessionId);
+			else if (action === "disable") await command("disable");
+			else {
+				const timer = timers.mock.calls.find(([, ms]) => ms === 30 * 60_000);
+				if (!timer) throw new Error("Missing query timeout");
+				timer[0]();
+			}
+			await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0].status).toBe("interrupted"));
+			expect(keeperSignal?.aborted).toBe(true);
+			if (action !== "stop") {
+				await vi.waitFor(() => expect(fake.stream).toHaveBeenCalledTimes(3));
+				expect(fake.stream.mock.calls[2][1].messages.at(-1)).toMatchObject({
+					role: "toolResult",
+					isError: true,
+					details: { memoryTaskId: task.id },
+					content: [
+						{
+							type: "text",
+							text: expect.stringContaining(action === "timeout" ? "30 minutes" : "cancelled"),
+						},
+					],
+				});
+			}
+		} finally {
+			timers.mockRestore();
+			release();
+			off();
 		}
-		if (ctx.messages.some((m) => m.role === "toolResult")) return reply();
-		return reply([
-			{ type: "toolCall", name: "memory_query", id: "late", arguments: { content: "Earlier?" } },
-		]);
-	});
-	try {
+		await vi.waitFor(
+			async () => expect((await backend.getMemory()).tasks[0].attempts[0].endedAt).toBeDefined(),
+			{ timeout: 5000 },
+		);
+		expect((await backend.getMemory()).tasks[0].status).toBe("interrupted");
+		expect(
+			fake.stream.mock.calls.some(([, ctx]) => JSON.stringify(ctx.messages).includes("late evidence")),
+		).toBe(false);
+	},
+);
+
+test.each(["empty", "failed"])(
+	"keeper failure (%s) reaches the requesting turn as a tool error",
+	async (failure) => {
+		await command("enable");
+		const send = await chat();
+		fake.stream.mockImplementation((_model, ctx: Context) => {
+			if (getCurrentTools(ctx.messages).some((t) => t.name === "session_read")) {
+				if (failure === "failed") throw new Error("Model unavailable");
+				return reply([{ type: "text", text: "  " }]);
+			}
+			if (ctx.messages.some((m) => m.role === "toolResult")) return reply();
+			return reply([
+				{ type: "toolCall", name: "memory_query", id: "failed", arguments: { content: "evidence?" } },
+			]);
+		});
 		await send("history?");
-		const [source] = await backend.listAllSessions();
-		if (action === "stop") {
-			await backend.abort(source.sessionId);
-			await send("new turn");
-		} else {
-			if (!source.sessionFile) throw new Error("Missing source file");
-			expect((await backend.closeSession(source.sessionId)).closed).toBe(true);
-			await backend.openSession(source.sessionFile);
-		}
-	} finally {
-		release();
-	}
-	await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0]?.status).toBe("done"), {
-		timeout: 5000,
-	});
-	await backend.listAllSessions();
-	expect((await backend.getMemory()).tasks[0].delivered).toBeFalsy();
-	expect(
-		fake.stream.mock.calls.some(([, ctx]) => JSON.stringify(ctx.messages).includes("late evidence")),
-	).toBe(false);
-});
+		const task = (await backend.getMemory()).tasks[0];
+		expect(task.status).toBe("failed");
+		if (!task.source) throw new Error("Missing source");
+		expect(JSON.stringify(await backend.getSessionMessages(task.source.sessionId))).toContain(
+			JSON.stringify({ memoryTaskId: task.id }).slice(1, -1),
+		);
+		expect(fake.stream).toHaveBeenCalledTimes(3);
+		expect(fake.stream.mock.calls[2][1].messages.at(-1)).toMatchObject({
+			role: "toolResult",
+			isError: true,
+			details: { memoryTaskId: task.id },
+			content: [{ type: "text", text: expect.stringContaining(task.error) }],
+		});
+	},
+);
 
 test("tool evidence includes subagent reports only during enabled periods; paging excludes late arrivals", async () => {
 	await command("enable");

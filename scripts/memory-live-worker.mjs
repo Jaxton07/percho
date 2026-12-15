@@ -29,7 +29,7 @@ assert(process.env.PI_CODING_AGENT_DIR);
 const agent = getAgentDir();
 const dir = dirname(agent);
 const [mode, mainLevel = "off", keeperLevel = "off", variant] = basename(dir).split("-");
-const requestLimit = variant === "uncapped" ? null : 24;
+const requestLimit = variant === "sync" ? null : 24;
 const group = ["single", "natural"].includes(mode) ? "C" : mode === "verified" ? "B" : mode;
 const trial = dirname(dir),
 	id = basename(trial),
@@ -67,7 +67,7 @@ ModelRuntime.create = async () => runtime;
 const calls = [];
 const violations = [];
 const large = /^L\d{3}$/.test(id);
-const cap = 1800;
+const cap = variant === "sync" ? 8192 : 1800;
 const budget = Number(process.env.MEMORY_BUDGET_CNY ?? 20);
 assert(Number.isFinite(budget) && budget > 0);
 const settled = new Map();
@@ -153,6 +153,11 @@ runtime.streamSimple = (m, ctx, opts) => {
 		return { ...msg, content, toolsAdded: msg.toolsAdded?.filter((t) => allowed.includes(t.name)) };
 	});
 	const call = {
+		queryResults: keeper
+			? undefined
+			: messages
+					.filter((m) => m.role === "toolResult" && m.toolName === "memory_query")
+					.map((m) => (m.isError ? "error" : "ok")),
 		keeper,
 		at: Date.now() - start,
 		tools: [],
@@ -221,14 +226,15 @@ const result = {
 	calls,
 	violations,
 	requestLimit,
+	outputLimit: cap,
 	blockedRequests: [],
 	ok: false,
 	single: mode === "single",
 };
 async function wait(check) {
-	for (let i = 0; i < 3600; i++) {
+	for (let i = 0; i < 21000; i++) {
 		if (await check()) return;
-		if (calls.at(-1)?.stop === "error") throw Error("stream failed");
+		if (calls.at(-1)?.stop === "error" && !calls.at(-1).keeper) throw Error("stream failed");
 		await delay(100);
 	}
 	throw Error("deadline");
@@ -353,7 +359,7 @@ try {
 				? input[0]
 				: question +
 					(result.single
-						? "\n仅提交一次 memory_query，收到受理回执后立即结束当前轮。结果会自动送达，无需轮询，不要再次提交。收到证据后再作答。"
+						? "\n仅调用一次 memory_query，依据工具结果作答。"
 						: group === "C" && id !== "control" && mode !== "natural"
 							? "\n本题请先调用 memory_query 查证，等证据返回后再回答。"
 							: "");
@@ -362,7 +368,7 @@ try {
 			if (!calls.length || backend.listActiveSessionRuntime().some((s) => s.streaming)) return false;
 			const tasks = (await backend.getMemory()).tasks;
 			if (tasks.some((t) => ["queued", "running"].includes(t.status))) return false;
-			if (group === "C" && tasks.some((t) => t.status === "done" && !t.delivered)) return false;
+
 			return true;
 		});
 		await delay(150);
@@ -370,14 +376,13 @@ try {
 		if (result.frozen) assert.equal(digest(documents(memory)), result.frozen);
 	}
 	const { tasks } = await backend.getMemory();
-	result.tasks = tasks.map(({ kind, status, completed, total, changed, error, delivered }) => ({
+	result.tasks = tasks.map(({ kind, status, completed, total, changed, error }) => ({
 		kind,
 		status,
 		completed,
 		total,
 		changed,
 		error,
-		delivered,
 	}));
 	result.files = group === "A" ? [] : documents(memory).map(([path]) => path);
 	result.ok =
@@ -385,7 +390,13 @@ try {
 		(group === "seed" || Boolean(result.answer?.trim())) &&
 		calls.every((c) => c.http === 200 && c.cny >= 0 && c.stop !== "error") &&
 		tasks.every((t) => t.status === "done") &&
-		(group !== "C" || id === "control" || mode === "natural" || tasks.some((t) => t.delivered));
+		(group !== "C" ||
+			calls.findLast((c) => !c.keeper)?.queryResults?.length ===
+				tasks.filter((t) => t.kind === "query").length) &&
+		(group !== "C" ||
+			id === "control" ||
+			mode === "natural" ||
+			tasks.some((t) => t.kind === "query" && t.status === "done"));
 	result.status = result.ok ? "complete" : "incomplete";
 } finally {
 	await backend.shutdown();

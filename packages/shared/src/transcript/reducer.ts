@@ -664,6 +664,20 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "tool_execution_update":
 			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) return state;
 			return withStreaming(state, (streaming) => {
+				if (event.toolName === "memory_query") {
+					const memoryTaskId = readMemoryTaskId(
+						event.toolName,
+						(event.partialResult as { details?: unknown } | null)?.details,
+					);
+					if (memoryTaskId)
+						return {
+							...streaming,
+							tools: patchStreamingTool(streaming.tools, event.toolCallId, (tool) => ({
+								...tool,
+								memoryTaskId,
+							})),
+						};
+				}
 				const delta = extractExecutionDelta(event.partialResult);
 				const placement = streaming.subagentByToolCallId[event.toolCallId];
 				const progress = placement
@@ -803,7 +817,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
 			const details = (event.result as { details?: unknown } | undefined)?.details;
-			const memoryTaskId = !event.isError && readMemoryTaskId(event.toolName, details);
+			const memoryTaskId = readMemoryTaskId(event.toolName, details);
 			const chart = event.toolName === "show_chart" && !event.isError ? readChartDetails(details) : null;
 			const receipt =
 				event.toolName === ASK_USER_TOOL_NAME && !event.isError ? readAskUserReceipt(details) : null;

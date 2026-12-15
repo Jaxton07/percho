@@ -46,8 +46,7 @@ const { cases } = large
 	: JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"]));
 const ids = [...new Set(process.argv.slice(2))];
 const uncapped = process.env.UNCAPPED_RECALL === "1";
-if (uncapped)
-	assert(large === "natural" && ids.length === 1, "Uncapped runs require one natural recall case");
+if (uncapped) assert(large === "natural", "Uncapped runs require natural recall cases");
 assert(
 	ids.length && ids.every((id) => cases.some((c) => c.id === id) && !["T12", "T13", "T14"].includes(id)),
 );
@@ -121,7 +120,9 @@ async function trial(id) {
 	if (large) {
 		await run(
 			id,
-			large === "direct" ? `B-${pair.split("-")[0]}-off` : `${large}-${pair}${uncapped ? "-uncapped" : ""}`,
+			large === "direct"
+				? `B-${pair.split("-")[0]}-off`
+				: `${large}-${pair}${uncapped ? "-sync" : "-syncLimited"}`,
 		);
 		return;
 	}
