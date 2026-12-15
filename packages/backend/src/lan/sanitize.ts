@@ -206,7 +206,7 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 		return { ...rest, images: placeholderImages(message.images) };
 	}
 	if (message.role === "assistant") {
-		const { sourceText: _st, ...rest } = message;
+		const { sourceText: _st, markdownImages: _snapshots, ...rest } = message;
 		return {
 			...rest,
 			tools: rest.tools.map(({ chart: _chart, askUser: _askUser, fullSessionOnly, ...tool }) =>

@@ -216,6 +216,7 @@ export interface SessionUserMessage extends SessionBaseMessage {
 
 /** 历史 assistant 消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export interface SessionAssistantMessage extends SessionBaseMessage {
+	markdownImages?: import("./chat-media").MarkdownImages;
 	role: "assistant";
 	/** 模型请求实测统计；undefined = 缺失，null = 同一回复拆出的额外展示片段，不重复计量。 */
 	generation?: ModelGenerationStats | null;

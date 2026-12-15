@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
-import { type MediaInfo, mediaType } from "@percho/shared";
+import { resizeImage } from "@earendil-works/pi-coding-agent";
+import { type MediaChunk, type MediaInfo, type MediaRequest, mediaType } from "@percho/shared";
 import { resolvePathTarget } from "../path-target";
 
 function matches(mime: string, bytes: Buffer) {
 	const text = bytes.toString("latin1");
 	switch (mime) {
+		case "image/bmp":
+			return text.startsWith("BM");
 		case "image/png":
 			return text.startsWith("\x89PNG\r\n\x1a\n");
 		case "image/jpeg":
@@ -92,7 +95,57 @@ export async function mediaBytes(
 		await handle.close();
 	}
 }
-export async function readMediaFile(cwd: string, request: FileRequest) {
+// Limit concurrent decoders even for a reply containing many images.
+let resizing = Promise.resolve();
+async function thumbnail(load: () => Promise<Buffer>, mime: string) {
+	const work = resizing.then(async () => {
+		const image = await resizeImage(await load(), mime, {
+			maxWidth: 480,
+			maxHeight: 480,
+			maxBytes: 192 * 1024,
+		});
+		if (image && image.data.length <= 262144 && /^image\/(jpeg|png|webp|gif|bmp)$/.test(image.mimeType))
+			return `data:${image.mimeType};base64,${image.data}`;
+	});
+	resizing = work.then(
+		() => {},
+		() => {},
+	);
+	return work.catch(() => undefined);
+}
+export async function readMediaFile(
+	cwd: string,
+	request: MediaRequest,
+	readAsset?: (digest: string) => Promise<{ bytes: Buffer; mimeType: string }>,
+): Promise<MediaChunk> {
+	const { asset, target, version, offset } = request;
+	if (asset !== undefined) {
+		if (!readAsset || !/^[a-f0-9]{64}$/.test(asset) || (version !== undefined && version !== asset))
+			throw Error("Denied");
+		const { bytes, mimeType: mime } = await readAsset(asset);
+		if (mime !== mediaType(target) || !mime.startsWith("image/")) throw Error("Unsupported");
+		const info = { size: bytes.length, mime, version: asset };
+		if (offset === undefined)
+			return request.thumbnail ? { ...info, thumbnail: await thumbnail(async () => bytes, mime) } : info;
+		if (version !== asset || !Number.isSafeInteger(offset) || offset < 0 || offset >= bytes.length)
+			throw Error("Invalid range");
+		return { ...info, data: bytes.subarray(offset, offset + 512 * 1024).toString("base64") };
+	}
 	const { info, bytes } = await mediaBytes(cwd, request);
+	if (
+		request.thumbnail &&
+		offset === undefined &&
+		info.mime.startsWith("image/") &&
+		info.size <= 10 * 1024 * 1024
+	) {
+		return {
+			...info,
+			thumbnail: await thumbnail(async () => {
+				const { bytes } = await mediaBytes(cwd, { target, version: info.version, offset: 0 }, info.size);
+				if (!bytes || bytes.length !== info.size) throw Error("Truncated");
+				return bytes;
+			}, info.mime),
+		};
+	}
 	return { ...info, data: bytes?.toString("base64") };
 }

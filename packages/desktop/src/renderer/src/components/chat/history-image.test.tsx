@@ -117,22 +117,16 @@ describe("历史图片：外盒几何与三态占位（阶段 3 接线后）", (
 		expect(withClass(html, mode.box)).toHaveLength(1);
 	});
 
-	it("show_image 多图分档：2–3 张 96 / 4–6 张 80 / 7–9 张 64，占位不改变外盒", () => {
-		const expected = [
-			{ count: 3, box: "h-24 w-24" },
-			{ count: 6, box: "h-20 w-20" },
-			{ count: 9, box: "h-16 w-16" },
-		];
-		for (const { count, box } of expected) {
+	it("show_image 多图分档保留完整图片并预留行高", () => {
+		for (const count of [2, 3, 4, 6, 9]) {
+			const mode = modeForImageCount(count);
+			expect(mode.box).toContain(count === 2 ? "h-44" : count === 3 ? "h-32" : "h-24");
+			expect(mode.img).toContain("object-contain");
 			const html = renderImageMessage(count);
-			expect(withClass(html, box)).toHaveLength(count);
+			expect(withClass(html, mode.box)).toHaveLength(count);
 			expect(imgTags(html)).toHaveLength(0);
 		}
-		expect(modeForImageCount(2).box).toBe("h-24 w-24");
-		expect(modeForImageCount(4).box).toBe("h-20 w-20");
-		expect(modeForImageCount(7).box).toBe("h-16 w-16");
 	});
-
 	it("就绪态：img 只指向缩略图 blob，带 lazy/async（spec P2）", () => {
 		const html = renderToStaticMarkup(
 			createElement(HistoryImageSurface, {

@@ -3,15 +3,14 @@ import { useEffect, useState } from "react";
 import { getPi } from "../../../api";
 import { pushToast } from "../../../stores/toasts";
 
-export function useResource(sessionId: string, target: string) {
+export function useResource(sessionId: string, target: string, asset?: string) {
 	const remote = environmentEntityRef(sessionId).environment.kind === "ssh";
 	const [ticket, set] = useState<MediaTicket | null>(null);
 	const [error, fail] = useState<MediaProblem | "">("");
-	const [run, start] = useState({ choose: false, load: false });
+	const [run, start] = useState({ choose: false });
 	useEffect(() => {
 		let active = true,
-			url: string | undefined,
-			timer: ReturnType<typeof setTimeout>;
+			url: string | undefined;
 		const release = (url: string) =>
 			void getPi()
 				.mediaAction({ url, action: "release" })
@@ -20,7 +19,12 @@ export function useResource(sessionId: string, target: string) {
 		fail("");
 		async function prepare() {
 			try {
-				let value = await getPi().prepareMedia({ sessionId, target, choose: run.choose });
+				const value = await getPi().prepareMedia({
+					sessionId,
+					target,
+					choose: run.choose,
+					...(asset ? { asset } : {}),
+				});
 				if (!value || "problem" in value) {
 					if (active) fail(value?.problem ?? "denied");
 					return;
@@ -31,18 +35,6 @@ export function useResource(sessionId: string, target: string) {
 				}
 				url = value.url;
 				set(value);
-				if (!run.load || value.ready) return;
-				value = await getPi().mediaAction({ url, action: "load" });
-				while (active && value && !value.failed) {
-					set(value);
-					if (value.ready) return;
-					await new Promise<void>((resolve) => {
-						timer = setTimeout(resolve, 180);
-					});
-					if (!active) return;
-					value = await getPi().mediaAction({ url, action: "status" });
-				}
-				throw Error("Transfer failed");
 			} catch {
 				if (active) fail("failed");
 			}
@@ -50,10 +42,9 @@ export function useResource(sessionId: string, target: string) {
 		void prepare();
 		return () => {
 			active = false;
-			clearTimeout(timer);
 			if (url) release(url);
 		};
-	}, [sessionId, target, run]);
+	}, [sessionId, target, run, asset]);
 	const save = () => {
 		if (ticket)
 			void getPi()
@@ -65,7 +56,6 @@ export function useResource(sessionId: string, target: string) {
 		error,
 		remote,
 		replaced: run.choose,
-		loading: run.load && !error && !ticket?.ready,
 		start,
 		save,
 		fail,

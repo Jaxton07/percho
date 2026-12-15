@@ -3,12 +3,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Markdown } from "./Markdown";
+import { SavedPictures } from "./media/MediaMessage";
 
 const api = vi.hoisted(() => ({
 	platform: "darwin",
 	webPreview: vi.fn(async () => null),
 	prepareMedia: vi.fn(async ({ target }: { target: string }) => ({
-		ready: true,
 		url: "percho-media://resource/abc",
 		mime:
 			target.endsWith(".wav") || target.endsWith(".mp3")
@@ -43,6 +43,10 @@ async function show(text: string, streaming = false, isolated = false) {
 }
 it.each([
 	["- [photo.jpg](", true],
+	["![封面](./封面.png", true],
+	["[封面](./封面.png", true],
+	["![成片](./成片.mp4", true],
+	["[片段](./成片.mp4#t=2", true],
 	["[clip](file:///project/clip.mp4", true],
 	["[docs](", false],
 ] as const)(
@@ -55,6 +59,56 @@ it.each([
 		expect(api.webPreview).not.toHaveBeenCalled();
 	},
 );
+
+it("recognizes standalone project media with either Markdown link syntax", async () => {
+	await show("[横版](./wide.png)\n\n![竖版](./tall.png)\n![成片](./a.mp4)\n![配乐](./b.wav)");
+	expect(host.querySelectorAll(".media-gallery img")).toHaveLength(2);
+	expect(host.querySelectorAll("video")).toHaveLength(1);
+	expect(host.querySelectorAll("audio")).toHaveLength(1);
+	expect(api.prepareMedia).toHaveBeenCalledTimes(4);
+});
+
+it("does not promote image links in prose, code, web links or isolated messages", async () => {
+	await show("参考 [附件](./a.png)。\n\n`[示例](./b.png)`\n\n[网页](https://example.org/c.png)");
+	expect(host.querySelector('a[href="./a.png"]')).toBeTruthy();
+	await show("[附件](./a.png)\n\n![成片](./a.mp4)", false, true);
+	expect(api.prepareMedia).not.toHaveBeenCalled();
+});
+
+it("opens a timestamp without a matching player on demand at the requested position", async () => {
+	await show("[片段](./a.mp4#t=2.5)");
+	expect(api.prepareMedia).not.toHaveBeenCalled();
+	await act(async () => host.querySelector<HTMLButtonElement>(".media-inline-play")?.click());
+	expect(api.prepareMedia).toHaveBeenCalledWith(expect.objectContaining({ target: "./a.mp4" }));
+	const video = document.querySelector("dialog video");
+	if (!(video instanceof HTMLVideoElement)) throw Error("Missing clip");
+	Object.defineProperty(video, "duration", { value: 10 });
+	await act(() => {
+		video.dispatchEvent(new Event("loadedmetadata"));
+	});
+	expect(video.currentTime).toBe(2.5);
+});
+
+it("opens the selected occurrence when the same image appears twice", async () => {
+	await show("![a](./a.png) ![b](./a.png)");
+	await act(() => host.querySelectorAll<HTMLButtonElement>(".media-gallery .media-picture")[1]?.click());
+	expect(document.querySelector("[data-image-preview]")?.textContent).toContain("2 / 2");
+});
+
+it("renders every stream prefix without preparing an incomplete media destination", async () => {
+	const answer = "[图](./a.png)\n![片](./b.mp4)\n[音](./c.wav)\n\n来源：[文档](https://example.org)";
+	for (let i = 1; i <= answer.length; i++) {
+		const text = answer.slice(0, i);
+		api.prepareMedia.mockClear();
+		// Mount at each cut so smooth streaming cannot skip a partial destination.
+		await act(async () =>
+			root.render(<Markdown key={i} text={text} sessionId="test" cwd="/project" streaming />),
+		);
+		for (const [request] of api.prepareMedia.mock.calls) expect(text).toContain(`(${request.target})`);
+	}
+	expect(host.querySelectorAll("video,audio,.media-picture img")).toHaveLength(3);
+	expect(api.webPreview).not.toHaveBeenCalled();
+});
 
 it("activates the video only after its leading link closes", async () => {
 	await show("[Watch](./clip.mp4");
@@ -210,4 +264,102 @@ it("keeps an inline video mounted while the final keyframes are grouped", async 
 	await show(text);
 	expect(host.querySelector("video")).toBe(film);
 	expect(host.querySelectorAll(".media-stills img")).toHaveLength(1);
+});
+
+it.each(["\n", "  \n", "\n\n"])("embeds media on its own line after a label (%j)", async (separator) => {
+	const path = "/project/Percho-做你所想如你所愿.mp4";
+	await show(`**视频**（约 104 MB）${separator}[视频](<${path}>)\n[配乐](./music.mp3)\n以上是全部内容。`);
+	expect(host.querySelector("video")).toBeTruthy();
+	expect(host.querySelector("audio")).toBeTruthy();
+	expect(host.textContent).toContain("104 MB");
+	expect(host.textContent).toContain("以上是全部内容");
+	expect(api.prepareMedia).toHaveBeenCalledTimes(2);
+});
+it("embeds media in list items and activates inline references only on demand", async () => {
+	await show("- [Watch](./a.mp4)\n- [Listen](./b.mp3)\n\n回看 [片段](./c.mp4)。");
+	expect(host.querySelectorAll("video")).toHaveLength(1);
+	expect(host.querySelectorAll("audio")).toHaveLength(1);
+	expect(api.prepareMedia).toHaveBeenCalledTimes(2);
+	await act(async () => host.querySelector<HTMLButtonElement>(".media-inline-play")?.click());
+	expect(document.querySelector("dialog video")).toBeTruthy();
+	expect(api.prepareMedia).toHaveBeenCalledTimes(3);
+});
+it("keeps explicit keyframes on adjacent lines with their player", async () => {
+	await show("成片\n[视频](./a.mp4)\n![封面](./frame.png) [00:02](./a.mp4#t=2)");
+	expect(host.querySelectorAll(".media-stage video")).toHaveLength(1);
+	expect(host.querySelectorAll(".media-stills img")).toHaveLength(1);
+	expect(host.querySelectorAll(".media-stills [data-time]")).toHaveLength(1);
+});
+
+it("groups adjacent standalone pictures without consuming the following movie", async () => {
+	await show("![横版](./wide.png)\n\n![竖版](./tall.png)\n\n[成片](./a.mp4)");
+	expect(host.querySelectorAll(".media-gallery img")).toHaveLength(2);
+	expect(host.querySelector("video")).toBeTruthy();
+	await act(() => host.querySelector<HTMLButtonElement>(".media-gallery .media-picture")?.click());
+	expect(document.querySelector("[data-image-preview]")?.textContent).toContain("1 / 2");
+});
+
+it("binds the saved image to the matching path even when Markdown encodes the filename", async () => {
+	await act(async () =>
+		root.render(
+			<SavedPictures.Provider value={[{ path: "./封面.png", asset: "a".repeat(64) }]}>
+				<Markdown sessionId="test" cwd="/project" text={"[A](./封面.png)\n\n![B](./other/封面.png)"} />
+			</SavedPictures.Provider>,
+		),
+	);
+	expect(api.prepareMedia.mock.calls[0]?.[0]).toMatchObject({ asset: "a".repeat(64) });
+	expect(api.prepareMedia.mock.calls[1]?.[0]).not.toHaveProperty("asset");
+	expect(host.querySelectorAll("img")).toHaveLength(2);
+});
+
+it("samples only visible videos, keeps the main playhead still and releases generated previews", async () => {
+	let enter = () => {};
+	const original = window.IntersectionObserver;
+	class Visible extends original {
+		constructor(callback: IntersectionObserverCallback) {
+			super(callback);
+			this.observe = (target) => {
+				if (target.classList.contains("media-stage"))
+					enter = () => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
+			};
+		}
+	}
+	vi.stubGlobal("IntersectionObserver", Visible);
+	let ids = 0;
+	const create = vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:test-${++ids}`);
+	const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+	const canvas = vi
+		.spyOn(HTMLCanvasElement.prototype, "getContext")
+		.mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+	const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(new Blob()));
+	const make = vi.spyOn(document, "createElement");
+	try {
+		await show("[Movie](./movie.mp4)");
+		const film = host.querySelector("video");
+		const decoder = make.mock.results
+			.map((r) => r.value)
+			.find((el): el is HTMLVideoElement => el instanceof HTMLVideoElement && el !== film);
+		expect(film).toBeTruthy();
+		expect(decoder).not.toBe(film);
+		if (!decoder || !film) throw Error("missing video");
+		expect(decoder.src).toBe("");
+		Object.defineProperties(decoder, {
+			duration: { value: 60 },
+			videoWidth: { value: 1920 },
+			videoHeight: { value: 1080 },
+		});
+		enter();
+		const sample = decoder;
+		await act(async () => {
+			sample.dispatchEvent(new Event("loadedmetadata"));
+			for (let i = 0; i < 4; i++) sample.dispatchEvent(new Event("seeked"));
+		});
+		expect(host.querySelectorAll(".media-stills img")).toHaveLength(4);
+		expect(film.currentTime).toBe(0);
+		expect(film.getAttribute("poster")).toContain("blob:test-");
+		await show("done");
+		expect(revoke).toHaveBeenCalledTimes(4);
+	} finally {
+		for (const spy of [create, revoke, canvas, encode, make]) spy.mockRestore();
+	}
 });

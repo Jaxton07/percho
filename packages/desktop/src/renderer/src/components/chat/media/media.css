@@ -127,12 +127,13 @@
 	container-type: inline-size;
 	margin-block: 12px;
 }
-.media-grid {
+.media-stage:has(> .media-stills) {
 	display: grid;
 	grid-template-columns: minmax(0, 2.07fr) minmax(0, 1fr);
 	gap: 8px;
 }
-.media-grid .media-film {
+.media-stage:has(> .media-stills) .media-film {
+	width: 100%;
 	margin: 0;
 }
 .media-stills {
@@ -179,14 +180,14 @@
 	font-size: var(--text-ui-11);
 }
 @container (width > 610px) {
-	.media-grid:has(.media-stills > :nth-child(3)) {
+	.media-stage:has(> .media-stills):has(.media-stills > :nth-child(3)) {
 		/* Balance the two thumbnail rows and their 8px gap against the 16:9 player. */
 		grid-template-columns: calc(50% - 1px) minmax(0, 1fr);
 	}
 	.media-stills:has(> :nth-child(3)) {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
-	.media-grid:has(.media-stills > :nth-child(5)) {
+	.media-stage:has(> .media-stills):has(.media-stills > :nth-child(5)) {
 		grid-template-columns: minmax(0, 1fr);
 	}
 	.media-stills:has(> :nth-child(5)) {
@@ -194,7 +195,7 @@
 	}
 }
 @container (width <= 610px) {
-	.media-grid {
+	.media-stage:has(> .media-stills) {
 		display: block;
 	}
 	.media-stills {
@@ -243,4 +244,33 @@
 .media-card button:hover,
 .media-file button:hover {
 	color: var(--color-accent);
+}
+.media-gallery {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-block: 12px;
+}
+.media-gallery > div {
+	min-width: 0;
+	flex: 0 1 auto;
+	max-width: calc(50% - 4px);
+}
+.media-gallery .media-picture img {
+	height: auto;
+	width: auto;
+	max-height: 176px;
+	max-width: 100%;
+}
+
+.media-film[data-remote-idle="true"] {
+	background: #19191c;
+}
+.media-film[data-remote-idle="true"] > button span {
+	display: block;
+	padding: 0 20px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }

@@ -129,6 +129,7 @@ export function messagesToUIMessages(
 		}));
 		const assistant: UIMessage = {
 			kind: "assistant",
+			...(m.markdownImages ? { markdownImages: m.markdownImages } : {}),
 			...(m.generation !== undefined ? { generation: m.generation } : {}),
 			id,
 			text,

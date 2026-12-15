@@ -105,7 +105,8 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 		const tools = declarations(first);
 		const description = (name: string) => tools.find((t) => t.name === name)?.description;
 		expect(root(first)).toBe(docs);
-		expect(tools).toHaveLength(24);
+		expect(tools).toHaveLength(23);
+		expect(tools.map((t) => t.name)).not.toContain("show_image");
 		expect(tools.map((t) => t.name)).toEqual(
 			expect.arrayContaining([
 				"read",
@@ -126,7 +127,6 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 				"propose_schedule",
 				"end_schedule",
 				"report_schedule_failure",
-				"show_image",
 				"show_chart",
 				"ask_user",
 				"todo",

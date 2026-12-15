@@ -7,6 +7,7 @@ import {
 	CHANNEL_TABLE,
 	environmentEntityRef,
 	environmentInvocation,
+	type MediaChunk,
 	type MediaInfo,
 	type MediaProblem,
 	type MediaTicket,
@@ -15,7 +16,7 @@ import {
 import { app, dialog, type IpcMainInvokeEvent, protocol, session, shell } from "electron";
 import { environmentRouter } from "./environment-router";
 import { mediaResponse } from "./media";
-import { RemoteMediaCache, type Transfer } from "./remote-media";
+import { RemoteMediaCache } from "./remote-media";
 
 type Resource = {
 	owner: number;
@@ -25,18 +26,14 @@ type Resource = {
 	selected: boolean;
 	remote: boolean;
 	key: string;
-	transfer?: Transfer;
-	failed?: boolean;
+	asset?: string;
+	thumbnail?: string;
 };
 const resources = new Map<string, Resource>();
-let cache: RemoteMediaCache;
-function release(url: string, r: Resource) {
-	if (!resources.delete(url)) return;
-	if (r.transfer) cache.release(r.key);
-}
+const cache = new RemoteMediaCache();
 export function forgetMedia(sessionId: string) {
-	for (const [url, r] of resources) if (r.sessionId === sessionId) release(url, r);
-	cache?.purge(`${sessionId}\0`);
+	for (const [url, r] of resources) if (r.sessionId === sessionId) resources.delete(url);
+	cache.purge(`${sessionId}\0`);
 }
 function displayName(target: string) {
 	const name = target.split(/[\\/]/).pop() || "media";
@@ -51,19 +48,34 @@ function ticket(url: string, r: Resource): MediaTicket {
 		...r.info,
 		name: r.selected ? basename(r.target) : displayName(r.target),
 		url,
-		ready: !r.remote || !!r.transfer?.complete,
-		received: r.transfer?.received ?? 0,
-		failed: r.failed,
+		...(r.thumbnail ? { thumbnail: r.thumbnail } : {}),
 	};
 }
-async function remoteRead(sessionId: string, target: string, version?: string, offset?: number) {
+async function remoteRead(
+	{ sessionId, target, asset }: Pick<Resource, "sessionId" | "target" | "asset">,
+	version?: string,
+	offset?: number,
+) {
+	const thumbnail = version === undefined && mediaType(target)?.startsWith("image/");
 	const ref = environmentEntityRef(sessionId);
 	const result = (await environmentRouter.invoke(
 		CHANNEL_TABLE.readSessionMedia.channel,
-		environmentInvocation(ref.environment, { sessionId: ref.id, target, version, offset }),
-	)) as MediaInfo & { data?: string };
+		environmentInvocation(ref.environment, {
+			sessionId: ref.id,
+			target,
+			version,
+			offset,
+			...(asset ? { asset } : {}),
+			...(thumbnail ? { thumbnail } : {}),
+		}),
+	)) as MediaChunk;
 	if (
 		!result ||
+		(result.thumbnail !== undefined &&
+			(!thumbnail ||
+				typeof result.thumbnail !== "string" ||
+				result.thumbnail.length > 262180 ||
+				!/^data:image\/(png|jpeg|gif|webp|bmp);base64,[A-Za-z0-9+/]+=*$/.test(result.thumbnail))) ||
 		!Number.isSafeInteger(result.size) ||
 		result.size < 1 ||
 		typeof result.version !== "string" ||
@@ -89,7 +101,12 @@ function owner(event?: IpcMainInvokeEvent) {
 export function mediaHandlers(backend: PiBackend) {
 	return {
 		async prepareMedia(
-			{ sessionId, target, choose }: { sessionId: string; target: string; choose?: boolean },
+			{
+				sessionId,
+				target,
+				choose,
+				asset,
+			}: { sessionId: string; target: string; choose?: boolean; asset?: string },
 			event?: IpcMainInvokeEvent,
 		) {
 			try {
@@ -98,6 +115,14 @@ export function mediaHandlers(backend: PiBackend) {
 					throw Error("Unsupported");
 				const { environment, id } = environmentEntityRef(sessionId);
 				const remote = environment.kind === "ssh";
+				if (
+					asset !== undefined &&
+					(choose ||
+						typeof asset !== "string" ||
+						!/^[a-f0-9]{64}$/.test(asset) ||
+						!mediaType(target)?.startsWith("image/"))
+				)
+					throw Error("Denied");
 				if (choose) {
 					if (remote) throw Error("Denied");
 					const { filePaths } = await dialog.showOpenDialog({ properties: ["openFile"] });
@@ -106,10 +131,12 @@ export function mediaHandlers(backend: PiBackend) {
 						throw Error("Unsupported");
 					target = filePaths[0];
 				}
-				const cwd = remote ? null : backend.mediaDirectory(id, choose);
-				const { size, mime, version } = remote
-					? await remoteRead(sessionId, target)
-					: (await mediaBytes(choose ? null : cwd, { target })).info;
+				const info: MediaChunk = remote
+					? await remoteRead({ sessionId, target, asset })
+					: asset
+						? await backend.readSessionMedia(id, { target, asset })
+						: (await mediaBytes(choose ? null : backend.mediaDirectory(id), { target })).info;
+				const { size, mime, version, thumbnail } = info;
 				if (!event || event.sender.isDestroyed()) return null;
 				const url = `percho-media://resource/${randomUUID()}`;
 				const r = {
@@ -117,6 +144,8 @@ export function mediaHandlers(backend: PiBackend) {
 					sessionId,
 					target,
 					info: { size, mime, version },
+					asset,
+					thumbnail,
 					remote,
 					selected: !!choose,
 					key: `${sessionId}\0${version}`,
@@ -141,29 +170,11 @@ export function mediaHandlers(backend: PiBackend) {
 			const r = resources.get(url);
 			if (!r || r.owner !== owner(event)) return null;
 			if (action === "release") {
-				release(url, r);
+				resources.delete(url);
 				return null;
 			}
 			const { sessionId, target, info } = r;
-			if (action === "load" && r.remote && !r.transfer) {
-				await remoteRead(sessionId, target, info.version);
-				if (!resources.has(url) || r.transfer) return ticket(url, r);
-				r.failed = false;
-				r.transfer = cache.acquire(r.key, info.size, async (offset) => {
-					const part = await remoteRead(sessionId, target, info.version, offset);
-					if (!part.data || part.size !== info.size || part.mime !== info.mime)
-						throw Error("Invalid transfer");
-					const bytes = Buffer.from(part.data, "base64");
-					if (bytes.length > 512 * 1024 || bytes.toString("base64") !== part.data)
-						throw Error("Invalid media chunk");
-					return bytes;
-				});
-				r.transfer.done.catch(() => {
-					r.failed = true;
-					r.transfer = undefined;
-				});
-			}
-			if ((action === "open" || action === "reveal") && !r.remote) {
+			if ((action === "open" || action === "reveal") && !r.remote && !r.asset) {
 				const cwd = backend.mediaDirectory(environmentEntityRef(sessionId).id, r.selected);
 				await mediaBytes(r.selected ? null : cwd, { target, version: info.version });
 				const path = r.selected ? target : resolvePathTarget(target, cwd);
@@ -171,8 +182,8 @@ export function mediaHandlers(backend: PiBackend) {
 				else if (await shell.openPath(path)) throw Error("Unavailable");
 			}
 			if (action === "save") {
-				if (!ticket(url, r).ready) throw Error("Not ready");
-				if (r.remote) await remoteRead(sessionId, target, info.version);
+				if (r.asset && !r.remote) backend.mediaDirectory(environmentEntityRef(sessionId).id);
+				if (r.remote) await remoteRead(r, info.version);
 				const result = await dialog.showSaveDialog({ defaultPath: ticket(url, r).name });
 				if (!result.filePath || result.canceled) return null;
 				const part = `${result.filePath}.${randomUUID()}.part`;
@@ -188,7 +199,7 @@ export function mediaHandlers(backend: PiBackend) {
 					} finally {
 						await file.close();
 					}
-					if (r.remote) await remoteRead(sessionId, target, info.version);
+					if (r.remote) await remoteRead(r, info.version);
 					await rename(part, result.filePath);
 				} finally {
 					await rm(part, { force: true });
@@ -201,16 +212,29 @@ export function mediaHandlers(backend: PiBackend) {
 async function read(backend: PiBackend, url: string, r: Resource, start: number, end: number) {
 	if (!resources.has(url)) throw Error("Expired");
 	const length = end - start + 1;
-	if (r.remote) {
-		if (!r.transfer?.complete) throw Error("Not ready");
-		const file = await open(r.transfer.path, "r");
-		try {
-			const buf = Buffer.alloc(length);
-			const { bytesRead } = await file.read(buf, 0, length, start);
-			return buf.subarray(0, bytesRead);
-		} finally {
-			await file.close();
-		}
+	if (r.remote || r.asset) {
+		const result = await cache.read(r.key, r.info.size, start, end, async (offset) => {
+			const part = r.remote
+				? await remoteRead(r, r.info.version, offset)
+				: await backend.readSessionMedia(environmentEntityRef(r.sessionId).id, {
+						target: r.target,
+						asset: r.asset,
+						version: r.info.version,
+						offset,
+					});
+			if (
+				!part.data ||
+				part.size !== r.info.size ||
+				part.mime !== r.info.mime ||
+				part.version !== r.info.version
+			)
+				throw Error("Invalid transfer");
+			const bytes = Buffer.from(part.data, "base64");
+			if (bytes.toString("base64") !== part.data) throw Error("Invalid media chunk");
+			return bytes;
+		});
+		if (!resources.has(url)) throw Error("Expired");
+		return result;
 	}
 	const cwd = backend.mediaDirectory(environmentEntityRef(r.sessionId).id, r.selected);
 	const { bytes } = await mediaBytes(
@@ -232,12 +256,12 @@ export function registerMediaProtocol(getBackend: () => PiBackend) {
 	} catch {
 		/* The cache may not exist yet. */
 	}
-	cache = new RemoteMediaCache(root);
+
 	app.on("will-quit", () => cache.purge(""));
 	app.on("web-contents-created", (_, sender) => {
 		const id = sender.id;
 		const clean = () => {
-			for (const [url, r] of resources) if (r.owner === id) release(url, r);
+			for (const [url, r] of resources) if (r.owner === id) resources.delete(url);
 		};
 		sender.on("destroyed", clean);
 		sender.on("render-process-gone", clean);
@@ -249,10 +273,10 @@ export function registerMediaProtocol(getBackend: () => PiBackend) {
 	});
 	protocol.handle("percho-media", async (request) => {
 		const r = resources.get(request.url);
-		if (!r || !["GET", "HEAD"].includes(request.method) || !ticket(request.url, r).ready)
-			return new Response(null, { status: 404 });
+		if (!r || !["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 404 });
 		try {
-			if (r.remote) await remoteRead(r.sessionId, r.target, r.info.version);
+			if (r.remote) await remoteRead(r, r.info.version);
+			else if (r.asset) getBackend().mediaDirectory(environmentEntityRef(r.sessionId).id);
 			return mediaResponse(request, r.info, (start, end) => read(getBackend(), request.url, r, start, end));
 		} catch {
 			return new Response(null, { status: 410 });

@@ -97,20 +97,11 @@ const model = createServer(async (request, response) => {
 						type: "function",
 						function: { name: "read", arguments: JSON.stringify({ path: `${project}/noise.png` }) },
 					},
-					{
-						index: 1,
-						id: "show-images",
-						type: "function",
-						function: {
-							name: "show_image",
-							arguments: JSON.stringify({ paths: [`${project}/noise.png`, `${project}/noise.png`] }),
-						},
-					},
 				],
 			});
 			send({}, "tool_calls");
 		} else {
-			send({ content: "REMOTE_IMAGES_COMPLETE" });
+			send({ content: "REMOTE_IMAGES_COMPLETE\n\n![noise](./noise.png)" });
 			send({}, "stop");
 		}
 		response.end("data: [DONE]\n\n");
@@ -155,19 +146,15 @@ async function verifyMaintenance(session, socket, initialInstance) {
 	const legacy = source.map((line) => {
 		const entry = JSON.parse(line);
 		if (entry.type === "session") entry.id = owner;
-		if (
-			entry.type === "message" &&
-			entry.message?.role === "toolResult" &&
-			entry.message.toolName === "show_image"
-		)
-			entry.message.details.images = [
+		if (entry.type === "custom" && entry.customType === "percho-markdown-images")
+			entry.data.payload.images = [
 				{ data: png.toString("base64"), mimeType: "image/png" },
 				{ data: png.toString("base64"), mimeType: "image/png" },
 			];
 		return JSON.stringify(entry);
 	});
 	legacy.push("", "invalid legacy line kept verbatim");
-	const original = Buffer.from(legacy.join("\n") + "\n"),
+	const original = Buffer.from(`${legacy.join("\n")}\n`),
 		hash = createHash("sha256").update(original).digest("hex");
 	await writeFile(file, original, { mode: 0o600, flag: "wx" });
 	const queries = [],
@@ -317,27 +304,31 @@ try {
 		});
 		if (
 			JSON.stringify(messages).includes("REMOTE_IMAGES_COMPLETE") &&
-			!(await client.invoke("getStats", { sessionId: session.sessionId })).streaming
+			messages.some((m) => m.markdownImages?.length)
 		)
 			break;
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
 	if (!modelSawImages || !modelSawRead || !JSON.stringify(messages).includes("REMOTE_IMAGES_COMPLETE"))
 		throw new Error("Image task did not complete");
-	const shown = events.find((payload) => payload.event.toolName === "show_image")?.event.result?.details
-		?.images;
-	if (shown?.length !== 2 || shown.some((image) => image.kind !== "reference" || image.data))
-		throw new Error("show_image did not publish lightweight display references");
+	const shown = messages.flatMap((m) => m.markdownImages ?? []);
+	if (shown.length !== 1 || shown[0].asset !== createHash("sha256").update(png).digest("hex"))
+		throw new Error("Markdown did not publish the expected asset");
 	const baseline = await client.invoke("getSessionBaseline", {
 		sessionId: session.sessionId,
 		imageMode: "references",
 		historyTurns: 4,
 	});
-	const displayed = baseline.transcript.messages.find(
-		(message) => message.kind === "image" && message.images.length === 2,
-	);
-	if (!displayed || displayed.images.some((image) => image.kind !== "reference"))
-		throw new Error("Displayed images missing from the authoritative baseline");
+	const snapshots = baseline.transcript.messages.flatMap((m) => m.markdownImages ?? []);
+	if (snapshots.length !== 1 || snapshots[0].asset !== shown[0].asset)
+		throw new Error("Missing snapshot in baseline");
+	const displayed = {
+		images: snapshots.map(({ asset }) => ({
+			id: `asset:${asset}`,
+			ownerSessionId: session.sessionId,
+			revision: asset,
+		})),
+	};
 	const sourceBefore = createHash("sha256")
 		.update(await readFile(session.sessionFile))
 		.digest("hex");
@@ -390,7 +381,7 @@ try {
 			serverRssKiB: Number(
 				(await readFile(`/proc/${(await cli("status")).pid}/status`, "utf8")).match(/VmRSS:\s+(\d+)/)?.[1],
 			),
-			showImageCount: shown.length,
+			markdownImageCount: shown.length,
 			readImage: true,
 			displayReferences: true,
 			originalImageBytesVerified: true,
