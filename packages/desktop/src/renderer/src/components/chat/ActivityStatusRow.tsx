@@ -7,7 +7,9 @@ import {
 	MAX_PARTICLES,
 	MIN_SWEEP_DURATION,
 	PARTICLE_SPACING,
-	PARTICLES,
+	particleGroups,
+	REVEAL_SPEED,
+	SHOW_PARTICLES,
 	SWEEP_SPEED,
 } from "./activity-status-animation";
 import "./activity-status.css";
@@ -94,7 +96,7 @@ export function ActivityStatusRow({
 		const field = svg.current;
 		const mask = lens.current;
 		const glow = highlight.current;
-		if (!container || !text || !textLabel || !field || !mask || !glow) return;
+		if (!container || !text || !textLabel) return;
 		const epoch = ++generation.current;
 		let animations: Animation[] = [];
 		let particleAnimations: Animation[] = [];
@@ -109,9 +111,11 @@ export function ActivityStatusRow({
 		const expanded = () => details.some((detail) => detail.open);
 		const paused = () => document.hidden;
 		const syncPause = () => {
-			if (paused()) field.setAttribute("data-paused", "");
-			else field.removeAttribute("data-paused");
-			field.style.visibility = expanded() ? "hidden" : "";
+			if (field) {
+				if (paused()) field.setAttribute("data-paused", "");
+				else field.removeAttribute("data-paused");
+				field.style.visibility = expanded() ? "hidden" : "";
+			}
 			if (!controller || controller.playState === "finished") return;
 			if (paused())
 				animations.forEach((a) => {
@@ -132,23 +136,27 @@ export function ActivityStatusRow({
 				}
 			}
 		};
-		const observer = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(syncPause);
+		const observer =
+			!field || typeof MutationObserver === "undefined" ? undefined : new MutationObserver(syncPause);
 		details.forEach((detail) => {
 			observer?.observe(detail, { attributes: true, attributeFilter: ["open"] });
 		});
 		document.addEventListener("visibilitychange", syncPause);
 		const measure = () => {
 			const textRect = text.getBoundingClientRect();
-			const fieldRect = field.getBoundingClientRect();
-			const size = `${textRect.width},${fieldRect.width},${fieldRect.left - textRect.right}`;
-			setCount(
-				fieldRect.width > 0
-					? Math.ceil(
-							Math.min(MAX_PARTICLES, Math.max(48, Math.round(fieldRect.width / PARTICLE_SPACING))) /
-								PARTICLES.length,
-						)
-					: 0,
-			);
+			const fieldRect = field?.getBoundingClientRect();
+			const size = fieldRect
+				? `${textRect.width},${fieldRect.width},${fieldRect.left - textRect.right}`
+				: String(textRect.width);
+			if (fieldRect)
+				setCount(
+					fieldRect.width > 0
+						? Math.ceil(
+								Math.min(MAX_PARTICLES, Math.max(48, Math.round(fieldRect.width / PARTICLE_SPACING))) /
+									particleGroups().length,
+							)
+						: 0,
+				);
 			if (lastSize && size !== lastSize) {
 				enterNext.current = false;
 				setRevision((n) => n + 1);
@@ -164,13 +172,13 @@ export function ActivityStatusRow({
 						resizeFrame = requestAnimationFrame(measure);
 					});
 		resize?.observe(text);
-		resize?.observe(field);
+		if (field) resize?.observe(field);
 		const clearSweep = () => {
 			textLabel.classList.remove("activity-status-sweep");
 			textLabel.style.backgroundImage = "";
 			textLabel.style.backgroundSize = "";
 			textLabel.style.backgroundRepeat = "";
-			mask.style.transform = `translateX(-${BAND}px)`;
+			if (mask) mask.style.transform = `translateX(-${BAND}px)`;
 		};
 		const stop = () => {
 			animations.forEach((a) => {
@@ -184,8 +192,7 @@ export function ActivityStatusRow({
 		const supported =
 			typeof text.animate === "function" &&
 			typeof textLabel.animate === "function" &&
-			typeof mask.animate === "function" &&
-			typeof glow.animate === "function";
+			(!field || (typeof mask?.animate === "function" && typeof glow?.animate === "function"));
 		if (!supported && !staticFallback) setStaticFallback(true);
 		const wait = async (animation: Animation) => {
 			try {
@@ -201,7 +208,7 @@ export function ActivityStatusRow({
 				enterNext.current = false;
 				container.dataset.phase = "enter";
 				controller = text.animate([{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)" }], {
-					duration: Math.max(1, Math.round((text.getBoundingClientRect().width / SWEEP_SPEED) * 1000)),
+					duration: Math.max(1, Math.round((text.getBoundingClientRect().width / REVEAL_SPEED) * 1000)),
 					easing: "linear",
 				});
 				animations = [controller];
@@ -213,10 +220,13 @@ export function ActivityStatusRow({
 				const startThinking = !inputs.current.hasRunningTool ? inputs.current.thinkingId : undefined;
 				const startThinkingVersion = thinkingVersion.current;
 				const tr = text.getBoundingClientRect();
-				const pr = field.getBoundingClientRect();
-				const gap = Math.max(0, pr.left - tr.right);
-				const width = tr.width + gap + pr.width;
-				const duration = Math.max(MIN_SWEEP_DURATION, Math.round(((width + BAND) / SWEEP_SPEED) * 1000));
+				const pr = field?.getBoundingClientRect();
+				const gap = pr ? Math.max(0, pr.left - tr.right) : 0;
+				const width = tr.width + gap + (pr?.width ?? 0);
+				const duration = Math.max(
+					pr ? MIN_SWEEP_DURATION : 1,
+					Math.round(((width + BAND) / SWEEP_SPEED) * 1000),
+				);
 				const shine = ENVELOPE.map(
 					({ offset, alpha }) =>
 						`color-mix(in srgb, var(--color-ink) ${(alpha * 100).toFixed(3)}%, transparent) ${offset * 100}%`,
@@ -229,21 +239,23 @@ export function ActivityStatusRow({
 					[{ backgroundPosition: `-${BAND}px 0, 0 0` }, { backgroundPosition: `${width}px 0, 0 0` }],
 					{ duration, easing: "linear" },
 				);
-				const sweep = mask.animate(
-					[
-						{ transform: `translateX(${-BAND - tr.width - gap}px)` },
-						{ transform: `translateX(${pr.width}px)` },
-					],
-					{ duration, easing: "linear" },
-				);
-				const breathe = glow.animate(
-					[{ transform: "scaleY(.88)" }, { transform: "scaleY(1.04)" }, { transform: "scaleY(.88)" }],
-					{ duration, easing: "ease-in-out" },
-				);
-				// Cancellation rejects every track, not only the controller.
-				void wait(sweep);
-				void wait(breathe);
-				particleAnimations = [sweep, breathe];
+				if (pr && mask && glow) {
+					const sweep = mask.animate(
+						[
+							{ transform: `translateX(${-BAND - tr.width - gap}px)` },
+							{ transform: `translateX(${pr.width}px)` },
+						],
+						{ duration, easing: "linear" },
+					);
+					const breathe = glow.animate(
+						[{ transform: "scaleY(.88)" }, { transform: "scaleY(1.04)" }, { transform: "scaleY(.88)" }],
+						{ duration, easing: "ease-in-out" },
+					);
+					// Cancellation rejects every track, not only the controller.
+					void wait(sweep);
+					void wait(breathe);
+					particleAnimations = [sweep, breathe];
+				}
 				animations = [controller, ...particleAnimations];
 				const start = document.timeline.currentTime;
 				animations.forEach((a) => {
@@ -281,7 +293,7 @@ export function ActivityStatusRow({
 			alive = false;
 			generation.current++;
 			stop();
-			field.style.visibility = "";
+			if (field) field.style.visibility = "";
 			observer?.disconnect();
 			resize?.disconnect();
 			cancelAnimationFrame(resizeFrame);
@@ -300,51 +312,53 @@ export function ActivityStatusRow({
 					{text}
 				</span>
 			</span>
-			<svg ref={svg} aria-hidden="true" className="status-particles text-ink" fill="currentColor">
-				<defs>
-					<g id={shapeId}>
-						{PARTICLES.map((group) => (
-							<g key={group[0]?.x}>
-								{group.slice(0, count).map((p) => (
-									<circle key={p.x} cx={p.x} cy={p.y} r={p.r} opacity={p.opacity} />
-								))}
-							</g>
-						))}
-					</g>
-					<linearGradient id={gradientId}>
-						{ENVELOPE.map(({ offset, alpha }) => (
-							<stop key={offset} offset={offset} stopColor="white" stopOpacity={alpha} />
-						))}
-					</linearGradient>
-					<mask
-						id={maskId}
-						maskUnits="userSpaceOnUse"
-						maskContentUnits="userSpaceOnUse"
-						x="0"
-						y="0"
-						width="100%"
-						height="24"
-						style={{ maskType: "alpha" }}
-					>
-						<rect
-							ref={lens}
+			{SHOW_PARTICLES && (
+				<svg ref={svg} aria-hidden="true" className="status-particles text-ink" fill="currentColor">
+					<defs>
+						<g id={shapeId}>
+							{particleGroups().map((group) => (
+								<g key={group[0]?.x}>
+									{group.slice(0, count).map((p) => (
+										<circle key={p.x} cx={p.x} cy={p.y} r={p.r} opacity={p.opacity} />
+									))}
+								</g>
+							))}
+						</g>
+						<linearGradient id={gradientId}>
+							{ENVELOPE.map(({ offset, alpha }) => (
+								<stop key={offset} offset={offset} stopColor="white" stopOpacity={alpha} />
+							))}
+						</linearGradient>
+						<mask
+							id={maskId}
+							maskUnits="userSpaceOnUse"
+							maskContentUnits="userSpaceOnUse"
 							x="0"
 							y="0"
-							width={BAND}
+							width="100%"
 							height="24"
-							fill={`url(#${gradientId})`}
-							style={{ transform: `translateX(-${BAND}px)` }}
-						/>
-					</mask>
-				</defs>
-				<use href={`#${shapeId}`} className="activity-status-base" />
-				<use
-					ref={highlight}
-					href={`#${shapeId}`}
-					className="activity-status-highlight"
-					mask={`url(#${maskId})`}
-				/>
-			</svg>
+							style={{ maskType: "alpha" }}
+						>
+							<rect
+								ref={lens}
+								x="0"
+								y="0"
+								width={BAND}
+								height="24"
+								fill={`url(#${gradientId})`}
+								style={{ transform: `translateX(-${BAND}px)` }}
+							/>
+						</mask>
+					</defs>
+					<use href={`#${shapeId}`} className="activity-status-base" />
+					<use
+						ref={highlight}
+						href={`#${shapeId}`}
+						className="activity-status-highlight"
+						mask={`url(#${maskId})`}
+					/>
+				</svg>
+			)}
 		</span>
 	);
 }

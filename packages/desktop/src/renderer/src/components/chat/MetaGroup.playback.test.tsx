@@ -12,6 +12,8 @@ import {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { createEventBoundary } from "../../stores/session-event-boundary";
+import * as animation from "./activity-status-animation";
 import { MetaGroup } from "./MetaGroup";
 
 vi.mock("thinking-orbs", () => ({ ThinkingOrb: () => <span /> }));
@@ -150,6 +152,7 @@ it.each([
 	[1000, 540],
 ])("uses doubled density at %ipx, bounded to %i dots", async (width, count) => {
 	mount();
+	vi.spyOn(animation, "SHOW_PARTICLES", "get").mockReturnValue(true);
 	mockFieldWidth(width);
 	await render(item("read"));
 	expect(host?.querySelectorAll(".status-particles circle")).toHaveLength(count);
@@ -157,9 +160,9 @@ it.each([
 
 it.each([
 	[0, 1],
-	[108, 200],
-	[216, 400],
-])("reveals %ipx of visible text at 540px/s in %ims", async (width, duration) => {
+	[108, 390],
+	[216, 780],
+])("reveals %ipx of visible text at 277px/s in %ims", async (width, duration) => {
 	mount();
 	const measure = vi.mocked(Element.prototype.getBoundingClientRect).getMockImplementation();
 	assert(measure, "Missing rectangle mock");
@@ -171,35 +174,39 @@ it.each([
 	expect(animations[0]?.timing).toMatchObject({ duration, easing: "linear" });
 });
 
-it("keeps only the newest candidate until the entire joined pass ends", async () => {
+it("keeps only the newest candidate until the text sweep ends, independent of the remaining row width", async () => {
 	mount();
 	await render(item("read"));
 	expect(text()).toBe("Reviewing relevant content");
-	expect(animations[0]?.timing).toMatchObject({ duration: 333, easing: "linear" });
+	expect(animations[0]?.timing).toMatchObject({ duration: 650, easing: "linear" });
 	await render(item("write"));
 	await render(item("webfetch"));
 	expect(text()).toBe("Reviewing relevant content");
 	expect(animations).toHaveLength(1);
 	await finish();
-	const pass = animations.slice(-3);
-	expect(pass).toHaveLength(3);
-	expect(pass.map((a) => a.timing.duration)).toEqual([1570, 1570, 1570]);
-	expect(new Set(pass.map((a) => a.startTime)).size).toBe(1);
+	expect(host?.querySelector(".status-particles")).toBeNull();
+	expect(animations).toHaveLength(2);
+	expect(animations[1]?.timing.duration).toBe(3148);
+	expect(animations[1]?.frames).toEqual([
+		{ backgroundPosition: "-160px 0, 0 0" },
+		{ backgroundPosition: "180px 0, 0 0" },
+	]);
 	await render(item("todo"));
 	expect(text()).toBe("Reviewing relevant content");
-	expect(animations).toHaveLength(4);
+	expect(animations).toHaveLength(2);
 	await finish();
 	expect(text()).toBe("Editing TODO content");
-	expect(animations.at(-1)?.timing.duration).toBe(333);
+	expect(animations.at(-1)?.timing.duration).toBe(650);
 });
 
-it("accelerates short routes too, keeping all three tracks synchronized", async () => {
+it("keeps the optional particle tracks synchronized with the text sweep", async () => {
 	mount();
+	vi.spyOn(animation, "SHOW_PARTICLES", "get").mockReturnValue(true);
 	mockFieldWidth(40);
 	await render(item("read"));
 	await finish();
 	const tracks = animations.slice(-3);
-	expect(tracks.map((a) => a.timing.duration)).toEqual([1067, 1067, 1067]);
+	expect(tracks.map((a) => a.timing.duration)).toEqual([3593, 3593, 3593]);
 	expect(new Set(tracks.map((a) => a.startTime)).size).toBe(1);
 });
 
@@ -391,11 +398,11 @@ it.each(["entry", "pass"])("keeps %s playing while visible but unfocused", async
 	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 	await render(item("read"));
 	if (phase === "pass") await finish();
-	const active = animations.slice(phase === "pass" ? -3 : -1);
+	const active = animations.slice(-1);
 	vi.mocked(document.hasFocus).mockReturnValue(false);
 	await act(() => window.dispatchEvent(new Event("blur")));
 	expect(active.map((a) => a.playState)).toEqual(active.map(() => "running"));
-	expect(host?.querySelector(".status-particles")?.hasAttribute("data-paused")).toBe(false);
+	expect(host?.querySelector(".status-particles")).toBeNull();
 	if (phase === "entry") await finish();
 	await render(item("write"));
 	await finish();
@@ -404,6 +411,7 @@ it.each(["entry", "pass"])("keeps %s playing while visible but unfocused", async
 });
 
 it("pauses only while hidden, resumes without focus and hides particles while expanded", async () => {
+	vi.spyOn(animation, "SHOW_PARTICLES", "get").mockReturnValue(true);
 	mount();
 	await render(item("read"));
 	await finish();
@@ -463,4 +471,194 @@ it("immediately settles and cancels playback even during entry", async () => {
 	expect(old?.cancel).toHaveBeenCalled();
 	await act(() => old?.finish());
 	expect(host?.querySelector(".status-particles")).toBeNull();
+});
+
+function liveCodeMode(rootId = "root") {
+	let state = emptyTranscript();
+	function send(event: unknown) {
+		state = reduceEvent(state, event as AgentSessionEvent);
+	}
+	send({ type: "agent_start" });
+	send({ type: "turn_start" });
+	send({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			content: [{ type: "toolCall", name: "codemode", id: rootId, arguments: {} }],
+		},
+	});
+	send({ type: "tool_execution_start", toolName: "codemode", toolCallId: rootId, args: {} });
+	return {
+		start(id: string, command: string, parentToolCallId = rootId, toolName = "bash") {
+			send({ type: "tool_execution_start", toolName, toolCallId: id, parentToolCallId, args: { command } });
+		},
+		end(id: string, isError = false) {
+			send({
+				type: "tool_execution_end",
+				toolName: id === rootId ? "codemode" : "bash",
+				toolCallId: id,
+				isError,
+				result: {},
+			});
+		},
+		send,
+		async show(viewKey = "live") {
+			const row = buildChatRows(state, "live").findLast((r) => r.kind === "metaGroup");
+			assert(row?.kind === "metaGroup");
+			await act(() =>
+				root?.render(
+					<MetaGroup
+						viewKey={viewKey}
+						items={row.items}
+						working={row.working}
+						activeSubagent={row.activeSubagent}
+					/>,
+				),
+			);
+		},
+	};
+}
+
+it("keeps the newest running child across duplicate starts, errors and late events", async () => {
+	mount();
+	const group = liveCodeMode();
+	group.start("a", "rg pattern");
+	group.start("b", "npm test");
+	group.start("a", "rg pattern");
+	await group.show();
+	expect(text()).toBe("Running project tests");
+	await finish();
+	group.end("b", true);
+	group.start("b", "npm test");
+	group.start("x", "git push", "unrelated");
+	await group.show();
+	await finish();
+	expect(text()).toBe("Searching code");
+	group.start("c", "git diff");
+	group.end("a");
+	await group.show();
+	await finish();
+	await finish();
+	expect(text()).toBe("Reviewing project changes");
+	group.end("root", true);
+	group.start("late", "git push");
+	await group.show();
+	await finish();
+	await finish();
+	expect(text()).toBe("Running a command");
+});
+
+it("restores original clocks for nested commands and their parent", async () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(1000);
+	vi.spyOn(window, "matchMedia").mockReturnValue({
+		matches: true,
+		addEventListener() {},
+		removeEventListener() {},
+	} as unknown as MediaQueryList);
+	mount();
+	const group = liveCodeMode();
+	await act(() => vi.advanceTimersByTime(15000));
+	group.start("a", "unknown");
+	await group.show();
+	expect(text()).toBe("Running a command");
+	await act(() => vi.advanceTimersByTime(10000));
+	expect(text()).toBe("Running a command");
+	group.start("b", "cd project && npm test");
+	group.start("image", "", "root", "show_image");
+	await group.show();
+	await act(() => vi.advanceTimersByTime(12000));
+	expect(text()).toBe("Running project tests");
+	group.end("b");
+	await group.show();
+	expect(text()).toBe("Waiting for the command to finish");
+	group.start("c", "unknown");
+	await group.show();
+	expect(text()).toBe("Running a command");
+	group.end("a");
+	group.end("c");
+	await group.show();
+	expect(text()).toBe("Waiting for the command to finish");
+});
+
+it("keeps a derived chart card from masking later Code Mode activity", async () => {
+	mount();
+	const group = liveCodeMode();
+	group.start("root/1", "", "root", "show_chart");
+	group.start("root/2", "git diff");
+	await group.show();
+	expect(text()).toBe("Reviewing project changes");
+});
+
+it("drops old children on session and branch replacement and translates the active call", async () => {
+	vi.spyOn(window, "matchMedia").mockReturnValue({
+		matches: true,
+		addEventListener() {},
+		removeEventListener() {},
+	} as unknown as MediaQueryList);
+	mount();
+	const first = liveCodeMode("old");
+	first.start("a", "npm test");
+	await first.show("first");
+	expect(text()).toBe("Running project tests");
+	locale.language = "zh";
+	await first.show("first");
+	expect(text()).toBe("正在运行项目测试");
+	const next = liveCodeMode("current");
+	next.start("b", "git push", "old");
+	await next.show("replacement");
+	expect(text()).toBe("正在执行命令");
+	next.start("c", "rg --files");
+	next.end("a");
+	await next.show("replacement");
+	expect(text()).toBe("正在查找文件");
+});
+
+it("rejects stale children when reconnecting to a replacement branch", async () => {
+	mount();
+	const events = createEventBoundary();
+	let group = liveCodeMode();
+	const old = events.beginSessionBaseline("live");
+	const current = events.beginSessionBaseline("live");
+	const child = {
+		type: "tool_execution_start",
+		toolName: "bash",
+		parentToolCallId: "root",
+		toolCallId: "old",
+		args: { command: "git push" },
+	};
+	events.acceptSessionEvent("live", 7, child, () => group.send(child));
+	events.finishSessionBaseline("live", current, 8, () => {
+		group = liveCodeMode();
+		group.start("current", "rg --files");
+	});
+	events.finishSessionBaseline("live", old, 3, () => {
+		group = liveCodeMode("stale");
+	});
+	events.acceptSessionEvent("live", 8, child, () => group.send(child));
+	await group.show();
+	expect(text()).toBe("Finding files");
+});
+it("a later subagent takes priority over a running Code Mode child", async () => {
+	mount();
+	const group = liveCodeMode();
+	group.start("a", "npm test");
+	group.send({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "codemode", id: "root", arguments: {} },
+				{ type: "toolCall", name: "subagent", id: "sub", arguments: { agent: "worker", task: "inspect" } },
+			],
+		},
+	});
+	group.send({
+		type: "tool_execution_start",
+		toolName: "subagent",
+		toolCallId: "sub",
+		args: { agent: "worker", task: "inspect" },
+	});
+	await group.show();
+	expect(text()).toBe("Dispatching subagent tasks");
 });
