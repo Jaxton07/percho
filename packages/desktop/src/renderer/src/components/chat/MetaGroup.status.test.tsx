@@ -488,11 +488,11 @@ it("减少动态时立即同步最新摘要，等待间隙不伪装思考", asyn
 	expect(container.textContent).toContain("first_tool");
 	expect(container.textContent).not.toContain("first arg");
 	const summary = required(container.querySelector("summary"));
-	const particles = required(summary.querySelector('svg[aria-hidden="true"]'));
+	const statusRow = required(summary.querySelector(".activity-status"));
 	await render([thinking, first, second]);
 	expect(container.textContent).toContain("second_tool");
 	expect(container.textContent).not.toContain("second arg");
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	expect(summary.textContent).not.toContain("first_tool");
 	await act(() => vi.advanceTimersByTime(1000));
 	expect(container.textContent).toContain("second_tool");
@@ -501,10 +501,10 @@ it("减少动态时立即同步最新摘要，等待间隙不伪装思考", asyn
 	await render([thinking]);
 	expect(container.textContent).toContain(zh.message.activity.thinking);
 	expect(summary.textContent).not.toContain("reason");
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 });
 
-it.each(["zh", "en"] as const)("%s 工具标题、粒子与完整详情展开交互", async (language) => {
+it.each(["zh", "en"] as const)("%s 工具标题、状态行与完整详情展开交互", async (language) => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	locale.language = language;
 	container = document.createElement("div");
@@ -533,14 +533,14 @@ it.each(["zh", "en"] as const)("%s 工具标题、粒子与完整详情展开交
 	expect(summary.querySelector("[data-orb]")).not.toBeNull();
 	expect(container.querySelector(".meta-dot-running")).not.toBeNull();
 	const name = required(summary.querySelector(".activity-status-label"));
-	const particles = required(summary.querySelector('svg[aria-hidden="true"]'));
+	const statusRow = required(summary.querySelector(".activity-status"));
 	expect(name.classList.contains("font-bold")).toBe(true);
 	expect(required(name.parentElement).textContent).not.toContain("argument-value");
-	expect(particles.classList.contains("status-particles")).toBe(true);
-	expect(particles.classList.contains("font-bold")).toBe(false);
+	expect(statusRow.querySelector(".status-particles")).toBeNull();
+	expect(statusRow.classList.contains("font-bold")).toBe(false);
 	await act(() => summary.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
 	expect(summary.closest("details")?.open).toBe(true);
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	expect(summary.textContent).toContain("custom_tool");
 	const detail = required(container.querySelector("details details summary"));
 	await act(() => detail.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
@@ -570,10 +570,10 @@ it.each(["zh", "en"] as const)("%s 工具标题、粒子与完整详情展开交
 	expect(summary.textContent).toContain("custom_tool");
 	expect(summary.textContent).toContain("2");
 	expect(container.querySelectorAll(".meta-dot-running")).toHaveLength(0);
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBeNull();
+	expect(summary.querySelector(".activity-status")).toBeNull();
 });
 
-it("保留短间隙缓冲，真实结束立即撤下粒子；完整思考仍按需展开", async () => {
+it("保留短间隙缓冲，真实结束立即撤下状态行；完整思考仍按需展开", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.useFakeTimers();
 	locale.language = "zh";
@@ -591,14 +591,14 @@ it("保留短间隙缓冲，真实结束立即撤下粒子；完整思考仍按�
 		);
 	await render(true);
 	const summary = required(container.querySelector("summary"));
-	const particles = required(summary.querySelector('svg[aria-hidden="true"]'));
+	const statusRow = required(summary.querySelector(".activity-status"));
 	expect(summary.textContent).not.toContain("full thinking value");
 	await render(false);
 	await act(() => vi.advanceTimersByTime(1499));
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	await render(true);
 	await act(() => vi.advanceTimersByTime(10));
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	await act(() => summary.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
 	const thinkingSummary = required(container.querySelector("details details summary"));
 	await act(() =>
@@ -606,7 +606,7 @@ it("保留短间隙缓冲，真实结束立即撤下粒子；完整思考仍按�
 	);
 	expect(container.textContent).toContain("full thinking value");
 	await render(false, true);
-	expect(particles.isConnected).toBe(false);
+	expect(statusRow.isConnected).toBe(false);
 });
 
 it("follows actual Code Mode child calls from the SDK through the live chat projection", async () => {

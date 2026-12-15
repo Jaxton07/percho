@@ -1,6 +1,9 @@
+// 暂停右侧粒子，改回 true 可恢复整行联动扫光。
+export const SHOW_PARTICLES: boolean = false;
 export const MAX_PARTICLES = 540;
 export const PARTICLE_SPACING = 1.5;
-export const SWEEP_SPEED = 540;
+export const REVEAL_SPEED = 277;
+export const SWEEP_SPEED = 108;
 export const MIN_SWEEP_DURATION = 1067;
 
 const groups = Array.from({ length: 9 }, (_, id) => {

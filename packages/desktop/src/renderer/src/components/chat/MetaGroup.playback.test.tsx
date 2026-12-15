@@ -12,6 +12,7 @@ import {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import * as animation from "./activity-status-animation";
 import { MetaGroup } from "./MetaGroup";
 
 vi.mock("thinking-orbs", () => ({ ThinkingOrb: () => <span /> }));
@@ -150,6 +151,7 @@ it.each([
 	[1000, 540],
 ])("uses doubled density at %ipx, bounded to %i dots", async (width, count) => {
 	mount();
+	vi.spyOn(animation, "SHOW_PARTICLES", "get").mockReturnValue(true);
 	mockFieldWidth(width);
 	await render(item("read"));
 	expect(host?.querySelectorAll(".status-particles circle")).toHaveLength(count);
@@ -157,9 +159,9 @@ it.each([
 
 it.each([
 	[0, 1],
-	[108, 200],
-	[216, 400],
-])("reveals %ipx of visible text at 540px/s in %ims", async (width, duration) => {
+	[108, 390],
+	[216, 780],
+])("reveals %ipx of visible text at 277px/s in %ims", async (width, duration) => {
 	mount();
 	const measure = vi.mocked(Element.prototype.getBoundingClientRect).getMockImplementation();
 	assert(measure, "Missing rectangle mock");
@@ -171,35 +173,39 @@ it.each([
 	expect(animations[0]?.timing).toMatchObject({ duration, easing: "linear" });
 });
 
-it("keeps only the newest candidate until the entire joined pass ends", async () => {
+it("keeps only the newest candidate until the text sweep ends, independent of the remaining row width", async () => {
 	mount();
 	await render(item("read"));
 	expect(text()).toBe("Reviewing relevant content");
-	expect(animations[0]?.timing).toMatchObject({ duration: 333, easing: "linear" });
+	expect(animations[0]?.timing).toMatchObject({ duration: 650, easing: "linear" });
 	await render(item("write"));
 	await render(item("webfetch"));
 	expect(text()).toBe("Reviewing relevant content");
 	expect(animations).toHaveLength(1);
 	await finish();
-	const pass = animations.slice(-3);
-	expect(pass).toHaveLength(3);
-	expect(pass.map((a) => a.timing.duration)).toEqual([1570, 1570, 1570]);
-	expect(new Set(pass.map((a) => a.startTime)).size).toBe(1);
+	expect(host?.querySelector(".status-particles")).toBeNull();
+	expect(animations).toHaveLength(2);
+	expect(animations[1]?.timing.duration).toBe(3148);
+	expect(animations[1]?.frames).toEqual([
+		{ backgroundPosition: "-160px 0, 0 0" },
+		{ backgroundPosition: "180px 0, 0 0" },
+	]);
 	await render(item("todo"));
 	expect(text()).toBe("Reviewing relevant content");
-	expect(animations).toHaveLength(4);
+	expect(animations).toHaveLength(2);
 	await finish();
 	expect(text()).toBe("Editing TODO content");
-	expect(animations.at(-1)?.timing.duration).toBe(333);
+	expect(animations.at(-1)?.timing.duration).toBe(650);
 });
 
-it("accelerates short routes too, keeping all three tracks synchronized", async () => {
+it("keeps the optional particle tracks synchronized with the text sweep", async () => {
 	mount();
+	vi.spyOn(animation, "SHOW_PARTICLES", "get").mockReturnValue(true);
 	mockFieldWidth(40);
 	await render(item("read"));
 	await finish();
 	const tracks = animations.slice(-3);
-	expect(tracks.map((a) => a.timing.duration)).toEqual([1067, 1067, 1067]);
+	expect(tracks.map((a) => a.timing.duration)).toEqual([3593, 3593, 3593]);
 	expect(new Set(tracks.map((a) => a.startTime)).size).toBe(1);
 });
 
@@ -391,11 +397,11 @@ it.each(["entry", "pass"])("keeps %s playing while visible but unfocused", async
 	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 	await render(item("read"));
 	if (phase === "pass") await finish();
-	const active = animations.slice(phase === "pass" ? -3 : -1);
+	const active = animations.slice(-1);
 	vi.mocked(document.hasFocus).mockReturnValue(false);
 	await act(() => window.dispatchEvent(new Event("blur")));
 	expect(active.map((a) => a.playState)).toEqual(active.map(() => "running"));
-	expect(host?.querySelector(".status-particles")?.hasAttribute("data-paused")).toBe(false);
+	expect(host?.querySelector(".status-particles")).toBeNull();
 	if (phase === "entry") await finish();
 	await render(item("write"));
 	await finish();
@@ -404,6 +410,7 @@ it.each(["entry", "pass"])("keeps %s playing while visible but unfocused", async
 });
 
 it("pauses only while hidden, resumes without focus and hides particles while expanded", async () => {
+	vi.spyOn(animation, "SHOW_PARTICLES", "get").mockReturnValue(true);
 	mount();
 	await render(item("read"));
 	await finish();
