@@ -579,6 +579,30 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "tool_execution_start":
 			return withStreaming(state, (streaming) => {
 				if (streaming.finishedToolCallIds?.includes(event.toolCallId)) return streaming;
+				if (event.parentToolCallId) {
+					const active = streaming.nestedActivities ?? [];
+					if (active.some((a) => a.id === event.toolCallId)) return streaming;
+					const rootId =
+						active.find((a) => a.id === event.parentToolCallId)?.rootId ?? event.parentToolCallId;
+					if (
+						streaming.tools.some(
+							(t) =>
+								t.id === rootId &&
+								t.name === "codemode" &&
+								t.state === "running" &&
+								t.startedAt !== undefined,
+						)
+					) {
+						const activity = {
+							rootId,
+							id: event.toolCallId,
+							name: event.toolName,
+							startedAt: Date.now(),
+							args: event.toolName === "bash" ? parseArgs({ command: event.args?.command }) : undefined,
+						};
+						streaming = { ...streaming, nestedActivities: [...active, activity] };
+					}
+				}
 				// subagent：单代理或 parallel tasks 都从折叠区移出建独立工作中行；
 				// management（action）/workflowScript（可能后台）/subagent_wait 不走独立行。
 				const startArgs = (event.args ?? {}) as {
@@ -647,6 +671,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 								output: "",
 								state: "running" as const,
 								blockIndex: root.blockIndex,
+								activityRootId: root.id,
 							},
 						].sort(
 							(a, b) => (a.blockIndex ?? Number.MAX_SAFE_INTEGER) - (b.blockIndex ?? Number.MAX_SAFE_INTEGER),
@@ -739,6 +764,9 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 					...state,
 					streaming: {
 						...state.streaming,
+						nestedActivities: state.streaming.nestedActivities?.filter(
+							(a) => a.rootId !== event.toolCallId && a.id !== event.toolCallId,
+						),
 						finishedToolCallIds: [...(state.streaming.finishedToolCallIds ?? []), event.toolCallId],
 					},
 				};

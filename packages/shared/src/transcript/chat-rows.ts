@@ -19,6 +19,7 @@ export interface MetaItem {
 	tools: UIToolCall[];
 	/** 流式项的活动序列（到达顺序），预览行数据源；仅流式（未提交）项携带 */
 	activity?: ActivityEntry[];
+	nestedActivities?: StreamingState["nestedActivities"];
 }
 
 const EMPTY_ACTIVITY: ActivityEntry[] = [];
@@ -340,6 +341,7 @@ export function buildChatRows(
 						: streaming.id,
 				thinking: streaming.thinking,
 				tools: preTools,
+				nestedActivities: textIdx == null ? streaming.nestedActivities : undefined,
 				// 正文已出现时 pre 组被强制结束（endImmediately），不再携带活动序列；未出正文时维持现状
 				activity: textIdx == null ? streaming.activity : undefined,
 			});
@@ -370,6 +372,7 @@ export function buildChatRows(
 				sourceId: streaming.id,
 				thinking: "",
 				tools: postTools,
+				nestedActivities: streaming.nestedActivities,
 				activity: currentActivity,
 			});
 		}

@@ -3,12 +3,13 @@ import type { ActiveSubagent, MetaItem, UIToolCall } from "@percho/shared";
 export type { ActiveSubagent } from "@percho/shared";
 
 import { useEffect, useMemo, useReducer } from "react";
-import { activityStatus, STATUS } from "./activity-status";
+import { activityStatus, contributesActivity, STATUS } from "./activity-status";
 
 /** Read the current group's activity, never reconstruct or summarize growing output. */
 export function useActivityStatus(items: MetaItem[], working: boolean, activeSubagent?: ActiveSubagent) {
 	const [, tick] = useReducer((n: number) => n + 1, 0);
 	let tool: UIToolCall | undefined;
+	let nested: MetaItem["nestedActivities"];
 	let name: string | undefined;
 	let source: string | undefined;
 	let blockIndex: number | undefined;
@@ -24,13 +25,14 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 				foundLatest = true;
 				if (entry.kind === "thinking") latestThinking = `${item.sourceId ?? i}:${entry.id}`;
 			}
-			if (entry.kind !== "tool" || entry.name === "show_image" || entry.name === "parallel") continue;
+			if (entry.kind !== "tool" || !contributesActivity(entry.name)) continue;
 			name = entry.name;
 			source = item.sourceId;
-			tool = item.tools.findLast((candidate) =>
-				candidate.blockIndex !== undefined
-					? entry.id === `c${candidate.blockIndex}`
-					: candidate.name === entry.name,
+			tool = item.tools.findLast(
+				(candidate) =>
+					!candidate.activityRootId &&
+					candidate.name === entry.name &&
+					(candidate.blockIndex === undefined || entry.id === `c${candidate.blockIndex}`),
 			);
 			blockIndex = tool?.blockIndex;
 			break;
@@ -39,7 +41,7 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 		// the newer streaming message has already emitted a thinking segment.
 		if (!name) {
 			tool = item.tools.findLast(
-				(candidate) => candidate.name !== "show_image" && candidate.name !== "parallel",
+				(candidate) => !candidate.activityRootId && contributesActivity(candidate.name),
 			);
 			if (tool) {
 				name = tool.name;
@@ -47,9 +49,17 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 				blockIndex = tool.blockIndex;
 			}
 		}
-		if (name) break;
+		if (name) {
+			nested = item.nestedActivities;
+			break;
+		}
 	}
-	const args = tool?.id ? tool.args : undefined;
+	const child =
+		tool?.name === "codemode"
+			? nested?.findLast((a) => a.rootId === tool?.id && contributesActivity(a.name))
+			: undefined;
+	if (child) name = child.name;
+	const args = child ? child.args : tool?.id ? tool.args : undefined;
 	const mapped = useMemo(() => {
 		if (name === "show_chart" && tool?.state === "done") return STATUS.chartReady;
 		if (name === "show_chart" && tool?.state === "error") return STATUS.chartError;
@@ -65,7 +75,7 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 	);
 	const startedAt =
 		!subagentIsLatest && mapped?.kind === "command" && tool?.state === "running" && tool.endedAt === undefined
-			? tool.startedAt
+			? (child?.startedAt ?? tool.startedAt)
 			: undefined;
 	useEffect(() => {
 		if (!working || startedAt === undefined) return;
