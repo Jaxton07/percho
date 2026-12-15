@@ -127,7 +127,7 @@ export function evidenceTools(
 	task: MemoryTask,
 	pages: Page[],
 	confirm: (keys: string[], outcome: string) => Promise<void>,
-) {
+): { tools: ToolDefinition[]; review: InlineExtension; hasReadHistory: () => boolean } {
 	const seen = new Set<string>();
 	const confirmed = new Set<string>();
 	const reads = new Map<string, string[]>();
