@@ -39,17 +39,27 @@ assert(
 const large = process.env.LARGE_RECALL;
 const flow = process.env.MEMORY_FLOW;
 if (flow) assert(["instant", "digest", "mixed", "shared"].includes(flow) && !large && pair === "high-low");
-const flowFixture = flow ? await import("./memory-flow-fixture.mjs") : null;
+
 if (large !== undefined) {
 	assert(["direct", "single", "natural"].includes(large) && /^(low|high)-(low|high)$/.test(pair));
 	assert(!["NATURAL", "SINGLE_QUERY", "VERIFIED"].some((key) => process.env[key] === "1"));
 }
-const { cases } =
-	(flow === "shared" ? { cases: [{ id: "S01" }] } : flowFixture) ??
-	(large
-		? await import("./memory-large-fixture.mjs")
-		: JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"])));
 const ids = [...new Set(process.argv.slice(2))];
+const rules = ids[0]?.startsWith("R");
+if (rules)
+	assert(
+		pair === "high-low" &&
+			(flow === "digest" || (large === "natural" && process.env.UNCAPPED_RECALL === "1")),
+	);
+const flowFixture = flow && !rules ? await import("./memory-flow-fixture.mjs") : null;
+async function loadCases() {
+	if (rules) return (await import("./memory-rule-fixture.mjs")).cases;
+	if (flow === "shared") return [{ id: "S01" }];
+	if (flowFixture) return flowFixture.cases;
+	if (large) return (await import("./memory-large-fixture.mjs")).cases;
+	return JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"])).cases;
+}
+const cases = await loadCases();
 const uncapped = process.env.UNCAPPED_RECALL === "1";
 if (uncapped && !flow) assert(large === "natural", "Uncapped runs require natural recall cases");
 assert(

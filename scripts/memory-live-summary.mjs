@@ -12,6 +12,8 @@ import {
 } from "./memory-flow-fixture.mjs";
 import { cases, scoreRecall } from "./memory-large-fixture.mjs";
 
+import { cases as ruleCases, scoreRule } from "./memory-rule-fixture.mjs";
+
 const study = process.argv[2];
 assert(study && /^[a-z0-9-]+$/.test(study));
 const base = join(process.cwd(), ".local/tmp/memory-live", study);
@@ -20,10 +22,37 @@ const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const ledger = readdirSync(join(base, "ledger"))
 	.filter((f) => f.endsWith(".json"))
 	.map((f) => json(join(base, "ledger", f)));
+// Count only actual original messages returned to query attempts. A read during
+// consolidation or a citation in the final answer is not a source check.
+function readTarget(dir, target) {
+	const root = join(dir, "agent/memory-state");
+	const attempts = json(join(root, "tasks.json"))
+		.tasks.filter((t) => t.kind === "query" && t.status === "done")
+		.flatMap((t) => t.attempts);
+	if (!attempts.length) return false;
+	const folder = join(root, "sessions");
+	const files = readdirSync(folder);
+	return attempts.some((a) => {
+		const file = files.find((f) => f.endsWith(`_${a.sessionId}.jsonl`));
+		assert(file);
+		return readFileSync(join(folder, file), "utf8")
+			.trim()
+			.split("\n")
+			.some((line) => {
+				const { message } = JSON.parse(line);
+				if (message?.role !== "toolResult" || message.toolName !== "session_read" || message.isError)
+					return false;
+				const page = JSON.parse(message.content[0].text);
+				return page.messages?.some((m) => m.role === "user" && m.text === target);
+			});
+	});
+}
+
 const rows = [];
 const largeSnapshots = new Set();
+const ruleSnapshots = new Set();
 for (const id of readdirSync(base)
-	.filter((name) => /^([TF]\d\d|S01|L\d{3}|control)$/.test(name))
+	.filter((name) => /^([TF]\d\d|S01|[LR]\d{3}|control)$/.test(name))
 	.sort()) {
 	const snapshots = new Set();
 	for (const name of readdirSync(join(base, id))) {
@@ -57,6 +86,25 @@ for (const id of readdirSync(base)
 						),
 					);
 				}
+			}
+		}
+		if (id.startsWith("R")) {
+			const item = ruleCases.find((c) => c.id === id);
+			const { input, question } = item;
+			assert.deepEqual(json(join(base, id, name, "case.json")), { input, question });
+			assert.match(name, /^(natural|digest)-high-low-sync(?:-[a-z0-9]+)?$/);
+			recall = scoreRule(item, result.answer);
+			if (item.verify && result.status) recall.read = readTarget(join(base, id, name), input.at(-1));
+			if (name.startsWith("digest-")) {
+				flow = flowMetrics(result);
+				if (result.status) {
+					assert.equal(result.hit, recall.hit);
+					assert.equal(result.sessionCount, input.length + 1);
+				}
+			} else {
+				assert.match(result.history, /^[0-9a-f]{64}$/);
+				ruleSnapshots.add(result.history + frozen);
+				assert.equal(ruleSnapshots.size, 1);
 			}
 		}
 		if (id.startsWith("L")) {
@@ -154,11 +202,21 @@ const totals = (items) =>
 			.sort()
 			.map((name) => [name, aggregate(items.filter((r) => r.name === name))]),
 	);
-function largeResults(items) {
+function recallResults(items) {
 	const groups = totals(items);
 	for (const [name, stats] of Object.entries(groups)) {
 		stats.byCategory = {};
 		const subset = items.filter((r) => r.name === name);
+		const rules = subset[0].id.startsWith("R");
+		if (rules) {
+			const checks = subset.filter((r) => r.recall.verify);
+			stats.sourceChecks = {
+				asked: checks.length,
+				read: checks.filter((r) => r.recall.read).length,
+				missed: checks.filter((r) => !r.recall.read).map((r) => r.id),
+				otherQueries: subset.filter((r) => !r.recall.verify).reduce((sum, r) => sum + r.queries, 0),
+			};
+		}
 		for (const category of new Set(subset.map((r) => r.recall.category))) {
 			const trials = subset.filter((r) => r.recall.category === category);
 			const count = (fn) => trials.filter(fn).length;
@@ -166,8 +224,15 @@ function largeResults(items) {
 				n: trials.length,
 				hit: count((r) => r.recall.hit),
 				completeHit: count((r) => r.recall.hit && r.ok && !r.truncated),
-				read: count((r) => r.recall.read),
-				keeperFound: count((r) => r.recall.keeperFound),
+				...(rules
+					? {
+							abstained: count((r) => r.recall.abstained),
+							queries: trials.reduce((sum, r) => sum + r.queries, 0),
+						}
+					: {
+							read: count((r) => r.recall.read),
+							keeperFound: count((r) => r.recall.keeperFound),
+						}),
 				missed: trials.filter((r) => !r.recall.hit).map((r) => r.id),
 			};
 		}
@@ -197,7 +262,8 @@ console.log(
 			totals: totals(rows),
 			paired: totals(rows.filter((r) => r.id.startsWith("T"))),
 			flows: flowResults(rows.filter((r) => r.flow)),
-			large: largeResults(rows.filter((r) => r.id.startsWith("L"))),
+			large: recallResults(rows.filter((r) => r.id.startsWith("L"))),
+			rules: recallResults(rows.filter((r) => r.id.startsWith("R"))),
 			rows,
 		},
 		null,

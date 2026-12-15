@@ -24,6 +24,7 @@ export async function runFlow({
 	backend,
 }) {
 	const shared = mode === "shared";
+	const rules = id.startsWith("R") ? await import("./memory-rule-fixture.mjs") : null;
 	const item = cases.find((x) => x.id === id);
 	const previous = new Set();
 	const phases = [];
@@ -135,11 +136,16 @@ export async function runFlow({
 		const probe = await stage("recall", () => chat(entry.question));
 		await checkSessions();
 		probe.id = entry.id;
-		probe.hit = scoreFlow(
-			cases.find((test) => test.id === entry.id),
-			entry.mode,
-			probe.answer,
-		);
+		probe.hit = rules
+			? rules.scoreRule(
+					rules.cases.find((c) => c.id === entry.id),
+					probe.answer,
+				).hit
+			: scoreFlow(
+					cases.find((test) => test.id === entry.id),
+					entry.mode,
+					probe.answer,
+				);
 	}
 	result.sessionCount = previous.size;
 	result.answer = phases.at(-1).answer;

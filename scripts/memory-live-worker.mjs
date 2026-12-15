@@ -68,6 +68,7 @@ const calls = [];
 let receivedQueries = [];
 const violations = [];
 const flow = ["instant", "digest", "mixed", "shared"].includes(mode);
+const rules = /^R\d{3}$/.test(id);
 const large = /^L\d{3}$/.test(id);
 const cap = variant === "sync" ? 8192 : 1800;
 const budget = Number(process.env.MEMORY_BUDGET_CNY ?? 20);
@@ -297,7 +298,12 @@ function installHistory(sessions) {
 }
 const digest = (docs) => createHash("sha256").update(JSON.stringify(docs)).digest("hex");
 try {
-	const fixture = large ? (await import("./memory-large-fixture.mjs")).corpus() : null;
+	const fixture =
+		rules && !flow
+			? (await import("./memory-rule-fixture.mjs")).corpus()
+			: large
+				? (await import("./memory-large-fixture.mjs")).corpus()
+				: null;
 	if (fixture) {
 		installHistory(fixture.sessions);
 		const visible = await backend.listAllSessions();
