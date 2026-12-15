@@ -89,6 +89,7 @@ export async function watchDocuments(directory: string, beforeWrite: (path: stri
 	const before = await documents(directory);
 	const expected = new Map(before);
 	let conflict: string | undefined;
+	const failedWrites = new Set<string>();
 	const paths = new Map<string, string>();
 	const extension: InlineExtension = {
 		name: "memory-edits",
@@ -97,7 +98,8 @@ export async function watchDocuments(directory: string, beforeWrite: (path: stri
 				if (e.toolName !== "edit" && e.toolName !== "write") return;
 				const file = resolve(directory, String(e.input.path));
 				const path = relative(directory, file);
-				if (conflict || (expected.get(path) ?? "") !== (await digest(file))) {
+				if (conflict) return { block: true, reason: conflict };
+				if ((expected.get(path) ?? "") !== (await digest(file))) {
 					conflict = `Concurrent edit. Review ${path}`;
 					return { block: true, reason: conflict };
 				}
@@ -108,10 +110,13 @@ export async function watchDocuments(directory: string, beforeWrite: (path: stri
 				const path = paths.get(e.toolCallId);
 				if (path === undefined) return;
 				if (e.isError) {
-					conflict = `Write failed. Review ${path}`;
+					// An edit may miss its target without changing the file. A retry must
+					// pass the same version check, and only success on this file clears it.
+					failedWrites.add(path);
 					return;
 				}
 				expected.set(path, await digest(join(directory, path)));
+				failedWrites.delete(path);
 			});
 		},
 	};
@@ -119,6 +124,7 @@ export async function watchDocuments(directory: string, beforeWrite: (path: stri
 		extension,
 		async changes() {
 			if (conflict) throw new Error(conflict);
+			if (failedWrites.size) throw new Error(`Write failed. Review ${[...failedWrites].join(", ")}`);
 			const changed: string[] = [];
 			for (const path of new Set(paths.values())) {
 				const after = await digest(join(directory, path));

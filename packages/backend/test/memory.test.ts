@@ -351,6 +351,48 @@ test("a missing explicit model pauses the job without provider fallback; retry u
 	await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0].status).toBe("done"));
 	expect((await backend.getMemory()).tasks[0].attempts[0].model).toBe("fixture/other");
 });
+test.each(["corrected", "unresolved", "external"])(
+	"a failed edit can be corrected only on unchanged material (%s)",
+	async (scenario) => {
+		const { directory } = await command("enable");
+		const file = join(directory, "theme.md");
+		writeFileSync(file, "original");
+		const send = await chat();
+		let failed = false;
+		fake.stream.mockImplementation((_model, ctx: Context) => {
+			const last = ctx.messages.at(-1);
+			const call = (name: string, args: Record<string, unknown>, id = name) =>
+				reply([{ type: "toolCall", name, id, arguments: args }]);
+			if (!getCurrentTools(ctx.messages).some((t) => t.name === "session_read"))
+				return last?.role === "toolResult" ? reply() : call("memory_save", { content: "update" });
+			if (last?.role !== "toolResult")
+				return call("edit", { path: "theme.md", edits: [{ oldText: "missing", newText: "updated" }] });
+			if (last.toolName === "edit") {
+				failed = last.isError;
+				if (scenario === "external") writeFileSync(file, "user edit");
+				return call("read", { path: "theme.md" });
+			}
+			if (last.toolName === "read")
+				return call("write", {
+					path: scenario === "unresolved" ? "other.md" : "theme.md",
+					content: "corrected",
+				});
+			return reply();
+		});
+		await send("save");
+		await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0].endedAt).toBeTruthy(), {
+			timeout: 8000,
+		});
+		const task = (await backend.getMemory()).tasks[0];
+		expect(failed).toBe(true);
+		expect(task.status).toBe(scenario === "corrected" ? "done" : "failed");
+		expect(Boolean(task.commit)).toBe(scenario === "corrected");
+		expect(readFileSync(file, "utf8")).toBe(
+			scenario === "external" ? "user edit" : scenario === "corrected" ? "corrected" : "original",
+		);
+	},
+);
+
 test("conflicting user change survives a delayed keeper and the job reports failure", async () => {
 	const { directory } = await command("enable");
 	const file = join(directory, "CORE.md");

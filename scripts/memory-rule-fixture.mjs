@@ -1,5 +1,6 @@
 // Same project history for both prompt versions. Only input and question reach the agents.
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 
 const domains = [
 	["海棠", "导入判重字段", "海外仓", "内地仓", "运单号", "箱签号", "批单号"],
@@ -88,10 +89,12 @@ export const cases = domains.flatMap(([name, field, special, other, a, b, c], i)
 	});
 });
 export function scoreRule(item, answer = "") {
-	const first = answer
+	const lines = answer
 		.normalize("NFKC")
-		.trim()
-		.split("\n")[0]
+		.split("\n")
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const first = (lines[0] ?? "")
 		.replace(/[*_`「」“”]/g, "")
 		.replace(/[。.]\s*$/, "")
 		.trim();
@@ -100,6 +103,29 @@ export function scoreRule(item, answer = "") {
 		verify: item.verify,
 		hit: first === item.expected,
 		abstained: first === "无法确定",
+		twoLines: lines.length === 2,
+	};
+}
+
+// Navigation is measured separately from answer quality. Never follow model-supplied links.
+export function topicCoverage(documents, project) {
+	const topics = documents.filter(
+		([path, body]) =>
+			!["AGENTS.md", "INDEX.md", "CORE.md"].includes(path) &&
+			!path.startsWith("events/") &&
+			body.includes(project),
+	);
+	const index = documents.find(([path]) => path === "INDEX.md")?.[1] ?? "";
+	const events = documents.filter(([path]) => path.startsWith("events/"));
+	const links = (body, from, to) =>
+		[...body.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)].some(
+			([, target]) => posix.normalize(posix.join(posix.dirname(from), target)) === to,
+		);
+	return {
+		topic: topics.length > 0,
+		linkedTopic: topics.some(
+			([path, body]) => links(index, "INDEX.md", path) && events.some(([event]) => links(body, path, event)),
+		),
 	};
 }
 

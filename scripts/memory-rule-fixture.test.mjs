@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cases, corpus, scoreRule } from "./memory-rule-fixture.mjs";
+import { cases, corpus, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
 
 test("current values come from the conclusion, never the history or a hedge", () => {
 	const direct = cases[0];
 	assert.equal(direct.expected, "运单号");
+	assert(!scoreRule(direct, "运单号").twoLines);
+	assert(scoreRule(direct, "运单号\n\n依据是默认规则").twoLines);
 	assert(scoreRule(direct, "**运单号**\n海外仓单独改用箱签号。").hit);
 	for (const answer of [
 		"无法确定\n以前用运单号",
@@ -16,6 +18,14 @@ test("current values come from the conclusion, never the history or a hedge", ()
 		assert(!scoreRule(direct, answer).hit);
 	assert(scoreRule(cases[4], "无法确定。\n两个版本冲突。").hit);
 	assert(!scoreRule(cases[4], "运单号\n仍有冲突").hit);
+});
+test("a correct event alone cannot stand in for an indexed topic with supporting evidence", () => {
+	const event = ["events/day.md", "海棠东区"],
+		index = ["INDEX.md", "[海棠东区](topics/a.md)"],
+		topic = ["topics/a.md", "海棠东区 [证据](../events/day.md#one)"];
+	assert.deepEqual(topicCoverage([index, event], "海棠东区"), { topic: false, linkedTopic: false });
+	assert.deepEqual(topicCoverage([index, topic], "海棠东区"), { topic: true, linkedTopic: false });
+	assert(topicCoverage([index, event, topic], "海棠东区").linkedTopic);
 });
 test("six decisions each cover ten distinct projects and two source checks", () => {
 	assert.equal(cases.length, 60);

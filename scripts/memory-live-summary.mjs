@@ -12,7 +12,7 @@ import {
 } from "./memory-flow-fixture.mjs";
 import { cases, scoreRecall } from "./memory-large-fixture.mjs";
 
-import { cases as ruleCases, scoreRule } from "./memory-rule-fixture.mjs";
+import { cases as ruleCases, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
 
 const study = process.argv[2];
 assert(study && /^[a-z0-9-]+$/.test(study));
@@ -30,6 +30,8 @@ function readTarget(dir, target) {
 		.tasks.filter((t) => t.kind === "query" && t.status === "done")
 		.flatMap((t) => t.attempts);
 	if (!attempts.length) return false;
+	const sources = join(dir, "agent/sessions");
+	const sourceFiles = readdirSync(sources, { recursive: true }).filter((f) => f.endsWith(".jsonl"));
 	const folder = join(root, "sessions");
 	const files = readdirSync(folder);
 	return attempts.some((a) => {
@@ -43,7 +45,18 @@ function readTarget(dir, target) {
 				if (message?.role !== "toolResult" || message.toolName !== "session_read" || message.isError)
 					return false;
 				const page = JSON.parse(message.content[0].text);
-				return page.messages?.some((m) => m.role === "user" && m.text === target);
+				const match = page.messages?.find((m) => m.role === "user" && m.text === target);
+				if (!match) return false;
+				const source = sourceFiles.find((f) => f.endsWith(`_${page.sessionId}.jsonl`));
+				if (!source) return false;
+				const [header, ...entries] = readFileSync(join(sources, source), "utf8")
+					.trim()
+					.split("\n")
+					.map((row) => JSON.parse(row));
+				return (
+					header.id === page.sessionId &&
+					entries.some((e) => e.id === match.id && e.message?.role === "user" && e.message.content === target)
+				);
 			});
 	});
 }
@@ -51,6 +64,11 @@ function readTarget(dir, target) {
 const rows = [];
 const largeSnapshots = new Set();
 const ruleSnapshots = new Set();
+function checkCorpus(snapshots, result) {
+	assert.match(result.history, /^[0-9a-f]{64}$/);
+	snapshots.add(result.history + result.frozen);
+	assert.equal(snapshots.size, 1);
+}
 for (const id of readdirSync(base)
 	.filter((name) => /^([TF]\d\d|S01|[LR]\d{3}|control)$/.test(name))
 	.sort()) {
@@ -98,22 +116,26 @@ for (const id of readdirSync(base)
 			if (name.startsWith("digest-")) {
 				flow = flowMetrics(result);
 				if (result.status) {
+					const memory = join(base, id, name, "project/memory");
+					const docs = result.files.map((path) => {
+						assert(!path.split("/").includes(".."));
+						const file = join(memory, path);
+						assert.equal(realpathSync(file), file);
+						return [path, readFileSync(file, "utf8")];
+					});
+					Object.assign(flow, topicCoverage(docs, item.project));
 					assert.equal(result.hit, recall.hit);
 					assert.equal(result.sessionCount, input.length + 1);
 				}
 			} else {
-				assert.match(result.history, /^[0-9a-f]{64}$/);
-				ruleSnapshots.add(result.history + frozen);
-				assert.equal(ruleSnapshots.size, 1);
+				checkCorpus(ruleSnapshots, result);
 			}
 		}
 		if (id.startsWith("L")) {
 			const item = cases.find((x) => x.id === id);
 			assert.equal(json(join(base, id, name, "case.json")).question, item.question);
 			recall = scoreRecall(item, result);
-			assert.match(result.history, /^[0-9a-f]{64}$/);
-			largeSnapshots.add(result.history + frozen);
-			assert.equal(largeSnapshots.size, 1);
+			checkCorpus(largeSnapshots, result);
 		}
 		if (["B", "C", "single", "natural"].includes(name.split("-")[0])) {
 			assert.match(frozen, /^[0-9a-f]{64}$/);
@@ -210,6 +232,7 @@ function recallResults(items) {
 		const rules = subset[0].id.startsWith("R");
 		if (rules) {
 			const checks = subset.filter((r) => r.recall.verify);
+			stats.twoLines = subset.filter((r) => r.recall.twoLines).length;
 			stats.sourceChecks = {
 				asked: checks.length,
 				read: checks.filter((r) => r.recall.read).length,
