@@ -76,10 +76,10 @@ it("discovers an explicitly initialized empty desktop environment", async () => 
 });
 
 it("discovers a newly initialized remote runtime after its identity is saved", async () => {
-	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
+	// Keep the socket under macOS's 104-byte path limit in nested worktrees.
+	const base = resolve("../../.local/tmp/ssh");
 	await mkdir(base, { recursive: true });
-	const root = join(base, "r");
-	await rm(root, { recursive: true, force: true });
+	const root = await mkdtemp(join(base, "r-"));
 	const paths = await runtimePaths(root);
 	await writeFile(join(paths.agent, "environment.json"), JSON.stringify({ environmentId: "test" }));
 	const previous = process.env.PI_CODING_AGENT_DIR;
