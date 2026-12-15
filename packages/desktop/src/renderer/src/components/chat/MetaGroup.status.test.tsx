@@ -117,6 +117,11 @@ it.each([
 		"正在记录本次修改",
 		"Committing changes",
 	],
+	["bash", JSON.stringify({ command: "rg --no-ignore-vcs --files" }), "正在查找文件", "Finding files"],
+	["bash", JSON.stringify({ command: "rg -- '--help'" }), "正在搜索代码", "Searching code"],
+	["bash", JSON.stringify({ command: "npx git push" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "bunx curl example.com" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "bunx -y eslint src" }), "正在检查代码质量", "Checking code quality"],
 	["bash", JSON.stringify({ command: "rg -g '*.ts' --files" }), "正在查找文件", "Finding files"],
 	[
 		"bash",

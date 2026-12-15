@@ -179,6 +179,14 @@ function classifyCommand(args?: string): ActivityStatus {
 	if (program === "npx" || program === "bunx") {
 		if (rest[0] === "--yes" || rest[0] === "-y") rest.shift();
 		[program, ...rest] = rest;
+		// Only recognize known package binaries. A package named git or curl isn't the system program.
+		if (
+			!program ||
+			!["vitest", "jest", "mocha", "playwright", "vite", "biome", "eslint", "prettier", "tsc"].includes(
+				program,
+			)
+		)
+			return STATUS.command;
 	}
 	if (!program) return STATUS.command;
 	if (program === "git") {
@@ -199,7 +207,12 @@ function classifyCommand(args?: string): ActivityStatus {
 				return STATUS.command;
 			if (subcommand === "show" && arg?.includes(":") && !arg.startsWith("-")) return STATUS.readFile;
 		}
-	} else if (rest.includes("--help") || rest.includes("--version")) return STATUS.command;
+	} else {
+		for (const word of rest) {
+			if (word === "--") break;
+			if (word === "--help" || word === "--version") return STATUS.command;
+		}
+	}
 	if (program === "rg") {
 		for (let i = 0; i < rest.length; i++) {
 			const arg = rest[i];
@@ -208,7 +221,22 @@ function classifyCommand(args?: string): ActivityStatus {
 				i++;
 				continue;
 			}
-			if (!arg || !["--hidden", "--no-ignore", "-u", "-uu", "-uuu"].includes(arg)) break;
+			if (
+				!arg ||
+				![
+					"--hidden",
+					"--no-ignore",
+					"--no-ignore-vcs",
+					"--no-ignore-parent",
+					"--no-ignore-global",
+					"--follow",
+					"-L",
+					"-u",
+					"-uu",
+					"-uuu",
+				].includes(arg)
+			)
+				break;
 		}
 	}
 	if (program === "find" && rest.some((word) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf)/.test(word)))

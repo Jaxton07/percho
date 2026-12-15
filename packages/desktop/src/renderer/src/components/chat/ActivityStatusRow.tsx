@@ -7,7 +7,7 @@ import {
 	MAX_PARTICLES,
 	MIN_SWEEP_DURATION,
 	PARTICLE_SPACING,
-	PARTICLES,
+	particleGroups,
 	REVEAL_SPEED,
 	SHOW_PARTICLES,
 	SWEEP_SPEED,
@@ -153,7 +153,7 @@ export function ActivityStatusRow({
 					fieldRect.width > 0
 						? Math.ceil(
 								Math.min(MAX_PARTICLES, Math.max(48, Math.round(fieldRect.width / PARTICLE_SPACING))) /
-									PARTICLES.length,
+									particleGroups().length,
 							)
 						: 0,
 				);
@@ -316,7 +316,7 @@ export function ActivityStatusRow({
 				<svg ref={svg} aria-hidden="true" className="status-particles text-ink" fill="currentColor">
 					<defs>
 						<g id={shapeId}>
-							{PARTICLES.map((group) => (
+							{particleGroups().map((group) => (
 								<g key={group[0]?.x}>
 									{group.slice(0, count).map((p) => (
 										<circle key={p.x} cx={p.x} cy={p.y} r={p.r} opacity={p.opacity} />

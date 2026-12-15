@@ -12,6 +12,7 @@ import {
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { createEventBoundary } from "../../stores/session-event-boundary";
 import * as animation from "./activity-status-animation";
 import { MetaGroup } from "./MetaGroup";
 
@@ -500,10 +501,20 @@ function liveCodeMode(rootId = "root") {
 				result: {},
 			});
 		},
+		send,
 		async show(viewKey = "live") {
 			const row = buildChatRows(state, "live").findLast((r) => r.kind === "metaGroup");
 			assert(row?.kind === "metaGroup");
-			await act(() => root?.render(<MetaGroup viewKey={viewKey} items={row.items} working={row.working} />));
+			await act(() =>
+				root?.render(
+					<MetaGroup
+						viewKey={viewKey}
+						items={row.items}
+						working={row.working}
+						activeSubagent={row.activeSubagent}
+					/>,
+				),
+			);
 		},
 	};
 }
@@ -601,4 +612,53 @@ it("drops old children on session and branch replacement and translates the acti
 	next.end("a");
 	await next.show("replacement");
 	expect(text()).toBe("正在查找文件");
+});
+
+it("rejects stale children when reconnecting to a replacement branch", async () => {
+	mount();
+	const events = createEventBoundary();
+	let group = liveCodeMode();
+	const old = events.beginSessionBaseline("live");
+	const current = events.beginSessionBaseline("live");
+	const child = {
+		type: "tool_execution_start",
+		toolName: "bash",
+		parentToolCallId: "root",
+		toolCallId: "old",
+		args: { command: "git push" },
+	};
+	events.acceptSessionEvent("live", 7, child, () => group.send(child));
+	events.finishSessionBaseline("live", current, 8, () => {
+		group = liveCodeMode();
+		group.start("current", "rg --files");
+	});
+	events.finishSessionBaseline("live", old, 3, () => {
+		group = liveCodeMode("stale");
+	});
+	events.acceptSessionEvent("live", 8, child, () => group.send(child));
+	await group.show();
+	expect(text()).toBe("Finding files");
+});
+it("a later subagent takes priority over a running Code Mode child", async () => {
+	mount();
+	const group = liveCodeMode();
+	group.start("a", "npm test");
+	group.send({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "codemode", id: "root", arguments: {} },
+				{ type: "toolCall", name: "subagent", id: "sub", arguments: { agent: "worker", task: "inspect" } },
+			],
+		},
+	});
+	group.send({
+		type: "tool_execution_start",
+		toolName: "subagent",
+		toolCallId: "sub",
+		args: { agent: "worker", task: "inspect" },
+	});
+	await group.show();
+	expect(text()).toBe("Dispatching subagent tasks");
 });
