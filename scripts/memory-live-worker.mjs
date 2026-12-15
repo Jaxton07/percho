@@ -67,6 +67,7 @@ ModelRuntime.create = async () => runtime;
 const calls = [];
 let receivedQueries = [];
 const violations = [];
+const flow = ["instant", "digest", "mixed", "shared"].includes(mode);
 const large = /^L\d{3}$/.test(id);
 const cap = variant === "sync" ? 8192 : 1800;
 const budget = Number(process.env.MEMORY_BUDGET_CNY ?? 20);
@@ -107,7 +108,13 @@ const original = runtime.streamSimple.bind(runtime);
 const reading = ["read", "grep", "ls", "find"];
 const allowedMain = [
 	...reading,
-	...(group === "C" ? ["memory_query"] : group === "save" ? ["memory_save"] : []),
+	...(flow
+		? ["memory_query", "memory_save"]
+		: group === "C"
+			? ["memory_query"]
+			: group === "save"
+				? ["memory_save"]
+				: []),
 ];
 const allowedKeeper = [
 	...reading,
@@ -147,7 +154,8 @@ runtime.streamSimple = (m, ctx, opts) => {
 				? msg.content
 						.split("\n")
 						.filter(
-							(line) => !line.includes("使用 memory_save 提交") || group === "save" || mode === "natural",
+							(line) =>
+								!line.includes("使用 memory_save 提交") || group === "save" || mode === "natural" || flow,
 						)
 						.join("\n")
 				: msg.content;
@@ -218,7 +226,8 @@ write(join(agent, "settings.json"), {
 	defaultModel: "deepseek-flash",
 });
 write(join(agent, "codemode.json"), { enabled: false });
-const backend = new PiBackend({ projectTrust: false, tools: allowedMain, webFetch: false });
+const createBackend = () => new PiBackend({ projectTrust: false, tools: allowedMain, webFetch: false });
+let backend = createBackend();
 const result = {
 	id,
 	group,
@@ -309,7 +318,32 @@ try {
 		assert.equal(realpathSync(memory), memory);
 		await backend.memoryCommand({ action: "configure", model: identified, thinkingLevel: keeperLevel });
 	}
-	if (group === "seed") {
+	if (flow) {
+		const { runFlow } = await import("./memory-flow-worker.mjs");
+		await runFlow({
+			id,
+			mode,
+			agent,
+			cwd,
+			memory,
+			model: { ...identified, thinkingLevel: mainLevel },
+			input,
+			question,
+			calls,
+			wait,
+			documents,
+			digest,
+			installHistory,
+			result,
+			backend,
+			restart: async () => {
+				await backend.shutdown();
+				backend = createBackend();
+				await backend.startMemory(memory);
+				return backend;
+			},
+		});
+	} else if (group === "seed") {
 		for (const [i, text] of input.entries()) {
 			const sm = SessionManager.create(cwd);
 			const date = text.match(/^2026-\d\d-\d\d/)?.[0] ?? "2026-10-09";

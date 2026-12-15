@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
+import {
+	cases as flowCases,
+	flowInput,
+	flowMetrics,
+	scoreFlow,
+	sharedInput,
+} from "./memory-flow-fixture.mjs";
 import { cases, scoreRecall } from "./memory-large-fixture.mjs";
 
 const study = process.argv[2];
@@ -16,7 +23,7 @@ const ledger = readdirSync(join(base, "ledger"))
 const rows = [];
 const largeSnapshots = new Set();
 for (const id of readdirSync(base)
-	.filter((name) => /^(T\d\d|L\d{3}|control)$/.test(name))
+	.filter((name) => /^([TF]\d\d|S01|L\d{3}|control)$/.test(name))
 	.sort()) {
 	const snapshots = new Set();
 	for (const name of readdirSync(join(base, id))) {
@@ -26,6 +33,32 @@ for (const id of readdirSync(base)
 		assert.equal(result.id, id);
 		const { calls, tasks = [], frozen } = result;
 		let recall;
+		let flow;
+		if (/^[FS]/.test(id)) {
+			const [mode] = name.split("-");
+			assert.equal(name, `${mode}-high-low-sync`);
+			const item = flowCases.find((x) => x.id === id);
+			const fixture = id === "S01" ? sharedInput() : flowInput(item, mode);
+			assert.deepEqual(json(join(base, id, name, "case.json")), fixture);
+			flow = flowMetrics(result);
+			if (result.status) {
+				const probes = result.phases.filter((p) => p.name === "recall");
+				const expected = id === "S01" ? fixture.question : [{ id, mode }];
+				assert.equal(probes.length, expected.length);
+				assert.equal(result.sessionCount, fixture.input.length + probes.length);
+				for (const [i, probe] of probes.entries()) {
+					const test = expected[i];
+					assert.equal(
+						id === "S01" ? probe.hit : result.hit,
+						scoreFlow(
+							flowCases.find((x) => x.id === test.id),
+							test.mode,
+							probe.answer,
+						),
+					);
+				}
+			}
+		}
 		if (id.startsWith("L")) {
 			const item = cases.find((x) => x.id === id);
 			assert.equal(json(join(base, id, name, "case.json")).question, item.question);
@@ -38,14 +71,14 @@ for (const id of readdirSync(base)
 			assert.match(frozen, /^[0-9a-f]{64}$/);
 			snapshots.add(frozen);
 		}
-		if (/^(B|C|single|natural)-/.test(name)) {
+		if (flow || /^(B|C|single|natural)-/.test(name)) {
 			const [, main, keeper] = name.split("-");
 			for (const call of calls) assert.equal(call.effort, call.keeper ? keeper : main);
 		}
 		if (name.endsWith("-sync")) {
 			assert.equal(result.requestLimit, null);
 			assert.equal(result.blockedRequests.length, 0);
-			if (result.ok)
+			if (result.ok && !flow)
 				assert.deepEqual(
 					calls.findLast((c) => !c.keeper)?.queryResults,
 					tasks.map(() => "ok"),
@@ -62,6 +95,7 @@ for (const id of readdirSync(base)
 			name,
 			ok: result.ok,
 			recall,
+			flow,
 			ms: result.ms,
 			calls: calls.length,
 			keeper: keeper.length,
@@ -140,6 +174,16 @@ function largeResults(items) {
 	}
 	return groups;
 }
+function flowResults(items) {
+	const groups = totals(items);
+	for (const [name, stats] of Object.entries(groups)) {
+		const subset = items.filter((r) => r.name === name);
+		stats.stages = Object.fromEntries(
+			Object.keys(subset[0].flow).map((key) => [key, subset.reduce((sum, r) => sum + r.flow[key], 0)]),
+		);
+	}
+	return groups;
+}
 const spent = ledger.reduce((n, entry) => n + entry.cny, 0);
 const all = aggregate(rows);
 console.log(
@@ -152,6 +196,7 @@ console.log(
 			all,
 			totals: totals(rows),
 			paired: totals(rows.filter((r) => r.id.startsWith("T"))),
+			flows: flowResults(rows.filter((r) => r.flow)),
 			large: largeResults(rows.filter((r) => r.id.startsWith("L"))),
 			rows,
 		},

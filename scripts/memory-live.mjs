@@ -37,16 +37,21 @@ assert(
 		state.userDataDir === join(dev, "user-data-dev"),
 );
 const large = process.env.LARGE_RECALL;
+const flow = process.env.MEMORY_FLOW;
+if (flow) assert(["instant", "digest", "mixed", "shared"].includes(flow) && !large && pair === "high-low");
+const flowFixture = flow ? await import("./memory-flow-fixture.mjs") : null;
 if (large !== undefined) {
 	assert(["direct", "single", "natural"].includes(large) && /^(low|high)-(low|high)$/.test(pair));
 	assert(!["NATURAL", "SINGLE_QUERY", "VERIFIED"].some((key) => process.env[key] === "1"));
 }
-const { cases } = large
-	? await import("./memory-large-fixture.mjs")
-	: JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"]));
+const { cases } =
+	(flow === "shared" ? { cases: [{ id: "S01" }] } : flowFixture) ??
+	(large
+		? await import("./memory-large-fixture.mjs")
+		: JSON.parse(execFileSync(process.execPath, ["scripts/memory-benchmark.mjs"])));
 const ids = [...new Set(process.argv.slice(2))];
 const uncapped = process.env.UNCAPPED_RECALL === "1";
-if (uncapped) assert(large === "natural", "Uncapped runs require natural recall cases");
+if (uncapped && !flow) assert(large === "natural", "Uncapped runs require natural recall cases");
 assert(
 	ids.length && ids.every((id) => cases.some((c) => c.id === id) && !["T12", "T13", "T14"].includes(id)),
 );
@@ -87,7 +92,16 @@ async function run(id, group) {
 			T04: "我对界面风格以前和现在的偏好分别如何？",
 			T10: "我什么时候说过喜欢极简界面？还能核对原话吗？",
 		}[id] ?? item.question;
-	writeFileSync(join(dir, "case.json"), JSON.stringify({ input, question }));
+	writeFileSync(
+		join(dir, "case.json"),
+		JSON.stringify(
+			flow === "shared"
+				? flowFixture.sharedInput()
+				: flowFixture
+					? flowFixture.flowInput(item, flow)
+					: { input, question },
+		),
+	);
 	const fd = openSync(join(dir, "run.log"), "wx", 0o600);
 	const env = {
 		PATH: process.env.PATH,
@@ -117,6 +131,7 @@ async function run(id, group) {
 	return result;
 }
 async function trial(id) {
+	if (flow) return run(id, `${flow}-${pair}-sync`);
 	if (large) {
 		await run(
 			id,
