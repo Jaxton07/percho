@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cases, corpus, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
+import { cases, corpus, fileTurns, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
 
 test("current values come from the conclusion, never the history or a hedge", () => {
 	const direct = cases[0];
@@ -34,6 +34,29 @@ test("a correct event alone cannot stand in for an indexed topic with supporting
 		reopened: false,
 	});
 	assert(topicCoverage([index, event, topic], "海棠东区").linkedTopic);
+});
+test("only successful file tool results count, including @ paths and repeated tool IDs", () => {
+	const request = (path) => ({
+		role: "assistant",
+		content: [{ type: "toolCall", id: "a", name: "read", arguments: { path } }],
+	});
+	const result = { role: "toolResult", toolCallId: "a", toolName: "read", isError: false };
+	const turns = fileTurns(
+		[
+			request("@topics/a.md"),
+			result,
+			request(["topics/a.md"]),
+			result,
+			request("topics/b.md"),
+			{ ...result, isError: true },
+			request("topics/c.md"),
+		],
+		"/memory",
+	);
+	assert.deepEqual(
+		turns.flatMap((t) => t.tools),
+		[{ name: "read", path: "topics/a.md" }],
+	);
 });
 test("topic rereads count only a later call on the same document after the last edit", () => {
 	const docs = [["topics/a.md", "海棠东区"]];

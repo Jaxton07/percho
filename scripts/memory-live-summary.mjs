@@ -1,18 +1,20 @@
 // Offline review. Do not include answers or trace paths in a shared report.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join } from "node:path";
 
 import {
+	archivedOnDate,
 	cases as flowCases,
 	flowInput,
 	flowMetrics,
 	scoreFlow,
+	sharedCases,
 	sharedInput,
 } from "./memory-flow-fixture.mjs";
 import { cases, corpus, scoreRecall } from "./memory-large-fixture.mjs";
 
-import { cases as ruleCases, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
+import { fileTurns, cases as ruleCases, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
 
 const study = process.argv[2];
 assert(study && /^[a-z0-9-]+$/.test(study));
@@ -22,43 +24,97 @@ const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const ledger = readdirSync(join(base, "ledger"))
 	.filter((f) => f.endsWith(".json"))
 	.map((f) => json(join(base, "ledger", f)));
-// Count only actual original messages returned to query attempts. A read during
-// consolidation or a citation in the final answer is not a source check.
-function readTarget(dir, target) {
+function sessionEntries(root, id) {
+	const file = readdirSync(root, { recursive: true }).find((name) => name.endsWith(`_${id}.jsonl`));
+	assert(file);
+	const [header, ...entries] = lines(join(root, file));
+	assert.equal(header.id, id);
+	return entries;
+}
+const lines = (path) =>
+	readFileSync(path, "utf8")
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+function keeperMessages(dir, kind, question) {
 	const root = join(dir, "agent/memory-state");
-	const attempts = json(join(root, "tasks.json"))
-		.tasks.filter((t) => t.kind === "query" && t.status === "done")
-		.flatMap((t) => t.attempts);
-	if (!attempts.length) return false;
-	const sources = join(dir, "agent/sessions");
-	const sourceFiles = readdirSync(sources, { recursive: true }).filter((f) => f.endsWith(".jsonl"));
-	const folder = join(root, "sessions");
-	const files = readdirSync(folder);
-	return attempts.some((a) => {
-		const file = files.find((f) => f.endsWith(`_${a.sessionId}.jsonl`));
-		assert(file);
-		return readFileSync(join(folder, file), "utf8")
-			.trim()
-			.split("\n")
-			.some((line) => {
-				const { message } = JSON.parse(line);
-				if (message?.role !== "toolResult" || message.toolName !== "session_read" || message.isError)
-					return false;
-				const page = JSON.parse(message.content[0].text);
-				const match = page.messages?.find((m) => m.role === "user" && m.text === target);
-				if (!match) return false;
-				const source = sourceFiles.find((f) => f.endsWith(`_${page.sessionId}.jsonl`));
-				if (!source) return false;
-				const [header, ...entries] = readFileSync(join(sources, source), "utf8")
-					.trim()
-					.split("\n")
-					.map((row) => JSON.parse(row));
-				return (
-					header.id === page.sessionId &&
-					entries.some((e) => e.id === match.id && e.message?.role === "user" && e.message.content === target)
-				);
-			});
+	const tasks = json(join(root, "tasks.json")).tasks.filter((task) => {
+		if (task.kind !== kind || task.status !== "done") return false;
+		if (!question) return true;
+		const { sessionId, entryId } = task.source;
+		const entry = sessionEntries(join(dir, "agent/sessions"), sessionId).find(
+			(entry) => entry.id === entryId,
+		);
+		const message = entry?.message;
+		return (
+			message?.role === "user" &&
+			message.content.some((part) => part.type === "text" && part.text === question)
+		);
 	});
+	return tasks
+		.flatMap((t) => t.attempts)
+		.flatMap((a) =>
+			sessionEntries(join(root, "sessions"), a.sessionId).flatMap(({ message }) =>
+				message ? [message] : [],
+			),
+		);
+}
+
+// A read during consolidation or a different question is not a source check.
+function readTarget(dir, target, question) {
+	return keeperMessages(dir, "query", question).some((message) => {
+		if (message.role !== "toolResult" || message.toolName !== "session_read" || message.isError) return false;
+		const page = JSON.parse(message.content[0].text);
+		const match = page.messages?.find((m) => m.role === "user" && m.text === target);
+		if (!match) return false;
+		const entries = sessionEntries(join(dir, "agent/sessions"), page.sessionId);
+		return entries.some(
+			(e) => e.id === match.id && e.message?.role === "user" && e.message.content === target,
+		);
+	});
+}
+
+function documents(dir, paths) {
+	const memory = join(dir, "project/memory");
+	return paths.map((path) => {
+		assert(!path.split("/").includes(".."));
+		const file = join(memory, path);
+		assert.equal(realpathSync(file), file);
+		return [path, readFileSync(file, "utf8")];
+	});
+}
+
+function auditBackfill(dir, fixture, files) {
+	const root = join(dir, "agent/sessions");
+	const sources = new Map();
+	for (const file of readdirSync(root, { recursive: true }).filter((name) => name.endsWith(".jsonl"))) {
+		const [header, ...entries] = lines(join(root, file));
+		for (const { id, message } of entries) {
+			if (message?.role === "user" && typeof message.content === "string")
+				sources.set(message.content, { sid: header.id, id, timestamp: message.timestamp });
+		}
+	}
+	const events = documents(
+		dir,
+		files.filter((f) => f.startsWith("events/")),
+	);
+	const dated = fixture.input.filter(({ text, timestamp }) => {
+		const source = sources.get(text);
+		assert.equal(source?.timestamp, timestamp);
+		return archivedOnDate(source, events);
+	});
+	const checks = fixture.question.filter((q) => q.id === "F07" || q.id === "F11");
+	const verified = checks.filter(({ id, question }) => {
+		const item = flowCases.find((test) => test.id === id);
+		const targets = item.retained ? [item.fact, item.update] : [item.update];
+		return targets.every((text) => readTarget(dir, text, question));
+	});
+	return {
+		dated: dated.length,
+		expected: fixture.input.length,
+		verified: verified.length,
+		asked: checks.length,
+	};
 }
 
 const rows = [];
@@ -71,7 +127,9 @@ function checkCorpus(snapshots, result) {
 	assert.equal(snapshots.size, 1);
 }
 for (const id of readdirSync(base)
-	.filter((name) => /^([TF]\d\d|S0[12]|[LR]\d{3}|control)$/.test(name))
+	.filter(
+		(name) => /^([TF]\d\d|[LR]\d{3}|control)$/.test(name) || sharedCases.some((item) => item.id === name),
+	)
 	.sort()) {
 	const snapshots = new Set();
 	for (const name of readdirSync(join(base, id))) {
@@ -82,6 +140,7 @@ for (const id of readdirSync(base)
 		const { calls, tasks = [], frozen } = result;
 		let recall;
 		let flow;
+		let archive;
 		if (/^[FS]/.test(id)) {
 			const [mode] = name.split("-");
 			assert.match(name, /^(instant|digest|mixed|shared)-high-low-sync(?:-[a-z0-9]+)?$/);
@@ -90,6 +149,8 @@ for (const id of readdirSync(base)
 			assert.deepEqual(json(join(base, id, name, "case.json")), fixture);
 			flow = flowMetrics(result);
 			if (result.status) {
+				if (sharedCases.some((item) => item.id === id && item.backfill))
+					archive = auditBackfill(join(base, id, name), fixture, result.files);
 				const probes = result.phases.filter((p) => p.name === "recall");
 				const expected = mode === "shared" ? fixture.question : [{ id, mode }];
 				assert.equal(probes.length, expected.length);
@@ -117,20 +178,9 @@ for (const id of readdirSync(base)
 			if (name.startsWith("digest-")) {
 				flow = flowMetrics(result);
 				if (result.status) {
-					const memory = join(base, id, name, "project/memory");
-					const docs = result.files.map((path) => {
-						assert(!path.split("/").includes(".."));
-						const file = join(memory, path);
-						assert.equal(realpathSync(file), file);
-						return [path, readFileSync(file, "utf8")];
-					});
-					const batch = result.phases.find((phase) => phase.name === "consolidate");
-					const batchCalls = calls.slice(batch.from, batch.to).map((call) => ({
-						tools: call.tools.map(({ name, path }) => ({
-							name,
-							path: path && relative(memory, resolve(memory, path)),
-						})),
-					}));
+					const dir = join(base, id, name);
+					const docs = documents(dir, result.files);
+					const batchCalls = fileTurns(keeperMessages(dir, "consolidate"), join(dir, "project/memory"));
 					Object.assign(flow, topicCoverage(docs, item.project, batchCalls));
 					assert.equal(result.hit, recall.hit);
 					assert.equal(result.sessionCount, input.length + 1);
@@ -177,6 +227,7 @@ for (const id of readdirSync(base)
 			id,
 			name,
 			ok: result.ok,
+			archive,
 			recall,
 			flow,
 			ms: result.ms,

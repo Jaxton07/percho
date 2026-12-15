@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cases, flowInput, flowMetrics, scoreFlow, sharedInput } from "./memory-flow-fixture.mjs";
+import {
+	archivedOnDate,
+	cases,
+	flowInput,
+	flowMetrics,
+	scoreFlow,
+	sharedInput,
+} from "./memory-flow-fixture.mjs";
 
 test("paired sources share a fact, keep answers out of the probe, and isolate the update", () => {
 	assert.equal(cases.length, 12);
@@ -35,6 +42,15 @@ test("shared trial schedules three saves followed by one additional chat and pro
 		assert.equal(input[i + 3], q.mode === "mixed" ? expected.update : expected.fact);
 		assert.equal(q.question, flowInput(expected, q.mode).question);
 	}
+});
+test("dated evidence must include both source IDs on the right day alone", () => {
+	const source = { sid: "session-123", id: "entry-42", timestamp: Date.parse("2026-10-31T18:15:00Z") };
+	const right = ["events/2026/11/01.md", "session-123 entry-42"];
+	const wrong = ["events/2026/10/31.md", right[1]];
+	assert(archivedOnDate(source, [right]));
+	assert(!archivedOnDate(source, [wrong]));
+	assert(!archivedOnDate(source, [right, wrong]));
+	assert(!archivedOnDate(source, [[right[0], "entry-42"]]));
 });
 test("shared backfill separates initial decisions from later changes across six local dates", () => {
 	const { input, question } = sharedInput("S02");

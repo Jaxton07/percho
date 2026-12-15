@@ -191,6 +191,13 @@ export function sharedInput(id = "S01") {
 	return { input: [...saves, ...updates], question: probes };
 }
 
+// The isolated worker uses Asia/Shanghai. This checks placement, not prose.
+export function archivedOnDate({ sid, id, timestamp }, events) {
+	const day = new Date(timestamp + 8 * 3600000).toISOString().slice(0, 10).replaceAll("-", "/");
+	const matching = events.filter(([, body]) => body.includes(sid) && body.includes(id));
+	return matching.length === 1 && matching[0][0] === `events/${day}.md`;
+}
+
 // Keep placement, batch acknowledgement and answer matches independent.
 export function flowMetrics(result) {
 	const { phases = [], group } = result;

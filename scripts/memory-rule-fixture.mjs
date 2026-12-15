@@ -107,6 +107,32 @@ export function scoreRule(item, answer = "") {
 	};
 }
 
+// Match within an assistant turn. Some models reuse call IDs in later turns.
+export function fileTurns(messages, memory) {
+	const turns = [];
+	const pending = new Map();
+	for (const msg of messages) {
+		if (msg.role === "assistant") {
+			pending.clear();
+			turns.push({ tools: [] });
+			for (const tool of msg.content) {
+				if (tool.type !== "toolCall" || !["write", "edit", "read"].includes(tool.name)) continue;
+				const path = tool.arguments?.path;
+				if (typeof path !== "string" || !path.trim()) continue;
+				pending.set(tool.id, {
+					name: tool.name,
+					path: posix.relative(memory, posix.resolve(memory, path.replace(/^@/, ""))),
+				});
+			}
+		}
+		if (msg.role !== "toolResult") continue;
+		const tool = pending.get(msg.toolCallId);
+		if (tool && msg.toolName === tool.name && !msg.isError) turns.at(-1).tools.push(tool);
+		pending.delete(msg.toolCallId);
+	}
+	return turns;
+}
+
 // Navigation is measured separately from answer quality. Never follow model-supplied links.
 export function topicCoverage(documents, project, calls = []) {
 	const topics = documents.filter(
@@ -121,7 +147,7 @@ export function topicCoverage(documents, project, calls = []) {
 		[...body.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)].some(
 			([, target]) => posix.normalize(posix.join(posix.dirname(from), target)) === to,
 		);
-	// A tool request is observable. Whether the model understood the file is a separate question.
+	// Reading a file does not establish that the model understood it.
 	const reopened = topics.some(([path]) => {
 		const touches = (call, names) =>
 			call.tools.some(
