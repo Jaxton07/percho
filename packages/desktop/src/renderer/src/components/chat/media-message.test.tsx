@@ -41,6 +41,29 @@ async function show(text: string, streaming = false, isolated = false) {
 		),
 	);
 }
+it.each([
+	["- [photo.jpg](", true],
+	["[clip](file:///project/clip.mp4", true],
+	["[docs](", false],
+] as const)(
+	"renders an unfinished leading link %s (streaming=%s) without activating it",
+	async (link, streaming) => {
+		await show(`Files\n\n${link}`, streaming);
+		expect(host.textContent).toContain("Files");
+		expect(host.querySelector(".media-sources, .media-card, video")).toBeNull();
+		expect(api.prepareMedia).not.toHaveBeenCalled();
+		expect(api.webPreview).not.toHaveBeenCalled();
+	},
+);
+
+it("activates the video only after its leading link closes", async () => {
+	await show("[Watch](./clip.mp4");
+	expect(api.prepareMedia).not.toHaveBeenCalled();
+	await show("[Watch](./clip.mp4)");
+	expect(host.querySelector("video")).toBeTruthy();
+	expect(api.prepareMedia).toHaveBeenCalledOnce();
+});
+
 it("keeps a completed media reference mounted as more prose arrives, without activating examples or observation", async () => {
 	const text = "[Watch](./clip%201.mp4)\n\n";
 	await show(text, true, true);

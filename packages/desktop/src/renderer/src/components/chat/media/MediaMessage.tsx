@@ -48,7 +48,7 @@ function associations(text: string, cwd: string | null) {
 	for (const [index, block] of parseMarkdownToStructure(text, getMarkdown("media")).entries()) {
 		const parts =
 			block.type === "paragraph" && "children" in block
-				? (block.children as ParsedNode[]).filter((n) => n.type !== "text" || n.raw.trim())
+				? (block.children as ParsedNode[]).filter((n) => n.type !== "text" || n.raw?.trim() !== "")
 				: [];
 		const [first, second] = parts;
 		if (parts.length === 1 && isLink(first) && file(first.href)?.startsWith("video/")) {
@@ -226,8 +226,10 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 			links.grouped.get(Number(String(props.indexKey).split("-").pop())) === props.node.raw
 		)
 			return null;
+		// A link at the start of a streaming paragraph can lack raw until its destination closes.
 		if (
-			first &&
+			first?.type === "text" &&
+			typeof first.raw === "string" &&
 			/^(来源|参考资料|参考来源|sources?|references?)\s*[:：]$/i.test(first.raw.trim()) &&
 			parts.some(isLink) &&
 			parts
