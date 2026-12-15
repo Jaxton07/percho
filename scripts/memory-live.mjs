@@ -130,14 +130,16 @@ async function run(id, group) {
 	console.log(id, group, result.status, result.calls.length, result.ms, result.files?.length ?? 0);
 	return result;
 }
+const suffix = process.env.MEMORY_ROUND ? `-${process.env.MEMORY_ROUND}` : "";
+if (suffix) assert(/^-[a-z0-9]+$/.test(suffix) && (flow || (uncapped && large === "natural")));
 async function trial(id) {
-	if (flow) return run(id, `${flow}-${pair}-sync`);
+	if (flow) return run(id, `${flow}-${pair}-sync${suffix}`);
 	if (large) {
 		await run(
 			id,
 			large === "direct"
 				? `B-${pair.split("-")[0]}-off`
-				: `${large}-${pair}${uncapped ? "-sync" : "-syncLimited"}`,
+				: `${large}-${pair}${uncapped ? "-sync" : "-syncLimited"}${suffix}`,
 		);
 		return;
 	}

@@ -14,6 +14,18 @@ export function redact(text: string) {
 		);
 }
 
+export function sourceTime(at: number) {
+	const d = new Date(at);
+	const offset = -d.getTimezoneOffset();
+	const iso = new Date(at + offset * 60_000).toISOString();
+	const pad = (n: number) => String(n).padStart(2, "0");
+	const zone = `${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+	return {
+		localTime: iso.slice(0, 19) + zone,
+		eventPath: `events/${iso.slice(0, 10).replaceAll("-", "/")}.md`,
+	};
+}
+
 export async function history(host: MemoryHost, meta: SessionMeta) {
 	const file = meta.sessionFile;
 	if (!file || meta.readOnly || meta.archivedAt) throw new Error("Source unavailable");
@@ -110,10 +122,12 @@ export function evidenceTools(
 	task: MemoryTask,
 	pages: Page[],
 	confirm: (keys: string[], outcome: string) => Promise<void>,
-): ToolDefinition[] {
+) {
 	const seen = new Set<string>();
+	const confirmed = new Set<string>();
 	const batch = !task.source;
-	return [
+	let readHistory = false;
+	const tools: ToolDefinition[] = [
 		defineTool({
 			name: "session_list",
 			label: "Sessions",
@@ -121,11 +135,12 @@ export function evidenceTools(
 				"Page through eligible local sources. Use next as offset. For a batch, review every pending message.",
 			parameters: Type.Object({ offset: page }),
 			async execute(_id, { offset = 0 }) {
+				const local = (m?: Message) => m && sourceTime(m.at).localTime;
 				const sessions = pages.slice(offset, offset + 20).map(({ meta, messages }) => ({
 					sessionId: meta.sessionId,
 					cwd: meta.cwd,
-					first: messages[0]?.at,
-					last: messages.at(-1)?.at,
+					first: local(messages[0]),
+					last: local(messages.at(-1)),
 					count: messages.length,
 					overview: messages[0]?.text.slice(0, 100),
 				}));
@@ -136,13 +151,13 @@ export function evidenceTools(
 			name: "session_read",
 			label: "Evidence",
 			description:
-				"Read visible messages in this batch, or check an exact cited entry by sessionId and entryId. Use offset for pages, tools=true for tool evidence. In batches call again after processing with confirm=[read message ids] and outcome describing changes or why nothing new. Never confirm unread material.",
+				"Read visible messages in this batch, or check an exact cited entry by sessionId and entryId. Use offset for pages, tools=true for tool evidence. In batches after processing call again with the same sessionId, confirm='read' and outcome to acknowledge all reviewed messages in this session (including assistant replies). Use an array of IDs only for partial progress. Check remaining and follow next offsets.",
 			parameters: Type.Object({
 				sessionId: Type.Optional(Type.String()),
 				offset: page,
 				entryId: Type.Optional(Type.String()),
 				tools: Type.Optional(Type.Boolean()),
-				confirm: Type.Optional(Type.Array(Type.String())),
+				confirm: Type.Optional(Type.Union([Type.Literal("read"), Type.Array(Type.String())])),
 				outcome: Type.Optional(Type.String()),
 			}),
 			async execute(_id, params) {
@@ -156,15 +171,24 @@ export function evidenceTools(
 				const available = new Set(current.map((m) => m.key));
 				if (params.confirm) {
 					if (!batch || !source || !params.outcome?.trim()) throw new Error("Provide a batch outcome");
-					const keys = source.messages.filter((m) => params.confirm?.includes(m.id)).map((m) => m.key);
+					const selection = params.confirm;
+					const keys = source.messages
+						.filter((m) =>
+							selection === "read" ? seen.has(m.key) && !confirmed.has(m.key) : selection.includes(m.id),
+						)
+						.map((m) => m.key);
 					if (
 						!keys.length ||
-						keys.length !== params.confirm.length ||
-						keys.some((k) => !seen.has(k) || !available.has(k))
+						(selection !== "read" && keys.length !== selection.length) ||
+						keys.some((k) => !seen.has(k) || !available.has(k) || confirmed.has(k))
 					)
-						throw new Error("Unread or changed source");
+						throw new Error("Unread, changed or already confirmed source");
 					await confirm(keys, params.outcome);
-					return result({ confirmed: keys.length });
+					for (const key of keys) confirmed.add(key);
+					return result({
+						confirmed: keys.length,
+						remaining: source.messages.filter((m) => !confirmed.has(m.key)).length,
+					});
 				}
 				let items = source?.messages ?? [];
 				if (params.entryId || !source) {
@@ -188,13 +212,20 @@ export function evidenceTools(
 					);
 				}
 				const offset = params.offset ?? 0;
-				const messages = items.slice(offset, offset + 10).map(({ key, ...m }) => {
+				const pageItems = items.slice(offset, offset + 10);
+				const messages = pageItems.map(({ key, ...m }) => {
 					if (!available.has(key)) throw new Error("Source changed. Review this batch.");
-					seen.add(key);
-					return { ...m, text: m.tool ? m.text.slice(0, 2500) : m.text };
+					return { ...m, ...sourceTime(m.at), text: m.tool ? m.text.slice(0, 2500) : m.text };
 				});
+				// A failed page must not make a partially validated prefix confirmable.
+				for (const m of pageItems) {
+					seen.add(m.key);
+					if (task.source && (sessionId !== task.source.sessionId || m.id !== task.source.entryId))
+						readHistory = true;
+				}
 				return result({ sessionId, messages, next: offset + 10 < items.length ? offset + 10 : undefined });
 			},
 		}),
 	];
+	return { tools, hasReadHistory: () => readHistory };
 }

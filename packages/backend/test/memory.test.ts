@@ -182,13 +182,23 @@ test("save is accepted from a real chat, writes in a separate session and does n
 	});
 	const task = (await backend.getMemory()).tasks[0];
 	expect(task.source?.cwd).toBe(cwd);
+	if (!task.source) throw new Error("Missing source");
+	const at = new Date(task.source.timestamp);
+	const archive = `events/${at.getFullYear()}/${String(at.getMonth() + 1).padStart(2, "0")}/${String(at.getDate()).padStart(2, "0")}.md`;
+	expect(JSON.stringify(requests[0].messages)).toContain(archive);
+	expect(
+		JSON.stringify(
+			fake.stream.mock.calls
+				.find(([, ctx]) => ctx.messages.at(-1)?.toolName === "memory_save")?.[1]
+				.messages.at(-1),
+		),
+	).toContain("已提交");
 	expect(task.attempts[0].sessionId).not.toBe(task.source?.sessionId);
 	expect(readFileSync(join(directory, "CORE.md"), "utf8")).toBe("显示常用设置");
 	expect(getCurrentTools(requests[0].messages).map((t) => t.name)).not.toContain("bash");
 	expect(fake.stream.mock.calls.length - requests.length).toBe(2);
 	expect(task.changed).toContain("CORE.md");
 	expect(task.outcome).toBe("written");
-	if (!task.source) throw new Error("Missing source");
 	expect(JSON.stringify(await backend.getSessionMessages(task.source.sessionId))).toContain(
 		JSON.stringify({ memoryTaskId: task.id }).slice(1, -1),
 	);
@@ -225,6 +235,7 @@ test("deep research is read-only and returns exactly once to the requesting sess
 	const task = (await backend.getMemory()).tasks[0];
 	expect(task.status).toBe("done");
 	expect(fake.stream).toHaveBeenCalledTimes(3);
+	expect(task.summary).toContain("未读取历史原消息");
 	expect(fake.stream.mock.calls[2][1].messages.at(-1)).toMatchObject({
 		role: "toolResult",
 		toolName: "memory_query",
@@ -273,6 +284,10 @@ test("preview is local, daily windows skip disabled time and completed history i
 	await command("consolidate");
 	await wait(1);
 	expect(pages.join("")).toContain("after");
+	expect(JSON.parse(pages[0]).messages[0]).toMatchObject({
+		localTime: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/),
+		eventPath: expect.stringMatching(/^events\/\d{4}\/\d\d\/\d\d\.md$/),
+	});
 	expect(pages.join("")).not.toContain("before");
 	await backend.memoryCommand({ action: "backfill", preview });
 	await wait(2);
@@ -497,6 +512,78 @@ test("two queued saves and a simultaneous query do not block each other or dupli
 	);
 	expect(readFileSync(join(directory, "events.md"), "utf8")).toBe("12");
 });
+test("a batch outcome covers only the reviewed page, including assistant replies", async () => {
+	await command("enable");
+	const send = await chat();
+	for (let i = 0; i < 6; i++) await send(`event${i}`);
+	let step = 0;
+	const results: unknown[] = [];
+	fake.stream.mockImplementation((_model, ctx: Context) => {
+		const last = ctx.messages.at(-1);
+		const call = (args: Record<string, unknown>) =>
+			reply([
+				{
+					type: "toolCall",
+					name: last?.role === "toolResult" ? "session_read" : "session_list",
+					id: `page${step++}`,
+					arguments: args,
+				},
+			]);
+		if (last?.role !== "toolResult") return call({});
+		if (last.isError) return reply();
+		const data = JSON.parse(last.content[0].text);
+		if (data.sessions) return call({ sessionId: data.sessions[0].sessionId });
+		if (data.messages)
+			return call({ sessionId: data.sessionId, confirm: "read", outcome: "No new material" });
+		results.push(data);
+		return reply();
+	});
+	await command("consolidate");
+	const first = async () => (await backend.getMemory()).tasks[0];
+	await vi.waitFor(async () => expect((await first()).status).toBe("failed"), { timeout: 5000 });
+	expect(await first()).toMatchObject({ completed: 10, total: 12 });
+	expect(results).toMatchObject([{ confirmed: 10, remaining: 2 }]);
+	await backend.memoryCommand({ action: "retry", taskId: (await first()).id });
+	await vi.waitFor(async () => expect((await first()).status).toBe("done"), { timeout: 5000 });
+	expect(results[1]).toMatchObject({ confirmed: 2, remaining: 0 });
+});
+
+test("a changed source invalidates a read confirmation and keeps the whole selection pending", async () => {
+	await command("enable");
+	const send = await chat();
+	await send("initial");
+	const [source] = await backend.listAllSessions();
+	if (!source.sessionFile) throw new Error("Missing source");
+	await backend.closeSession(source.sessionId);
+	const manager = SessionManager.open(source.sessionFile);
+	let rejected = false;
+	fake.stream.mockImplementation((_model, ctx: Context) => {
+		const last = ctx.messages.at(-1);
+		const read = (id: string, args = {}) =>
+			reply([
+				{
+					type: "toolCall",
+					name: "session_read",
+					id,
+					arguments: { sessionId: source.sessionId, ...args },
+				},
+			]);
+		if (last?.role !== "toolResult") return read("review");
+		if (last.toolCallId === "review") {
+			manager.appendContextEdit(JSON.parse(last.content[0].text).messages[1].id, null);
+			return read("confirm", { confirm: "read", outcome: "Reviewed both" });
+		}
+		rejected = last.isError;
+		return reply();
+	});
+	await command("consolidate");
+	await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0].status).toBe("failed"), {
+		timeout: 5000,
+	});
+	expect(rejected).toBe(true);
+	expect((await backend.getMemory()).tasks[0]).toMatchObject({ completed: 0, total: 2 });
+});
+
 test("partial progress survives a restart and skips eight independently confirmed messages", async () => {
 	await command("enable");
 	const send = await chat();
@@ -849,7 +936,7 @@ test.each(["现在所有产品都不用极简", "仅星桥的设置页不要折�
 		await backend.shutdown();
 		const storage = join(getAgentDir(), "memory-state", "tasks.json");
 		const state = JSON.parse(readFileSync(storage, "utf8"));
-		const start = Date.parse("2026-10-09T00:00:00+08:00");
+		const start = new Date(2026, 9, 9).getTime();
 		state.periods = [{ from: start }];
 		writeFileSync(storage, JSON.stringify(state));
 		const manager = SessionManager.open(source.sessionFile);
@@ -876,11 +963,13 @@ test.each(["现在所有产品都不用极简", "仅星桥的设置页不要折�
 				});
 			const data = JSON.parse(last.content[0].text);
 			if (data.confirmed) return reply();
-			const evidence: { id: string; text: string; at: number }[] = data.messages;
+			const evidence: { id: string; text: string; at: number; eventPath: string }[] = data.messages;
 			confirmed = evidence.map((m) => m.id);
 			return call("write", {
 				path: "events.md",
-				content: evidence.map((m) => [source.sessionId, m.id, m.at, m.text].join(" ")).join("\n"),
+				content: evidence
+					.map((m) => [source.sessionId, m.id, m.at, m.text, m.eventPath].join(" "))
+					.join("\n"),
 			});
 		});
 		await backend.scheduleCommand({ action: "run", planId: plan.id });
@@ -890,7 +979,13 @@ test.each(["现在所有产品都不用极简", "仅星桥的设置页不要折�
 		const events = readFileSync(join(directory, "events.md"), "utf8");
 		for (const [i, id] of ids.entries())
 			expect(events).toContain(
-				[source.sessionId, id, start + i * 86400000 + 86340000, messages[i]].join(" "),
+				[
+					source.sessionId,
+					id,
+					start + i * 86400000 + 86340000,
+					messages[i],
+					["events/2026/10/09.md", "events/2026/10/10.md", "events/2026/10/11.md"][i],
+				].join(" "),
 			);
 		expect(events).toContain("星桥导入模块按订单号去重");
 		expect((await backend.getMemory()).tasks[0].completed).toBe(5);

@@ -36,7 +36,7 @@ for (const id of readdirSync(base)
 		let flow;
 		if (/^[FS]/.test(id)) {
 			const [mode] = name.split("-");
-			assert.equal(name, `${mode}-high-low-sync`);
+			assert.match(name, /^(instant|digest|mixed|shared)-high-low-sync(?:-[a-z0-9]+)?$/);
 			const item = flowCases.find((x) => x.id === id);
 			const fixture = id === "S01" ? sharedInput() : flowInput(item, mode);
 			assert.deepEqual(json(join(base, id, name, "case.json")), fixture);
@@ -75,7 +75,7 @@ for (const id of readdirSync(base)
 			const [, main, keeper] = name.split("-");
 			for (const call of calls) assert.equal(call.effort, call.keeper ? keeper : main);
 		}
-		if (name.endsWith("-sync")) {
+		if (/-sync(?:-[a-z0-9]+)?$/.test(name)) {
 			assert.equal(result.requestLimit, null);
 			assert.equal(result.blockedRequests.length, 0);
 			if (result.ok && !flow)

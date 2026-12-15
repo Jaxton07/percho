@@ -324,12 +324,12 @@ export class MemoryService {
 						}),
 					)
 				: undefined;
-			const tools = evidenceTools(this.host, task, pages, async (keys, outcome) => {
+			const evidence = evidenceTools(this.host, task, pages, async (keys, outcome) => {
 				if ((await watch?.changes())?.length) {
 					for (const key of keys) pending.set(key, outcome);
 				} else await confirm(keys, outcome);
 			});
-			const summary =
+			const response =
 				batch && !count
 					? ""
 					: await runKeeper(
@@ -337,7 +337,7 @@ export class MemoryService {
 							{ ...this.state.settings, model: task.approvedModel ?? this.state.settings.model },
 							task,
 							signal,
-							tools,
+							evidence.tools,
 							(attempt) =>
 								patch((t) => {
 									const previous = t.attempts.find((a) => a.sessionId === attempt.sessionId);
@@ -347,6 +347,10 @@ export class MemoryService {
 							watch ? [watch.extension] : [],
 						);
 			signal.throwIfAborted();
+			const summary =
+				task.kind === "query" && !evidence.hasReadHistory()
+					? `本次未读取历史原消息，不能据此声称已核对原话。\n${response}`
+					: response;
 			const changed = (await watch?.changes()) ?? [];
 			if (pending.size && !changed.length) throw new Error("Expected memory changes are missing");
 
