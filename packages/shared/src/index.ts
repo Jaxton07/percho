@@ -18,6 +18,7 @@ export * from "./lan";
 export * from "./marquee-motion";
 export * from "./mcp";
 export * from "./mcp-runtime";
+export * from "./memory";
 export * from "./model-generation";
 export * from "./model-visibility";
 export * from "./packages";

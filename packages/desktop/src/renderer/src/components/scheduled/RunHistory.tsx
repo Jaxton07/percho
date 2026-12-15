@@ -100,7 +100,9 @@ export function RunHistory({
 				<header className="mb-6 flex flex-wrap items-end justify-between gap-3">
 					<div>
 						<p className="mb-1 text-ui-13 text-ink-dim">{t("scheduledTasks.history")}</p>
-						<h1 className="text-ui-19 font-semibold text-ink">{plan.name}</h1>
+						<h1 className="text-ui-19 font-semibold text-ink">
+							{plan.mode === "memory" ? t("memory.daily") : plan.name}
+						</h1>
 						<p className="mt-1 text-ui-13 text-ink-dim">
 							{t("scheduledTasks.historyRange", { zone: plan.timeZone })}
 						</p>
@@ -141,7 +143,7 @@ export function RunHistory({
 												{run.startedAt !== undefined &&
 													` · ${t("scheduledTasks.started", { when: format(run.startedAt) })}`}
 											</span>
-											{reason && (
+											{reason && plan.mode !== "memory" && (
 												<span className="mt-1 block text-ui-12 text-ink-dim">
 													{t(`scheduledTasks.${reason}`)}
 												</span>

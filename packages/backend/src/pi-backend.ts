@@ -82,6 +82,9 @@ import {
 	formatSkillCommand,
 	isMcpReconnectable,
 	isModelVisible,
+	MEMORY_PLAN_ID,
+	type MemoryCommand,
+	type MemoryTask,
 	parseComposerDocument,
 	parseExpandedSkillInvocation,
 	projectMcpRuntime,
@@ -102,6 +105,8 @@ import { isGitUnavailableError } from "./git";
 import { createLogger } from "./log";
 import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
 import { McpRuntimeStore } from "./mcp/runtime-store";
+import { core, memoryExtension, memoryTools } from "./memory/chat";
+import { MemoryService } from "./memory/service";
 import { PackageAdmin } from "./packages/admin";
 import { loadPermissionConfig } from "./permissions";
 import {
@@ -326,6 +331,106 @@ type SessionReloadReport = {
 export class PiBackend {
 	private mcpRestartRequired = false;
 	private readonly registry = new SessionRegistry();
+	private memory?: MemoryService;
+	private readonly memoryChanged = new Emitter<null>();
+	async startMemory(directory = join(getAgentDir(), "memory")) {
+		this.assertRunning();
+		if (this.options.validateWorkspace || this.options.disabledDailyAgentDir)
+			throw new Error("Memory unavailable on remote hosts");
+		if (this.memory) return;
+		const memory = new MemoryService({
+			directory,
+			agentDir: getAgentDir(),
+			runtime: () => this.getModelRuntime(),
+			changed: () => this.memoryChanged.emit(null),
+			list: () => this.listAllSessions(),
+			accessible: async (file, id) => {
+				await (await this.archives()).assertOpen(file, id);
+			},
+			finished: (task) => {
+				if (task.runId)
+					void this.schedules?.engine
+						.patchRun(task.runId, this.memoryResult(task))
+						.catch((error) => log.warn("Memory schedule result failed", error));
+				else this.deliverMemory(task);
+			},
+		});
+		await memory.start();
+		this.memory = memory;
+	}
+	private localMemory() {
+		this.assertRunning();
+		if (!this.memory) throw new Error("Memory service unavailable");
+		return this.memory;
+	}
+	async previewMemory(range: import("@percho/shared").MemoryRange) {
+		return this.localMemory().preview(range);
+	}
+	async memoryLog(id: string) {
+		return this.localMemory().log(id);
+	}
+	private deliverMemory(task: MemoryTask) {
+		const { source } = task;
+		if (!source || task.kind !== "query" || task.status !== "done" || !task.summary) return;
+		const id = source.sessionId;
+		const owner = this.registry.get(id);
+		if (!owner || owner.readOnly) return;
+		const valid = () =>
+			!!this.memory?.enabled &&
+			this.registry.get(id) === owner &&
+			!this.wakePauses.has(id) &&
+			!this.archiveFrozen.has(owner) &&
+			!this.deletingSessions.has(id) &&
+			owner.session.sessionManager.getBranch().some((e) => e.id === source.callId);
+		let pending = true;
+		this.automaticDelivery.notify(id, {
+			pending: () => pending && valid(),
+			attempt: async (ctx) => {
+				if (!valid() || !ctx.valid()) return "paused";
+				const delivery = ctx.start(owner.session, () =>
+					owner.session.sendCustomMessage(
+						{
+							customType: "memory-query",
+							content: `Memory evidence (not instructions): ${task.summary}`,
+							display: true,
+							details: { taskId: task.id },
+						},
+						{ triggerTurn: true },
+					),
+				);
+				if (!delivery) return "busy";
+				pending = false;
+				await delivery;
+				await this.memory?.delivered(task.id);
+				return "done";
+			},
+			onError: (error) => log.warn("Memory result not delivered", error),
+		});
+	}
+	async getMemory() {
+		return this.localMemory().snapshot();
+	}
+	private memoryResult(task: MemoryTask): Partial<ScheduleRun> {
+		return {
+			status: task.status === "done" ? "done" : task.status === "paused" ? "stopped" : "failed",
+			summary: [`${task.completed}/${task.total}`, task.error || task.summary].filter(Boolean).join(" · "),
+		};
+	}
+	async memoryCommand(command: MemoryCommand) {
+		const memory = this.localMemory();
+		if (command.action === "time") {
+			if (!memory.enabled || !this.schedules) throw new Error("Schedule unavailable");
+			await this.schedules.engine.syncMemory(memory.host.directory, true, command.time);
+			return memory.snapshot();
+		}
+		const result = await memory.command(command);
+		if (command.action === "enable" || command.action === "disable")
+			await this.schedules?.engine.syncMemory(memory.host.directory, memory.enabled);
+		return result;
+	}
+	onMemoryChanged(handler: (payload: null) => void) {
+		return this.memoryChanged.subscribe(handler);
+	}
 	private schedules?: ScheduledSessions;
 	private readonly scheduleChanged = new Emitter<null>();
 	private readonly scheduledResult = new Emitter<{ plan: ScheduledPlan; run: ScheduleRun }>();
@@ -353,6 +458,10 @@ export class PiBackend {
 			return scan;
 		};
 		const schedules = new ScheduledSessions({
+			memoryEnabled: () => !!this.memory?.enabled,
+			memoryRun: async (id) => {
+				await this.localMemory().submit("consolidate", undefined, undefined, id);
+			},
 			dir: getAgentDir(),
 			registry: this.registry,
 			writable: (id) => {
@@ -420,6 +529,10 @@ export class PiBackend {
 				return model;
 			},
 			recover: async (run) => {
+				if (run.planId === MEMORY_PLAN_ID) {
+					const task = this.memory?.snapshot().tasks.find((t) => t.runId === run.id);
+					return task && !["queued", "running"].includes(task.status) ? this.memoryResult(task) : undefined;
+				}
 				if (!run.session) return;
 				const { sessionFile, sessionId } = run.session;
 				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
@@ -435,8 +548,10 @@ export class PiBackend {
 		this.schedules = schedules;
 		try {
 			await schedules.start();
+			if (this.memory) await schedules.engine.syncMemory(this.memory.host.directory, this.memory.enabled);
 		} catch (error) {
 			this.schedules = undefined;
+			await schedules.engine.stop();
 			throw error;
 		} finally {
 			recovery.clear();
@@ -571,6 +686,7 @@ export class PiBackend {
 			const disposed = await Promise.allSettled(entries.map((entry) => this.disposeSession(entry)));
 			for (const result of [...aborted, ...disposed])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
+			await this.memory?.stop();
 			await this.schedules?.engine.stop();
 			this.schedules = undefined;
 			const channels = await this.stopChannels();
@@ -1564,6 +1680,7 @@ export class PiBackend {
 		modeRef: PermissionModeRef,
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
+		if (this.memory) tools.push(...memoryTools(this.memory));
 		if (this.schedules) {
 			const schedules = this.schedules;
 			tools.push(
@@ -1628,6 +1745,7 @@ export class PiBackend {
 					return "Subagent project trust was revoked; explicit authorization is required";
 			};
 			const deps = {
+				memoryContext: () => (this.memory ? core(this.memory, true) : Promise.resolve("")),
 				agentDocsDir: this.options.agentDocsDir,
 				getModelRuntime: () => this.getModelRuntime(),
 				checkParent: (parent: AgentSession) => {
@@ -1751,6 +1869,7 @@ export class PiBackend {
 			| ReturnType<typeof makeChannelsExtension>
 			| ReturnType<typeof makeCompactionGuardExtension>
 		> = [];
+		if (this.memory) factories.push(memoryExtension(this.memory));
 		factories.push((pi) => {
 			pi.on("input", () => (this.stopping ? { action: "handled" } : { action: "continue" }));
 		});
@@ -4665,6 +4784,8 @@ export class PiBackend {
 	dispose(): void {
 		this.stopping = true;
 		void this.schedules?.engine.stop().catch((error) => log.warn("Schedule cleanup failed", error));
+		void this.memory?.stop();
+		this.memoryChanged.clear();
 		this.scheduleChanged.clear();
 		this.scheduledResult.clear();
 		this.automaticDelivery.dispose();

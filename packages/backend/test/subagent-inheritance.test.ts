@@ -4,7 +4,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { type Context, getCurrentTools, type ToolResultMessage } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	getCurrentSystemMessage,
+	getCurrentTools,
+	type ToolResultMessage,
+} from "@earendil-works/pi-ai";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import type { ExtensionDialogRequest } from "@percho/shared";
 import { expect, test } from "vitest";
@@ -1179,6 +1184,41 @@ export default function(pi) {
 		expect(saved.findLast((entry) => entry.type === "session_info")?.name).toBe("Scoped child name");
 		expect(await readFile(parent.sessionFile as string, "utf8")).not.toContain("inherited-identity-receipt");
 		expect(await readFile(join(app.agentDir, "extension-loads.txt"), "utf8")).toBe("loaded\n");
+	} finally {
+		await app.close();
+	}
+});
+
+test("ordinary workers receive refreshed local context but cannot recursively delegate memory", async () => {
+	const requests: Context[] = [];
+	const app = await workflow((ctx) => {
+		if (lastUser(ctx).includes("WORKER_READ")) {
+			requests.push(ctx);
+			return textReply("Report to parent");
+		}
+		return ctx.messages.some((m) => m.role === "toolResult")
+			? textReply("Done")
+			: callReply("subagent", { title: "Read preferences", task: "WORKER_READ" });
+	});
+	try {
+		await app.backend.startMemory();
+		const { directory } = await app.backend.memoryCommand({ action: "enable" });
+		for (const preference of ["alpha-preference", "beta-preference"]) {
+			await writeFile(join(directory, "CORE.md"), preference);
+			const parent = await app.create();
+			await app.run(parent.sessionId, "Delegate");
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("done");
+			const ctx = requests.at(-1);
+			assert(ctx);
+			expect(JSON.stringify(getCurrentSystemMessage(ctx.messages))).toContain(preference);
+			expect(
+				getCurrentTools(ctx.messages)
+					.map((tool) => tool.name)
+					.filter((name) => name.startsWith("memory_")),
+			).toHaveLength(0);
+		}
 	} finally {
 		await app.close();
 	}

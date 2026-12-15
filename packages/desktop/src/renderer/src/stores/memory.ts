@@ -1,0 +1,40 @@
+import type { MemoryCommand, MemorySnapshot } from "@percho/shared";
+import { useEffect } from "react";
+import { create } from "zustand";
+import { getPi } from "../api";
+
+const store = create<{ snapshot?: MemorySnapshot; error?: string }>(() => ({}));
+let version = 0;
+let listeners = 0;
+let unsubscribe: (() => void) | undefined;
+async function refresh() {
+	const request = ++version;
+	try {
+		const snapshot = await getPi().getMemory();
+		if (version === request) store.setState({ snapshot, error: undefined });
+	} catch (error) {
+		if (version === request) store.setState({ error: String(error) });
+	}
+}
+export async function changeMemory(command: MemoryCommand) {
+	const snapshot = await getPi().memoryCommand({ command });
+	++version;
+	store.setState({ snapshot, error: undefined });
+}
+export function useMemory(active = true) {
+	useEffect(() => {
+		if (!active) return;
+		if (!listeners++) {
+			unsubscribe = getPi().onMemoryChanged(() => void refresh());
+			void refresh();
+		}
+		return () => {
+			if (!--listeners) {
+				unsubscribe?.();
+				++version;
+				store.setState({ snapshot: undefined, error: undefined });
+			}
+		};
+	}, [active]);
+	return store();
+}
