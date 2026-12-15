@@ -36,6 +36,13 @@ export const en: Messages = {
 		never: "No activity yet",
 		emptyLog: "No visible messages",
 		empty: "No new messages",
+		queryError: {
+			timeout: "Memory query timed out after {minutes} minutes.",
+			cancelled: "Memory query cancelled.",
+			empty: "The memory researcher returned no answer.",
+			truncated: "The memory response was cut short.",
+			unavailable: "The memory model is unavailable. Check the model and sign-in.",
+		},
 		queryElapsed: "Checking memory · {seconds}s",
 		queryWait: "Queries time out after {minutes} minutes. Stopping this turn also cancels the query.",
 		save: "Save memory",

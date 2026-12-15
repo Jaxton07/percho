@@ -34,6 +34,13 @@ export const zh = {
 		never: "尚无执行记录",
 		emptyLog: "暂无可见消息",
 		empty: "没有新增消息",
+		queryError: {
+			timeout: "记忆查询已超过 {minutes} 分钟，已停止。",
+			cancelled: "记忆查询已取消。",
+			empty: "记忆管理员没有返回有效内容。",
+			truncated: "记忆管理员的回复被截断。",
+			unavailable: "管理员模型不可用，请检查登录状态或重新选择。",
+		},
 		queryElapsed: "正在查证 · {seconds} 秒",
 		queryWait: "查询最长等待 {minutes} 分钟，停止本轮将同时取消查询。",
 		save: "保存记忆",

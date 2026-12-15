@@ -2,7 +2,7 @@ import { MEMORY_QUERY_TIMEOUT_MINUTES, type UIToolCall } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { useEnvironment } from "../../environment-context";
 import { useT } from "../../i18n";
-import { changeMemory, useMemory } from "../../stores/memory";
+import { changeMemory, memoryResultText, useMemory } from "../../stores/memory";
 
 function QueryElapsed({ start }: { start: number }) {
 	const t = useT();
@@ -20,7 +20,13 @@ export function MemoryReceipt({ tool, details = false }: { tool: UIToolCall; det
 	const local = useEnvironment().kind === "local";
 	const { snapshot } = useMemory(local);
 	const [error, setError] = useState("");
-	if (!local) return null;
+	const fallback =
+		details && tool.name === "memory_query" && tool.output ? (
+			<pre className="max-h-56 overflow-y-auto whitespace-pre-wrap text-ui-12 text-ink-2 select-text">
+				{tool.output}
+			</pre>
+		) : null;
+	if (!local) return fallback;
 	const task = tool.memoryTaskId
 		? snapshot?.tasks.find((item) => item.id === tool.memoryTaskId && item.source?.toolCallId === tool.id)
 		: undefined;
@@ -38,10 +44,10 @@ export function MemoryReceipt({ tool, details = false }: { tool: UIToolCall; det
 				)}
 			</span>
 		);
-	if (!task) return null;
+	if (!task) return fallback;
 	return (
 		<div className="text-ui-12 whitespace-pre-wrap text-ink-2">
-			{task.error || task.summary}
+			{memoryResultText(task, t)}
 			{task.kind === "query" && task.status === "running" && (
 				<p>
 					{task.attempts[0]?.model && `${task.attempts[0].model} · `}

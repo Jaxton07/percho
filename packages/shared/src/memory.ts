@@ -41,6 +41,7 @@ export interface MemoryTask {
 	outcomes?: string[];
 	approvedModel?: SessionModelRef;
 	outcome?: "written" | "existing" | "declined";
+	queryIssue?: "timeout" | "cancelled" | "empty" | "truncated" | "unavailable";
 	summary?: string;
 	error?: string;
 	completed: number;

@@ -1,7 +1,19 @@
-import type { MemoryCommand, MemorySnapshot } from "@percho/shared";
+import {
+	MEMORY_QUERY_TIMEOUT_MINUTES,
+	type MemoryCommand,
+	type MemorySnapshot,
+	type MemoryTask,
+} from "@percho/shared";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { getPi } from "../api";
+import type { Translate } from "../i18n";
+
+export function memoryResultText(task: MemoryTask, t: Translate) {
+	return task.queryIssue
+		? t(`memory.queryError.${task.queryIssue}`, { minutes: MEMORY_QUERY_TIMEOUT_MINUTES })
+		: task.error || task.summary;
+}
 
 const store = create<{ snapshot?: MemorySnapshot; error?: string }>(() => ({}));
 let version = 0;

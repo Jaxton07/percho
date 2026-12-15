@@ -114,6 +114,7 @@ it.each(["zh", "en"] as const)(
 
 it.each(["zh", "en"] as const)("shows query progress and timeout while waiting (%s)", async (language) => {
 	useI18nStore.getState().setLanguage(language);
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
 	const task = {
 		id: "query",
 		kind: "query",
@@ -122,7 +123,10 @@ it.each(["zh", "en"] as const)("shows query progress and timeout while waiting (
 		createdAt: Date.now() - 5000,
 		attempts: [{ model: "fixture/fast" }],
 	};
-	vi.stubGlobal("pi", { onMemoryChanged: () => () => {}, getMemory: async () => ({ tasks: [task] }) });
+	vi.stubGlobal("pi", {
+		onMemoryChanged: () => () => {},
+		getMemory: async () => ({ settings: { enabled: true }, tasks: [task] }),
+	});
 	const div = document.createElement("div");
 	const root = createRoot(div);
 	const tool = {
@@ -143,10 +147,15 @@ it.each(["zh", "en"] as const)("shows query progress and timeout while waiting (
 				</>,
 			),
 		);
-		expect(div.textContent).toContain(language === "zh" ? "正在查证" : "Checking memory");
+		expect(div.textContent).toContain(language === "zh" ? "正在查证 · 5 秒" : "Checking memory · 5s");
+		await act(async () => {
+			vi.advanceTimersByTime(2000);
+		});
+		expect(div.textContent).toContain(language === "zh" ? "正在查证 · 7 秒" : "Checking memory · 7s");
 		expect(div.textContent).toContain("fixture/fast");
 		expect(div.textContent).toContain(language === "zh" ? "30 分钟" : "30 minutes");
 	} finally {
 		await act(async () => root.unmount());
+		vi.useRealTimers();
 	}
 });

@@ -663,6 +663,7 @@ test.each(["stop", "timeout", "disable"])(
 			expect(task.status).toBe("running");
 			expect(progress).toContainEqual(expect.objectContaining({ details: { memoryTaskId: task.id } }));
 			expect(fake.stream).toHaveBeenCalledTimes(2);
+			expect((await backend.closeSession(sessionId)).closed).toBe(false);
 			if (action === "stop") await backend.abort(sessionId);
 			else if (action === "disable") await command("disable");
 			else {
@@ -695,7 +696,23 @@ test.each(["stop", "timeout", "disable"])(
 			async () => expect((await backend.getMemory()).tasks[0].attempts[0].endedAt).toBeDefined(),
 			{ timeout: 5000 },
 		);
-		expect((await backend.getMemory()).tasks[0].status).toBe("interrupted");
+		expect((await backend.getMemory()).tasks[0]).toMatchObject({
+			status: "interrupted",
+			queryIssue: action === "timeout" ? "timeout" : "cancelled",
+		});
+		if (action === "stop") {
+			const source = (await backend.listAllSessions()).find((x) => x.sessionId === sessionId);
+			if (!source?.sessionFile) throw new Error("Missing source file");
+			expect((await backend.closeSession(sessionId)).closed).toBe(true);
+			await backend.shutdown();
+			backend = new PiBackend({ projectTrust: false });
+			await backend.startMemory();
+			await backend.openSession(source.sessionFile);
+			expect((await backend.getMemory()).tasks).toMatchObject([
+				{ status: "interrupted", queryIssue: "cancelled" },
+			]);
+			expect(fake.stream).toHaveBeenCalledTimes(2);
+		}
 		expect(
 			fake.stream.mock.calls.some(([, ctx]) => JSON.stringify(ctx.messages).includes("late evidence")),
 		).toBe(false);
@@ -720,6 +737,7 @@ test.each(["empty", "failed"])(
 		await send("history?");
 		const task = (await backend.getMemory()).tasks[0];
 		expect(task.status).toBe("failed");
+		if (failure === "empty") expect(task.queryIssue).toBe("empty");
 		if (!task.source) throw new Error("Missing source");
 		expect(JSON.stringify(await backend.getSessionMessages(task.source.sessionId))).toContain(
 			JSON.stringify({ memoryTaskId: task.id }).slice(1, -1),

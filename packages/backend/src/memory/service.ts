@@ -11,7 +11,7 @@ import {
 import { JsonStore } from "../json-store";
 import type { MemoryHost, MemoryState } from "./contracts";
 import { candidates, evidenceTools, history, redact } from "./evidence";
-import { keeperModel, ModelUnavailable, runKeeper } from "./keeper";
+import { keeperModel, ModelUnavailable, QueryResponseError, runKeeper } from "./keeper";
 import { memoryLog } from "./log";
 import { initialize } from "./repository";
 import { digest, ensureGit, snapshot, watchDocuments } from "./versions";
@@ -177,8 +177,9 @@ export class MemoryService {
 				if (abort.aborted) {
 					await this.update((d) => {
 						const task = d.tasks.find((t) => t.id === id);
-						if (!task || task.status === "done") return;
+						if (!task || task.status === "done" || task.status === "failed") return;
 						task.status = "interrupted";
+						task.queryIssue = abort.reason === timeout ? "timeout" : "cancelled";
 						task.error = abort.reason === timeout ? timeout.message : "Memory query cancelled";
 						task.endedAt = Date.now();
 					});
@@ -346,7 +347,6 @@ export class MemoryService {
 							watch ? [watch.extension] : [],
 						);
 			signal.throwIfAborted();
-			if (task.kind === "query" && !summary.trim()) throw new Error("Memory query returned no response");
 			const changed = (await watch?.changes()) ?? [];
 			if (pending.size && !changed.length) throw new Error("Expected memory changes are missing");
 
@@ -393,6 +393,10 @@ export class MemoryService {
 					: error instanceof ModelUnavailable && task.kind !== "query"
 						? "paused"
 						: "failed";
+				if (task.kind === "query") {
+					if (error instanceof QueryResponseError) t.queryIssue = error.issue;
+					if (error instanceof ModelUnavailable) t.queryIssue = "unavailable";
+				}
 				t.error = redact(String(error));
 				t.endedAt = Date.now();
 			});

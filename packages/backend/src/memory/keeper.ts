@@ -38,6 +38,11 @@ function protectMaterial(task: MemoryTask): InlineExtension {
 	};
 }
 export class ModelUnavailable extends Error {}
+export class QueryResponseError extends Error {
+	constructor(readonly issue: "truncated" | "empty") {
+		super(issue === "truncated" ? "Memory response was truncated" : "Memory query returned no response");
+	}
+}
 export async function keeperModel(host: MemoryHost, settings: MemorySettings) {
 	const runtime = await host.runtime();
 	const defaults = SettingsManager.create(host.directory, host.agentDir, { projectTrusted: false });
@@ -130,14 +135,13 @@ export async function runKeeper(
 		await session.prompt(prompt);
 		signal.throwIfAborted();
 		const last = session.messages.findLast((msg) => msg.role === "assistant");
+		if (query && last?.role === "assistant" && last.stopReason === "length")
+			throw new QueryResponseError("truncated");
 		if (last?.role !== "assistant" || last.stopReason !== "stop")
-			throw new Error(
-				(last?.role === "assistant" && last.errorMessage) ||
-					(last?.role === "assistant" && last.stopReason === "length"
-						? "Memory response was truncated"
-						: "Incomplete response"),
-			);
-		return redact(session.getLastAssistantText() ?? "");
+			throw new Error((last?.role === "assistant" && last.errorMessage) || "Incomplete response");
+		const summary = redact(session.getLastAssistantText() ?? "");
+		if (query && !summary.trim()) throw new QueryResponseError("empty");
+		return summary;
 	} catch (error) {
 		attempt.error = redact(String(error));
 		throw error;

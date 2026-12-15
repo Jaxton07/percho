@@ -65,6 +65,7 @@ assert(await runtime.checkAuth(model.provider));
 assert(model.cost.input <= 0.3 && model.cost.output <= 1.2 && model.cost.cacheRead <= 0.006);
 ModelRuntime.create = async () => runtime;
 const calls = [];
+let receivedQueries = [];
 const violations = [];
 const large = /^L\d{3}$/.test(id);
 const cap = variant === "sync" ? 8192 : 1800;
@@ -152,12 +153,10 @@ runtime.streamSimple = (m, ctx, opts) => {
 				: msg.content;
 		return { ...msg, content, toolsAdded: msg.toolsAdded?.filter((t) => allowed.includes(t.name)) };
 	});
+	if (!keeper)
+		receivedQueries = messages.filter((m) => m.role === "toolResult" && m.toolName === "memory_query");
 	const call = {
-		queryResults: keeper
-			? undefined
-			: messages
-					.filter((m) => m.role === "toolResult" && m.toolName === "memory_query")
-					.map((m) => (m.isError ? "error" : "ok")),
+		queryResults: keeper ? undefined : receivedQueries.map((m) => (m.isError ? "error" : "ok")),
 		keeper,
 		at: Date.now() - start,
 		tools: [],
@@ -385,18 +384,24 @@ try {
 		error,
 	}));
 	result.files = group === "A" ? [] : documents(memory).map(([path]) => path);
+	const queries = tasks.filter((task) => task.kind === "query");
+	// Check ownership as well as count. A duplicate receipt cannot cover a missing task.
+	const returned =
+		receivedQueries.length === queries.length &&
+		queries.every((task) =>
+			receivedQueries.some(
+				(message) =>
+					!message.isError &&
+					message.toolCallId === task.source.toolCallId &&
+					message.details?.memoryTaskId === task.id,
+			),
+		);
 	result.ok =
 		calls.length > 0 &&
 		(group === "seed" || Boolean(result.answer?.trim())) &&
 		calls.every((c) => c.http === 200 && c.cny >= 0 && c.stop !== "error") &&
 		tasks.every((t) => t.status === "done") &&
-		(group !== "C" ||
-			calls.findLast((c) => !c.keeper)?.queryResults?.length ===
-				tasks.filter((t) => t.kind === "query").length) &&
-		(group !== "C" ||
-			id === "control" ||
-			mode === "natural" ||
-			tasks.some((t) => t.kind === "query" && t.status === "done"));
+		(group !== "C" || (returned && (id === "control" || mode === "natural" || queries.length > 0)));
 	result.status = result.ok ? "complete" : "incomplete";
 } finally {
 	await backend.shutdown();

@@ -16,7 +16,7 @@ import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { changeMemory, useMemory } from "../../stores/memory";
+import { changeMemory, memoryResultText, useMemory } from "../../stores/memory";
 import { openScheduledHistory, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { Select } from "../ui/Select";
@@ -87,7 +87,7 @@ function Execution({
 					</p>
 				)}
 				<p className="whitespace-pre-wrap">
-					{task.error || task.summary || (task.status === "done" && !task.total ? t("memory.empty") : null)}
+					{memoryResultText(task, t) || (task.status === "done" && !task.total ? t("memory.empty") : null)}
 				</p>
 				{task.changed.length > 0 && (
 					<p>
