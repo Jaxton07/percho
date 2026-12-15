@@ -19,6 +19,7 @@ import { useLocalSettingsStore } from "../../stores/settings";
 import { useTranscriptStore } from "../../stores/transcript";
 import { DockSlot } from "../session/DockSlot";
 import { Composer } from "./Composer";
+import { $replaceComposerDocument } from "./editor-document";
 import { getComposerEditor, releaseComposerEditor } from "./editor-host";
 
 const fixture = vi.hoisted(() => ({
@@ -493,4 +494,28 @@ it.each<[string, SessionEvent]>([
 	expect(stop()).not.toBeNull();
 	await act(() => useTranscriptStore.getState().applyEvent("fixture", event));
 	expect(stop()).toBeNull();
+});
+
+it("扩展预填草稿同步到已挂载编辑器时保留来源提示，直到用户实际编辑才清除", async () => {
+	await act(() => root.render(<Composer />));
+	await act(() => {
+		useDraftStore.getState().updateDraft("fixture", (draft) => ({
+			...draft,
+			document: composerDocumentFromText("prefilled draft"),
+		}));
+		useTranscriptStore.getState().markExtensionPrefill("fixture", "sample-ext");
+	});
+	expect(editor()?.textContent).toBe("prefilled draft");
+	expect(useTranscriptStore.getState().bySession.fixture?.extensionPrefillSource).toBe("sample-ext");
+	expect(container.textContent).toContain("interaction.prefillNote");
+
+	await act(() =>
+		getComposerEditor("fixture", EMPTY_DRAFT.document).editor.update(
+			() => $replaceComposerDocument(composerDocumentFromText("prefilled draft!")),
+			{ discrete: true },
+		),
+	);
+	expect(editor()?.textContent).toBe("prefilled draft!");
+	expect(useTranscriptStore.getState().bySession.fixture?.extensionPrefillSource).toBeUndefined();
+	expect(container.textContent).not.toContain("interaction.prefillNote");
 });
