@@ -465,7 +465,7 @@ it("immediately settles and cancels playback even during entry", async () => {
 	expect(host?.querySelector(".status-particles")).toBeNull();
 });
 
-function liveCodeMode() {
+function liveCodeMode(rootId = "root") {
 	let state = emptyTranscript();
 	function send(event: unknown) {
 		state = reduceEvent(state, event as AgentSessionEvent);
@@ -476,27 +476,27 @@ function liveCodeMode() {
 		type: "message_end",
 		message: {
 			role: "assistant",
-			content: [{ type: "toolCall", name: "codemode", id: "root", arguments: {} }],
+			content: [{ type: "toolCall", name: "codemode", id: rootId, arguments: {} }],
 		},
 	});
-	send({ type: "tool_execution_start", toolName: "codemode", toolCallId: "root", args: {} });
+	send({ type: "tool_execution_start", toolName: "codemode", toolCallId: rootId, args: {} });
 	return {
-		start(id: string, command: string, parentToolCallId = "root", toolName = "bash") {
+		start(id: string, command: string, parentToolCallId = rootId, toolName = "bash") {
 			send({ type: "tool_execution_start", toolName, toolCallId: id, parentToolCallId, args: { command } });
 		},
 		end(id: string, isError = false) {
 			send({
 				type: "tool_execution_end",
-				toolName: id === "root" ? "codemode" : "bash",
+				toolName: id === rootId ? "codemode" : "bash",
 				toolCallId: id,
 				isError,
 				result: {},
 			});
 		},
-		async show() {
+		async show(viewKey = "live") {
 			const row = buildChatRows(state, "live").findLast((r) => r.kind === "metaGroup");
 			assert(row?.kind === "metaGroup");
-			await act(() => root?.render(<MetaGroup items={row.items} working={row.working} />));
+			await act(() => root?.render(<MetaGroup viewKey={viewKey} items={row.items} working={row.working} />));
 		},
 	};
 }
@@ -570,4 +570,28 @@ it("keeps a derived chart card from masking later Code Mode activity", async () 
 	group.start("root/2", "git diff");
 	await group.show();
 	expect(text()).toBe("Reviewing project changes");
+});
+
+it("drops old children on session and branch replacement and translates the active call", async () => {
+	vi.spyOn(window, "matchMedia").mockReturnValue({
+		matches: true,
+		addEventListener() {},
+		removeEventListener() {},
+	} as unknown as MediaQueryList);
+	mount();
+	const first = liveCodeMode("old");
+	first.start("a", "npm test");
+	await first.show("first");
+	expect(text()).toBe("Running project tests");
+	locale.language = "zh";
+	await first.show("first");
+	expect(text()).toBe("正在运行项目测试");
+	const next = liveCodeMode("current");
+	next.start("b", "git push", "old");
+	await next.show("replacement");
+	expect(text()).toBe("正在执行命令");
+	next.start("c", "rg --files");
+	next.end("a");
+	await next.show("replacement");
+	expect(text()).toBe("正在查找文件");
 });

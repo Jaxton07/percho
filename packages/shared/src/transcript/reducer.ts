@@ -670,6 +670,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 								output: "",
 								state: "running" as const,
 								blockIndex: root.blockIndex,
+								activityRootId: root.id,
 							},
 						].sort(
 							(a, b) => (a.blockIndex ?? Number.MAX_SAFE_INTEGER) - (b.blockIndex ?? Number.MAX_SAFE_INTEGER),

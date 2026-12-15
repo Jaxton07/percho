@@ -28,10 +28,11 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 			if (entry.kind !== "tool" || !contributesActivity(entry.name)) continue;
 			name = entry.name;
 			source = item.sourceId;
-			tool = item.tools.findLast((candidate) =>
-				candidate.blockIndex !== undefined
-					? candidate.name === entry.name && entry.id === `c${candidate.blockIndex}`
-					: candidate.name === entry.name,
+			tool = item.tools.findLast(
+				(candidate) =>
+					!candidate.activityRootId &&
+					candidate.name === entry.name &&
+					(candidate.blockIndex === undefined || entry.id === `c${candidate.blockIndex}`),
 			);
 			blockIndex = tool?.blockIndex;
 			break;
@@ -39,14 +40,9 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 		// Committed messages have no activity array. Keep their last tool even when
 		// the newer streaming message has already emitted a thinking segment.
 		if (!name) {
-			tool = item.tools.findLast((candidate) => contributesActivity(candidate.name));
-			// A nested chart creates a display card in its parent's block, not a new outer call.
-			if (tool?.name === "show_chart" && tool.blockIndex !== undefined) {
-				const index = tool.blockIndex;
-				tool =
-					item.tools.find((candidate) => candidate.blockIndex === index && candidate.name === "codemode") ??
-					tool;
-			}
+			tool = item.tools.findLast(
+				(candidate) => !candidate.activityRootId && contributesActivity(candidate.name),
+			);
 			if (tool) {
 				name = tool.name;
 				source = item.sourceId;

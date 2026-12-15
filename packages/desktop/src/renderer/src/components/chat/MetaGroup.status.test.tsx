@@ -111,6 +111,19 @@ it.each([
 		"正在记录本次修改",
 		"Committing changes",
 	],
+	[
+		"bash",
+		JSON.stringify({ command: 'git commit -m "--dry-run"' }),
+		"正在记录本次修改",
+		"Committing changes",
+	],
+	["bash", JSON.stringify({ command: "rg -g '*.ts' --files" }), "正在查找文件", "Finding files"],
+	[
+		"bash",
+		JSON.stringify({ command: "git show HEAD:README.md" }),
+		"正在查看文件内容",
+		"Reading file contents",
+	],
 	["bash", JSON.stringify({ command: 'FOO="a b" npm test' }), "正在运行项目测试", "Running project tests"],
 	["bash", JSON.stringify({ command: "rg --hidden --files" }), "正在查找文件", "Finding files"],
 	[
@@ -616,5 +629,5 @@ it("follows actual Code Mode child calls from the SDK through the live chat proj
 	}, capture);
 	expect(labels).toEqual(["Reviewing relevant content", "Searching code", "Running project tests"]);
 	await capture();
-	expect(labels.at(-1)).not.toBe("Running project tests");
+	expect(labels.at(-1)).toBe("Running a command");
 }, 15000);

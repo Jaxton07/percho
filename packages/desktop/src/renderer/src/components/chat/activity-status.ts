@@ -181,13 +181,34 @@ function classifyCommand(args?: string): ActivityStatus {
 		[program, ...rest] = rest;
 	}
 	if (!program) return STATUS.command;
-	if (rest.includes("--help") || rest.includes("--version")) return STATUS.command;
-	if (program === "git" && (rest[0] === "push" || rest[0] === "commit") && rest.includes("--dry-run"))
-		return STATUS.command;
+	if (program === "git") {
+		const [subcommand, ...params] = rest;
+		for (let i = 0; i < params.length; i++) {
+			const arg = params[i];
+			if (arg === "--") break;
+			if (subcommand === "commit" && (arg === "-m" || arg === "--message")) {
+				i++;
+				continue;
+			}
+			if (
+				arg === "--help" ||
+				arg === "--version" ||
+				arg === "--dry-run" ||
+				(subcommand === "push" && arg === "-n")
+			)
+				return STATUS.command;
+			if (subcommand === "show" && arg?.includes(":") && !arg.startsWith("-")) return STATUS.readFile;
+		}
+	} else if (rest.includes("--help") || rest.includes("--version")) return STATUS.command;
 	if (program === "rg") {
-		for (const arg of rest) {
+		for (let i = 0; i < rest.length; i++) {
+			const arg = rest[i];
 			if (arg === "--files") return STATUS.findFiles;
-			if (!["--hidden", "--no-ignore", "-u", "-uu", "-uuu"].includes(arg)) break;
+			if (arg === "-g" || arg === "--glob" || arg === "-t" || arg === "--type") {
+				i++;
+				continue;
+			}
+			if (!arg || !["--hidden", "--no-ignore", "-u", "-uu", "-uuu"].includes(arg)) break;
 		}
 	}
 	if (program === "find" && rest.some((word) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf)/.test(word)))
