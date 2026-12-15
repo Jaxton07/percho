@@ -44,6 +44,7 @@ export const en: Messages = {
 			unavailable: "The memory model is unavailable. Check the model and sign-in.",
 		},
 		queryElapsed: "Checking memory · {seconds}s",
+		noHistoryRead: "This query did not read the original messages.",
 		queryWait: "Queries time out after {minutes} minutes. Stopping this turn also cancels the query.",
 		save: "Save memory",
 		query: "Research memory",

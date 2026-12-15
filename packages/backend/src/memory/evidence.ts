@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { defineTool, parseSessionEntries, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+	defineTool,
+	type InlineExtension,
+	parseSessionEntries,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { type MemoryTask, type SessionMeta, SUBAGENT_REPORT_CUSTOM_TYPE } from "@percho/shared";
 import { Type } from "typebox";
 import type { MemoryHost, MemoryState } from "./contracts";
@@ -125,6 +130,20 @@ export function evidenceTools(
 ) {
 	const seen = new Set<string>();
 	const confirmed = new Set<string>();
+	const reads = new Map<string, string[]>();
+	// Calls in one response can execute in any order. A page is reviewable only on the next turn.
+	const review: InlineExtension = {
+		name: "memory-review",
+		factory(pi) {
+			pi.on("turn_end", ({ toolResults }) => {
+				for (const tool of toolResults) {
+					if (tool.toolName !== "session_read" || tool.isError) continue;
+					for (const key of reads.get(tool.toolCallId) ?? []) seen.add(key);
+				}
+				reads.clear();
+			});
+		},
+	};
 	const batch = !task.source;
 	let readHistory = false;
 	const tools: ToolDefinition[] = [
@@ -160,7 +179,7 @@ export function evidenceTools(
 				confirm: Type.Optional(Type.Union([Type.Literal("read"), Type.Array(Type.String())])),
 				outcome: Type.Optional(Type.String()),
 			}),
-			async execute(_id, params) {
+			async execute(callId, params) {
 				const sessionId = params.sessionId ?? task.source?.sessionId;
 				const source = pages.find((p) => p.meta.sessionId === sessionId);
 				const meta = source?.meta ?? (await host.list()).find((s) => s.sessionId === sessionId);
@@ -217,15 +236,16 @@ export function evidenceTools(
 					if (!available.has(key)) throw new Error("Source changed. Review this batch.");
 					return { ...m, ...sourceTime(m.at), text: m.tool ? m.text.slice(0, 2500) : m.text };
 				});
-				// A failed page must not make a partially validated prefix confirmable.
-				for (const m of pageItems) {
-					seen.add(m.key);
-					if (task.source && (sessionId !== task.source.sessionId || m.id !== task.source.entryId))
-						readHistory = true;
-				}
+				if (batch)
+					reads.set(
+						callId,
+						pageItems.map((m) => m.key),
+					);
+				else if (pageItems.some((m) => sessionId !== task.source?.sessionId || m.id !== task.source?.entryId))
+					readHistory = true;
 				return result({ sessionId, messages, next: offset + 10 < items.length ? offset + 10 : undefined });
 			},
 		}),
 	];
-	return { tools, hasReadHistory: () => readHistory };
+	return { tools, review, hasReadHistory: () => readHistory };
 }

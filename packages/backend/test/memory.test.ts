@@ -235,7 +235,9 @@ test("deep research is read-only and returns exactly once to the requesting sess
 	const task = (await backend.getMemory()).tasks[0];
 	expect(task.status).toBe("done");
 	expect(fake.stream).toHaveBeenCalledTimes(3);
-	expect(task.summary).toContain("未读取历史原消息");
+	expect(task.summary).toBe("Evidence E09");
+	expect(task.readHistory).toBe(false);
+	expect(fake.stream.mock.calls[2][1].messages.at(-1).content[0].text).toContain("未读取历史原消息");
 	expect(fake.stream.mock.calls[2][1].messages.at(-1)).toMatchObject({
 		role: "toolResult",
 		toolName: "memory_query",
@@ -546,6 +548,35 @@ test("a batch outcome covers only the reviewed page, including assistant replies
 	await backend.memoryCommand({ action: "retry", taskId: (await first()).id });
 	await vi.waitFor(async () => expect((await first()).status).toBe("done"), { timeout: 5000 });
 	expect(results[1]).toMatchObject({ confirmed: 2, remaining: 0 });
+});
+
+test("a read and confirmation in one model response cannot skip unseen messages", async () => {
+	await command("enable");
+	await (await chat())("review this");
+	const [{ sessionId }] = await backend.listAllSessions();
+	let result: unknown;
+	fake.stream.mockImplementation((_model, ctx: Context) => {
+		const last = ctx.messages.at(-1);
+		if (last?.role === "toolResult") {
+			result = last;
+			return reply();
+		}
+		return reply([
+			{ type: "toolCall", name: "session_read", id: "fetch", arguments: { sessionId } },
+			{
+				type: "toolCall",
+				name: "session_read",
+				id: "premature",
+				arguments: { sessionId, confirm: "read", outcome: "Reviewed" },
+			},
+		]);
+	});
+	await command("consolidate");
+	await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0].endedAt).toBeTruthy(), {
+		timeout: 5000,
+	});
+	expect(result).toMatchObject({ toolCallId: "premature", isError: true });
+	expect((await backend.getMemory()).tasks[0]).toMatchObject({ status: "failed", completed: 0, total: 2 });
 });
 
 test("a changed source invalidates a read confirmation and keeps the whole selection pending", async () => {

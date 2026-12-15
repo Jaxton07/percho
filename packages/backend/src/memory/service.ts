@@ -329,7 +329,7 @@ export class MemoryService {
 					for (const key of keys) pending.set(key, outcome);
 				} else await confirm(keys, outcome);
 			});
-			const response =
+			const summary =
 				batch && !count
 					? ""
 					: await runKeeper(
@@ -344,19 +344,16 @@ export class MemoryService {
 									if (previous) Object.assign(previous, attempt);
 									else t.attempts.push(attempt);
 								}),
-							watch ? [watch.extension] : [],
+							[...(watch ? [watch.extension] : []), ...(batch ? [evidence.review] : [])],
 						);
 			signal.throwIfAborted();
-			const summary =
-				task.kind === "query" && !evidence.hasReadHistory()
-					? `本次未读取历史原消息，不能据此声称已核对原话。\n${response}`
-					: response;
 			const changed = (await watch?.changes()) ?? [];
 			if (pending.size && !changed.length) throw new Error("Expected memory changes are missing");
 
 			await patch((t) => {
 				t.changed = [...new Set([...t.changed, ...changed])];
 				t.summary = summary;
+				if (t.kind === "query") t.readHistory = evidence.hasReadHistory();
 				if (t.kind === "save")
 					t.outcome = changed.length ? "written" : /^EXISTING\b/.test(summary) ? "existing" : "declined";
 			});

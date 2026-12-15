@@ -41,6 +41,8 @@ export interface MemoryTask {
 	outcomes?: string[];
 	approvedModel?: SessionModelRef;
 	outcome?: "written" | "existing" | "declined";
+	/** A negative signal only. Reading some history does not prove the requested quote. */
+	readHistory?: boolean;
 	queryIssue?: "timeout" | "cancelled" | "empty" | "truncated" | "unavailable";
 	summary?: string;
 	error?: string;

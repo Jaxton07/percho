@@ -202,7 +202,7 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 						</pre>
 					)}
 					{memory && <MemoryReceipt tool={tool} details />}
-					{tool.output && tool.name !== "memory_query" && (
+					{tool.output && (!memory || (tool.name === "memory_save" && tool.state === "error")) && (
 						<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-2 select-text">
 							<SelectableText text={tool.output} />
 						</pre>

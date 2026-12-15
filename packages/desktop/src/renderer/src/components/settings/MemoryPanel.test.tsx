@@ -112,6 +112,48 @@ it.each(["zh", "en"] as const)(
 	},
 );
 
+it.each(["zh", "en"] as const)("distinguishes a summary from original messages (%s)", async (language) => {
+	useI18nStore.getState().setLanguage(language);
+	const task = {
+		id: "q",
+		source: { toolCallId: "call" },
+		kind: "query",
+		status: "done",
+		summary: "summary",
+		readHistory: false,
+	};
+	vi.stubGlobal("pi", {
+		onMemoryChanged: () => () => {},
+		getMemory: async () => ({ settings: { enabled: true }, tasks: [task] }),
+	});
+	const div = document.createElement("div");
+	const root = createRoot(div);
+	try {
+		await act(async () =>
+			root.render(
+				<MemoryReceipt
+					details
+					tool={{
+						id: "call",
+						key: "q",
+						name: "memory_query",
+						state: "done",
+						args: "",
+						output: "",
+						memoryTaskId: "q",
+					}}
+				/>,
+			),
+		);
+		expect(div.textContent).toContain(
+			language === "zh" ? "未读取历史原消息" : "did not read the original messages",
+		);
+		expect(div.textContent).toContain("summary");
+	} finally {
+		await act(async () => root.unmount());
+	}
+});
+
 it.each(["zh", "en"] as const)("shows query progress and timeout while waiting (%s)", async (language) => {
 	useI18nStore.getState().setLanguage(language);
 	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });

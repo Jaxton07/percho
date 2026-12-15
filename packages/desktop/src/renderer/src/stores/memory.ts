@@ -10,6 +10,8 @@ import { getPi } from "../api";
 import type { Translate } from "../i18n";
 
 export function memoryResultText(task: MemoryTask, t: Translate) {
+	if (task.kind === "query" && task.status === "done" && task.readHistory === false)
+		return [t("memory.noHistoryRead"), task.summary].join("\n");
 	return task.queryIssue
 		? t(`memory.queryError.${task.queryIssue}`, { minutes: MEMORY_QUERY_TIMEOUT_MINUTES })
 		: task.error || task.summary;
