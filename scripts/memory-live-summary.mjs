@@ -22,9 +22,13 @@ for (const id of readdirSync(base)
 		const result = json(file);
 		assert.equal(result.id, id);
 		const { calls, tasks = [], frozen } = result;
-		if (["B", "C", "single", "natural"].includes(name)) {
+		if (["B", "C", "single", "natural"].includes(name.split("-")[0])) {
 			assert.match(frozen, /^[0-9a-f]{64}$/);
 			snapshots.add(frozen);
+		}
+		if (/^(C|single|natural)-/.test(name)) {
+			const [, main, keeper] = name.split("-");
+			for (const call of calls) assert.equal(call.effort, call.keeper ? keeper : main);
 		}
 		const total = (field) => calls.reduce((n, c) => n + (c.usage?.[field] ?? 0), 0);
 		const keeper = calls.filter((c) => c.keeper);
@@ -39,6 +43,10 @@ for (const id of readdirSync(base)
 			ms: result.ms,
 			calls: calls.length,
 			keeper: keeper.length,
+			thinking: calls.filter((c) => c.thinking).length,
+			mainReasoningTokens: calls.reduce((n, c) => n + (c.keeper ? 0 : (c.reasoningTokens ?? 0)), 0),
+			keeperReasoningTokens: keeper.reduce((n, c) => n + (c.reasoningTokens ?? 0), 0),
+			truncated: calls.filter((c) => c.stop === "length").length,
 			queries: tasks.filter((t) => t.kind === "query").length,
 			afterReturn,
 			blocked: result.violations.length,
@@ -60,6 +68,10 @@ const aggregate = (items) => {
 				"ok",
 				"calls",
 				"keeper",
+				"thinking",
+				"mainReasoningTokens",
+				"keeperReasoningTokens",
+				"truncated",
 				"queries",
 				"afterReturn",
 				"blocked",
@@ -71,6 +83,8 @@ const aggregate = (items) => {
 				"cny",
 			].map((k) => [k, sum(k)]),
 		),
+		untruncated: items.filter((r) => r.ok && r.truncated === 0).length,
+		queried: items.filter((r) => r.queries > 0).length,
 		repeated: items.filter((r) => r.queries > 1).length,
 		cap: items.filter((r) => r.calls >= 24).length,
 		failed: items.filter((r) => !r.ok).map((r) => r.id),

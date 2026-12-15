@@ -20,14 +20,11 @@ const { DEV_HANDLE, STUDY, MEMORY_API_ORIGIN } = process.env;
 assert(DEV_HANDLE && STUDY && /^[a-f0-9-]{36}$/.test(DEV_HANDLE) && /^[a-z0-9-]+$/.test(STUDY));
 assert(process.env.PI_CODING_AGENT_DIR);
 
-const agent = getAgentDir(),
-	dir = dirname(agent),
-	group = ["single", "natural"].includes(basename(dir))
-		? "C"
-		: basename(dir) === "verified"
-			? "B"
-			: basename(dir),
-	trial = dirname(dir),
+const agent = getAgentDir();
+const dir = dirname(agent);
+const [mode, mainLevel = "off", keeperLevel = "off"] = basename(dir).split("-");
+const group = ["single", "natural"].includes(mode) ? "C" : mode === "verified" ? "B" : mode;
+const trial = dirname(dir),
 	id = basename(trial),
 	base = dirname(trial);
 const cwd = join(dir, "project"),
@@ -83,7 +80,7 @@ async function reserve(bytes) {
 		const cny = money(bytes * 2 + 4096, cap);
 		assert(used + cny < 20, "budget limit");
 		const path = join(ledger, `${randomUUID()}.json`);
-		write(path, { id, group, cny, reserved: true });
+		write(path, { id, group: basename(dir), cny, reserved: true });
 		return path;
 	} finally {
 		rmdirSync(lock);
@@ -130,8 +127,7 @@ runtime.streamSimple = (m, ctx, opts) => {
 				? msg.content
 						.split("\n")
 						.filter(
-							(line) =>
-								!line.includes("使用 memory_save 提交") || group === "save" || basename(dir) === "natural",
+							(line) => !line.includes("使用 memory_save 提交") || group === "save" || mode === "natural",
 						)
 						.join("\n")
 				: msg.content;
@@ -150,6 +146,10 @@ runtime.streamSimple = (m, ctx, opts) => {
 		assert.equal(u.origin, MEMORY_API_ORIGIN);
 		assert(u.pathname.endsWith("/chat/completions") && !reservation);
 		const body = JSON.parse(options.body);
+		const level = keeper ? keeperLevel : mainLevel;
+		call.effort = body.reasoning_effort ?? "off";
+		assert.equal(body.thinking?.type, level === "off" ? "disabled" : "enabled");
+		assert.equal(call.effort, level, "Unexpected reasoning effort on the wire");
 		assert(body.model === m.id && Number(body.max_tokens ?? body.max_completion_tokens) <= cap);
 		assert((body.tools ?? []).every((t) => allowed.includes(t.function.name)));
 		reservation = await reserve(Buffer.byteLength(options.body));
@@ -165,6 +165,8 @@ runtime.streamSimple = (m, ctx, opts) => {
 	stream.result().then((msg) => {
 		const { input, output, cacheRead, cacheWrite } = msg.usage;
 		call.stop = msg.stopReason;
+		call.thinking = msg.content.some((c) => c.type === "thinking" && c.thinking?.length > 0);
+		call.reasoningTokens = msg.usage.reasoning;
 		call.ms = Date.now() - start - call.at;
 		call.tools = msg.content
 			.filter((c) => c.type === "toolCall")
@@ -176,7 +178,7 @@ runtime.streamSimple = (m, ctx, opts) => {
 		call.usage = { input, output, cacheRead, cacheWrite };
 		if (reservation && input + cacheRead > 0 && output > 0) {
 			const cny = money(input + cacheWrite, output, cacheRead);
-			write(`${reservation}.tmp`, { id, group, cny });
+			write(`${reservation}.tmp`, { id, group: basename(dir), cny });
 			renameSync(`${reservation}.tmp`, reservation);
 			call.cny = cny;
 		}
@@ -194,7 +196,7 @@ write(join(agent, "settings.json"), {
 });
 write(join(agent, "codemode.json"), { enabled: false });
 const backend = new PiBackend({ projectTrust: false, tools: allowedMain, webFetch: false });
-const result = { id, group, calls, violations, ok: false, single: basename(dir) === "single" };
+const result = { id, group, calls, violations, ok: false, single: mode === "single" };
 async function wait(check) {
 	for (let i = 0; i < 3600; i++) {
 		if (await check()) return;
@@ -217,7 +219,7 @@ try {
 	if (group !== "A") {
 		await backend.memoryCommand({ action: "enable" });
 		assert.equal(realpathSync(memory), memory);
-		await backend.memoryCommand({ action: "configure", model: identified, thinkingLevel: "off" });
+		await backend.memoryCommand({ action: "configure", model: identified, thinkingLevel: keeperLevel });
 	}
 	if (group === "seed") {
 		for (const [i, text] of input.entries()) {
@@ -249,9 +251,7 @@ try {
 		await wait(async () => !["queued", "running"].includes((await backend.getMemory()).tasks[0].status));
 	} else {
 		if (group === "B" || group === "C") {
-			const frozen = documents(
-				join(trial, basename(dir) === "verified" ? "reviewed" : "seed/project/memory"),
-			);
+			const frozen = documents(join(trial, mode === "verified" ? "reviewed" : "seed/project/memory"));
 			assert(frozen.some(([p]) => p === "AGENTS.md") && frozen.some(([p]) => p === "CORE.md"));
 			for (const [path, text] of frozen) {
 				mkdirSync(dirname(join(memory, path)), { recursive: true });
@@ -260,14 +260,14 @@ try {
 			result.frozen = digest(frozen);
 			assert.equal(digest(documents(memory)), result.frozen);
 		}
-		const { sessionId } = await backend.createSession({ cwd, ...identified, thinkingLevel: "off" });
+		const { sessionId } = await backend.createSession({ cwd, ...identified, thinkingLevel: mainLevel });
 		const prompt =
 			group === "save"
 				? input[0]
 				: question +
 					(result.single
 						? "\n仅提交一次 memory_query，收到受理回执后立即结束当前轮。结果会自动送达，无需轮询，不要再次提交。收到证据后再作答。"
-						: group === "C" && id !== "control" && basename(dir) !== "natural"
+						: group === "C" && id !== "control" && mode !== "natural"
 							? "\n本题请先调用 memory_query 查证，等证据返回后再回答。"
 							: "");
 		await backend.prompt(sessionId, prompt);
@@ -298,7 +298,7 @@ try {
 		(group === "seed" || Boolean(result.answer?.trim())) &&
 		calls.every((c) => c.http === 200 && c.cny >= 0 && c.stop !== "error") &&
 		tasks.every((t) => t.status === "done") &&
-		(group !== "C" || id === "control" || basename(dir) === "natural" || tasks.some((t) => t.delivered));
+		(group !== "C" || id === "control" || mode === "natural" || tasks.some((t) => t.delivered));
 	result.status = result.ok ? "complete" : "incomplete";
 } finally {
 	await backend.shutdown();

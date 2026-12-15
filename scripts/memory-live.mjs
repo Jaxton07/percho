@@ -18,6 +18,14 @@ assert(DEV_HANDLE && STUDY && /^[a-f0-9-]{36}$/.test(DEV_HANDLE) && /^[a-z0-9-]+
 assert.equal(new URL(MEMORY_API_ORIGIN).origin, MEMORY_API_ORIGIN);
 assert(["NATURAL", "SINGLE_QUERY", "VERIFIED"].filter((key) => process.env[key] === "1").length <= 1);
 assert(new URL(MEMORY_API_ORIGIN).protocol === "https:");
+const pair = process.env.EFFORT_PAIR;
+if (pair !== undefined) {
+	assert(
+		/^(low|high|max)-(low|high|max)$/.test(pair),
+		"Use two supported DeepSeek Flash levels, main-keeper",
+	);
+	assert(process.env.VERIFIED !== "1");
+}
 const base = join(repo, ".local/tmp/memory-live", STUDY);
 const dev = join(repo, ".local/tmp/desktop-verification", DEV_HANDLE);
 const check = (path) => assert.equal(realpathSync(path), path);
@@ -101,16 +109,13 @@ async function run(id, group) {
 async function trial(id) {
 	const source = await run(id, "seed");
 	if (!source.ok) console.log("Scoring partial snapshot", id);
-	if (process.env.NATURAL === "1") {
-		await run(id, "natural");
+	const mode = process.env.NATURAL === "1" ? "natural" : process.env.SINGLE_QUERY === "1" ? "single" : "C";
+	if (pair || mode !== "C") {
+		await run(id, pair ? `${mode}-${pair}` : mode);
 		return;
 	}
 	if (process.env.VERIFIED === "1") {
 		await run(id, "verified");
-		return;
-	}
-	if (process.env.SINGLE_QUERY === "1") {
-		await run(id, "single");
 		return;
 	}
 	if (id === "T02") await run(id, "save");
