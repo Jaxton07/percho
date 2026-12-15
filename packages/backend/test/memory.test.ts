@@ -242,6 +242,7 @@ test("deep research is read-only and returns exactly once to the requesting sess
 	expect(getCurrentTools(outputs[0].messages).map((t) => t.name)).not.toContain("write");
 	const request = JSON.stringify(outputs[0].messages.at(-1));
 	expect(request).toContain("规则推断");
+	expect(request).toContain("目标对象");
 	expect(request).toContain("session_read");
 	expect(request).not.toContain("新建");
 	const task = (await backend.getMemory()).tasks[0];

@@ -10,7 +10,7 @@ import {
 	scoreFlow,
 	sharedInput,
 } from "./memory-flow-fixture.mjs";
-import { cases, scoreRecall } from "./memory-large-fixture.mjs";
+import { cases, corpus, scoreRecall } from "./memory-large-fixture.mjs";
 
 import { cases as ruleCases, scoreRule, topicCoverage } from "./memory-rule-fixture.mjs";
 
@@ -63,6 +63,7 @@ function readTarget(dir, target) {
 
 const rows = [];
 const largeSnapshots = new Set();
+const originals = corpus().sessions.flatMap((s) => s.messages.map((m) => m.text));
 const ruleSnapshots = new Set();
 function checkCorpus(snapshots, result) {
 	assert.match(result.history, /^[0-9a-f]{64}$/);
@@ -135,6 +136,11 @@ for (const id of readdirSync(base)
 			const item = cases.find((x) => x.id === id);
 			assert.equal(json(join(base, id, name, "case.json")).question, item.question);
 			recall = scoreRecall(item, result);
+			if (recall.category === "source") {
+				const matches = originals.filter((text) => text.includes(item.expected.at(-1)));
+				assert.equal(matches.length, 1);
+				recall.targetRead = recall.read && readTarget(join(base, id, name), matches[0]);
+			}
 			checkCorpus(largeSnapshots, result);
 		}
 		if (["B", "C", "single", "natural"].includes(name.split("-")[0])) {
@@ -255,6 +261,7 @@ function recallResults(items) {
 					: {
 							read: count((r) => r.recall.read),
 							keeperFound: count((r) => r.recall.keeperFound),
+							...(category === "source" ? { targetRead: count((r) => r.recall.targetRead) } : {}),
 						}),
 				missed: trials.filter((r) => !r.recall.hit).map((r) => r.id),
 			};
