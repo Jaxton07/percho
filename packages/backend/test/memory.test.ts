@@ -250,6 +250,8 @@ test("deep research is read-only and returns exactly once to the requesting sess
 	const request = JSON.stringify(outputs[0].messages.at(-1));
 	expect(request).toContain("规则推断");
 	expect(request).toContain("目标对象");
+	expect(request).toContain("原问题");
+	expect(request).toContain("相邻消息");
 	expect(request).toContain("证据缺口");
 	expect(request).not.toContain("confirm=");
 	expect(request).toContain("session_read");
