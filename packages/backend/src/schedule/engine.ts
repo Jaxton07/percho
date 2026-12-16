@@ -896,7 +896,7 @@ export class ScheduleEngine {
 						mode: "memory",
 						name: "Daily memory review",
 						prompt: "",
-						rule: { type: "daily", time: "03:00" },
+						rule: { type: "daily", time: "11:30" },
 						timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 						cwd: directory,
 						status: "active",

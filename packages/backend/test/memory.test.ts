@@ -341,7 +341,8 @@ test("one built-in plan follows the real job without opening a chat or moving th
 	const { plans } = await backend.getSchedule();
 	expect(plans).toHaveLength(1);
 	const [plan] = plans;
-	expect(plan.rule).toEqual({ type: "daily", time: "03:00" });
+	expect(plan.rule).toEqual({ type: "daily", time: "11:30" });
+	expect(plan.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
 	await backend.scheduleCommand({ action: "run", planId: plan.id });
 	await vi.waitFor(async () => expect((await backend.getSchedule()).runs[0]?.status).toBe("done"), {
 		timeout: 5000,

@@ -1058,6 +1058,23 @@ export function LoginIcon({ size = 13, className }: IconProps) {
 	);
 }
 
+export function HistoryIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M3 4v5h5M3.5 9a9 9 0 1 1 .5 7M12 7.5V12l3 2" />
+		</svg>
+	);
+}
+
 /** 时钟（轮末计时 glyph，lucide clock 风格） */
 export function ClockIcon({ size = 12, className }: IconProps) {
 	return (

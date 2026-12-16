@@ -204,7 +204,12 @@ function Options({
 					onKeyDown={navigate}
 				/>
 			)}
-			<div ref={list} role="listbox" aria-label={label} className="sf-pick-options-scroll edge-fade">
+			<div
+				ref={list}
+				role="listbox"
+				aria-label={label}
+				className="sf-pick-options-scroll thin-scrollbar edge-fade"
+			>
 				{shown.map((option) => (
 					<button
 						key={option.value}
