@@ -3,6 +3,7 @@ export * from "./cache-warming";
 export * from "./channel-subscriptions";
 export * from "./channel-wakeup";
 export * from "./chart";
+export * from "./chat-column";
 export * from "./chat-media";
 export * from "./collaboration-channels";
 export * from "./composer-document";
