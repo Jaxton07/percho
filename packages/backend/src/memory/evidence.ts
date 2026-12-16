@@ -130,6 +130,8 @@ export function evidenceTools(
 ): { tools: ToolDefinition[]; review: InlineExtension; hasReadHistory: () => boolean } {
 	const seen = new Set<string>();
 	const confirmed = new Set<string>();
+	const total = pages.reduce((sum, page) => sum + page.messages.length, 0);
+	const remaining = (page: Page) => page.messages.filter((m) => !confirmed.has(m.key)).length;
 	const reads = new Map<string, string[]>();
 	// Calls in one response can execute in any order. A page is reviewable only on the next turn.
 	const review: InlineExtension = {
@@ -151,19 +153,27 @@ export function evidenceTools(
 			name: "session_list",
 			label: "Sessions",
 			description:
-				"Page through eligible local sources. Use next as offset. For a batch, review every pending message.",
+				"Page through eligible local sources. Use next as offset. In a batch, check batchRemaining across all pages and remaining per session. Offsets stay fixed.",
 			parameters: Type.Object({ offset: page }),
 			async execute(_id, { offset = 0 }) {
 				const local = (m?: Message) => m && sourceTime(m.at).localTime;
-				const sessions = pages.slice(offset, offset + 20).map(({ meta, messages }) => ({
-					sessionId: meta.sessionId,
-					cwd: meta.cwd,
-					first: local(messages[0]),
-					last: local(messages.at(-1)),
-					count: messages.length,
-					overview: messages[0]?.text.slice(0, 100),
-				}));
-				return result({ sessions, next: offset + 20 < pages.length ? offset + 20 : undefined });
+				const sessions = pages.slice(offset, offset + 20).map((source) => {
+					const { meta, messages } = source;
+					return {
+						sessionId: meta.sessionId,
+						cwd: meta.cwd,
+						first: local(messages[0]),
+						last: local(messages.at(-1)),
+						count: messages.length,
+						remaining: remaining(source),
+						overview: messages[0]?.text.slice(0, 100),
+					};
+				});
+				return result({
+					sessions,
+					batchRemaining: total - confirmed.size,
+					next: offset + 20 < pages.length ? offset + 20 : undefined,
+				});
 			},
 		}),
 		defineTool({
@@ -206,7 +216,8 @@ export function evidenceTools(
 					for (const key of keys) confirmed.add(key);
 					return result({
 						confirmed: keys.length,
-						remaining: source.messages.filter((m) => !confirmed.has(m.key)).length,
+						remaining: remaining(source),
+						batchRemaining: total - confirmed.size,
 					});
 				}
 				let items = source?.messages ?? [];

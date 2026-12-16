@@ -33,7 +33,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 	};
 });
 
-function reply(content: AssistantMessage["content"] = [{ type: "text", text: "CI failed" }]) {
+function reply(content: AssistantMessage["content"] = [{ type: "text", text: "CI failed" }], input = 1) {
 	const stream = createAssistantMessageEventStream();
 	const message: AssistantMessage = {
 		role: "assistant",
@@ -44,11 +44,11 @@ function reply(content: AssistantMessage["content"] = [{ type: "text", text: "CI
 		stopReason: content[0].type === "toolCall" ? "toolUse" : "stop",
 		content,
 		usage: {
-			input: 1,
+			input,
 			output: 1,
 			cacheRead: 0,
 			cacheWrite: 0,
-			totalTokens: 2,
+			totalTokens: input + 1,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 	};
@@ -326,6 +326,7 @@ test("preview is local, daily windows skip disabled time and completed history i
 	for (const guide of guides) {
 		expect(guide).toContain("新会话");
 		expect(guide).toContain(".git");
+		expect(guide).toContain("可靠的查询入口");
 		expect(guide).toContain("confirm=");
 		expect(guide).not.toContain("DECLINED");
 	}
@@ -592,13 +593,75 @@ test("two queued saves and a simultaneous query do not block each other or dupli
 	);
 	expect(readFileSync(join(directory, "events.md"), "utf8")).toBe("12");
 });
+test("keeper compacts mid-task at the main guard threshold and restores its latest TODO", async () => {
+	await command("enable");
+	await (await chat())("synthetic history ".repeat(5500));
+	const [{ sessionId }] = await backend.listAllSessions();
+	await (await chat())("second session");
+	const other = (await backend.listAllSessions()).find((s) => s.sessionId !== sessionId);
+	let listing: unknown;
+	let stage = 0;
+	let restored = "";
+	let summaries = 0;
+	fake.stream.mockImplementation((_model, ctx: Context) => {
+		if (!getCurrentTools(ctx.messages).some((t) => t.name === "session_read")) {
+			summaries++;
+			return reply([{ type: "text", text: "Reviewed synthetic material." }]);
+		}
+		const call = (name: string, args: Record<string, unknown>, input = 1) =>
+			reply([{ type: "toolCall", id: `step${stage}`, name, arguments: args }], input);
+		switch (++stage) {
+			case 1:
+				return call("todo", { todos: [{ content: "核验未完成会话", status: "in_progress" }] });
+			case 2:
+				return call("session_read", { sessionId });
+			// 103k exceeds 80% of the fixture's 128k window but is below the SDK reserve boundary.
+			case 3:
+				return call("session_read", { sessionId, confirm: "read", outcome: "no durable facts" }, 103000);
+			case 4:
+				restored = JSON.stringify(ctx.messages);
+				return call("session_list", {});
+			case 5: {
+				const last = ctx.messages.at(-1);
+				if (last?.role === "toolResult") listing = JSON.parse(last.content[0].text);
+				return call("session_read", { sessionId: other?.sessionId });
+			}
+			case 6:
+				return call("session_read", {
+					sessionId: other?.sessionId,
+					confirm: "read",
+					outcome: "no new material",
+				});
+			default:
+				return reply();
+		}
+	});
+	await command("consolidate");
+	await vi.waitFor(async () => expect((await backend.getMemory()).tasks[0]?.status).toBe("done"), {
+		timeout: 5000,
+	});
+	expect(listing).toMatchObject({
+		batchRemaining: 2,
+		sessions: expect.arrayContaining([
+			expect.objectContaining({ sessionId, remaining: 0 }),
+			expect.objectContaining({ sessionId: other?.sessionId, remaining: 2 }),
+		]),
+	});
+	expect(summaries).toBeGreaterThan(0);
+	expect(restored).toContain("Continue working on this task list");
+	expect(restored).toContain("核验未完成会话");
+});
+
 test("a batch outcome covers only the reviewed page, including assistant replies", async () => {
 	await command("enable");
 	const send = await chat();
 	for (let i = 0; i < 6; i++) await send(`event${i}`);
 	let step = 0;
 	const results: unknown[] = [];
+	const listings: unknown[] = [];
+	let guide = "";
 	fake.stream.mockImplementation((_model, ctx: Context) => {
+		guide = JSON.stringify(getCurrentSystemMessage(ctx.messages));
 		const last = ctx.messages.at(-1);
 		const call = (args: Record<string, unknown>) =>
 			reply([
@@ -612,7 +675,10 @@ test("a batch outcome covers only the reviewed page, including assistant replies
 		if (last?.role !== "toolResult") return call({});
 		if (last.isError) return reply();
 		const data = JSON.parse(last.content[0].text);
-		if (data.sessions) return call({ sessionId: data.sessions[0].sessionId });
+		if (data.sessions) {
+			listings.push(data);
+			return call({ sessionId: data.sessions[0].sessionId });
+		}
 		if (data.messages)
 			return call({ sessionId: data.sessionId, confirm: "read", outcome: "No new material" });
 		results.push(data);
@@ -622,10 +688,13 @@ test("a batch outcome covers only the reviewed page, including assistant replies
 	const first = async () => (await backend.getMemory()).tasks[0];
 	await vi.waitFor(async () => expect((await first()).status).toBe("failed"), { timeout: 5000 });
 	expect(await first()).toMatchObject({ completed: 10, total: 12 });
-	expect(results).toMatchObject([{ confirmed: 10, remaining: 2 }]);
+	expect(guide).toContain("会话列表已翻到末页");
+	expect(listings[0]).toMatchObject({ batchRemaining: 12, sessions: [{ remaining: 12 }] });
+	expect(results).toMatchObject([{ confirmed: 10, remaining: 2, batchRemaining: 2 }]);
 	await backend.memoryCommand({ action: "retry", taskId: (await first()).id });
 	await vi.waitFor(async () => expect((await first()).status).toBe("done"), { timeout: 5000 });
-	expect(results[1]).toMatchObject({ confirmed: 2, remaining: 0 });
+	expect(listings[1]).toMatchObject({ batchRemaining: 2, sessions: [{ remaining: 2 }] });
+	expect(results[1]).toMatchObject({ confirmed: 2, remaining: 0, batchRemaining: 0 });
 });
 
 test("a read and confirmation in one model response cannot skip unseen messages", async () => {
@@ -755,6 +824,32 @@ test("invalid persisted consent cannot enable memory", async () => {
 	await expect(backend.startMemory()).rejects.toThrow();
 	expect(existsSync(join(getAgentDir(), "memory"))).toBe(false);
 });
+test("backfill can switch to the confirmed current model without expanding its original scope", async () => {
+	const send = await chat();
+	await send("approved");
+	await command("enable");
+	const preview = await backend.previewMemory("all");
+	await send("outside original range");
+	fake.stream.mockImplementation(() => reply());
+	await backend.memoryCommand({ action: "backfill", preview });
+	const first = async () => (await backend.getMemory()).tasks[0];
+	await vi.waitFor(async () => expect((await first()).status).toBe("failed"), { timeout: 5000 });
+	const { id, total, from, to } = await first();
+	expect(total).toBe(2);
+	const old = await backend.getMemoryModel();
+	const model = { provider: "fixture", modelId: "other" };
+	await backend.memoryCommand({ action: "configure", model });
+	await expect(backend.memoryCommand({ action: "retry", taskId: id, approvedModel: old })).rejects.toThrow(
+		"Model changed",
+	);
+	expect((await first()).attempts).toHaveLength(1);
+	await backend.memoryCommand({ action: "retry", taskId: id, approvedModel: await backend.getMemoryModel() });
+	await vi.waitFor(async () => expect((await first()).attempts[1]?.model).toBe("fixture/other"), {
+		timeout: 5000,
+	});
+	expect(await first()).toMatchObject({ id, total, from, to, approvedModel: model });
+});
+
 test("a confirmed write overtaken by a manual edit remains eligible; retry keeps the approved model", async () => {
 	const send = await chat();
 	await send("主题色");

@@ -326,3 +326,69 @@ it("keeps backfill controls above history until completion, then archives the ta
 		vi.useRealTimers();
 	}
 });
+
+it.each(["failed", "paused"])(
+	"confirms a changed backfill model before continuing a %s task",
+	async (status) => {
+		useI18nStore.getState().setLanguage("zh");
+		const old = { provider: "fixture", modelId: "old" };
+		const current = { provider: "fixture", modelId: "new" };
+		const task = {
+			id: "import",
+			kind: "backfill",
+			approvedModel: old,
+			status,
+			createdAt: Date.now(),
+			completed: 2,
+			total: 4,
+			attempts: [],
+			changed: [],
+		};
+		const snapshot = { settings: { enabled: true }, directory: "/private/memory", git: false, tasks: [task] };
+		const pi = {
+			onMemoryChanged: () => () => {},
+			forEnvironment: () => ({ listModels: async () => [] }),
+			getMemory: async () => snapshot,
+			getMemoryModel: vi.fn(async () => current),
+			memoryCommand: vi.fn(async () => snapshot),
+		};
+		vi.stubGlobal("pi", pi);
+		const div = document.createElement("div");
+		const root = createRoot(div);
+		try {
+			await act(async () => root.render(<MemoryPanel />));
+			const action = status === "failed" ? "retry" : "resume";
+			const trigger = async () => {
+				const target = [...div.querySelectorAll("button")].find((b) =>
+					action === "retry" ? b.getAttribute("aria-label") === "重试" : b.textContent === "继续",
+				);
+				expect(target).toBeDefined();
+				await act(async () => target?.click());
+			};
+			const dialog = () => document.body.querySelector('[role="dialog"]');
+			const click = async (label: string) => {
+				const target = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+					(b) => b.textContent === label,
+				);
+				expect(target).toBeDefined();
+				await act(async () => target?.click());
+			};
+			await trigger();
+			expect(dialog()?.textContent).toContain("fixture/old");
+			expect(dialog()?.textContent).toContain("fixture/new");
+			await click("取消");
+			expect(pi.memoryCommand).not.toHaveBeenCalled();
+			await trigger();
+			await click("切换并继续");
+			expect(pi.memoryCommand).toHaveBeenCalledWith({
+				command: { action, taskId: task.id, approvedModel: current },
+			});
+			pi.getMemoryModel.mockResolvedValue(old);
+			await trigger();
+			expect(dialog()).toBeNull();
+			expect(pi.memoryCommand).toHaveBeenLastCalledWith({ command: { action, taskId: task.id } });
+		} finally {
+			await act(async () => root.unmount());
+		}
+	},
+);

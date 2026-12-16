@@ -20,6 +20,7 @@ import { openScheduledHistory, useScheduledTasksStore } from "../../stores/sched
 import { useLocalSettingsStore } from "../../stores/settings";
 import { HistoryIcon } from "../icons";
 import { TimePicker } from "../scheduled/schedule-form-pickers";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Select } from "../ui/Select";
 import { HintIcon } from "./HintIcon";
 import { MemoryActivity } from "./MemoryActivity";
@@ -40,6 +41,11 @@ export function MemoryPanel() {
 	const [confirm, setConfirm] = useState(false);
 	const [models, setModels] = useState<AvailableModel[]>([]);
 	const [range, setRange] = useState<MemoryRange>(7);
+	const [switchModel, setSwitchModel] = useState<{
+		command: MemoryCommand;
+		from: string;
+		to: string;
+	}>();
 	const [preview, setPreview] = useState<MemoryPreview>();
 	const plan = useScheduledTasksStore((state) => state.snapshot.plans.find((p) => p.id === MEMORY_PLAN_ID));
 	const settings = snapshot?.settings;
@@ -64,6 +70,20 @@ export function MemoryPanel() {
 	}
 	const send = (command: MemoryCommand) =>
 		run(async () => {
+			if ((command.action === "retry" || command.action === "resume") && !command.approvedModel) {
+				const previous = snapshot?.tasks.find((task) => task.id === command.taskId)?.approvedModel;
+				if (previous) {
+					const current = await getPi().getMemoryModel();
+					if (previous.provider !== current.provider || previous.modelId !== current.modelId) {
+						setSwitchModel({
+							command: { ...command, approvedModel: current },
+							from: `${previous.provider}/${previous.modelId}`,
+							to: `${current.provider}/${current.modelId}`,
+						});
+						return;
+					}
+				}
+			}
 			await changeMemory(command);
 			setPreview(undefined);
 		});
@@ -261,6 +281,19 @@ export function MemoryPanel() {
 						)}
 					</section>
 				</>
+			)}
+			{switchModel && (
+				<ConfirmDialog
+					title={t("memory.switchTitle")}
+					description={t("memory.switchDescription", { from: switchModel.from, to: switchModel.to })}
+					confirmLabel={t("memory.switchContinue")}
+					cancelLabel={t("media.cancel")}
+					onCancel={() => setSwitchModel(undefined)}
+					onConfirm={() => {
+						setSwitchModel(undefined);
+						void send(switchModel.command);
+					}}
+				/>
 			)}
 			{snapshot.tasks.length > 0 && (
 				<MemoryActivity tasks={snapshot.tasks} enabled={enabled} busy={busy} send={send} />

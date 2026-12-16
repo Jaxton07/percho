@@ -27,6 +27,10 @@ export const zh = {
 		month: "最近 30 天",
 		all: "全部历史",
 		start: "确认回溯",
+		switchTitle: "切换模型继续回溯？",
+		switchDescription:
+			"管理员模型已从 {from} 改为 {to}。继续后，剩余的历史消息将发送给新模型，已确认的进度会保留。",
+		switchContinue: "切换并继续",
 		risk: "涉及 {count} 个会话，包含未启用时的历史，可能消耗大量 Token 并产生费用。",
 		history: "执行记录",
 		today: "今天",

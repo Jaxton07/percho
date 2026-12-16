@@ -31,6 +31,10 @@ export const en: Messages = {
 		month: "Last 30 days",
 		all: "All history",
 		start: "Start backfill",
+		switchTitle: "Switch models and continue?",
+		switchDescription:
+			"The keeper model changed from {from} to {to}. The new model will receive the remaining history. Confirmed progress will be kept.",
+		switchContinue: "Switch and continue",
 		risk: "{count} chats, including history from when memory was off. This may consume many tokens and incur substantial costs.",
 		history: "Activity",
 		today: "Today",

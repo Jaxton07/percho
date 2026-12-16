@@ -49,6 +49,7 @@ function localDirectory(cwd: string | null): string | null {
 export function registerAppIpc(backend: PiBackend): void {
 	registerInvokeHandlers(APP_CHANNELS, {
 		...mediaHandlers(backend),
+		getMemoryModel: () => backend.getMemoryModel(),
 		previewMemory: ({ range }) => backend.previewMemory(range),
 		memorySource: ({ id }) => backend.memorySource(id),
 		memoryLog: ({ id }) => backend.memoryLog(id),
