@@ -1,9 +1,9 @@
-/** Check the actual SDK-event status row and its shared animation through layout changes. */
+/** Check the actual SDK-event status row and its text animation through layout changes. */
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export async function measureStatusParticles(renderer, main, channel, snapshot, round) {
+export async function measureActivityStatus(renderer, main, channel, snapshot, round) {
 	const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 	const sid = await renderer.eval("__renderDiag.sid");
 	const bottom = await renderer.eval(
@@ -87,8 +87,8 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 		);
 		assert.equal(
 			enter.duration,
-			Math.max(1, Math.round((enter.width / 540) * 1000)),
-			"Entry must reveal visible text at 540px/s",
+			Math.max(1, Math.round((enter.width / 277) * 1000)),
+			"Entry must reveal visible text at 277px/s",
 		);
 		assert.equal(enter.easing, "linear");
 		assert.equal(enter.iterations, 1);
@@ -96,56 +96,55 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 			"document.querySelector('.activity-status[data-phase=pass]')",
 			"Entry must lead to a complete pass",
 		);
-		await renderer.eval(
-			`(()=>{const d=__renderDiag;d.particleHost=document.querySelector('.activity-status');d.particleOriginal=SVGElement.prototype.getBoundingClientRect;d.particleReads=0;d.particleRecording=true;SVGElement.prototype.getBoundingClientRect=function(){if(d.particleRecording&&this.matches('.status-particles'))d.particleReads++;return d.particleOriginal.call(this)}})()`,
-		);
+		// The default status has one text track. Optional particle tracks have separate playback tests.
+		await renderer.eval(`(()=>{
+			const d=__renderDiag;
+			d.statusHost=document.querySelector('.activity-status');
+			d.statusWords=d.statusHost.querySelector('.activity-status-words');
+			d.statusReads=0;
+			d.statusWords.getBoundingClientRect=function(){
+				d.statusReads++;
+				return Element.prototype.getBoundingClientRect.call(this);
+			};
+			return true;
+		})()`);
 		installed = true;
 		const inspect = () =>
 			renderer.eval(`(()=>{
-			const d=__renderDiag,r=document.querySelector('.activity-status'),svg=r?.querySelector('.status-particles');
-			if(!svg)return null;
-			d.particleRecording=false;
-			const text=r.querySelector('.activity-status-words'),label=r.querySelector('.activity-status-label'),mask=svg.querySelector('mask rect'),glow=svg.querySelector('.activity-status-highlight');
-			const tr=text.getBoundingClientRect(),pr=svg.getBoundingClientRect(),gap=Math.max(0,pr.left-tr.right),width=tr.width+gap+pr.width;
-			const tracks=[label,mask,glow].map(e=>e.getAnimations()[0]);
-			const ids=[...r.querySelectorAll('[id]')].map(e=>e.id);
-			const result={same:r===d.particleHost,phase:r.dataset.phase,text:label.textContent,left:pr.left,width:pr.width,height:pr.height,textWidth:tr.width,gap,distance:width,particles:svg.querySelectorAll('circle').length,uses:svg.querySelectorAll('use').length,idsUnique:ids.every(id=>document.querySelectorAll('#'+CSS.escape(id)).length===1),reads:d.particleReads,tracks:tracks.map(a=>a&&({duration:a.effect.getTiming().duration,iterations:a.effect.getTiming().iterations,start:a.startTime,time:a.currentTime,frames:a.effect.getKeyframes()}))};
-			d.particleRecording=true;return result;
-		})()`);
+				const d=__renderDiag,r=document.querySelector('.activity-status');
+				const words=r.querySelector('.activity-status-words'),label=r.querySelector('.activity-status-label');
+				const tr=Element.prototype.getBoundingClientRect.call(words);
+				const tracks=r.getAnimations({subtree:true}),a=tracks[0];
+				return {same:r===d.statusHost && words===d.statusWords,phase:r.dataset.phase,text:label.textContent,
+					width:r.getBoundingClientRect().width,left:tr.left,textWidth:tr.width,reads:d.statusReads,
+					particles:!!r.querySelector('.status-particles'),trackCount:tracks.length,
+					track:a&&{onLabel:a.effect.target===label,duration:a.effect.getTiming().duration,
+						iterations:a.effect.getTiming().iterations,easing:a.effect.getTiming().easing,
+						start:a.startTime,time:a.currentTime,frames:a.effect.getKeyframes()}};
+			})()`);
 		const verify = (s) => {
-			assert(s?.same && s.phase === "pass", "Outer status row must remain in a pass");
-			assert(
-				s.particles > 0 && s.particles <= 540 && s.height === 24 && s.uses === 2 && s.idsUnique,
-				"Bounded particles and unique SVG references",
+			assert(s.same && s.phase === "pass", "Outer status row must remain in a pass");
+			assert.equal(s.particles, false, "The default status must not mount particle elements");
+			assert.equal(s.trackCount, 1, "Only the visible text should animate");
+			const track = s.track;
+			assert(track?.onLabel && s.textWidth > 0, "The sweep must target visible text");
+			assert.equal(
+				track.duration,
+				Math.max(1, Math.round(((s.textWidth + 160) / 108) * 1000)),
+				"Text and the 160px highlight must pass at 108px/s",
 			);
-			assert(s.tracks.every(Boolean), "Text, mask and breathing tracks must all run");
-			const duration = Math.max(1067, Math.round(((s.distance + 160) / 540) * 1000));
-			assert(
-				s.tracks.every((t) => t.duration === duration && t.iterations === 1 && t.start === s.tracks[0].start),
-				`Tracks must share the same clock and calculated duration: ${JSON.stringify(s)}`,
-			);
-			assert.equal(s.tracks[0].frames.length, 2, "Text sweep must be continuous");
-			assert.equal(s.tracks[1].frames.length, 2, "Mask sweep must be continuous");
-			assert(
-				s.tracks[0].frames[0].backgroundPosition.includes("-160px") &&
-					s.tracks[1].frames[0].transform.includes("translateX"),
-				"Sweep must start outside the text and particle field",
-			);
-			const x = (value) => Number.parseFloat(value.match(/-?[\d.]+/)[0]);
-			assert(
-				Math.abs(x(s.tracks[0].frames[1].backgroundPosition) - s.distance) < 0.1,
-				"Text must sweep to the end of the entire row",
-			);
-			assert(
-				Math.abs(x(s.tracks[1].frames[0].transform) + 160 + s.textWidth + s.gap) < 0.1 &&
-					Math.abs(x(s.tracks[1].frames[1].transform) - s.width) < 0.1,
-				"Mask must traverse the same continuous distance",
-			);
+			assert.equal(track.iterations, 1);
+			assert.equal(track.easing, "linear");
+			assert.equal(track.frames.length, 2, "Text sweep must be continuous");
+			const x = (frame) => Number.parseFloat(frame.backgroundPosition);
+			assert.equal(x(track.frames[0]), -160, "Sweep must start outside the text");
+			assert(Math.abs(x(track.frames[1]) - s.textWidth) < 0.1, "Sweep must end at the visible text edge");
 		};
 		const initial = await inspect();
+		await renderer.eval("__renderDiag.statusReads=0");
 		verify(initial);
 		await renderer.eval(
-			"__renderDiag.particleTracks=[...document.querySelector('.activity-status').getAnimations({subtree:true})];true",
+			"__renderDiag.statusTracks=[...document.querySelector('.activity-status').getAnimations({subtree:true})];true",
 		);
 		// A different tool supplies a new candidate while the first pass is in flight.
 		await send([
@@ -190,29 +189,25 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 		const stationary = await inspect();
 		verify(stationary);
 		assert.equal(stationary.text, initial.text);
-		assert.equal(
-			stationary.tracks[0].start,
-			initial.tracks[0].start,
-			"Same-pass updates must not restart the clock",
-		);
-		assert(stationary.tracks[0].time > initial.tracks[0].time, "Clock must advance");
+		assert.equal(stationary.track.start, initial.track.start, "Same-pass updates must not restart the clock");
+		assert(stationary.track.time > initial.track.time, "Clock must advance");
 		assert(
 			Math.abs(stationary.left - initial.left) < 0.5 &&
 				Math.abs(stationary.width - initial.width) < 0.5 &&
 				Math.abs(stationary.textWidth - initial.textWidth) < 0.5,
-			"Unshown updates must not move the particle geometry",
+			"Unshown updates must not move the text geometry",
 		);
 		assert(
 			stationary.reads <= 2,
-			`Stationary particle geometry should not be read per frame, got ${stationary.reads}`,
+			`Stationary text geometry should not be read per frame, got ${stationary.reads}`,
 		);
 		await waitFor(
 			`document.querySelector('.activity-status-label')?.textContent !== ${JSON.stringify(initial.text)}`,
 			"Latest candidate must eventually be displayed",
 			10000,
 		);
-		const sample = await snapshot("particles-stationary", round);
-		sample.particleGeometry = stationary;
+		const sample = await snapshot("status-stationary", round);
+		sample.statusGeometry = stationary;
 		sample.entryTiming = enter;
 		// Another native window takes focus without hiding the status window.
 		await waitFor("document.querySelector('.activity-status[data-phase=pass]')", "Focus probe needs a pass");
@@ -244,14 +239,14 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 				"Unfocused entry must lead to a pass",
 			);
 			await waitFor(
-				"(()=>{const t=[...document.querySelector('.activity-status').getAnimations({subtree:true})];return t.length===3&&t.every(a=>a.playState==='running'&&typeof a.currentTime==='number'&&Number(a.effect.getTiming().duration)-a.currentTime>300)})()",
+				"(()=>{const t=[...document.querySelector('.activity-status').getAnimations({subtree:true})];return t.length===1&&t.every(a=>a.playState==='running'&&typeof a.currentTime==='number'&&Number(a.effect.getTiming().duration)-a.currentTime>300)})()",
 				"Unfocused clocks need a running pass with room to advance",
 			);
 			const before = await renderer.eval(`(()=>{
 				const tracks=[...document.querySelector('.activity-status').getAnimations({subtree:true})];
 				__renderDiag.focusTracks=tracks;return tracks.map(a=>({time:a.currentTime,state:a.playState}));
 			})()`);
-			assert.equal(before.length, 3);
+			assert.equal(before.length, 1);
 			assert(
 				before.every((a) => a.state === "running"),
 				"Visible unfocused tracks must keep playing",
@@ -260,7 +255,7 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 				`__renderDiag.focusTracks.every((a,i)=>a.playState==='running'&&typeof a.currentTime==='number'&&a.currentTime>${JSON.stringify(before.map((a) => a.time))}[i])`,
 				"All unfocused clocks must advance",
 			);
-			const sample = await snapshot("particles-visible-unfocused", round);
+			const sample = await snapshot("status-visible-unfocused", round);
 			sample.focusPlayback = await renderer.eval(
 				"({focused:document.hasFocus(),hidden:document.hidden,tracks:__renderDiag.focusTracks.map(a=>({time:a.currentTime,state:a.playState}))})",
 			);
@@ -277,7 +272,7 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 		let previousWidth = stationary.width;
 		for (const collapsed of [true, false, true, false]) {
 			await renderer.eval(
-				`__renderDiag.particleReads=0;__renderDiag.prefs.setState({sidebarCollapsed:${collapsed}})`,
+				`__renderDiag.statusReads=0;__renderDiag.prefs.setState({sidebarCollapsed:${collapsed}})`,
 			);
 			await pause(500);
 			await waitFor(
@@ -288,11 +283,11 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 			verify(geometry);
 			assert(
 				Math.abs(geometry.width - previousWidth) > 10,
-				"Sidebar toggle must actually resize the particle field",
+				"Sidebar toggle must actually resize the status row",
 			);
 			previousWidth = geometry.width;
-			const sample = await snapshot(collapsed ? "particles-sidebar-close" : "particles-sidebar-open", round);
-			sample.particleGeometry = geometry;
+			const sample = await snapshot(collapsed ? "status-sidebar-close" : "status-sidebar-open", round);
+			sample.statusGeometry = geometry;
 		}
 		if (visualBefore.language) {
 			for (const language of ["zh", "en"]) {
@@ -446,7 +441,7 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 			]);
 		}
 	} catch (error) {
-		console.error("Status particle verification failed:", error);
+		console.error("Activity status verification failed:", error);
 		console.error(
 			"Activity diagnostics",
 			await renderer.eval(
@@ -461,7 +456,7 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 		);
 		if (installed)
 			await renderer.eval(
-				"SVGElement.prototype.getBoundingClientRect=__renderDiag.particleOriginal;delete __renderDiag.particleOriginal;delete __renderDiag.particleHost;delete __renderDiag.particleReads;delete __renderDiag.particleRecording",
+				"delete __renderDiag.statusWords.getBoundingClientRect;delete __renderDiag.statusWords;delete __renderDiag.statusHost;delete __renderDiag.statusReads",
 			);
 		await send([
 			{
@@ -487,10 +482,10 @@ export async function measureStatusParticles(renderer, main, channel, snapshot, 
 		await waitFor("!document.querySelector('.activity-status')", "Probe must leave a settled session");
 		if (installed) {
 			assert(
-				await renderer.eval("(__renderDiag.particleTracks ?? []).every(a=>a.playState==='idle')"),
+				await renderer.eval("(__renderDiag.statusTracks ?? []).every(a=>a.playState==='idle')"),
 				"Unmount must cancel the retained animation tracks",
 			);
-			await renderer.eval("delete __renderDiag.particleTracks");
+			await renderer.eval("delete __renderDiag.statusTracks");
 		}
 	}
 }

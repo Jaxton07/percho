@@ -34,6 +34,7 @@ import { pushToast } from "./toasts";
 export type SettingsCategory =
 	| "general"
 	| "appearance"
+	| "memory"
 	| "archived"
 	| "models"
 	| "skills"
@@ -443,6 +444,7 @@ function createSettingsStore(environment: EnvironmentRef) {
 					void get().refreshLanStatus();
 					break;
 				case "remote":
+				case "memory":
 				case "appearance":
 				case "mcp":
 				case "about":

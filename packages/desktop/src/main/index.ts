@@ -119,6 +119,14 @@ app.whenReady().then(async () => {
 			},
 		});
 		await backend.init();
+		const { selection } = storage;
+		await backend
+			.startMemory(
+				!selection.custom && selection.target === join(selection.home, ".percho", "agent")
+					? join(selection.home, ".percho", "memory")
+					: join(selection.target, "memory"),
+			)
+			.catch((error) => log.error("Memory unavailable", error));
 		attachRendererWatchdog(backend);
 
 		lanObserver = await initLanObserver(

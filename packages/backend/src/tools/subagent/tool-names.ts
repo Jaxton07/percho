@@ -10,7 +10,13 @@ const OPTIONAL_CHILD_TOOLS = new Set(["channel_manage", "channel_post", "channel
  * and ask_user (only the main session may stop and question the user).
  */
 export function subagentToolNames(names: readonly string[]): string[] {
-	return names.filter((name) => !isSubagentToolName(name) && name !== ASK_USER_TOOL_NAME);
+	return names.filter(
+		(name) =>
+			!isSubagentToolName(name) &&
+			name !== ASK_USER_TOOL_NAME &&
+			name !== "memory_save" &&
+			name !== "memory_query",
+	);
 }
 
 export function subagentLoadout(

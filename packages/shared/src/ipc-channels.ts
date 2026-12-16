@@ -986,6 +986,17 @@ export const SETTINGS_CHANNELS = {
 
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
+	previewMemory: ch("memory:preview", "desktop", "read")<
+		{ range: import("./memory").MemoryRange },
+		import("./memory").MemoryPreview
+	>(),
+	memorySource: ch("memory:source", "desktop", "read")<{ id: string }, string | null>(),
+	memoryLog: ch("memory:log", "desktop", "read")<{ id: string }, import("./memory").MemoryLogEntry[]>(),
+	getMemory: ch("memory:get", "desktop", "read")<void, import("./memory").MemorySnapshot>(),
+	memoryCommand: ch("memory:command", "desktop")<
+		{ command: import("./memory").MemoryCommand },
+		import("./memory").MemorySnapshot
+	>(),
 	/** Resolve only after the verified loopback callback listeners are ready. */
 	startLoginCallback: ch(
 		"loginCallback:start",
@@ -1360,6 +1371,7 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
+	onMemoryChanged: subscription<null, "desktop">("desktop")("MemoryChanged", "memory:changed"),
 	onScheduleChanged: subscription<null>()("ScheduleChanged", "schedule:changed"),
 	onLoginCallback: subscription<{ loginId: string; url: string }, "desktop">("desktop")(
 		"LoginCallback",

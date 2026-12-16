@@ -30,6 +30,7 @@ import { ArchivedChatsPanel } from "./ArchivedChatsPanel";
 import { ExtensionsPanel } from "./extensions/ExtensionsPanel";
 import { GeneralPanel } from "./GeneralPanel";
 import { LanObserverPanel } from "./LanObserverPanel";
+import { MemoryPanel } from "./MemoryPanel";
 import { McpPanel } from "./mcp/McpPanel";
 import { ProvidersPanel } from "./providers/ProvidersPanel";
 import { SkillsPanel } from "./SkillsPanel";
@@ -37,6 +38,7 @@ import { SkillsPanel } from "./SkillsPanel";
 const STATIC_CATEGORIES = [
 	"general",
 	"appearance",
+	"memory",
 	"archived",
 	"models",
 	"skills",
@@ -50,6 +52,7 @@ const STATIC_CATEGORIES = [
 const CATEGORY_ICONS = {
 	general: "gear",
 	appearance: "sun",
+	memory: "file",
 	archived: "archive",
 	models: "sliders",
 	skills: "file",
@@ -64,6 +67,7 @@ const CATEGORY_ICONS = {
 const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
 	general: GeneralPanel,
 	appearance: AppearancePanel,
+	memory: MemoryPanel,
 	archived: ArchivedChatsPanel,
 	models: ProvidersPanel,
 	skills: SkillsPanel,
@@ -107,6 +111,10 @@ function SettingsEnvironment() {
 	const category = useSettingsStore((state) => state.category);
 	const key = environmentKey(environment);
 	useEffect(() => {
+		if (environment.kind !== "local" && category === "memory") {
+			useSettingsStore.getState().setCategory("general");
+			return;
+		}
 		if (environment.kind !== "local" && category !== "remote")
 			getSettingsStore(environment).getState().openWith(category);
 	}, [environment, category]);
@@ -166,7 +174,7 @@ function SettingsDialogBody({
 	useEdgeFade(navRef);
 	useEdgeFade(contentRef);
 
-	const Panel = PANELS[category];
+	const Panel = category === "memory" && environment.kind !== "local" ? undefined : PANELS[category];
 	const staticCategory = STATIC_CATEGORIES.find((id) => id === category);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const environmentAnchorRef = useRef(environmentAnchor);
@@ -271,6 +279,7 @@ function SettingsDialogBody({
 							{t("settings.title")}
 						</h2>
 						{STATIC_CATEGORIES.map((id) => {
+							if (id === "memory" && environment.kind !== "local") return null;
 							return (
 								<button
 									key={id}

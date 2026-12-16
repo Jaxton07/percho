@@ -1,4 +1,4 @@
-import { SCHEDULE_ISSUES, scheduleIssue } from "@percho/shared";
+import { SCHEDULE_ISSUES, type ScheduledPlan, scheduleIssue } from "@percho/shared";
 import type { Translate } from "../i18n";
 
 export function scheduleDiagnostic(t: Translate, message?: string) {
@@ -18,4 +18,8 @@ export function formatScheduledTime(at: number, zone: string, language: string) 
 		dateStyle: "medium",
 		timeStyle: "short",
 	}).format(at);
+}
+
+export function scheduledPlanName(t: Translate, plan: ScheduledPlan) {
+	return plan.mode === "memory" ? t("memory.daily") : plan.name;
 }

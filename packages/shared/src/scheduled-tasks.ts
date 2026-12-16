@@ -25,7 +25,7 @@ export interface ScheduleDraft {
 	cwd: string;
 	timeZone: string;
 	rule: ScheduleRule;
-	mode: "dedicated" | "fresh" | "wake";
+	mode: "dedicated" | "fresh" | "wake" | "memory";
 	/** Absent for wake: use the original chat's settings. */
 	settings?: ScheduleSettings;
 	notify: boolean;

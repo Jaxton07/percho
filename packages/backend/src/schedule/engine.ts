@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
+	MEMORY_PLAN_ID,
 	previousScheduleTime,
 	type ScheduleCommand,
 	type ScheduleDraft,
@@ -248,7 +249,10 @@ function parseState(raw: string): State {
 			(plan.problem !== undefined && typeof plan.problem !== "string")
 		)
 			invalid("plan");
-		draftFields(plan);
+		if (plan.id === MEMORY_PLAN_ID) {
+			if (plan.mode !== "memory" || plan.rule.type !== "daily" || plan.target || plan.settings)
+				invalid("memory plan");
+		} else draftFields(plan);
 		if (plan.nextAt === undefined) {
 			scheduleTimes(plan.rule, plan.timeZone, plan.anchorAt, plan.anchorAt, 0);
 		} else if (previousScheduleTime(plan.rule, plan.timeZone, plan.nextAt, plan.anchorAt) !== plan.nextAt) {
@@ -521,6 +525,7 @@ export class ScheduleEngine {
 			const wasWaiting = run.status === "approval";
 			try {
 				const patch = await this.options.recover?.(structuredClone(run));
+				if (run.planId === MEMORY_PLAN_ID && patch?.status === "running") continue;
 				if (patch && settled(patch.status)) applyRunPatch(run, plan, patch, now);
 			} catch (error) {
 				log.warn("Could not verify scheduled run after restart", run.id, error);
@@ -875,7 +880,54 @@ export class ScheduleEngine {
 		if (proposal) next.proposals.splice(next.proposals.indexOf(proposal), 1);
 	}
 
+	syncMemory(directory: string, enabled: boolean, time?: string) {
+		return this.serial(async () => {
+			this.requireOwner();
+			const next = structuredClone(this.state);
+			let plan = next.plans.find((p) => p.id === MEMORY_PLAN_ID);
+			if (!enabled) {
+				if (plan?.status !== "active") return;
+				paused(plan, "Memory disabled");
+			} else {
+				const now = this.now();
+				if (!plan) {
+					plan = {
+						id: MEMORY_PLAN_ID,
+						mode: "memory",
+						name: "Daily memory review",
+						prompt: "",
+						rule: { type: "daily", time: "03:00" },
+						timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+						cwd: directory,
+						status: "active",
+						notify: false,
+						version: 1,
+						anchorAt: now,
+					};
+					next.plans.push(plan);
+					next.directories[plan.id] = directoryIdentity(directory);
+				} else if (!time && plan.problem !== "Memory disabled") return;
+				if (time) {
+					if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("Invalid daily time");
+					plan.rule = { type: "daily", time };
+					plan.version++;
+				}
+				if (plan.problem === "Memory disabled") {
+					plan.problem = undefined;
+					plan.status = "active";
+				}
+				if (plan.status === "active") plan.nextAt = nextTime(plan, afterClaims(next, plan.id, now));
+			}
+			await this.commit(next);
+		});
+	}
 	async command(input: ScheduleCommand): Promise<ScheduleSnapshot> {
+		if (
+			"planId" in input &&
+			input.planId === MEMORY_PLAN_ID &&
+			!["pause", "resume", "run"].includes(input.action)
+		)
+			throw new Error("Built-in memory plan");
 		const command = structuredClone(input);
 		const result = await this.serial(async () => {
 			this.requireOwner();

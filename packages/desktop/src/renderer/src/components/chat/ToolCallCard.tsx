@@ -5,6 +5,7 @@ import type { UIToolCall } from "../../stores/transcript";
 import { ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
+import { MemoryReceipt } from "./MemoryReceipt";
 import { displayName } from "./tool-label";
 
 export { displayName } from "./tool-label";
@@ -122,6 +123,7 @@ export function summarizeAskUserArgs(args: string, t: ReturnType<typeof useT>): 
 /** 工具调用行：无边框、默认折叠；折叠态 = 工具名 + 执行对象（单行渐变截断），展开显示完整参数与结果 */
 export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolCall }) {
 	const t = useT();
+	const memory = tool.name === "memory_save" || tool.name === "memory_query";
 	const name = displayName(tool.name, t);
 	const summary = useMemo(
 		() => (tool.name === ASK_USER_TOOL_NAME ? summarizeAskUserArgs(tool.args, t) : summarizeArgs(tool.args)),
@@ -167,6 +169,7 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 			summary={
 				<>
 					<span className={nameClass}>{name}</span>
+					{memory && <MemoryReceipt tool={tool} />}
 					{tool.name === "show_chart" && (
 						<span className="text-ui-12 text-ink-faint">{t(`tool.chart.${tool.state}`)}</span>
 					)}
@@ -198,7 +201,8 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 							<SelectableText text={tool.args} />
 						</pre>
 					)}
-					{tool.output && (
+					{memory && <MemoryReceipt tool={tool} details />}
+					{tool.output && (!memory || (tool.name === "memory_save" && tool.state === "error")) && (
 						<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-2 select-text">
 							<SelectableText text={tool.output} />
 						</pre>

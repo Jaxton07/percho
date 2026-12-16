@@ -1,9 +1,11 @@
 import type { ScheduleCommand, ScheduledPlan, ScheduleRun, ScheduleSession } from "@percho/shared";
 import { type ReactNode, useRef, useState } from "react";
 import { type Translate, useI18nStore, useT } from "../../i18n";
-import { formatScheduledTime, scheduleDiagnostic } from "../../lib/scheduled-display";
+import { formatScheduledTime, scheduleDiagnostic, scheduledPlanName } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
+import { changeMemory } from "../../stores/memory";
 import { type ScheduledUnavailable, scheduledRunUnavailable } from "../../stores/scheduled-tasks";
+import { pushToast } from "../../stores/toasts";
 import { ClockIcon, FilterIcon, MoreIcon, PlusIcon, SearchIcon } from "../icons";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import { Tooltip } from "../ui/Tooltip";
@@ -107,7 +109,9 @@ export function PlanCards({
 	const options: ContextMenuItem[] = menu?.planId
 		? current && current.status !== "deleted"
 			? [
-					{ key: "edit", label: t("scheduledTasks.edit"), onSelect: () => onEdit(current) },
+					...(current.mode === "memory"
+						? []
+						: [{ key: "edit", label: t("scheduledTasks.edit"), onSelect: () => onEdit(current) }]),
 					...(
 						[
 							"run",
@@ -118,13 +122,15 @@ export function PlanCards({
 									: []),
 							"delete",
 						] as const
-					).map((action) => ({
-						key: action,
-						label: t(`scheduledTasks.${action}`),
-						danger: action === "delete",
-						separatorBefore: action === "delete",
-						onSelect: () => onCommand({ action, planId: current.id }),
-					})),
+					)
+						.filter((action) => current.mode !== "memory" || (action !== "end" && action !== "delete"))
+						.map((action) => ({
+							key: action,
+							label: t(`scheduledTasks.${action}`),
+							danger: action === "delete",
+							separatorBefore: action === "delete",
+							onSelect: () => onCommand({ action, planId: current.id }),
+						})),
 				]
 			: []
 		: [
@@ -147,7 +153,9 @@ export function PlanCards({
 		.filter(
 			(plan) =>
 				(filter === "all" ? plan.status !== "deleted" : plan.status === filter) &&
-				`${plan.name}\n${plan.prompt}\n${plan.cwd}`.toLocaleLowerCase(language).includes(query),
+				`${scheduledPlanName(t, plan)}\n${plan.prompt}\n${plan.cwd}`
+					.toLocaleLowerCase(language)
+					.includes(query),
 		)
 		.sort((a, b) => {
 			if (sort === "sortName") return a.name.localeCompare(b.name, language);
@@ -198,6 +206,7 @@ export function PlanCards({
 			<div className="scheduled-cards">
 				{cards.map((plan) => {
 					const target = targetForPlan(plan, runs);
+					const name = scheduledPlanName(t, plan);
 					const reason = target ? availability?.get(target.sessionId) : "firstRun";
 					const next =
 						plan.nextAt !== undefined && plan.status === "active"
@@ -220,8 +229,8 @@ export function PlanCards({
 						<article key={plan.id} className="scheduled-card text-ui-14">
 							<header className="flex min-w-0 items-center gap-2">
 								<ClockIcon size={16} className="shrink-0 text-ink-dim" />
-								<CardHint label={plan.name} className="min-w-0 flex-1">
-									<h2 className="truncate font-semibold text-ink">{plan.name}</h2>
+								<CardHint label={name} className="min-w-0 flex-1">
+									<h2 className="truncate font-semibold text-ink">{name}</h2>
 								</CardHint>
 								{plan.status !== "deleted" && (
 									<button
@@ -243,17 +252,32 @@ export function PlanCards({
 								<span className="truncate text-ui-12 text-ink-dim">{statusText}</span>
 							</CardHint>
 							<footer className="mt-auto flex gap-2">
-								<CardHint label={chatReason} className="min-w-0 flex-1">
-									<button
-										type="button"
-										className="scheduled-card-action scheduled-chat-action w-full text-ui-12"
-										disabled={Boolean(reason)}
-										aria-description={chatReason}
-										onClick={(e) => target && onChat(plan.id, target, e.currentTarget)}
-									>
-										{t("scheduledTasks.chat")}
-									</button>
-								</CardHint>
+								{plan.mode === "memory" ? (
+									<input
+										className="scheduled-card-action text-ui-12"
+										type="time"
+										aria-label={t("memory.daily")}
+										value={plan.rule.type === "daily" ? plan.rule.time : ""}
+										onChange={(e) => {
+											if (e.target.value)
+												void changeMemory({ action: "time", time: e.target.value }).catch((error) =>
+													pushToast("error", "scheduledTasks.commandFailed", String(error)),
+												);
+										}}
+									/>
+								) : (
+									<CardHint label={chatReason} className="min-w-0 flex-1">
+										<button
+											type="button"
+											className="scheduled-card-action scheduled-chat-action w-full text-ui-12"
+											disabled={Boolean(reason)}
+											aria-description={chatReason}
+											onClick={(e) => target && onChat(plan.id, target, e.currentTarget)}
+										>
+											{t("scheduledTasks.chat")}
+										</button>
+									</CardHint>
+								)}
 								<button
 									type="button"
 									className="scheduled-card-action text-ui-12"

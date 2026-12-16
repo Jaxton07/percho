@@ -1,7 +1,7 @@
 /** CDP interactions after a settled synthetic history. No clipboard or tool execution. */
 import assert from "node:assert/strict";
 import { measureLiveSelection } from "./session-rendering-live-selection.mjs";
-import { measureStatusParticles } from "./session-rendering-particles-probe.mjs";
+import { measureActivityStatus } from "./session-rendering-particles-probe.mjs";
 import { readResources } from "./session-rendering-resources.mjs";
 import { verifyDiffViewState } from "./session-rendering-view-state.mjs";
 
@@ -171,6 +171,6 @@ export async function measureInteractions(renderer, snapshot, round, options = {
 	}
 	await renderer.eval("delete __renderDiag.bigGroup");
 	if (options.resources) await verifyDiffViewState(renderer, snapshot, round);
-	// The live particle fixture appends tool calls; keep it after history/source-focus checks.
-	await measureStatusParticles(renderer, options.main, options.channel, snapshot, round);
+	// The live activity fixture appends tool calls; keep it after history/source-focus checks.
+	await measureActivityStatus(renderer, options.main, options.channel, snapshot, round);
 }
