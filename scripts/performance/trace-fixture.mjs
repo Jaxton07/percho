@@ -135,27 +135,43 @@ export async function inspectTraceBehavior(host, wait, signal) {
 	const point = await r.eval(
 		"(()=>{const r=document.querySelector('.chat-scrollbar').getBoundingClientRect();return {x:r.left+r.width*.5,y:r.top+r.height*.4}})()",
 	);
-	await r.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -250 });
-	// Virtualized history may remount this row between the wheel event and the next paint.
-	// Require the same fixture key to be hit-testable before sending the single real click.
+	// Under a stalled writer the parent keeps streaming throughout warmup. Its height can
+	// push the previous tool outside the virtual window. Scroll back until it mounts.
+	const selector = 'details[data-view-key^="tool:"][data-view-key*=":detail-call:"]';
+	const detail = `document.querySelector(${JSON.stringify(selector)})`;
+	await wait(
+		"scroll back to the history tool",
+		async () => {
+			await r.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -250 });
+			await new Promise((resolve) => setTimeout(resolve, 400));
+			return r.eval(`!!${detail}`);
+		},
+		signal,
+	);
+	// A wheel acknowledgement can precede the scroll and a virtual row remount.
+	// Make one real click only after the same summary is stable under the pointer.
 	let toggle;
 	await wait(
-		"hit-testable history tool summary",
+		"stable history tool summary",
 		async () => {
 			toggle = await r.eval(`(async()=>{
-				const detail=document.querySelector('details[data-view-key^="tool:"][data-view-key*=":detail-call:"]');
-				const summary=detail?.querySelector('summary');
+				const row=${detail},summary=row?.querySelector('summary');
 				if(!summary)return null;
-				const key=detail.dataset.viewKey;
 				summary.scrollIntoView({block:'center',behavior:'instant'});
 				await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-				if(!summary.isConnected || detail.dataset.viewKey!==key)return null;
-				const b=summary.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2;
-				if(!summary.contains(document.elementFromPoint(x,y)))return null;
-				__subPerf.detailKey=key;
-				return {x,y};
+				if(!summary.isConnected)return null;
+				const b=summary.getBoundingClientRect();
+				__subPerf.detailKey=row.dataset.viewKey;
+				return {x:b.left+b.width/2,y:b.top+b.height/2};
 			})()`);
-			return toggle;
+			if (!toggle) return false;
+			await r.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...toggle });
+			await new Promise((resolve) => setTimeout(resolve, 120));
+			return r.eval(`(()=>{
+				const row=${detail},summary=row?.querySelector('summary');
+				return row?.dataset.viewKey===__subPerf.detailKey &&
+					summary?.contains(document.elementFromPoint(${toggle.x},${toggle.y})) && summary.matches(':hover');
+			})()`);
 		},
 		signal,
 	);
