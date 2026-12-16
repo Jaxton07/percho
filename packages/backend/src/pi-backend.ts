@@ -368,6 +368,9 @@ export class PiBackend {
 		if (!this.memory) throw new Error("Memory service unavailable");
 		return this.memory;
 	}
+	async getMemoryModel() {
+		return this.localMemory().currentModel();
+	}
 	async previewMemory(range: import("@percho/shared").MemoryRange) {
 		return this.localMemory().preview(range);
 	}

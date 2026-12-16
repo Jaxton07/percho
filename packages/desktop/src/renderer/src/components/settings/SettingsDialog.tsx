@@ -337,7 +337,12 @@ function SettingsDialogBody({
 						className={`settings-dialog-content min-w-0 flex-1 ${
 							category === "extensions" ? "settings-dialog-content-extensions" : "edge-fade overflow-auto"
 						}`}
-						style={{ "--edge-fade-size": "20px" } as CSSProperties}
+						style={
+							{
+								"--edge-fade-size": "20px",
+								scrollbarGutter: category === "memory" ? "stable" : undefined,
+							} as CSSProperties
+						}
 					>
 						<div
 							className={

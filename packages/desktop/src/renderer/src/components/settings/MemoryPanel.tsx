@@ -4,145 +4,33 @@ import {
 	LOCAL_ENVIRONMENT,
 	MEMORY_PLAN_ID,
 	type MemoryCommand,
-	type MemoryLogEntry,
 	type MemoryPreview,
 	type MemoryRange,
-	type MemoryTask,
 	THINKING_LEVELS,
 	type ThinkingLevel,
 } from "@percho/shared";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useI18nStore, useT } from "../../i18n";
 import { formatScheduledTime } from "../../lib/scheduled-display";
-import { useEdgeFade } from "../../lib/use-edge-fade";
-import { changeMemory, memoryResultText, useMemory } from "../../stores/memory";
+
+import { changeMemory, useMemory } from "../../stores/memory";
 import { openScheduledHistory, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useLocalSettingsStore } from "../../stores/settings";
+import { HistoryIcon } from "../icons";
+import { TimePicker } from "../scheduled/schedule-form-pickers";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Select } from "../ui/Select";
 import { HintIcon } from "./HintIcon";
+import { MemoryActivity } from "./MemoryActivity";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 
 const button = "rounded-lg px-3 py-1.5 text-ui-12 font-medium text-ink hover:bg-hover disabled:opacity-50";
-const primary = "rounded-lg bg-ink px-3 py-1.5 text-ui-12 font-medium text-canvas disabled:opacity-50";
+const primary =
+	"inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-ink px-3 py-1.5 text-ui-12 font-medium text-canvas enabled:hover:opacity-90 disabled:opacity-50";
 const section = "flex flex-col gap-3 pt-4";
 const date = (time: number) => new Date(time).toLocaleString();
-
-function SessionLog({ entries }: { entries: MemoryLogEntry[] }) {
-	const t = useT();
-	const ref = useRef<HTMLPreElement>(null);
-	useEdgeFade(ref);
-	return (
-		<pre
-			ref={ref}
-			className="edge-fade max-h-80 w-full overflow-auto rounded-lg bg-hover p-3 whitespace-pre-wrap"
-		>
-			{entries.map((l) => `${t(`memory.${l.role}`)}\n${l.text}`).join("\n\n") || t("memory.emptyLog")}
-		</pre>
-	);
-}
-function Execution({
-	task,
-	enabled,
-	send,
-}: {
-	task: MemoryTask;
-	enabled: boolean;
-	send: (c: MemoryCommand) => void;
-}) {
-	const t = useT();
-	const [source, setSource] = useState<string | null>();
-	const [log, setLog] = useState<MemoryLogEntry[]>();
-	const [error, setError] = useState("");
-	const tokens = task.attempts.reduce((sum, a) => sum + a.tokens, 0);
-	return (
-		<details className="py-3 text-ui-12">
-			<summary className="cursor-pointer text-ink-2">
-				{t(`memory.${task.kind}`)} · {t(`memory.${task.status}`)} · {date(task.createdAt)}
-				{task.total > 0 && ` · ${task.completed}/${task.total}`} · {tokens} {t("memory.tokens")}
-			</summary>
-			<div className="mt-3 flex flex-col items-start gap-2 break-words text-ink-dim select-text">
-				{task.source && (
-					<p>
-						{task.source.cwd} · {task.source.sessionId} / {task.source.entryId}
-					</p>
-				)}
-				{task.source && (
-					<button
-						className={button}
-						type="button"
-						onClick={() =>
-							void getPi()
-								.memorySource({ id: task.id })
-								.then(setSource, (e) => setError(String(e)))
-						}
-					>
-						{t("memory.source")}
-					</button>
-				)}
-				{source !== undefined && <p className="whitespace-pre-wrap">{source ?? t("memory.missing")}</p>}
-				{task.content && <p>{task.content}</p>}
-				{task.kind === "backfill" && (
-					<p>
-						{date(task.from ?? 0)} – {date(task.to ?? task.createdAt)}
-					</p>
-				)}
-				<p className="whitespace-pre-wrap">
-					{memoryResultText(task, t) || (task.status === "done" && !task.total ? t("memory.empty") : null)}
-				</p>
-				{task.changed.length > 0 && (
-					<p>
-						{task.changed.join(" · ")} {task.commit?.slice(0, 10)}
-					</p>
-				)}
-				{task.outcomes?.length ? <p className="whitespace-pre-wrap">{task.outcomes.join("\n")}</p> : null}
-				{enabled && task.kind !== "query" && task.status !== "done" && (
-					<button
-						className={button}
-						type="button"
-						onClick={() =>
-							send({
-								action:
-									task.status === "paused"
-										? "resume"
-										: task.status === "failed" || task.status === "interrupted"
-											? "retry"
-											: "pause",
-								taskId: task.id,
-							})
-						}
-					>
-						{t(
-							task.status === "paused"
-								? "memory.resume"
-								: task.status === "running" || task.status === "queued"
-									? "memory.pause"
-									: "media.retry",
-						)}
-					</button>
-				)}
-				{task.attempts.map((a) => (
-					<button
-						key={a.sessionId}
-						type="button"
-						className={button}
-						onClick={() =>
-							void getPi()
-								.memoryLog({ id: a.sessionId })
-								.then(setLog, (e) => setError(String(e)))
-						}
-					>
-						{t("memory.inspect")} · {a.model} · {date(a.startedAt)} · {a.tokens} {t("memory.tokens")} · $
-						{a.cost?.toFixed(4) ?? "—"}
-					</button>
-				))}
-				{error && <p role="alert">{error}</p>}
-				{log && <SessionLog entries={log} />}
-			</div>
-		</details>
-	);
-}
 
 export function MemoryPanel() {
 	const t = useT();
@@ -153,6 +41,11 @@ export function MemoryPanel() {
 	const [confirm, setConfirm] = useState(false);
 	const [models, setModels] = useState<AvailableModel[]>([]);
 	const [range, setRange] = useState<MemoryRange>(7);
+	const [switchModel, setSwitchModel] = useState<{
+		command: MemoryCommand;
+		from: string;
+		to: string;
+	}>();
 	const [preview, setPreview] = useState<MemoryPreview>();
 	const plan = useScheduledTasksStore((state) => state.snapshot.plans.find((p) => p.id === MEMORY_PLAN_ID));
 	const settings = snapshot?.settings;
@@ -176,7 +69,21 @@ export function MemoryPanel() {
 		}
 	}
 	const send = (command: MemoryCommand) =>
-		void run(async () => {
+		run(async () => {
+			if ((command.action === "retry" || command.action === "resume") && !command.approvedModel) {
+				const previous = snapshot?.tasks.find((task) => task.id === command.taskId)?.approvedModel;
+				if (previous) {
+					const current = await getPi().getMemoryModel();
+					if (previous.provider !== current.provider || previous.modelId !== current.modelId) {
+						setSwitchModel({
+							command: { ...command, approvedModel: current },
+							from: `${previous.provider}/${previous.modelId}`,
+							to: `${current.provider}/${current.modelId}`,
+						});
+						return;
+					}
+				}
+			}
 			await changeMemory(command);
 			setPreview(undefined);
 		});
@@ -184,7 +91,7 @@ export function MemoryPanel() {
 	const model = settings.model;
 	const selected = models.find((m) => m.provider === model?.provider && m.id === model.modelId);
 	const fallback = { value: "", label: t("memory.default") };
-	const latest = snapshot.tasks.findLast((task) => task.kind === "consolidate");
+
 	return (
 		<div className="flex flex-col gap-5 text-ui-13 text-ink">
 			<section className="flex flex-col gap-2">
@@ -231,7 +138,7 @@ export function MemoryPanel() {
 								/>
 							</div>
 							<button
-								className={button}
+								className={primary}
 								type="button"
 								onClick={() => void run(() => getPi().openPath({ target: snapshot.directory, cwd: null }))}
 							>
@@ -293,7 +200,7 @@ export function MemoryPanel() {
 							<h3 className="font-medium">{t("memory.daily")}</h3>
 							<button
 								type="button"
-								className={button}
+								className={primary}
 								disabled={busy}
 								onClick={() => send({ action: "consolidate" })}
 							>
@@ -303,14 +210,9 @@ export function MemoryPanel() {
 						{plan && (
 							<div className="flex flex-wrap items-center gap-3 text-ui-12 text-ink-dim">
 								{plan.rule.type === "daily" && (
-									<input
-										type="time"
-										aria-label={t("memory.daily")}
-										value={plan.rule.time}
-										onChange={(e) => {
-											if (e.target.value) send({ action: "time", time: e.target.value });
-										}}
-									/>
+									<div className="w-24 text-ui-13 tabular-nums">
+										<TimePicker value={plan.rule.time} onChange={(time) => send({ action: "time", time })} />
+									</div>
 								)}
 								{plan.nextAt
 									? t("scheduledTasks.next", {
@@ -328,14 +230,6 @@ export function MemoryPanel() {
 									{t("scheduledTasks.history")}
 								</button>
 							</div>
-						)}
-						{latest && (
-							<p className="text-ui-12 text-ink-dim">
-								{date(latest.createdAt)} · {t(`memory.${latest.status}`)} · {latest.completed}/{latest.total}{" "}
-								{latest.error ||
-									latest.summary ||
-									(!latest.total && latest.status === "done" ? t("memory.empty") : "")}
-							</p>
 						)}
 						<div className="flex items-center gap-3">
 							<Select
@@ -355,10 +249,11 @@ export function MemoryPanel() {
 							<button
 								disabled={busy}
 								type="button"
-								className={button}
+								className={primary}
 								onClick={() => void run(async () => setPreview(await getPi().previewMemory({ range })))}
 							>
-								{t("memory.preview")}
+								<HistoryIcon />
+								{t("memory.backfill")}
 							</button>
 						</div>
 						{preview && (
@@ -387,16 +282,21 @@ export function MemoryPanel() {
 					</section>
 				</>
 			)}
+			{switchModel && (
+				<ConfirmDialog
+					title={t("memory.switchTitle")}
+					description={t("memory.switchDescription", { from: switchModel.from, to: switchModel.to })}
+					confirmLabel={t("memory.switchContinue")}
+					cancelLabel={t("media.cancel")}
+					onCancel={() => setSwitchModel(undefined)}
+					onConfirm={() => {
+						setSwitchModel(undefined);
+						void send(switchModel.command);
+					}}
+				/>
+			)}
 			{snapshot.tasks.length > 0 && (
-				<section className={section}>
-					<h3 className="font-medium">{t("memory.history")}</h3>
-					{snapshot.tasks
-						.slice()
-						.reverse()
-						.map((task) => (
-							<Execution key={task.id} task={task} enabled={enabled} send={send} />
-						))}
-				</section>
+				<MemoryActivity tasks={snapshot.tasks} enabled={enabled} busy={busy} send={send} />
 			)}
 		</div>
 	);

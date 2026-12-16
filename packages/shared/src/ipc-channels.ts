@@ -986,6 +986,7 @@ export const SETTINGS_CHANNELS = {
 
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
+	getMemoryModel: ch("memory:model", "desktop", "read")<void, import("./session").SessionModelRef>(),
 	previewMemory: ch("memory:preview", "desktop", "read")<
 		{ range: import("./memory").MemoryRange },
 		import("./memory").MemoryPreview

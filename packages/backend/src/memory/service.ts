@@ -82,6 +82,10 @@ export class MemoryService {
 		this.state = await this.store.update(fn);
 		this.host.changed();
 	}
+	async currentModel() {
+		const { provider, id } = await keeperModel(this.host, this.state.settings);
+		return { provider, modelId: id };
+	}
 	private pendingPreview?: { preview: MemoryPreview; keys: string[] };
 	async preview(range: MemoryRange) {
 		this.pendingPreview = undefined;
@@ -457,6 +461,9 @@ export class MemoryService {
 			await this.submit({ kind: "consolidate" });
 		} else if (command.action === "pause" || command.action === "resume" || command.action === "retry") {
 			const pause = command.action === "pause";
+			const approved = !pause && command.approvedModel;
+			if (approved && !isDeepStrictEqual(approved, await this.currentModel()))
+				throw new Error("Model changed. Confirm again before continuing.");
 			await this.update((d) => {
 				const t = d.tasks.find((t) => t.id === command.taskId);
 				if (
@@ -466,6 +473,10 @@ export class MemoryService {
 					!(pause ? ["queued", "running"] : ["failed", "paused", "interrupted"]).includes(t.status)
 				)
 					throw new Error("Action unavailable");
+				if (approved) {
+					if (t.kind !== "backfill") throw new Error("Model approval only applies to backfill");
+					t.approvedModel = approved;
+				}
 				t.status = pause ? "paused" : "queued";
 				t.endedAt = undefined;
 			});

@@ -71,7 +71,8 @@ export type MemoryCommand =
 	| { action: "time"; time: string }
 	| { action: "configure"; model?: SessionModelRef; thinkingLevel?: ThinkingLevel }
 	| { action: "backfill"; preview: MemoryPreview }
-	| { action: "pause" | "resume" | "retry"; taskId: string };
+	| { action: "pause"; taskId: string }
+	| { action: "resume" | "retry"; taskId: string; approvedModel?: SessionModelRef };
 export interface MemoryLogEntry {
 	role: "user" | "assistant" | "tool";
 	text: string;

@@ -14,6 +14,9 @@ export const chatInstructions = [
 
 // The keeper gets one task guide alongside the user's repository rules. The
 // headings describe goals, not separate model calls or mandatory tool steps.
+export const reviewGoal =
+	"完成条件：会话列表已翻到末页，且每个会话的消息都已确认。收尾前用 session_list 核对全局未确认消息数 batchRemaining，只有为 0 才能报告完成。若大于 0，按 next 定位 remaining 大于 0 的会话继续处理。处理完一页、一次写入或一个会话只是阶段进展，直接继续调用工具，不要停下来汇报或等待用户继续。材料多时优先按会话或相关主题边读、边归档、边确认，避免把全部正文堆到最后统一处理。用 TODO 留下已处理范围、未完成事项和下一步。压缩后结合 TODO、已写文档和 session_list 接续，只补读缺失证据，不从头重扫。遇到无法解决的阻碍时明确说明原因和未完成范围，不得为清零而确认未核实的消息。";
+
 export function keeperInstructions(kind: MemoryKind) {
 	if (kind === "query")
 		return [
@@ -27,13 +30,14 @@ export function keeperInstructions(kind: MemoryKind) {
 	return [
 		save
 			? "即时保存。根据 source 核实用户意图、指代和适用范围，按需查上下文。先查同一事项，决定是新增、修订、已有还是不宜记录。"
-			: "整理本批材料。用 session_list 和 session_read 按 next 翻完所有页。按相关主题对照新旧证据，可分批处理或合并重复内容。恢复任务时先核实已写入的部分。",
+			: "整理全部待处理材料。分别跟踪 session_list 的会话列表页和 session_read 的消息页，用各自的 next 作为下一页 offset。可自行安排顺序、分批处理或合并重复内容。恢复任务时先核实已写入的部分。",
 		scope,
+		"取舍。天气、实时价格、余票、服务状态等容易重新查询的公开信息，通常无需保存快照。反复有用时只记可靠的查询入口、网站或查法，去掉私密参数。省略实时数值本身，事件、引用和跳过理由中也不要复述。保留用户的偏好、决定及原因；用户明确要求留档或当时数值是重要依据时，注明时间和来源，不当作当前值。无需为归档重新联网查询。",
 		"只在记忆文档中查改，跳过 .git 等内部目录。尊重库内组织习惯，只改相关内容。获知时间取来源的 localTime，按 eventPath 归档，另记实际发生时间。简单事实可简记。规则变化或分支要保留沿革，新建或更新主题的现行结论，写清默认值、有效例外、待定项及撤销后可推得的具体值，标明推断和依据。",
 		"导航。维护相关索引和别名，主题链接关键事件。Markdown 链接基于所在文件的目录，如 topics/示例.md 指向 ../events/年/月/日.md。编辑未匹配时重读并选用唯一原文，遇并发修改停止写入并报告。",
 		"复核。设想新会话只知道原问题，能否找到现行结论、辨别例外并追溯依据？按改动风险选用检查方式。重要变更、跨文档修改或重组后，从实际入口回读受影响内容，沿新引用核对路径和证据，发现问题就修正。简单事项可就地核对。",
 		save
 			? "无新增时，内容已存在以 EXISTING 开头，不宜记录以 DECLINED 开头，并说明原因。"
-			: '逐会话确认。核实写入或无新增后，用 session_read 传 sessionId、confirm="read" 和 outcome 说明处置，覆盖已读用户和助手消息（含无需归档的回执）。只完成部分时传 ID 数组。每个会话 remaining 为 0 才算完成。',
+			: '逐会话确认。读完不代表完成，有新增时先写入并核实，不能提前确认计划写入的内容。核实写入或无新增后，用 session_read 传 sessionId、confirm="read" 和 outcome 说明处置，覆盖已读用户和助手消息（含无需归档的回执）。只完成部分时传 ID 数组。remaining 只表示当前会话的剩余量，大于 0 时继续处理，归零后检查其他会话和列表后续页。',
 	].join("\n");
 }
