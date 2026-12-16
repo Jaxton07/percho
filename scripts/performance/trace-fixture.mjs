@@ -136,18 +136,28 @@ export async function inspectTraceBehavior(host, wait, signal) {
 		"(()=>{const r=document.querySelector('.chat-scrollbar').getBoundingClientRect();return {x:r.left+r.width*.5,y:r.top+r.height*.4}})()",
 	);
 	await r.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: -250 });
+	// Virtualized history may remount this row between the wheel event and the next paint.
+	// Require the same fixture key to be hit-testable before sending the single real click.
+	let toggle;
 	await wait(
-		"visible tool detail",
-		() =>
-			r.eval('!!document.querySelector(\'details[data-view-key^="tool:"][data-view-key*=":detail-call:"]\')'),
+		"hit-testable history tool summary",
+		async () => {
+			toggle = await r.eval(`(async()=>{
+				const detail=document.querySelector('details[data-view-key^="tool:"][data-view-key*=":detail-call:"]');
+				const summary=detail?.querySelector('summary');
+				if(!summary)return null;
+				const key=detail.dataset.viewKey;
+				summary.scrollIntoView({block:'center',behavior:'instant'});
+				await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+				if(!summary.isConnected || detail.dataset.viewKey!==key)return null;
+				const b=summary.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2;
+				if(!summary.contains(document.elementFromPoint(x,y)))return null;
+				__subPerf.detailKey=key;
+				return {x,y};
+			})()`);
+			return toggle;
+		},
 		signal,
-	);
-	await r.eval(
-		"(()=>{const d=document.querySelector('details[data-view-key^=\"tool:\"][data-view-key*=\":detail-call:\"]');__subPerf.detailKey=d.dataset.viewKey;d.querySelector('summary').scrollIntoView({block:'center',behavior:'instant'});return true})()",
-	);
-	await r.eval("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
-	const toggle = await r.eval(
-		"(()=>{const d=[...document.querySelectorAll('details')].find(d=>d.dataset.viewKey===__subPerf.detailKey);const b=d.querySelector('summary').getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()",
 	);
 	await r.send("Input.dispatchMouseEvent", {
 		type: "mousePressed",
