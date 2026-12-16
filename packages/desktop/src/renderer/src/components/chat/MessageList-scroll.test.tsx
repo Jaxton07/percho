@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
 	active: "A",
+	renderRow: vi.fn(),
 	transcripts: {} as Record<string, any>,
 	load: vi.fn(),
 	older: vi.fn(),
@@ -70,7 +71,10 @@ vi.mock("../ui/DeferredDetails", async () => {
 	return { SessionViewContext: React.createContext(null) };
 });
 vi.mock("./MessageItem", () => ({
-	MessageItem: ({ message }: any) => <div data-target={message.id}>{message.id}</div>,
+	MessageItem: ({ message }: any) => {
+		fixture.renderRow();
+		return <div data-target={message.id}>{message.id}</div>;
+	},
 }));
 vi.mock("./MessageRail", () => ({
 	MessageRail: ({ onJump }: any) => (
@@ -256,6 +260,16 @@ it("does not render an obsolete compaction freeze as a second failure explanatio
 });
 
 describe("MessageList scroll regressions", () => {
+	it("滚动时渲染窗口和导航高亮不变就不重绘消息", async () => {
+		scrollTop = 550;
+		await act(async () => scroller().dispatchEvent(new Event("scroll")));
+		await drainFrames();
+		fixture.renderRow.mockClear();
+		scrollTop = 560;
+		await act(async () => scroller().dispatchEvent(new Event("scroll")));
+		await drainFrames();
+		expect(fixture.renderRow).not.toHaveBeenCalled();
+	});
 	it("模型诊断在消息滚动区域外，展开时不占虚拟行坐标", async () => {
 		fixture.diagnostic = "long model warning\n".repeat(100);
 		await render();

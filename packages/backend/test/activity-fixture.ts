@@ -115,8 +115,12 @@ export async function runActivityFixture(observe: (event: SessionEvent) => void,
 			isError: false,
 		});
 	} finally {
-		await backend?.dispose();
-		vi.unstubAllEnvs();
+		// Windows keeps channels.sqlite locked until the backend workers exit.
+		try {
+			await backend?.shutdown();
+		} finally {
+			vi.unstubAllEnvs();
+		}
 		rmSync(root, { recursive: true, force: true });
 	}
 }

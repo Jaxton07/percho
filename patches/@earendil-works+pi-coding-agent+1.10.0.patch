@@ -2109,6 +2109,20 @@ index 0bc0d23..d6c6095 100644
      sendMessage: SendMessageHandler;
      sendUserMessage: SendUserMessageHandler;
      appendEntry: AppendEntryHandler;
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js
+@@ -276,7 +276,9 @@
+         sessionId: sessionManager.getSessionId(),
+         transformContext: async (messages) => {
+             const runner = extensionRunnerRef.current;
+-            if (!runner)
++            // Percho: avoid cloning a growing transcript on every tool turn when no
++            // extension can transform it. Recheck both phases after extension reloads.
++            if (!runner || (!runner.hasHandlers("context") && !runner.hasHandlers("context_with_system")))
+                 return messages;
+             return runner.emitContext(messages);
+         },
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts
 index 36dd4d1..c947a03 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts

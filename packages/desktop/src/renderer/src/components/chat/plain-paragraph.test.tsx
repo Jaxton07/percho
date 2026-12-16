@@ -29,10 +29,12 @@ describe("large final plain paragraphs", () => {
 		expect(nodes?.[0]?.raw).toBe(text.trimEnd());
 		expect(markup(text, true)).toBe(markup(text, false));
 	});
-	it("preserves a multi-million-character paragraph without slicing its content", () => {
+	it("preserves one paragraph and the full text across layout groups", () => {
 		const text = "Synthetic output. ".repeat(262144);
 		expect(plainParagraphNodes(text)?.[0]?.raw).toHaveLength(text.length - 1);
-		expect(markup(text, true)).toBe(markup(text, false));
+		const html = markup(text, true);
+		expect(html.replace(/<[^>]*>/g, "")).toBe(text.trimEnd());
+		expect(html.match(/class="paragraph-node/g)).toHaveLength(1);
 	});
 	it("leaves short text and the whole smooth-streaming lifecycle on the normal renderer", () => {
 		expect(plainParagraphNodes("ordinary text")).toBeUndefined();

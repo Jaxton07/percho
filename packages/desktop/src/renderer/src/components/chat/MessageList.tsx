@@ -63,6 +63,20 @@ const HISTORY_TRIGGER_PX = 1000;
 /** 跳转目标落在视口顶下方的距离 */
 const JUMP_OFFSET = 12;
 
+function visibleTurns(
+	positions: RowPositions,
+	nodes: readonly RailNode[],
+	viewport: { top: number; height: number },
+) {
+	const top = Math.max(0, viewport.top);
+	// 顶部判定线略过跳转偏移，保证跳转到的轮次位于高亮范围内。
+	return turnsInView(
+		nodes,
+		positions.indexAt(top + JUMP_OFFSET + 4),
+		positions.indexAt(top + viewport.height - 1),
+	);
+}
+
 function ScheduledRunMarker({ run, zone }: { run: ScheduleRun; zone?: string }) {
 	const t = useT();
 	const language = useI18nStore((s) => s.language);
@@ -165,6 +179,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	const lastRemainingRef = useRef(0);
 
 	const updateFollowing = useCallback((value: boolean) => {
+		if (followingRef.current === value) return;
 		followingRef.current = value;
 		setFollowing(value);
 	}, []);
@@ -363,9 +378,13 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			// 跳转对齐期间由 alignJump 自己推进窗口，这里不重算（否则两边互相覆盖）
 			if (intentRef.current.kind === "jump" && intentRef.current.phase === "aligning") return;
 			const next = windowFor(positions, viewportRef.current.top, el.clientHeight, followingRef.current);
-			if (next.start !== windowRef.current.start || next.end !== windowRef.current.end)
+			if (next.start !== windowRef.current.start || next.end !== windowRef.current.end) {
 				setLayoutTick((n) => n + 1);
-			setRailTick((n) => n + 1);
+				return;
+			}
+			const { nodes, inView } = railKeys.current;
+			const turns = visibleTurns(positions, nodes, viewportRef.current);
+			if (turns?.from !== inView?.from || turns?.to !== inView?.to) setRailTick((n) => n + 1);
 		});
 	}, [positions, rowTop]);
 	// 取消时必须清零：StrictMode 会卸载再挂载，残留的帧 id 会让 scheduleLayout 永远提前返回
@@ -499,12 +518,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	const nodes = useMemo(() => railNodes(rows, navigationEntries), [rows, navigationEntries]);
 	const [railTick, setRailTick] = useState(0);
 	void railTick;
-	const viewTop = Math.max(0, viewportRef.current.top);
-	// 视口内的轮次：由位置索引二分得到视口首末行，再映射到轮次（不依赖历史 DOM 是否挂载）。
-	// 顶部判定线略过跳转偏移：跳到某轮后它的顶边在 12px，应算作在视口内的第一轮
-	const firstVisible = positions.indexAt(viewTop + JUMP_OFFSET + 4);
-	const lastVisible = positions.indexAt(viewTop + viewportRef.current.height - 1);
-	const turns = turnsInView(nodes, firstVisible, lastVisible);
+	const turns = visibleTurns(positions, nodes, viewportRef.current);
 	const inViewFrom = turns?.from ?? -1;
 	const inViewTo = turns?.to ?? -1;
 	const inView = useMemo(
