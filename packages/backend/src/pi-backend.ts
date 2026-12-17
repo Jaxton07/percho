@@ -175,7 +175,7 @@ import {
 	type WritableRegisteredSession,
 } from "./session/registry";
 import { renameSessionFile } from "./session/rename";
-import { readSessionHeader } from "./session/session-header";
+import { readAppendableSessionHeader, readSessionHeader } from "./session/session-header";
 import { emitSessionShutdown } from "./session/shutdown";
 import { KeyedSingleFlight } from "./session/single-flight";
 import { SessionSourceSnapshots } from "./session/source-snapshot";
@@ -196,6 +196,7 @@ import { ModelPrefsService } from "./settings/model-prefs";
 import { makeQuotaService } from "./settings/quota";
 import { SettingsService } from "./settings/settings";
 import { slashCommandsForLoader, slashCommandsForSession } from "./slash-commands";
+import { canonicalSubagentFile } from "./storage/path-policy";
 import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
 import { makeAskUserTool } from "./tools/ask-user";
@@ -211,7 +212,12 @@ import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
 import { makeShowChartTool } from "./tools/show-chart";
-import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
+import {
+	discoverAgents,
+	isSubagentSessionPath,
+	makeSubagentTool,
+	subagentSessionsRoot,
+} from "./tools/subagent";
 import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
 import { makeSubagentReportsExtension } from "./tools/subagent/reports";
@@ -1337,6 +1343,7 @@ export class PiBackend {
 					? (this.options.localSessionPaths?.resolveFile(r.sessionFile, true) ?? r.sessionFile)
 					: undefined,
 			})),
+			{ includeSubagents: true },
 		);
 	}
 	onSessionCatalogChanged(
@@ -2348,9 +2355,9 @@ export class PiBackend {
 		}
 	}
 
-	private async assertSessionDailyAllowed(file: string): Promise<void> {
+	private async assertSessionDailyAllowed(file: string, subagent = false): Promise<void> {
 		if (!this.options.disabledDailyAgentDir) return;
-		const header = await readSessionHeader(file);
+		const header = await (subagent ? readAppendableSessionHeader(file) : readSessionHeader(file));
 		if (header.status !== "valid") throw new Error(`Session header unavailable: ${header.reason}`);
 		await this.assertDailyAllowed(header.meta.cwd);
 	}
@@ -2450,13 +2457,15 @@ export class PiBackend {
 	 * - 失败（含构造失败）必清 in-flight key → 可重试。
 	 */
 	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
-		const key = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
+		const target = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
+		const subagent = isSubagentSessionPath(target);
+		const key = subagent ? await canonicalSubagentFile(subagentSessionsRoot(), target) : target;
 		const meta = await this.trackCreation(() =>
 			this.openFlights.run(this.fileOperations.key(key), () =>
 				this.fileOperations.run([key], "open", async () => {
-					await this.assertSessionDailyAllowed(key);
+					await this.assertSessionDailyAllowed(key, subagent);
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key, background, directory);
+					return this.openSessionOnce(key, background, directory, subagent);
 				}),
 			),
 		).catch(async (error: unknown) => {
@@ -2483,11 +2492,13 @@ export class PiBackend {
 
 	private async openSessionOnce(
 		filePath: string,
-		background = false,
-		directory?: WakeDirectory,
+		background: boolean,
+		directory: WakeDirectory | undefined,
+		subagent: boolean,
 	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
 		const targetFile = this.fileOperations.key(filePath);
+		if (subagent && targetFile !== filePath) throw new Error("Subagent session source changed during open");
 		const registered = this.registry.list().find((entry) => {
 			if (!entry.session.sessionFile) return false;
 			try {
@@ -2497,6 +2508,7 @@ export class PiBackend {
 			} // 无关的损坏来源不能阻止本次打开。
 		});
 		if (registered) {
+			if (subagent && !registered.readOnly) throw new Error("Subagent session is loaded as writable");
 			await this.assertDailyAllowed(registered.cwd);
 			if (this.projectDeletion?.isDeleting(registered.cwd))
 				throw new Error("Project deletion is in progress");
@@ -2505,11 +2517,11 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath, background, directory);
+				return this.openSessionOnce(filePath, background, directory, subagent);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
-		if (isSubagentSessionPath(filePath)) return this.openReadOnlySession(filePath);
+		if (subagent) return this.openReadOnlySession(filePath);
 		await this.assertSessionDailyAllowed(filePath);
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");

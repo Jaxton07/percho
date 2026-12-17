@@ -1,6 +1,6 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
+import { AgentSession, getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import { JsonStore } from "../src/json-store";
 import { PiBackend } from "../src/pi-backend";
@@ -15,7 +15,7 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 	vi.restoreAllMocks();
 });
-async function fixture() {
+async function fixture(remote = false) {
 	await mkdir(base, { recursive: true });
 	const root = await mkdtemp(join(base, "backend-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
@@ -27,10 +27,61 @@ async function fixture() {
 	});
 	const cwd = join(root, "project");
 	await mkdir(cwd);
-	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	const agentDir = join(root, "agent");
+	expect(getAgentDir()).toBe(agentDir);
+	const backend = new PiBackend({
+		projectTrust: false,
+		permissionGates: false,
+		...(remote ? { disabledDailyAgentDir: agentDir } : {}),
+	});
 	cleanups.push(() => backend.dispose());
-	return { backend, cwd, root, agentDir: join(root, "agent") };
+	return { backend, cwd, root, agentDir };
 }
+it("verifies an explicitly addressed child for readonly navigation without indexing it", async () => {
+	const { backend, cwd, root, agentDir } = await fixture(true);
+	const child = join(agentDir, "sessions-subagents", "project", "child.jsonl");
+	const outside = join(root, "outside.jsonl");
+	const alias = join(dirname(child), "alias.jsonl");
+	const header = (id: string) =>
+		`${JSON.stringify({ type: "session", version: 3, id, cwd, timestamp: "2026-01-01T00:00:00Z" })}\n`;
+	await mkdir(dirname(child), { recursive: true });
+	await mkdir(join(agentDir, "sessions"), { recursive: true });
+	await writeFile(child, header("child"));
+	await writeFile(outside, header("outside"));
+	await symlink(outside, alias, "file");
+	const link = join(dirname(child), "link");
+	await symlink(cwd, link, "junction");
+	const viaDotDot = `${link}${sep}..${sep}child.jsonl`;
+	await backend.getSessionCatalog().refresh();
+
+	const refs = [
+		{ sessionFile: child },
+		{ sessionFile: child, sessionId: "wrong" },
+		{ sessionId: "child" },
+		{ sessionFile: outside },
+		{ sessionFile: alias },
+		{ sessionFile: join(dirname(child), "missing.jsonl") },
+		{ sessionFile: viaDotDot },
+	];
+	const results = await backend.verifySessionCatalog(refs);
+	expect(results.map(({ status }) => status)).toEqual([
+		"present",
+		"ambiguous",
+		"missing",
+		"unknown",
+		"unknown",
+		"unknown",
+		"present",
+	]);
+	expect(results[0]?.meta).toMatchObject({ sessionId: "child", sessionFile: child, cwd, readOnly: true });
+	await expect(backend.openSession(viaDotDot)).resolves.toMatchObject({ sessionId: "child", readOnly: true });
+	await expect(backend.openSession(alias)).rejects.toThrow("Not a managed subagent session file");
+	await expect(backend.getSessionCatalog().verify([{ sessionFile: child }])).resolves.toMatchObject([
+		{ status: "unknown" },
+	]);
+	expect((await backend.querySessionCatalog({ refresh: true })).sessions).toEqual([]);
+});
+
 it("reports a first environment without session storage as a complete empty project list", async () => {
 	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
 	await mkdir(base, { recursive: true });

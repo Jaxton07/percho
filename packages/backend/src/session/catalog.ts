@@ -121,9 +121,12 @@ export class SessionCatalog {
 		await this.flushArchives();
 		return this.call("query", query);
 	}
-	async verify(references: SessionCatalogReference[]): Promise<SessionCatalogVerification[]> {
+	async verify(
+		references: SessionCatalogReference[],
+		options?: { includeSubagents: boolean },
+	): Promise<SessionCatalogVerification[]> {
 		await this.flushArchives();
-		return this.call("verify", references);
+		return this.call("verify", { references, ...options });
 	}
 	refresh(): Promise<void> {
 		return this.call("refresh");

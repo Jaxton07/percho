@@ -15,6 +15,7 @@ import {
 	REMOTE_ROUTE_OFFLINE,
 	type SessionMeta,
 	SUBSCRIPTION_TABLE,
+	type SubagentRunData,
 } from "@percho/shared";
 import { getPi } from "./api";
 import { getEnvironments, onEnvironmentsChanged } from "./environment-registry";
@@ -86,11 +87,10 @@ function imageMessage<T>(value: T, environment: EnvironmentRef): T {
 			: {}),
 	} as T;
 }
-function subagentRun(value: import("@percho/shared").SubagentRunUi, environment: EnvironmentRef) {
-	return {
-		...value,
-		...(value.sessionFile ? { sessionFile: environmentEntityKey(environment, value.sessionFile) } : {}),
-	};
+function subagentRun<T extends { sessionFile?: string }>(value: T, environment: EnvironmentRef): T {
+	return value.sessionFile
+		? { ...value, sessionFile: environmentEntityKey(environment, value.sessionFile) }
+		: value;
 }
 function historyMessage(value: import("@percho/shared").UIMessage, environment: EnvironmentRef) {
 	return imageMessage(
@@ -221,9 +221,10 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 			};
 		}
 		case "getLoadedSessions":
-			return (value as Array<{ meta: SessionMeta }>).map((item) => ({
+			return (value as import("@percho/shared").LoadedSessionSummary[]).map((item) => ({
 				...item,
 				meta: scopeSessionMeta(item.meta, environment),
+				...(item.subagents ? { subagents: item.subagents.map((run) => subagentRun(run, environment)) } : {}),
 			}));
 		case "getSessionBaseline": {
 			const baseline = value as import("@percho/shared").SessionBaseline;
@@ -232,6 +233,9 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 				meta: scopeSessionMeta(baseline.meta, environment),
 				transcript: {
 					...baseline.transcript,
+					...(baseline.transcript.subagents
+						? { subagents: baseline.transcript.subagents.map((run) => subagentRun(run, environment)) }
+						: {}),
 					messages: baseline.transcript.messages.map((message) => historyMessage(message, environment)),
 					streaming: baseline.transcript.streaming
 						? {
@@ -293,6 +297,11 @@ function eventFor(method: string, value: unknown, environment: EnvironmentRef): 
 			next.event = { ...event, partialResult: toolResult(event.partialResult, environment) };
 		else if (event.type === "tool_execution_end")
 			next.event = { ...event, result: toolResult(event.result, environment) };
+		else if (event.type === "subagent_update" && Array.isArray(event.runs))
+			next.event = {
+				...event,
+				runs: event.runs.map((run: SubagentRunData) => subagentRun(run, environment)),
+			};
 	}
 	return next;
 }

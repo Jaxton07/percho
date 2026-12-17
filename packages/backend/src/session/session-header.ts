@@ -37,9 +37,19 @@ export function readSessionIdentitySync(path: string) {
 	}
 }
 
-export async function readSessionHeader(
+export function readSessionHeader(path: string, onRead?: (bytes: number) => void) {
+	return readHeader(path, onRead, false);
+}
+
+// Navigation can identify a live child even if it appends after the first read. It never indexes it.
+export function readAppendableSessionHeader(path: string, onRead?: (bytes: number) => void) {
+	return readHeader(path, onRead, true);
+}
+
+async function readHeader(
 	path: string,
-	onRead?: (bytes: number) => void,
+	onRead: ((bytes: number) => void) | undefined,
+	allowAppend: boolean,
 ): Promise<
 	| {
 			status: "valid";
@@ -63,11 +73,33 @@ export async function readSessionHeader(
 			length += bytesRead;
 		}
 		const fingerprint = catalogFingerprint(before);
-		if (
-			fingerprint !== catalogFingerprint(await file.stat()) ||
-			fingerprint !== catalogFingerprint(await stat(path))
-		)
-			return { status: "unknown", reason: "changed during header read" };
+		const after = await file.stat();
+		const current = await stat(path);
+		if (fingerprint !== catalogFingerprint(after) || fingerprint !== catalogFingerprint(current)) {
+			const changed = { status: "unknown", reason: "changed during header read" } as const;
+			if (
+				!allowAppend ||
+				end < 0 ||
+				after.size < before.size ||
+				current.size < after.size ||
+				current.size === before.size ||
+				current.dev !== before.dev ||
+				current.ino !== before.ino
+			)
+				return changed;
+			const prefix = Buffer.alloc(end + 1);
+			const { bytesRead } = await file.read(prefix, 0, prefix.length, 0);
+			onRead?.(bytesRead);
+			const latest = await stat(path);
+			if (
+				bytesRead !== prefix.length ||
+				!prefix.equals(buffer.subarray(0, prefix.length)) ||
+				latest.size < current.size ||
+				latest.dev !== before.dev ||
+				latest.ino !== before.ino
+			)
+				return changed;
+		}
 		if (end < 0 && length < before.size)
 			return { status: "ambiguous", reason: "session header exceeds limit" };
 		let header: unknown;
