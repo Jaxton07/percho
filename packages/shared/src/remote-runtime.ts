@@ -142,9 +142,6 @@ export interface RemoteStartupAutoConnectCommand {
 	recordRevision: number;
 	startupAutoConnect: boolean;
 }
-export interface RemoteSwitchCommand extends RemoteRecordCommand {
-	currentConnectionId: string;
-}
 export interface RemoteTokenCommand extends RemoteRecordCommand {
 	token: string;
 }
@@ -176,6 +173,8 @@ export interface RemoteConnectionFailure {
 }
 export interface RemoteConnectionStatus {
 	revision: number;
+	/** Full desktop snapshot, keyed by saved connection ID. Per-connection entries omit this field. */
+	connections?: Readonly<Record<string, RemoteConnectionStatus>>;
 	/** Absent only in initial renderer/legacy test snapshots; main always supplies these. */
 	epoch?: string;
 	generation?: number;

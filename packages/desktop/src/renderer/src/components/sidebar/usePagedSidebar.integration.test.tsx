@@ -5,6 +5,7 @@ import {
 	environmentEntityKey,
 	environmentKey,
 	LOCAL_ENVIRONMENT,
+	type RemoteConnectionStatus,
 	type SessionCatalogChange,
 	type SessionCatalogProjects,
 	type SessionCatalogVerification,
@@ -85,6 +86,48 @@ afterEach(() => {
 	useSessionsStore.setState({ sessions: [] });
 	useRemoteConnectionStore.setState({ status: { revision: 0, state: "disconnected" } });
 	vi.unstubAllGlobals();
+});
+
+it("keeps the other remote project's catalog subscription when one host disconnects", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const second = { kind: "ssh", connectionId: "second", environmentId: "two" } as const;
+	const a: RemoteConnectionStatus = {
+		state: "connected",
+		epoch: "main",
+		revision: 1,
+		generation: 1,
+		connectionId: remote.connectionId,
+		environment: remote,
+	};
+	const b: RemoteConnectionStatus = { ...a, connectionId: second.connectionId, environment: second };
+	const subscriptions = [vi.fn(), vi.fn(), vi.fn()];
+	for (const unsubscribe of subscriptions) api.onSessionCatalogChanged.mockReturnValueOnce(unsubscribe);
+	api.querySessionProjects.mockResolvedValue({ projects: [], complete: true, revision: "hosts", errors: 0 });
+	const root = createRoot(document.createElement("div"));
+	environments.push(second);
+	try {
+		useRemoteConnectionStore.setState({ status: { ...b, connections: { host: a, second: b } } });
+		await act(async () => root.render(<Harness />));
+		expect(result.watchedEnvironments).toEqual([LOCAL_ENVIRONMENT, remote, second]);
+		await act(() =>
+			useRemoteConnectionStore.setState({
+				status: {
+					...a,
+					state: "reconnecting",
+					revision: 2,
+					connections: { host: { ...a, state: "reconnecting" }, second: b },
+				},
+			}),
+		);
+		expect(result.watchedEnvironments).toEqual([LOCAL_ENVIRONMENT, second]);
+		expect(subscriptions[0]).not.toHaveBeenCalled();
+		expect(subscriptions[1]).toHaveBeenCalledOnce();
+		expect(subscriptions[2]).not.toHaveBeenCalled();
+		expect(api.onSessionCatalogChanged).toHaveBeenCalledTimes(3);
+	} finally {
+		await act(() => root.unmount());
+		environments.pop();
+	}
 });
 
 it("filters old remote daily projects from the live paged sidebar when an offline binding arrives", async () => {

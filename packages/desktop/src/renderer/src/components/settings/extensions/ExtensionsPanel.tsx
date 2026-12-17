@@ -21,6 +21,7 @@ import {
 	PACKAGE_CONNECTION_UNAVAILABLE,
 	packageUpdateKey,
 } from "../../../lib/package-updates";
+import { statusForEnvironment } from "../../../lib/remote-connection-status";
 import { useEdgeFade } from "../../../lib/use-edge-fade";
 import { getCatalogStore, useCatalogStore } from "../../../stores/catalog";
 import { usePackageCatalogStore } from "../../../stores/package-catalog";
@@ -146,10 +147,10 @@ export function ExtensionsPanel() {
 	);
 	const checkProjectTrust = async (path: string) => {
 		const attempt = ++trustAttempt.current;
-		const original = useRemoteConnectionStore.getState().status;
+		const original = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 		try {
 			const trusted = await getExecutionApi(environment).ensureProjectTrust({ cwd: path });
-			const current = useRemoteConnectionStore.getState().status;
+			const current = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 			const connected =
 				environment.kind === "local" ||
 				(original.state === "connected" &&

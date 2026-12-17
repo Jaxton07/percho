@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { RemoteConnectionStatus } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,7 +29,7 @@ const button = () => host.querySelector<HTMLButtonElement>("[data-sidebar-status
 const cloud = () => host.querySelector("[data-remote-cloud-state]")?.getAttribute("data-remote-cloud-state");
 async function click(element: HTMLElement | null) {
 	expect(element).not.toBeNull();
-	await act(() => element?.click());
+	await act(async () => element?.click());
 }
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -150,6 +151,52 @@ it("shows offline details without a settings action", async () => {
 	expect(cloud()).toBe("offline");
 	await click(button());
 	expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("remote.ux.details");
+	expect(useLocalSettingsStore.getState().open).toBe(false);
+	expect(retry).not.toHaveBeenCalled();
+});
+
+it("retries only its own failed host directly while another host is online", async () => {
+	const online = { kind: "ssh", connectionId: "other", environmentId: "other-env" } as const;
+	const other: RemoteConnectionStatus = {
+		state: "connected",
+		revision: 3,
+		connectionId: "other",
+		environment: online,
+	};
+	const waiting: RemoteConnectionStatus = {
+		state: "reconnecting",
+		revision: 2,
+		connectionId: "server",
+		environment: remote,
+		retryAt: Date.now() + 1000,
+		errorKind: "network",
+		error: "ssh: timed out",
+	};
+	const connect = vi.fn(async () => {});
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			connect,
+			status: { ...other, connections: { other, server: waiting } },
+		}),
+	);
+	await render();
+	await click(button());
+	const reconnect = () =>
+		[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+			(item) => item.textContent === "remote.ux.reconnect",
+		) ?? null;
+	expect(reconnect()).toBeNull();
+	await act(() =>
+		useRemoteConnectionStore.setState({
+			status: {
+				...other,
+				revision: 4,
+				connections: { other, server: { ...waiting, revision: 4, state: "error", retryAt: undefined } },
+			},
+		}),
+	);
+	await click(reconnect());
+	expect(connect).toHaveBeenCalledExactlyOnceWith("server");
 	expect(useLocalSettingsStore.getState().open).toBe(false);
 	expect(retry).not.toHaveBeenCalled();
 });

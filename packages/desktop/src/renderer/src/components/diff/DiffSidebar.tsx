@@ -4,6 +4,7 @@ import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { clearSelectionWithin } from "../../lib/clear-selection-within";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { diffFileViewKey } from "../../lib/session-view-keys";
 import { transitionMilliseconds, useExitPresence } from "../../lib/use-exit-presence";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
@@ -37,15 +38,17 @@ function BranchRowForDirectory({ cwd }: { cwd: string | null }) {
 	const [current, setCurrent] = useState<string | null>(null);
 	const [open, setOpen] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const status = useRemoteConnectionStore((state) => state.status);
+	const status = useRemoteConnectionStore((state) =>
+		cwd ? statusForEnvironment(state.status, environmentEntityRef(cwd).environment) : undefined,
+	);
 	const online =
 		!cwd ||
 		environmentEntityRef(cwd).environment.kind === "local" ||
-		(status.state === "connected" &&
+		(status?.state === "connected" &&
 			!!status.environment &&
 			sameEnvironment(environmentEntityRef(cwd).environment, status.environment));
 	const instance =
-		cwd && environmentEntityRef(cwd).environment.kind === "ssh" ? status.instanceId : undefined;
+		cwd && environmentEntityRef(cwd).environment.kind === "ssh" ? status?.instanceId : undefined;
 	const hasContent = !!messages && messages.length > 0;
 
 	// cwd 变化（切会话/切项目）即刷新；展开时也重拉一次（分支可能在终端被切走）

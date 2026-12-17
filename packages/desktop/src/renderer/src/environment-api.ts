@@ -18,7 +18,7 @@ import {
 	type SubagentRunData,
 } from "@percho/shared";
 import { getPi } from "./api";
-import { getEnvironments, onEnvironmentsChanged } from "./environment-registry";
+import { getAttachedEnvironments, onAttachedEnvironmentsChanged } from "./environment-registry";
 import { assertSessionCanSend, RemoteOperationBlocked } from "./lib/remote-operation-feedback";
 import { environmentPauseReason } from "./stores/session-event-boundary";
 
@@ -444,25 +444,26 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 	return api;
 }
 
-/** Add/remove subscriptions by identity, retaining both sources without a global selected API. */
+/** Own subscriptions only for attached environments; offline identities may still supply cached UI. */
 export function subscribeExecutionEnvironments(
 	install: (api: EnvironmentApi, environment: EnvironmentRef) => () => void,
 ): () => void {
 	const subscriptions = new Map<string, () => void>();
 	const sync = () => {
-		const wanted = new Set(getEnvironments().map(environmentKey));
+		const attached = getAttachedEnvironments();
+		const wanted = new Set(attached.map(environmentKey));
 		for (const [key, off] of subscriptions)
 			if (!wanted.has(key)) {
 				off();
 				subscriptions.delete(key);
 			}
-		for (const environment of getEnvironments()) {
+		for (const environment of attached) {
 			const key = environmentKey(environment);
 			if (!subscriptions.has(key)) subscriptions.set(key, install(getExecutionApi(environment), environment));
 		}
 	};
 	sync();
-	const off = onEnvironmentsChanged(sync);
+	const off = onAttachedEnvironmentsChanged(sync);
 	return () => {
 		off();
 		for (const dispose of subscriptions.values()) dispose();

@@ -1,6 +1,8 @@
 import { environmentEntityRef, environmentKey, type SessionMeta } from "@percho/shared";
 import { useEffect } from "react";
 import { useT } from "../../i18n";
+import { catalogEnvironmentSource } from "../../lib/catalog-environment-links";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import {
 	type SidebarGroup as Group,
 	hideSidebarCatalogGroup,
@@ -12,7 +14,6 @@ import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import {
-	catalogConnection,
 	catalogConnectionKey,
 	catalogQueryFacts,
 	EMPTY_CATALOG_ENVIRONMENT,
@@ -65,16 +66,9 @@ export function SidebarGroup({
 }) {
 	const t = useT();
 	const environment = environmentEntityRef(group.cwd).environment;
-	const online = useRemoteConnectionStore(
-		(state) =>
-			environment.kind === "local" ||
-			(state.status.state === "connected" &&
-				!!state.status.environment &&
-				environmentKey(state.status.environment) === environmentKey(environment)),
-	);
-	const connection = useRemoteConnectionStore((s) =>
-		environment.kind === "ssh" ? catalogConnectionKey(s.status) : undefined,
-	);
+	const status = useRemoteConnectionStore((state) => statusForEnvironment(state.status, environment));
+	const online = environment.kind === "local" || status.state === "connected";
+	const connection = environment.kind === "ssh" ? catalogConnectionKey(status) : undefined;
 	const openSession = useProjectsStore((s) => s.openSession);
 	const activateNewSessionDraftForCwd = useSessionsStore((s) => s.activateNewSessionDraftForCwd);
 	const sessionMenu = useSessionMenu();
@@ -91,17 +85,15 @@ export function SidebarGroup({
 	const pagingEnabled = paging !== undefined;
 	useEffect(() => {
 		if (pagingEnabled && expanded && online)
-			void useSessionCatalogStore.getState().loadPage(
-				environmentEntityRef(group.cwd).environment,
-				sidebarCatalogQuery(group.cwd, search),
-				false,
-				true,
-				catalogConnection(
+			void useSessionCatalogStore
+				.getState()
+				.loadPage(
 					environmentEntityRef(group.cwd).environment,
-					connection,
-					() => useRemoteConnectionStore.getState().status,
-				),
-			);
+					sidebarCatalogQuery(group.cwd, search),
+					false,
+					true,
+					catalogEnvironmentSource(environmentEntityRef(group.cwd).environment, connection),
+				);
 	}, [pagingEnabled, expanded, online, group.cwd, search, connection]);
 	const selected = paging
 		? projectSidebarCatalogSessions(
@@ -144,13 +136,15 @@ export function SidebarGroup({
 					(environment.kind === "local" ? facts.incomplete : !page.complete || !!page.scan),
 				stale: environment.kind === "local" && facts.stale,
 				onRetry: () =>
-					void useSessionCatalogStore.getState().loadPage(
-						environment,
-						{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
-						false,
-						true,
-						catalogConnection(environment, connection, () => useRemoteConnectionStore.getState().status),
-					),
+					void useSessionCatalogStore
+						.getState()
+						.loadPage(
+							environment,
+							{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
+							false,
+							true,
+							catalogEnvironmentSource(environment, connection),
+						),
 			}
 		: undefined;
 	return (
@@ -190,17 +184,15 @@ export function SidebarGroup({
 						onShowMore={() => {
 							batching.showMore(group.key);
 							if (paging && facts.hasMore)
-								void useSessionCatalogStore.getState().loadPage(
-									environment,
-									query,
-									true,
-									false,
-									catalogConnection(
+								void useSessionCatalogStore
+									.getState()
+									.loadPage(
 										environment,
-										connection,
-										() => useRemoteConnectionStore.getState().status,
-									),
-								);
+										query,
+										true,
+										false,
+										catalogEnvironmentSource(environment, connection),
+									);
 						}}
 						paging={directoryPaging}
 						hideStatus={environment.kind === "ssh"}

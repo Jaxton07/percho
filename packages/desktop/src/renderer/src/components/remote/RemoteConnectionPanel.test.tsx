@@ -6,8 +6,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
 
 const setStartupAutoConnect = vi.fn();
+const remoteAdd = vi.fn();
+const remoteGetCatalog = vi.fn();
 const discover = vi.fn(async () => ({ aliases: ["new-host"], incomplete: false }));
 const execution = {
+	getLoadedSessions: vi.fn(async () => []),
 	getPermissionConfig: async () => ({ enabled: true }),
 	listProjectDirectories: vi.fn(async (_request: { path?: string }) => ({
 		path: "/home/remote",
@@ -24,6 +27,8 @@ vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../api", () => ({
 	getPi: () => ({
 		remoteListSshAliases: discover,
+		remoteAdd,
+		remoteGetCatalog,
 		remoteSetStartupAutoConnect: setStartupAutoConnect,
 		forEnvironment,
 		saveUiState: async () => {},
@@ -36,13 +41,14 @@ import {
 	useProjectVisibilityStore,
 } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { statusForConnection, useRemoteConnectionStore } from "../../stores/remote-connection";
 import { finishSessionHistory } from "../../stores/session-history";
 import { useSessionsStore } from "../../stores/sessions";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { useTranscriptStore } from "../../stores/transcript";
 import { ProjectBranchPicker } from "../session/ProjectBranchPicker";
 import { TrustDialog } from "../session/TrustDialog";
+import { AddProjectDialog } from "../sidebar/AddProjectDialog";
 import { ProjectSection } from "../sidebar/ProjectSection";
 import { useSidebarBatching } from "../sidebar/useSidebarBatching";
 import { RemoteAttentionBanner } from "./RemoteAttentionBanner";
@@ -53,6 +59,7 @@ vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 let cleanup: (() => Promise<void>) | undefined;
 const connectedEnvironment = { kind: "ssh", connectionId: "a", environmentId: "env-a" } as const;
+const secondEnvironment = { kind: "ssh", connectionId: "b", environmentId: "env-b" } as const;
 afterEach(async () => {
 	await cleanup?.();
 	cleanup = undefined;
@@ -70,8 +77,11 @@ afterEach(async () => {
 });
 
 async function mount(connected = false) {
-	const capture = vi.fn((connectionId = "a") => ({ epoch: "run", generation: 1, connectionId }));
-	const switchConnection = vi.fn(async () => {});
+	const capture = vi.fn((connectionId = "a") => ({
+		epoch: "run",
+		generation: statusForConnection(useRemoteConnectionStore.getState().status, connectionId).generation ?? 1,
+		connectionId,
+	}));
 	const forget = vi.fn(async () => {});
 	const connect = vi.fn(async () => {});
 	useLocalSettingsStore.setState({ open: true, category: "remote", remoteManagement: null });
@@ -97,7 +107,6 @@ async function mount(connected = false) {
 			lastSuccessfulConnectionId: null,
 		},
 		capture,
-		switchConnection,
 		forget,
 		connect,
 	});
@@ -109,7 +118,7 @@ async function mount(connected = false) {
 		await act(async () => root.unmount());
 		container.remove();
 	};
-	return { capture, switchConnection, forget, connect, root };
+	return { capture, forget, connect, root };
 }
 async function click(element: Element | null) {
 	expect(element).not.toBeNull();
@@ -120,6 +129,64 @@ async function click(element: Element | null) {
 function button(text: string) {
 	return [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text) ?? null;
 }
+
+it("does not reopen A's pending dialog or take focus from B after A reconnects", async () => {
+	const { root } = await mount(true);
+	const { status } = useRemoteConnectionStore.getState();
+	const a = { ...status, alias: "first" };
+	const b = { ...status, alias: "second", connectionId: "b", environment: secondEnvironment };
+	const sessionId = environmentEntityKey(connectedEnvironment, "pending-session");
+	const request = {
+		sessionId,
+		id: environmentEntityKey(connectedEnvironment, "pending-dialog"),
+		cwd: environmentEntityKey(connectedEnvironment, "/work"),
+		kind: "input" as const,
+		title: "Input on A",
+		requestedAt: 1,
+	};
+	await act(async () => {
+		useRemoteConnectionStore.setState({ status: { ...b, connections: { a, b } } });
+		useTranscriptStore.getState().addExtensionDialog(sessionId, request);
+		root.render(
+			<>
+				<input aria-label="Draft on B" />
+				<RemoteAttentionBanner />
+			</>,
+		);
+	});
+	try {
+		expect(document.querySelector('[role="status"]')?.textContent).toContain("first");
+		await click(button("remote.review"));
+		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+		await act(() =>
+			useRemoteConnectionStore.setState({
+				status: {
+					...b,
+					revision: 2,
+					connections: { a: { ...a, generation: 2, state: "reconnecting" }, b },
+				},
+			}),
+		);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		const bDraft = document.querySelector<HTMLInputElement>('[aria-label="Draft on B"]');
+		assert(bDraft);
+		bDraft.focus();
+		await act(() =>
+			useRemoteConnectionStore.setState({
+				status: {
+					...b,
+					revision: 3,
+					connections: { a: { ...a, generation: 3 }, b },
+				},
+			}),
+		);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(document.querySelector('[role="status"]')?.textContent).toContain("first");
+		expect(document.activeElement).toBe(bDraft);
+	} finally {
+		await act(() => useTranscriptStore.getState().resolveExtensionDialog(sessionId, request.id));
+	}
+});
 
 it("does not offer 已检查 for a guarded GC receipt, but allows checking it and dismissing unrelated operations", async () => {
 	await mount(true);
@@ -165,7 +232,7 @@ it("does not offer 已检查 for a guarded GC receipt, but allows checking it an
 });
 
 it("preserves the requested environment when StrictMode mounts the real panel", async () => {
-	const { root, connect, switchConnection } = await mount();
+	const { root, connect } = await mount();
 	await act(async () => root.render(null));
 	const environment = { kind: "ssh" as const, connectionId: "b", environmentId: "env-b" };
 	await act(async () => {
@@ -193,10 +260,9 @@ it("preserves the requested environment when StrictMode mounts the real panel", 
 	expect(document.querySelector('[data-connection-id="a"]')?.hasAttribute("aria-current")).toBe(false);
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 	expect(connect).not.toHaveBeenCalled();
-	expect(switchConnection).not.toHaveBeenCalled();
 });
 
-it("distinguishes waiting to retry from an unreachable host and retains its DNS details after switching", async () => {
+it("distinguishes waiting to retry from an unreachable host and retains its DNS details while another target is checking", async () => {
 	await mount();
 	const failure = { error: "ssh: Could not resolve hostname dev.local", errorKind: "network" as const };
 	await act(() =>
@@ -293,7 +359,7 @@ it("shows actual update progress and retained failures without installation conf
 	expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
-it("retains version failure details on the original connection after switching", async () => {
+it("retains version failure details for its host", async () => {
 	await mount();
 	await act(async () =>
 		useRemoteConnectionStore.getState().accept({
@@ -761,14 +827,14 @@ it("returns focus to the list when the menu trigger becomes disabled during reco
 		await click(document.querySelector('[aria-label="remote.ux.more first"]'));
 		await act(async () =>
 			useRemoteConnectionStore.setState({
-				status: { ...useRemoteConnectionStore.getState().status, state: "reconnecting" },
+				status: { ...useRemoteConnectionStore.getState().status, connectionId: "a", state: "reconnecting" },
 			}),
 		);
 		await act(async () => {
 			window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		});
 		expect(document.querySelector('[role="menu"]')).toBeNull();
-		expect(document.activeElement).toBe(document.querySelector(".remote-row button:not(:disabled)"));
+		expect(document.activeElement).toBe(button("remote.ux.add"));
 	} finally {
 		focus.mockRestore();
 	}
@@ -885,18 +951,166 @@ it("discovers hosts without connecting when the user selects a candidate", async
 	expect(connect).not.toHaveBeenCalled();
 });
 
-it("captures a switch confirmation and only switches after approval", async () => {
-	const { capture, switchConnection } = await mount(true);
-	await click(document.querySelector('[role="switch"][aria-label="remote.connect second"]'));
-	expect(capture).toHaveBeenCalledWith("b");
-	expect(switchConnection).not.toHaveBeenCalled();
-	await click(button("remote.ux.switchAction"));
-	expect(switchConnection).toHaveBeenCalledWith({
-		epoch: "run",
-		generation: 1,
-		connectionId: "b",
-		currentConnectionId: "a",
+it("connects a second host directly while the first remains online", async () => {
+	const { connect } = await mount(true);
+	const { status: first } = useRemoteConnectionStore.getState();
+	const second = { ...first, connectionId: "b", environment: secondEnvironment, generation: 4 };
+	connect.mockImplementationOnce(async () => {
+		useRemoteConnectionStore.setState({ status: { ...second, connections: { a: first, b: second } } });
 	});
+	await click(document.querySelector('[role="switch"][aria-label="remote.connect second"]'));
+	expect(connect).toHaveBeenCalledExactlyOnceWith("b");
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	for (const alias of ["first", "second"]) {
+		expect(
+			document.querySelector(`[aria-label="remote.disconnect ${alias}"]`)?.getAttribute("aria-checked"),
+		).toBe("true");
+	}
+});
+
+it("checks B while A is online and cancels only B while A remains usable", async () => {
+	await mount(true);
+	const { status: first } = useRemoteConnectionStore.getState();
+	const preflight = vi.fn(async () => {});
+	const disconnect = vi.fn(async () => {});
+	const second = {
+		revision: 1,
+		epoch: "run",
+		generation: 4,
+		connectionId: "b",
+		state: "disconnected",
+	} as const;
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			preflight,
+			disconnect,
+			status: { ...first, connections: { a: first, b: second } },
+		}),
+	);
+	await click(document.querySelector('[aria-label="remote.ux.more second"]'));
+	await click(button("remote.ux.details"));
+	await click(button("remote.preflight"));
+	expect(preflight).toHaveBeenCalledExactlyOnceWith({ epoch: "run", generation: 4, connectionId: "b" });
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			status: { ...first, connections: { a: first, b: { ...second, state: "checking" } } },
+		}),
+	);
+	expect(document.querySelector<HTMLButtonElement>('[aria-label="remote.disconnect first"]')?.disabled).toBe(
+		false,
+	);
+	await click(button("common.cancel"));
+	expect(disconnect).toHaveBeenCalledExactlyOnceWith({ epoch: "run", generation: 4, connectionId: "b" });
+});
+
+it("confirms stopping B by name and does not disconnect healthy A", async () => {
+	await mount(true);
+	const { status: first } = useRemoteConnectionStore.getState();
+	const second = { ...first, connectionId: "b", environment: secondEnvironment, generation: 4 };
+	const stopService = vi.fn(async () => {});
+	const disconnect = vi.fn(async () => {});
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			stopService,
+			disconnect,
+			status: { ...first, connections: { a: first, b: second } },
+		}),
+	);
+	await click(document.querySelector('[aria-label="remote.ux.more second"]'));
+	await click(button("remote.stopService"));
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("second: remote.stopHint");
+	expect(stopService).not.toHaveBeenCalled();
+	await click(button("remote.confirmStop"));
+	expect(stopService).toHaveBeenCalledExactlyOnceWith({ epoch: "run", generation: 4, connectionId: "b" });
+	expect(disconnect).not.toHaveBeenCalled();
+});
+
+it("keeps both pending identities on their own rows when one dialog is closed", async () => {
+	const { capture } = await mount();
+	const confirmTarget = vi.fn(async () => {});
+	const disconnect = vi.fn(async () => {});
+	const { status: initial } = useRemoteConnectionStore.getState();
+	const pending = (connectionId: string, generation: number) => ({
+		...initial,
+		connectionId,
+		generation,
+		state: "connecting" as const,
+		targetConfirmation: {
+			token: `token-${connectionId}`,
+			target: { hostname: `${connectionId}.host`, port: "22", user: "alice" },
+		},
+	});
+	const first = pending("a", 3);
+	const second = pending("b", 4);
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			confirmTarget,
+			disconnect,
+			status: { ...first, connections: { a: first, b: second } },
+		}),
+	);
+	const dialog = () => document.querySelector('[role="dialog"]');
+	expect(dialog()?.textContent).toContain("alice@a.host:22");
+	await click(button("common.close"));
+	expect(dialog()).toBeNull();
+	expect(disconnect).not.toHaveBeenCalled();
+	expect(confirmTarget).not.toHaveBeenCalled();
+	for (const id of ["b", "a"]) {
+		const row = document.querySelector(`[data-connection-id="${id}"]`);
+		await click(
+			[...(row?.querySelectorAll("button") ?? [])].find(
+				(entry) => entry.textContent === "remote.ux.continueTarget",
+			) ?? null,
+		);
+		expect(dialog()?.textContent).toContain(`alice@${id}.host:22`);
+		await click(button("remote.ux.confirmTarget"));
+	}
+	expect(capture).toHaveBeenCalledWith("b");
+	expect(confirmTarget.mock.calls).toEqual([
+		[{ epoch: "run", generation: 4, connectionId: "b", token: "token-b" }],
+		[{ epoch: "run", generation: 3, connectionId: "a", token: "token-a" }],
+	]);
+});
+
+it("asks which connected host to browse and does not fall back if that host disconnects", async () => {
+	const { root } = await mount(true);
+	const { status: first } = useRemoteConnectionStore.getState();
+	const second = {
+		...first,
+		connectionId: "b",
+		environment: secondEnvironment,
+		alias: "second",
+		generation: 4,
+	};
+	const close = vi.fn();
+	await act(async () => {
+		useRemoteConnectionStore.setState({ status: { ...first, connections: { a: first, b: second } } });
+		root.render(<AddProjectDialog onClose={close} returnFocusRef={{ current: null }} />);
+	});
+	await click(button("remote.remoteProject"));
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("remote.directory.chooseHost");
+	expect(execution.listProjectDirectories).not.toHaveBeenCalled();
+	await click(button("second"));
+	expect(forEnvironment).toHaveBeenCalledWith(secondEnvironment);
+	expect(forEnvironment).not.toHaveBeenCalledWith(connectedEnvironment);
+	expect(execution.listProjectDirectories).toHaveBeenCalledExactlyOnceWith({});
+	let finishValidation: (path: string) => void = () => {};
+	execution.validateProjectDirectory.mockReturnValueOnce(
+		new Promise<string>((resolve) => {
+			finishValidation = resolve;
+		}),
+	);
+	await click(button("remote.directory.select"));
+	expect(execution.validateProjectDirectory).toHaveBeenCalledExactlyOnceWith({ path: "/home/remote" });
+	await act(async () => {
+		useRemoteConnectionStore.setState({ status: { ...first, connections: { a: first } } });
+		finishValidation("/home/remote");
+	});
+	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("remote.directory.disconnected");
+	expect(button("remote.directory.select")?.disabled).toBe(true);
+	expect(forEnvironment).not.toHaveBeenCalledWith(connectedEnvironment);
+	expect(close).not.toHaveBeenCalled();
 });
 
 it("shows the confirmed startup preference per connection, including after a failed save", async () => {
@@ -954,28 +1168,56 @@ it("captures the record revision when removal is confirmed", async () => {
 	expect(forget).toHaveBeenCalledWith({ epoch: "run", generation: 1, connectionId: "b", recordRevision: 4 });
 });
 
-it("captures the add observation and locks all discovery controls while saving", async () => {
-	await mount();
-	let release!: (id: string) => void;
-	const add = vi.fn(
+it("uses the latest catalog on submit and retry, and locks the add dialog while saving", async () => {
+	const { connect } = await mount(true);
+	const { catalog, status } = useRemoteConnectionStore.getState();
+	const refreshed = { ...catalog, revision: 3 };
+	const saved = {
+		...refreshed,
+		revision: 4,
+		records: [...catalog.records, { connectionId: "added", alias: "new-host", revision: 1 }],
+	};
+	let release = () => {};
+	remoteGetCatalog.mockResolvedValueOnce(refreshed);
+	remoteAdd.mockRejectedValueOnce(new Error("SSH catalog changed")).mockImplementationOnce(
 		() =>
-			new Promise<string>((resolve) => {
-				release = resolve;
+			new Promise((resolve) => {
+				release = () => resolve({ connectionId: "added", catalog: saved });
 			}),
 	);
-	await act(async () => useRemoteConnectionStore.setState({ add }));
 	await click(button("remote.ux.add"));
 	await click(document.querySelector('input[value="new-host"]'));
+	// Another host connected while the dialog was open, changing the shared catalog.
+	await act(async () =>
+		useRemoteConnectionStore.setState({
+			catalog: { ...catalog, revision: 2, lastSuccessfulConnectionId: "b" },
+			status: { ...status, generation: 2 },
+		}),
+	);
+	await click(button("remote.ux.addConnect"));
+	expect(remoteAdd).toHaveBeenNthCalledWith(1, {
+		alias: "new-host",
+		epoch: "run",
+		generation: 2,
+		catalogRevision: 2,
+	});
+	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("SSH catalog changed");
 	await click(button("remote.ux.addConnect"));
 	try {
-		expect(add).toHaveBeenCalledWith("new-host", { epoch: "run", generation: 1, catalogRevision: 1 });
+		expect(remoteAdd).toHaveBeenNthCalledWith(2, {
+			alias: "new-host",
+			epoch: "run",
+			generation: 2,
+			catalogRevision: 3,
+		});
 		expect(document.querySelector<HTMLButtonElement>('[aria-label="remote.refreshAliases"]')?.disabled).toBe(
 			true,
 		);
 		expect((button("remote.ux.manual") as HTMLButtonElement).disabled).toBe(true);
 	} finally {
-		await act(async () => release("added"));
+		await act(async () => release());
 	}
+	expect(connect).toHaveBeenCalledExactlyOnceWith("added");
 });
 
 it("browses the connected server and loads the selected directory without another path confirmation", async () => {

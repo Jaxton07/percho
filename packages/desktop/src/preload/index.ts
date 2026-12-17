@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { createEnvironmentApi } from "./environment-api";
 import { installRemoteEventGate } from "./remote-event-gate";
 
-installRemoteEventGate(ipcRenderer, false);
+installRemoteEventGate(ipcRenderer);
 
 /** Invoke remains independent: single-object args pass through unchanged. */
 const invokeApi = Object.fromEntries(

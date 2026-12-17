@@ -6,9 +6,10 @@ import {
 } from "@percho/shared";
 import { useEffect } from "react";
 import { getEnvironments } from "../environment-registry";
-import { useRemoteConnectionStore } from "../stores/remote-connection";
+import { recoveryForEnvironment, useRemoteConnectionStore } from "../stores/remote-connection";
 import { useSessionsStore } from "../stores/sessions";
 import { useTranscriptStore } from "../stores/transcript";
+import { statusForEnvironment } from "./remote-connection-status";
 import type { SessionGcEntry } from "./session-gc";
 import { runEnvironmentSessionGc } from "./session-gc-run";
 
@@ -30,7 +31,7 @@ const TICK_MS = 20_000;
 
 function availability(environment: EnvironmentRef): object | undefined {
 	if (environment.kind === "local") return LOCAL_ENVIRONMENT;
-	const { sessionRecovery } = useRemoteConnectionStore.getState();
+	const sessionRecovery = recoveryForEnvironment(useRemoteConnectionStore.getState(), environment);
 	if (sessionRecovery?.state === "ready" && sameEnvironment(sessionRecovery.environment, environment))
 		return sessionRecovery;
 }
@@ -39,7 +40,7 @@ function unload(sessionId: string): Promise<{ closed: boolean }> {
 	const { unloadSession } = useSessionsStore.getState();
 	if (environment.kind === "local") return unloadSession(sessionId);
 	const token = availability(environment);
-	const { epoch, generation } = useRemoteConnectionStore.getState().status;
+	const { epoch, generation } = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 	if (!token || !epoch || generation === undefined) return Promise.resolve({ closed: false });
 	return unloadSession(sessionId, {
 		boundary: { epoch, generation },

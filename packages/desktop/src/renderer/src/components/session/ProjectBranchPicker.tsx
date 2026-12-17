@@ -10,6 +10,7 @@ import {
 	onDailyDirectoriesChanged,
 } from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
 import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../stores/projects";
@@ -159,15 +160,17 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 	const [error, setError] = useState<string | null>(null);
 	const [revision, setRevision] = useState(0);
 	const [changing, setChanging] = useState(false);
-	const remoteStatus = useRemoteConnectionStore((state) => state.status);
+	const remoteStatus = useRemoteConnectionStore((state) =>
+		cwd ? statusForEnvironment(state.status, environmentEntityRef(cwd).environment) : undefined,
+	);
 	const remote = cwd ? environmentEntityRef(cwd).environment.kind === "ssh" : false;
 	const online =
 		!remote ||
-		(remoteStatus.state === "connected" &&
+		(remoteStatus?.state === "connected" &&
 			!!remoteStatus.environment &&
 			!!cwd &&
 			sameEnvironment(environmentEntityRef(cwd).environment, remoteStatus.environment));
-	const instance = remote ? remoteStatus.instanceId : undefined;
+	const instance = remote ? remoteStatus?.instanceId : undefined;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision 是显式刷新，instance 是同址服务重启；两者均要求重新对账
 	useEffect(() => {

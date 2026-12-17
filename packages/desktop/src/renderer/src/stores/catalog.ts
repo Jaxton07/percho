@@ -6,6 +6,7 @@ import type {
 } from "@percho/shared";
 import {
 	type EnvironmentRef,
+	environmentEntityRef,
 	environmentKey,
 	environmentRef,
 	isExactPackageVersion,
@@ -26,6 +27,7 @@ import {
 	type PackageUpdateTarget,
 	packageUpdateKey,
 } from "../lib/package-updates";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "./remote-connection";
 import { getSettingsStore, useLocalSettingsStore } from "./settings";
 
@@ -68,15 +70,17 @@ function createCatalogStore(environment: EnvironmentRef) {
 		let inventorySeq = 0;
 		let builtinsSeq = 0;
 		let updatesRequest: { names: string[]; promise: Promise<void> } | undefined;
+		const readConnection = () =>
+			statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 		const captureContext = () => {
 			const projectPath = get().selectedProjectPath;
 			const remote = getEnvironments().find((entry) => environmentKey(entry) === environmentKey(environment));
-			const original = useRemoteConnectionStore.getState().status;
+			const original = readConnection();
 			return {
 				projectPath,
 				isConnected: () => {
 					if (environment.kind === "local") return true;
-					const current = useRemoteConnectionStore.getState().status;
+					const current = readConnection();
 					return (
 						!!remote &&
 						getEnvironments().includes(remote) &&
@@ -91,29 +95,21 @@ function createCatalogStore(environment: EnvironmentRef) {
 				},
 			};
 		};
+		const findOperation = (details: string, id?: string) => {
+			const matching = readConnection().operations?.filter(
+				(op) =>
+					environmentKey(op.environment) === environmentKey(environment) &&
+					// The runtime error carries its raw receipt reference; the desktop key is environment-qualified.
+					(id ? op.id === id : details.endsWith(`(${environmentEntityRef(op.id).id})`)),
+			);
+			return matching?.length === 1 ? matching[0] : undefined;
+		};
 		const unknownWrite = (error: unknown): UnknownWrite => {
 			const details = message(error);
-			const operations =
-				useRemoteConnectionStore
-					.getState()
-					.status.operations?.filter(
-						(op) => environmentKey(op.environment) === environmentKey(environment),
-					) ?? [];
-			const matched = operations.filter((op) => details.endsWith(`(${op.id})`));
-			const operation = matched.length === 1 ? matched[0] : undefined;
+			const operation = findOperation(details);
 			return { error: details, ...(operation ? { operationId: operation.id } : {}) };
 		};
-		const receiptFor = (unknown: UnknownWrite) => {
-			const matching =
-				useRemoteConnectionStore
-					.getState()
-					.status.operations?.filter(
-						(op) =>
-							environmentKey(op.environment) === environmentKey(environment) &&
-							(unknown.operationId ? op.id === unknown.operationId : unknown.error.endsWith(`(${op.id})`)),
-					) ?? [];
-			return matching.length === 1 ? matching[0]?.receipt : undefined;
-		};
+		const receiptFor = (unknown: UnknownWrite) => findOperation(unknown.error, unknown.operationId)?.receipt;
 		const currentPackage = (pkg: InstalledPackageInfo) => {
 			const { inventory, inventoryError, inventoryLoading } = get();
 			if (

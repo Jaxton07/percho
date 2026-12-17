@@ -1,4 +1,4 @@
-import { type EnvironmentRef, environmentEntityKey } from "@percho/shared";
+import { type EnvironmentRef, environmentEntityKey, type RemoteConnectionStatus } from "@percho/shared";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
@@ -11,6 +11,8 @@ const fixture = vi.hoisted(() => ({
 	getStatus: vi.fn(),
 	onCatalog: vi.fn(),
 	onStatus: vi.fn(),
+	forEnvironment: vi.fn(),
+	list: vi.fn(),
 	validate: vi.fn(),
 	trust: vi.fn(),
 	add: vi.fn(),
@@ -28,7 +30,7 @@ vi.mock("../api", () => ({
 		remoteGetStatus: fixture.getStatus,
 		onRemoteCatalog: fixture.onCatalog,
 		onRemoteConnectionStatus: fixture.onStatus,
-		forEnvironment: () => ({ validateProjectDirectory: fixture.validate, ensureProjectTrust: fixture.trust }),
+		forEnvironment: fixture.forEnvironment,
 	}),
 }));
 vi.mock("./projects", () => ({
@@ -61,18 +63,32 @@ vi.mock("./settings", () => ({
 	useSettingsStore: { getState: () => ({ setOpen: fixture.closeSettings }), subscribe: () => () => {} },
 }));
 
+import { subscribeExecutionEnvironments } from "../environment-api";
+import { getEnvironments } from "../environment-registry";
 import {
 	configureProjectVisibilityPersistence,
 	hideProject,
 	useProjectVisibilityStore,
 } from "./project-visibility";
-import { initRemoteConnectionBridge, useRemoteConnectionStore } from "./remote-connection";
+import {
+	connectedRemoteStatuses,
+	initRemoteConnectionBridge,
+	recoveryForEnvironment,
+	statusForConnection,
+	statusForEnvironment,
+	useRemoteConnectionStore,
+} from "./remote-connection";
 import { resumeEnvironmentEvents } from "./session-event-boundary";
 import { claimActivation, noteUserIntent } from "./session-navigation";
-import { invalidateEnvironmentSessions, synchronizeEnvironmentSessions } from "./sessions";
+import {
+	invalidateEnvironmentModelLoads,
+	invalidateEnvironmentSessions,
+	synchronizeEnvironmentSessions,
+} from "./sessions";
 import { pushToast } from "./toasts";
 
-const environment: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "data" };
+const environment = { kind: "ssh", connectionId: "company", environmentId: "data" } as const;
+const second = { kind: "ssh", connectionId: "personal", environmentId: "data" } as const;
 beforeEach(() => {
 	vi.clearAllMocks();
 	fixture.target = null;
@@ -85,16 +101,26 @@ beforeEach(() => {
 		},
 		confirmed: () => confirmed,
 	});
+	fixture.forEnvironment.mockReturnValue({
+		listProjectDirectories: fixture.list,
+		validateProjectDirectory: fixture.validate,
+		ensureProjectTrust: fixture.trust,
+	});
+	fixture.list.mockResolvedValue([]);
 	fixture.validate.mockResolvedValue("/literal %2F [project] ");
 	fixture.trust.mockResolvedValue(true);
 	useRemoteConnectionStore.setState({
 		status: { revision: 1, state: "connected", environment, alias: "company" },
+		catalog: { epoch: "", revision: -1, records: [], lastSuccessfulConnectionId: null },
+		lastChecks: {},
+		sessionRecovery: null,
 	});
 });
 afterEach(() => {
 	const store = useRemoteConnectionStore.getState();
-	store.accept({ revision: store.status.revision + 1, state: "disconnected" });
+	store.accept({ epoch: store.status.epoch, revision: store.status.revision + 1, state: "disconnected" });
 	resumeEnvironmentEvents(environment);
+	resumeEnvironmentEvents(second);
 	if (vi.isFakeTimers()) vi.useRealTimers();
 });
 
@@ -384,6 +410,47 @@ describe("remote bridge", () => {
 		expect(useRemoteConnectionStore.getState().status.generation).toBe(2);
 		off();
 	});
+
+	it("reestablishes registrations and synchronization on bridge remount at the same revision", async () => {
+		fixture.onCatalog.mockReturnValue(() => {});
+		fixture.onStatus.mockReturnValue(() => {});
+		fixture.getCatalog.mockResolvedValue({
+			epoch: "run",
+			revision: 1,
+			records: [],
+			lastSuccessfulConnectionId: null,
+		});
+		fixture.getStatus.mockResolvedValue({
+			epoch: "run",
+			revision: 2,
+			generation: 1,
+			state: "connected",
+			environment,
+		});
+		let staleReady: (() => void) | undefined;
+		const sync = vi.mocked(synchronizeEnvironmentSessions);
+		sync.mockImplementationOnce(async (_environment, _token, ready) => {
+			staleReady = ready;
+		});
+		const off = initRemoteConnectionBridge();
+		await Promise.resolve();
+		expect(getEnvironments()).toContainEqual(environment);
+		off();
+		expect(getEnvironments()).not.toContainEqual(environment);
+		const offAgain = initRemoteConnectionBridge();
+		try {
+			await Promise.resolve();
+			assert(staleReady);
+			staleReady();
+			expect(sync).toHaveBeenCalledTimes(2);
+			expect(getEnvironments()).toContainEqual(environment);
+			expect(recoveryForEnvironment(useRemoteConnectionStore.getState(), environment)).toMatchObject({
+				state: "recovering",
+			});
+		} finally {
+			offAgain();
+		}
+	});
 });
 
 describe("remote synchronization recovery", () => {
@@ -411,6 +478,223 @@ describe("remote synchronization recovery", () => {
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(synchronizeEnvironmentSessions).toHaveBeenCalledTimes(1);
 		expect(invalidateEnvironmentSessions).toHaveBeenLastCalledWith(environment, "offline");
+	});
+});
+
+function host(
+	environment: Extract<EnvironmentRef, { kind: "ssh" }>,
+	generation: number,
+): RemoteConnectionStatus {
+	return {
+		epoch: "multi-host",
+		revision: 0,
+		state: "connected",
+		connectionId: environment.connectionId,
+		environment,
+		generation,
+		instanceId: "same-instance-id",
+	};
+}
+
+function snapshot(revision: number, ...records: RemoteConnectionStatus[]): RemoteConnectionStatus {
+	return {
+		...records.at(-1),
+		epoch: "multi-host",
+		revision,
+		state: records.at(-1)?.state ?? "disconnected",
+		connections: Object.fromEntries(records.map((record) => [record.connectionId, { ...record, revision }])),
+	};
+}
+
+describe("multi-host remote snapshots", () => {
+	beforeEach(() => {
+		useRemoteConnectionStore.setState({ status: { revision: -1, state: "disconnected" } });
+	});
+
+	it("scopes textually identical environment IDs to their saved records and never uses the projected host as a route", () => {
+		const alpha = host(environment, 7);
+		const beta = host(second, 3);
+		const complete = snapshot(1, alpha, beta);
+		expect(connectedRemoteStatuses(complete).map((row) => row.environment)).toEqual([environment, second]);
+		expect(statusForEnvironment(complete, environment).generation).toBe(7);
+		expect(statusForEnvironment(complete, second).generation).toBe(3);
+		const oldBinding = { ...environment, environmentId: "old" };
+		const missing = statusForEnvironment(complete, oldBinding);
+		expect(missing.state).toBe("disconnected");
+		expect(statusForConnection(complete, "missing")).toBe(missing);
+		expect(statusForEnvironment(beta, environment)).toBe(missing);
+		const scalar = { ...beta, connectionId: undefined };
+		expect(statusForEnvironment(scalar, second)).toBe(scalar);
+		const none = connectedRemoteStatuses({ ...complete, connections: {} });
+		expect(none).toEqual([]);
+		expect(connectedRemoteStatuses(missing)).toBe(none);
+	});
+
+	it("captures each generation from the complete map without borrowing the projected generation", () => {
+		const store = useRemoteConnectionStore.getState();
+		store.acceptCatalog({
+			epoch: "multi-host",
+			revision: 1,
+			lastSuccessfulConnectionId: null,
+			records: ["company", "personal", "untouched"].map((connectionId) => ({
+				connectionId,
+				alias: connectionId,
+				revision: 1,
+			})),
+		});
+		useRemoteConnectionStore.setState({ status: snapshot(1, host(environment, 7), host(second, 3)) });
+		expect(store.capture("company")).toEqual({ epoch: "multi-host", connectionId: "company", generation: 7 });
+		expect(store.capture("personal")).toEqual({
+			epoch: "multi-host",
+			connectionId: "personal",
+			generation: 3,
+		});
+		expect(store.capture("untouched")).toEqual({
+			epoch: "multi-host",
+			connectionId: "untouched",
+			generation: 0,
+		});
+		expect(() => store.capture("unsaved")).toThrow();
+		useRemoteConnectionStore.setState({ status: snapshot(2, { ...host(second, 3), generation: undefined }) });
+		expect(() => store.capture("personal")).toThrow();
+		useRemoteConnectionStore.setState({ status: { ...host(second, 3), generation: undefined } });
+		expect(() => store.capture("untouched")).toThrow();
+	});
+
+	it("subscribes only to attached hosts, while keeping previously observed identities for cached UI", () => {
+		const store = useRemoteConnectionStore.getState();
+		const alpha = host(environment, 7);
+		const beta = host(second, 3);
+		const offlineB = { ...beta, generation: 0, state: "disconnected" } as const;
+		const offA = vi.fn();
+		const offB = vi.fn();
+		const install = vi.fn((_api: unknown, ref: EnvironmentRef) => {
+			if (ref.kind === "local") return () => {};
+			return ref.connectionId === environment.connectionId ? offA : offB;
+		});
+		const release = subscribeExecutionEnvironments(install);
+		const installedRemotes = () =>
+			install.mock.calls.map(([, ref]) => ref).filter((ref) => ref.kind === "ssh");
+		try {
+			store.accept(snapshot(1, alpha, offlineB));
+			expect(installedRemotes()).toEqual([environment]);
+			expect(getEnvironments()).not.toContainEqual(second);
+
+			store.accept(snapshot(2, alpha, beta));
+			store.accept(snapshot(3, { ...alpha, state: "reconnecting" }, beta));
+			expect(installedRemotes()).toEqual([environment, second]);
+			expect(offA).toHaveBeenCalledOnce();
+			expect(offB).not.toHaveBeenCalled();
+			expect(getEnvironments()).toContainEqual(environment);
+			expect(getEnvironments()).toContainEqual(second);
+
+			store.accept(snapshot(4, { ...alpha, generation: 8 }, beta));
+			expect(installedRemotes()).toEqual([environment, second, environment]);
+			expect(offB).not.toHaveBeenCalled();
+		} finally {
+			release();
+		}
+	});
+
+	it("isolates summary retries, registration, and stale recovery callbacks across attachments", async () => {
+		vi.useFakeTimers();
+		const store = useRemoteConnectionStore.getState();
+		const alpha = host(environment, 7);
+		const beta = host(second, 3);
+		let staleReady: (() => void) | undefined;
+		const sync = vi.mocked(synchronizeEnvironmentSessions);
+		sync.mockRejectedValueOnce(new Error("temporary A failure"));
+		sync.mockImplementationOnce(async (_environment, _token, ready) => ready?.());
+		sync.mockImplementationOnce(async (_environment, _token, ready) => {
+			staleReady = ready;
+		});
+		store.accept(snapshot(1, alpha, beta));
+		await Promise.resolve();
+		const recovery = (env: EnvironmentRef) =>
+			recoveryForEnvironment(useRemoteConnectionStore.getState(), env);
+		const readyB = recovery(second);
+		expect(getEnvironments()).toContainEqual(environment);
+		expect(getEnvironments()).toContainEqual(second);
+		expect(recovery(environment)).toMatchObject({ state: "failed", error: "temporary A failure" });
+		expect(readyB).toEqual({ environment: second, state: "ready" });
+		store.accept(snapshot(2, alpha, { ...beta, alias: "Updated B" }));
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(sync.mock.calls.map(([env]) => env)).toEqual([environment, second, environment]);
+
+		store.accept(snapshot(3, { ...alpha, state: "reconnecting" }, beta));
+		expect(getEnvironments()).toContainEqual(environment);
+		expect(getEnvironments()).toContainEqual(second);
+		expect(recovery(environment)).toBeNull();
+		store.accept(snapshot(4, beta));
+		expect(getEnvironments()).not.toContainEqual(environment);
+		expect(getEnvironments()).toContainEqual(second);
+		expect(recovery(second)).toBe(readyB);
+		expect(invalidateEnvironmentSessions).toHaveBeenLastCalledWith(environment, "offline");
+		expect(invalidateEnvironmentModelLoads).toHaveBeenCalledExactlyOnceWith(environment);
+
+		store.accept(snapshot(5, beta, { ...alpha, generation: 8 }));
+		store.accept(snapshot(2, alpha));
+		store.accept({ ...snapshot(6, alpha), epoch: "previous-main" });
+		assert(staleReady);
+		staleReady();
+		expect(recovery(environment)).toEqual({ environment, state: "recovering" });
+		expect(recovery(second)).toBe(readyB);
+		expect(sync.mock.calls.map(([env]) => env)).toEqual([environment, second, environment, environment]);
+	});
+
+	it("keeps a picker bound to its chosen host when another attachment changes, and rejects results from an old attachment", async () => {
+		const store = useRemoteConnectionStore.getState();
+		const alpha = host(environment, 7);
+		const beta = host(second, 3);
+		store.accept(snapshot(1, alpha, beta));
+		expect(() => store.beginProjectEntry()).toThrow("Select a remote environment first");
+		const entry = store.beginProjectEntry(second.connectionId);
+		store.accept(snapshot(2, beta, { ...alpha, generation: 8 }));
+		expect(entry.isConnected(useRemoteConnectionStore.getState().status)).toBe(true);
+		await entry.listDirectories("/same");
+		expect(fixture.list).toHaveBeenCalledWith({ path: "/same" });
+		expect(fixture.forEnvironment).toHaveBeenCalledExactlyOnceWith(second);
+		let finish!: (directories: []) => void;
+		fixture.list.mockReturnValueOnce(
+			new Promise<[]>((resolve) => {
+				finish = resolve;
+			}),
+		);
+		const oldListing = entry.listDirectories("/same");
+		store.accept(snapshot(3, { ...alpha, generation: 8 }, { ...beta, generation: 4 }));
+		finish([]);
+		await expect(oldListing).rejects.toThrow("Connect the remote environment first");
+		expect(entry.isConnected(useRemoteConnectionStore.getState().status)).toBe(false);
+		await entry.submit("/same");
+		expect(fixture.validate).not.toHaveBeenCalled();
+	});
+
+	it("keeps B's foreground trust pending through A disconnect and restores only B's same-path project", async () => {
+		const store = useRemoteConnectionStore.getState();
+		const alpha = host(environment, 7);
+		const beta = host(second, 3);
+		const path = "/same";
+		const cwdA = environmentEntityKey(environment, path);
+		const cwdB = environmentEntityKey(second, path);
+		await hideProject(cwdA);
+		await hideProject(cwdB);
+		fixture.validate.mockResolvedValueOnce(path);
+		let finish!: (trusted: boolean) => void;
+		fixture.trust.mockReturnValueOnce(
+			new Promise<boolean>((resolve) => {
+				finish = resolve;
+			}),
+		);
+		store.accept(snapshot(1, beta, alpha));
+		const opening = store.beginProjectEntry(second.connectionId).submit(path);
+		await vi.waitFor(() => expect(fixture.target).toBe(cwdB));
+		store.accept(snapshot(2, beta, { ...alpha, state: "disconnected" }));
+		expect(fixture.target).toBe(cwdB);
+		finish(true);
+		await opening;
+		expect(fixture.forEnvironment).toHaveBeenCalledExactlyOnceWith(second);
+		expect(useProjectVisibilityStore.getState().hiddenProjects).toEqual([cwdA]);
+		expect(fixture.draft).toHaveBeenCalledWith(cwdB, second);
 	});
 });
 

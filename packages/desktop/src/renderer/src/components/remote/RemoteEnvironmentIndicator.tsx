@@ -1,10 +1,12 @@
-import { type EnvironmentRef, sameEnvironment } from "@percho/shared";
-import { useState } from "react";
+import type { EnvironmentRef } from "@percho/shared";
+import { useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useT } from "../../i18n";
 import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
 import { useChannelNavigation } from "../../stores/channel-navigation";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { statusForEnvironment, useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useLocalSettingsStore } from "../../stores/settings";
+import { pushToast } from "../../stores/toasts";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import type { SidebarSessionPaging } from "../sidebar/SidebarSessionList";
 import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
@@ -12,7 +14,7 @@ import { Tooltip } from "../ui/Tooltip";
 import { RemoteCloudIcon, type RemoteCloudState } from "./RemoteCloudIcon";
 import { remoteAvailability } from "./remote-availability";
 
-/** 远端归属不会随断线消失；侧栏仅在非正常状态提供目录详情，不跳转设置。 */
+/** 远端归属不会随断线消失；目录重读与 SSH 重新连接是不同操作。 */
 export function RemoteEnvironmentIndicator({
 	environment,
 	directory,
@@ -23,28 +25,37 @@ export function RemoteEnvironmentIndicator({
 	projectLabel?: string;
 }) {
 	const t = useT();
-	const status = useRemoteConnectionStore((state) => state.status);
-	const recovery = useRemoteConnectionStore((state) => state.sessionRecovery);
+	const store = useRemoteConnectionStore(
+		useShallow(({ status, sessionRecovery, sessionRecoveries, catalog }) => ({
+			status,
+			sessionRecovery,
+			sessionRecoveries,
+			records: catalog.records,
+		})),
+	);
 	const connectionPanelOpen = useLocalSettingsStore((state) => state.open && state.category === "remote");
-	const records = useRemoteConnectionStore((state) => state.catalog.records);
+	const { records } = store;
 	const sidebarMode = useChannelNavigation((state) => state.sidebarMode);
 	const collapsed = useUiPreferencesStore((state) => state.sidebarCollapsed);
 	const [hint, setHint] = useState(false);
+	const connecting = useRef(false);
+	const [starting, setStarting] = useState(false);
 	// 扫描快照属于环境，不能把它当作这个项目正在请求的证据。
 	const progressStart = directory?.loading ? directory.loadingStartedAt : undefined;
 	const delayedProgress = useDelayedCatalogActivity(progressStart);
 	if (environment.kind !== "ssh") return null;
-	const record = records.find(
-		(item) =>
-			item.connectionId === environment.connectionId &&
-			item.binding?.environmentId === environment.environmentId,
-	);
-	const current = !!status.environment && sameEnvironment(status.environment, environment);
-	const alias = record?.alias ?? (current ? status.alias : undefined);
+	const boundRecord = (items: typeof records) =>
+		items.find(
+			(item) =>
+				item.connectionId === environment.connectionId &&
+				item.binding?.environmentId === environment.environmentId,
+		);
+	const record = boundRecord(records);
+	const current = statusForEnvironment(store.status, environment);
+	const alias = record?.alias ?? (current.environment ? current.alias : undefined);
 	const availability = remoteAvailability(
-		status,
-		recovery,
-		record || current ? environment.connectionId : undefined,
+		store,
+		record || current.environment ? environment.connectionId : undefined,
 		environment,
 	);
 	const { online } = availability;
@@ -63,7 +74,52 @@ export function RemoteEnvironmentIndicator({
 		.filter(Boolean)
 		.join("\n");
 	let action: { label: string; onClick: () => void; disabled?: boolean } | undefined;
-	if (directory && online) {
+	if (directory && record && availability.status?.targetConfirmation) {
+		action = {
+			label: t("remote.ux.details"),
+			onClick: () => useLocalSettingsStore.getState().openRemoteManagement(environment),
+		};
+	} else if (
+		directory &&
+		record &&
+		cloud === "offline" &&
+		availability.failure?.errorKind === "network" &&
+		!availability.online &&
+		!availability.pending
+	) {
+		action = {
+			label: t("remote.ux.reconnect"),
+			disabled: starting,
+			onClick: async () => {
+				const latest = useRemoteConnectionStore.getState();
+				const target = remoteAvailability(latest, record.connectionId, environment);
+				if (
+					connecting.current ||
+					!boundRecord(latest.catalog.records) ||
+					target.online ||
+					target.pending ||
+					target.failure?.errorKind !== "network"
+				)
+					return;
+				try {
+					connecting.current = true;
+					setStarting(true);
+					await latest.connect(record.connectionId);
+				} catch {
+					// A failed attempt already publishes its status; only a rejected command needs another notice.
+					const after = remoteAvailability(
+						useRemoteConnectionStore.getState(),
+						record.connectionId,
+						environment,
+					);
+					if (after.status?.revision === target.status?.revision) pushToast("warning", "remote.error");
+				} finally {
+					connecting.current = false;
+					setStarting(false);
+				}
+			},
+		};
+	} else if (directory && online) {
 		const issues = (directory.diagnostics?.errors ?? 0) > 0;
 		const unconfirmed = directory.hasSnapshot === false;
 		if (directory.error || issues || directory.partial || delayedProgress || unconfirmed) {

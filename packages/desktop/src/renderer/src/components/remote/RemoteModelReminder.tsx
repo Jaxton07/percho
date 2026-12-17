@@ -2,6 +2,7 @@ import { type EnvironmentRef, sameEnvironment } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { useT } from "../../i18n";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { getSettingsStore } from "../../stores/settings";
 import "./remote-model-reminder.css";
@@ -14,7 +15,9 @@ type ReminderTarget = {
 };
 
 function isCurrent({ environment, epoch, generation, instanceId }: ReminderTarget) {
-	const { status, catalog } = useRemoteConnectionStore.getState();
+	const state = useRemoteConnectionStore.getState();
+	const status = statusForEnvironment(state.status, environment);
+	const { catalog } = state;
 	return (
 		status.state === "connected" &&
 		status.epoch === epoch &&

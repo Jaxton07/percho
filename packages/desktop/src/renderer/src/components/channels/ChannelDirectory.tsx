@@ -2,6 +2,7 @@ import { type EnvironmentRef, environmentKey, LOCAL_ENVIRONMENT, sameEnvironment
 import { useEffect, useState } from "react";
 import { useT } from "../../i18n";
 import { environmentLabel } from "../../lib/environment-label";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
@@ -37,8 +38,7 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 	const label = (ref: EnvironmentRef) =>
 		environmentLabel(ref, records, t("channels.local"), t("remote.unavailableEnvironment"));
 	const online = (ref: EnvironmentRef) =>
-		ref.kind === "local" ||
-		(status.state === "connected" && !!status.environment && sameEnvironment(ref, status.environment));
+		ref.kind === "local" || statusForEnvironment(status, ref).state === "connected";
 	const environments: EnvironmentRef[] = [
 		LOCAL_ENVIRONMENT,
 		...records.flatMap((record): EnvironmentRef[] =>

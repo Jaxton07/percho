@@ -1,6 +1,11 @@
-import { environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
+import { environmentEntityRef, environmentKey } from "@percho/shared";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
+import {
+	catalogEnvironmentSource,
+	useCatalogEnvironmentLinks,
+	useCatalogEnvironmentWatches,
+} from "../../lib/catalog-environment-links";
 import { getDailyDirectoriesRevision, getDailyDirsCached, onDailyDirectoriesChanged } from "../../lib/daily";
 import { deriveProjects } from "../../lib/project-list";
 import {
@@ -13,13 +18,7 @@ import { sidebarProjectCandidates, sidebarProjectSummaries } from "../../lib/sid
 import { useLocalSessionsStore } from "../../stores/local-sessions";
 import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import {
-	catalogConnection,
-	catalogConnectionKey,
-	catalogQueryFacts,
-	useSessionCatalogStore,
-} from "../../stores/session-catalog";
+import { catalogQueryFacts, useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 import { useSidebarProjectOrderStore } from "../../stores/sidebar-project-order";
 
@@ -38,17 +37,7 @@ export function usePagedSidebar(input: {
 		getDailyDirectoriesRevision,
 		getDailyDirectoriesRevision,
 	);
-	const connectedEnvironment = useRemoteConnectionStore((s) =>
-		s.status.state === "connected" && s.status.environment ? environmentKey(s.status.environment) : undefined,
-	);
-	const connection = useRemoteConnectionStore((s) => catalogConnectionKey(s.status));
-	const watchedEnvironments = useMemo(
-		() =>
-			environments.filter(
-				(environment) => environment.kind === "local" || environmentKey(environment) === connectedEnvironment,
-			),
-		[environments, connectedEnvironment],
-	);
+	const { online: watchedEnvironments, links } = useCatalogEnvironmentLinks(environments);
 	const hiddenProjects = useProjectVisibilityStore((s) => s.hiddenProjects);
 	const projectOrder = useSidebarProjectOrderStore((s) => s.order);
 	const catalogs = useSessionCatalogStore((s) => s.byEnvironment);
@@ -65,28 +54,22 @@ export function usePagedSidebar(input: {
 	useEffect(() => {
 		useSessionCatalogStore.getState().retainSidebarSearch(search);
 	}, [search]);
-	useEffect(() => useSessionCatalogStore.getState().watch(LOCAL_ENVIRONMENT), []);
-	useEffect(() => {
-		const environment = watchedEnvironments.find((entry) => entry.kind === "ssh");
-		if (environment)
-			return useSessionCatalogStore.getState().watch(
-				environment,
-				catalogConnection(environment, connection, () => useRemoteConnectionStore.getState().status),
-			);
-	}, [watchedEnvironments, connection]);
+	useCatalogEnvironmentWatches(watchedEnvironments, links);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: catalog and pending changes request a new observation
 	useEffect(() => {
 		const stop = watchedEnvironments.map((environment) =>
-			useSessionCatalogStore.getState().verifyReferences(
-				environment,
-				input.pinnedSessions,
-				catalogConnection(environment, connection, () => useRemoteConnectionStore.getState().status),
-			),
+			useSessionCatalogStore
+				.getState()
+				.verifyReferences(
+					environment,
+					input.pinnedSessions,
+					catalogEnvironmentSource(environment, links[environmentKey(environment)]),
+				),
 		);
 		return () => {
 			for (const off of stop) off();
 		};
-	}, [watchedEnvironments, connection, input.pinnedSessions, referenceVersion, pending]);
+	}, [watchedEnvironments, links, input.pinnedSessions, referenceVersion, pending]);
 	const candidates = useMemo(() => {
 		const sessions = sidebarProjectCandidates(catalogs, known, memory, pending, input.pinnedSessions);
 		const excluded = input.excludedSessions;
@@ -119,8 +102,8 @@ export function usePagedSidebar(input: {
 			const facts = catalogQueryFacts(
 				catalogs[key],
 				sidebarCatalogQuery(cwd, search),
-				environment.kind === "local" || key === connectedEnvironment,
-				environment.kind === "ssh" ? connection : undefined,
+				environment.kind === "local" || Object.hasOwn(links, key),
+				links[key],
 			);
 			return !hideSidebarCatalogGroup(
 				search,
@@ -151,8 +134,7 @@ export function usePagedSidebar(input: {
 		hiddenProjects,
 		projectOrder,
 		dailyRevision,
-		connectedEnvironment,
-		connection,
+		links,
 		memory,
 		search,
 		candidates,

@@ -8,14 +8,10 @@ import { RemoteModal } from "./RemoteModal";
 
 export function RemoteAddDialog({
 	aliasesSaved,
-	busy,
-	slotKey,
 	onClose,
 	onSave,
 }: {
 	aliasesSaved: string[];
-	busy: boolean;
-	slotKey: string;
 	onClose: () => void;
 	onSave: (alias: string) => Promise<void>;
 }) {
@@ -33,8 +29,6 @@ export function RemoteAddDialog({
 	const [error, setError] = useState("");
 	const sequence = useRef(0);
 	const focusedCandidates = useRef(false);
-	const originalSlot = useRef(slotKey);
-	const unavailable = busy || slotKey !== originalSlot.current;
 	const refresh = useCallback(() => {
 		const id = ++sequence.current;
 		setLoading(true);
@@ -70,7 +64,7 @@ export function RemoteAddDialog({
 		}
 	}, [manual, loaded]);
 	const submit = async () => {
-		if (saving || unavailable || !selected.trim()) return;
+		if (saving || !selected.trim()) return;
 		setSaving(true);
 		setError("");
 		try {
@@ -140,7 +134,7 @@ export function RemoteAddDialog({
 					<button
 						type="button"
 						className="remote-primary"
-						disabled={!selected.trim() || unavailable || saving || aliasesSaved.includes(selected.trim())}
+						disabled={!selected.trim() || saving || aliasesSaved.includes(selected.trim())}
 						onClick={() => void submit()}
 					>
 						{saving ? t("remote.ux.saving") : t("remote.ux.addConnect")}
@@ -206,11 +200,6 @@ export function RemoteAddDialog({
 									: ""}
 					</p>
 				</>
-			)}
-			{unavailable && (
-				<p role="status" className="remote-note">
-					{t("remote.ux.busyHint")}
-				</p>
 			)}
 			{error && <RemoteActionError message={error} />}
 		</RemoteModal>
