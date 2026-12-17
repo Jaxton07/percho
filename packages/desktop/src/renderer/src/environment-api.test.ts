@@ -116,16 +116,18 @@ const fixture = vi.hoisted(() => {
 			getPendingInteractions: vi.fn(
 				async (): Promise<unknown> => ({ revision: 0, permissions: [], dialogs: [], trust: [] }),
 			),
-			getLoadedSessions: vi.fn(async () => [
-				{
-					meta,
-					sequence: 0,
-					permissionMode: "default",
-					pendingMessages: [],
-					streaming: false,
-					compacting: false,
-				},
-			]),
+			getLoadedSessions: vi.fn(
+				async (): Promise<import("@percho/shared").LoadedSessionSummary[]> => [
+					{
+						meta,
+						sequence: 0,
+						permissionMode: "default",
+						pendingMessages: [],
+						streaming: false,
+						compacting: false,
+					},
+				],
+			),
 			getFollowUpMessages: vi.fn(async () => []),
 			getTodos: vi.fn(async () => []),
 			getPermissionMode: vi.fn(async () => "default"),
@@ -875,6 +877,7 @@ describe("图片引用的执行环境边界", () => {
 			...rawBaseline,
 			transcript: {
 				...rawBaseline.transcript,
+				subagents: [run],
 				messages: [
 					{ kind: "subagent" as const, id: "/same", runs: [run], timestamp: 1 },
 					{
@@ -916,6 +919,7 @@ describe("图片引用的执行环境边界", () => {
 				images: [scopedImage],
 			},
 		]);
+		expect(result.transcript.subagents).toEqual([scopedRun]);
 		expect(result.transcript.streaming).toEqual({
 			...baseline.transcript.streaming,
 			subagentRuns: [scopedRun],
@@ -1420,6 +1424,102 @@ describe("session ownership through the actual renderer execution boundary", () 
 			expect(fixture.remote.markSessionHistoryReady).toHaveBeenCalledTimes(active && !sameInstance ? 2 : 1);
 		},
 	);
+	it("opens a live child on SSH even after progress updates its history card", async () => {
+		const api = getExecutionApi(remote);
+		const parent = await api.openSession({ filePath: environmentEntityKey(remote, "/same/history.jsonl") });
+		useSessionsStore.setState({ sessions: [parent], activeSessionId: parent.sessionId });
+		fixture.remote.openSession.mockClear();
+		const childFile = "/agent/sessions-subagents/project/child.jsonl";
+		const scopedFile = environmentEntityKey(remote, childFile);
+		const child = { ...parent, cwd: "/same", sessionId: "child", sessionFile: childFile, readOnly: true };
+		const run = { shortId: "A1", parentSessionId: "same-id", agent: "scout", status: "running" as const };
+		useTranscriptStore.setState({
+			bySession: {
+				[parent.sessionId]: {
+					...emptyTranscript(),
+					pendingPermissions: [],
+					pendingDialogs: [],
+					messages: [
+						{
+							kind: "subagent",
+							id: "card",
+							timestamp: 1,
+							runs: [{ ...run, key: "A1", sessionFile: scopedFile }],
+						},
+					],
+				},
+			},
+		});
+		disposers.push(
+			api.onEvent(({ sessionId, event }) => useTranscriptStore.getState().applyEvent(sessionId, event)),
+		);
+		const rawRun = { ...run, sessionFile: childFile };
+		for (const cb of fixture.remote.events)
+			cb({ sessionId: "same-id", event: { type: "subagent_update", runs: [rawRun] } });
+		const transcript = useTranscriptStore.getState().bySession[parent.sessionId];
+		const card = transcript?.messages[0];
+		if (card?.kind !== "subagent" || !card.runs[0]?.sessionFile) throw new Error("Missing child card");
+		const baseline = await fixture.remote.getSessionBaseline();
+		fixture.remote.getSessionBaseline.mockResolvedValueOnce({ ...baseline, meta: child });
+		fixture.remote.openSession.mockResolvedValueOnce(child);
+		const result = await useSessionsStore.getState().openSubagentSession(card.runs[0].sessionFile);
+		expect(result).toMatchObject({
+			ok: true,
+			latest: true,
+			meta: { sessionFile: scopedFile, readOnly: true },
+		});
+		expect(fixture.remote.verifySessionCatalog).toHaveBeenCalledExactlyOnceWith({
+			references: [{ sessionFile: childFile }],
+		});
+		expect(fixture.remote.openSession).toHaveBeenCalledExactlyOnceWith({ filePath: childFile });
+		expect(fixture.local.openSession).not.toHaveBeenCalled();
+		expect(transcript?.subagents).toEqual([{ ...run, sessionFile: scopedFile }]);
+		expect(rawRun.sessionFile).toBe(childFile);
+	});
+
+	it.each(["reconnected panel", "history page"])("opens a child from the SSH %s", async (source) => {
+		const api = getExecutionApi(remote);
+		const [summary] = await fixture.remote.getLoadedSessions();
+		if (!summary) throw new Error("Missing loaded parent");
+		const parentId = environmentEntityKey(remote, summary.meta.sessionId);
+		const childFile = "/agent/sessions-subagents/project/child.jsonl";
+		const run = {
+			shortId: "A1",
+			parentSessionId: "same-id",
+			agent: "scout",
+			status: "running" as const,
+			sessionFile: childFile,
+		};
+		let file: string | undefined;
+		if (source === "reconnected panel") {
+			fixture.remote.getLoadedSessions.mockResolvedValueOnce([{ ...summary, subagents: [run] }]);
+			const generation = invalidateEnvironmentSessions(remote);
+			await synchronizeEnvironmentSessions(remote, generation);
+			file = useTranscriptStore.getState().bySession[parentId]?.subagents?.[0]?.sessionFile;
+		} else {
+			fixture.remote.getSessionHistoryPage.mockResolvedValueOnce({
+				messages: [
+					{ kind: "subagent", id: "card", timestamp: 1, runs: [{ ...run, key: "A1", status: "done" }] },
+				],
+			});
+			const page = await api.getSessionHistoryPage({ sessionId: parentId, cursor: "previous-page" });
+			const card = page.messages[0];
+			file = card?.kind === "subagent" ? card.runs[0]?.sessionFile : undefined;
+		}
+		if (!file) throw new Error("Missing child navigation target");
+		const child = { ...summary.meta, sessionId: "child", sessionFile: childFile, readOnly: true };
+		const baseline = await fixture.remote.getSessionBaseline();
+		fixture.remote.getSessionBaseline.mockResolvedValueOnce({ ...baseline, meta: child });
+		fixture.remote.openSession.mockResolvedValueOnce(child);
+		const result = await useSessionsStore.getState().openSubagentSession(file);
+		expect(result).toMatchObject({
+			ok: true,
+			meta: { sessionId: environmentEntityKey(remote, "child"), readOnly: true },
+		});
+		expect(fixture.remote.openSession).toHaveBeenCalledExactlyOnceWith({ filePath: childFile });
+		expect(fixture.local.openSession).not.toHaveBeenCalled();
+	});
+
 	it("keeps nested subagent navigation scoped but preserves arbitrary tool content", async () => {
 		let received: unknown;
 		const off = getExecutionApi(remote).onEvent((event) => {

@@ -48,7 +48,6 @@ import type {
 	RemoteRecordCommand,
 	RemoteRemoveCommand,
 	RemoteStartupAutoConnectCommand,
-	RemoteSwitchCommand,
 	RemoteTokenCommand,
 	SshAliasDiscovery,
 	SshPreflight,
@@ -1238,13 +1237,6 @@ export const REMOTE_CHANNELS = {
 		"remote:reconnect",
 		"desktop",
 	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
-	remoteSwitch: ch(
-		"remote:switch",
-		"desktop",
-	)<RemoteSwitchCommand, RemoteConnectionStatus>({
-		...remoteRecordRules,
-		currentConnectionId: input.id,
-	}),
 	remoteDisconnect: ch(
 		"remote:disconnect",
 		"desktop",

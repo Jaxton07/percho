@@ -88,10 +88,6 @@ export function registerIpc(
 			trust.resetDecline();
 			return remoteConnectionManager.reconnect(command);
 		},
-		remoteSwitch: (command) => {
-			trust.resetDecline();
-			return remoteConnectionManager.switchConnection(command);
-		},
 	});
 	registerSessionsIpc(backend);
 	registerSettingsIpc(backend);

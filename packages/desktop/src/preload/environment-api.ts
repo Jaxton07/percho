@@ -24,17 +24,24 @@ export function eventBelongsTo(source: unknown, environment: EnvironmentRef): bo
 /** Derived from the same tables as the legacy API; no extra business channel or reflective proxy. */
 export function createEnvironmentApi(ipc: EnvironmentIpc, environment: EnvironmentRef): EnvironmentApi {
 	const bound = environmentRef(environment);
-	const gate = installRemoteEventGate(ipc, bound.kind === "ssh");
+	const gate = installRemoteEventGate(ipc);
+	if (bound.kind === "ssh") gate.prime(bound);
 	const invoke = Object.fromEntries(
 		Object.entries(CHANNEL_TABLE)
 			.filter(([, def]) => def.scope === "environment")
 			.map(([key, def]) => [
 				key,
 				(args: unknown) => {
-					const send = () => ipc.invoke(def.channel, environmentInvocation(bound, args));
-					// GC belongs to the observed generation; never queue it behind readiness.
+					// GC already carries its observed generation in args; never queue it behind readiness.
 					const gc = key === "closeSession" && (args as { intent?: unknown } | null)?.intent === "gc";
-					return bound.kind === "local" || gc ? send() : gate.ready().then(send);
+					if (bound.kind === "local" || gc)
+						return ipc.invoke(def.channel, environmentInvocation(bound, args));
+					// Snapshot reads can wait for subscription bootstrapping; writes must use the observed attachment.
+					return gate.whenReady(
+						bound,
+						(remoteBoundary) => ipc.invoke(def.channel, environmentInvocation(bound, args, remoteBoundary)),
+						def.operation === "read",
+					);
 				},
 			]),
 	);
@@ -44,13 +51,13 @@ export function createEnvironmentApi(ipc: EnvironmentIpc, environment: Environme
 			.map(([key, def]) => [
 				key,
 				(cb: (payload: unknown) => void) => {
-					if (bound.kind === "ssh") gate.prime();
 					const listener: Listener = (_event, payload, source, metadata) => {
 						if (eventBelongsTo(source, bound) && (bound.kind === "local" || gate.allows(bound, metadata))) {
 							cb(payload);
 						}
 					};
 					ipc.on(def.channel, listener);
+					if (bound.kind === "ssh") gate.prime(bound, true);
 					return () => ipc.removeListener(def.channel, listener);
 				},
 			]),

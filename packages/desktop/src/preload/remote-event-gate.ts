@@ -1,10 +1,11 @@
 import {
 	CHANNEL_TABLE,
 	type EnvironmentRef,
+	environmentKey,
 	environmentRef,
 	REMOTE_ROUTE_OFFLINE,
+	type RemoteEventBoundary,
 	SUBSCRIPTION_TABLE,
-	sameEnvironment,
 } from "@percho/shared";
 
 type Listener = (event: unknown, payload: unknown, source?: unknown, metadata?: unknown) => void;
@@ -14,138 +15,157 @@ export interface EnvironmentIpc {
 	removeListener(channel: string, listener: Listener): unknown;
 }
 
+type SshEnvironment = Extract<EnvironmentRef, { kind: "ssh" }>;
 type Gate = {
-	allows: (environment: EnvironmentRef, metadata: unknown) => boolean;
-	prime: () => void;
-	ready: () => Promise<void>;
+	allows: (environment: SshEnvironment, metadata: unknown) => boolean;
+	prime: (environment: SshEnvironment, force?: boolean) => void;
+	whenReady: <T>(
+		environment: SshEnvironment,
+		send: (boundary: RemoteEventBoundary) => Promise<T>,
+		waitForRefresh: boolean,
+	) => Promise<T>;
 };
+type Snapshot = { epoch: string; revision: number; routes: Map<string, RemoteEventBoundary> };
 const gates = new WeakMap<EnvironmentIpc, Gate>();
 
-/** One status observer and baseline per IPC instance, installed before exposing the API. */
-export function installRemoteEventGate(ipc: EnvironmentIpc, queryBaseline = true): Gate {
-	const existing = gates.get(ipc);
-	if (existing) {
-		if (queryBaseline) void existing.ready().catch(() => {});
-		return existing;
-	}
-	let status: unknown;
-	let pending: { promise: Promise<void>; resolve: () => void } | undefined;
-	const validStatus = (value: unknown) => {
-		if (!value || typeof value !== "object") return false;
-		const current = value as Record<string, unknown>;
+function record(value: unknown): value is Record<string, unknown> {
+	return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function version(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readSnapshot(value: unknown): Snapshot | undefined {
+	if (!record(value) || typeof value.epoch !== "string" || !value.epoch || !version(value.revision)) return;
+	const { epoch, revision, connections } = value;
+	const routes = new Map<string, RemoteEventBoundary>();
+	const addRoute = (candidate: unknown, connectionId: unknown) => {
 		if (
-			!["disconnected", "checking", "connecting", "stopping", "reconnecting", "connected", "error"].includes(
-				current.state as string,
-			)
+			!record(candidate) ||
+			candidate.state !== "connected" ||
+			candidate.connectionId !== connectionId ||
+			candidate.epoch !== epoch ||
+			!version(candidate.generation)
 		)
 			return false;
-		if (current.state !== "connected") return true;
 		try {
-			const environment = environmentRef(current.environment);
-			return environment.kind === "ssh" && environment.connectionId === current.connectionId;
+			const environment = environmentRef(candidate.environment);
+			if (environment.kind !== "ssh" || environment.connectionId !== connectionId) return false;
+			routes.set(environmentKey(environment), { epoch, generation: candidate.generation });
+			return true;
 		} catch {
 			return false;
 		}
 	};
-	const validEnvelope = (value: unknown): value is Record<string, unknown> => {
-		if (!value || typeof value !== "object") return false;
-		const candidate = value as Record<string, unknown>;
-		return (
-			typeof candidate.epoch === "string" &&
-			!!candidate.epoch &&
-			Number.isSafeInteger(candidate.generation) &&
-			(candidate.generation as number) >= 0 &&
-			Number.isSafeInteger(candidate.revision) &&
-			validStatus(value)
-		);
-	};
-	const accept = (next: unknown): boolean => {
-		if (!validEnvelope(next)) return false;
-		const candidate = next;
-		if (status && typeof status === "object") {
-			const previous = status as Record<string, unknown>;
-			if (
-				candidate.epoch !== previous.epoch ||
-				(candidate.revision as number) <= (previous.revision as number)
-			)
-				return false;
+	if (connections !== undefined) {
+		if (!record(connections)) return;
+		// A full snapshot replaces the set of routes. Malformed entries are unavailable, not carried forward.
+		for (const [id, candidate] of Object.entries(connections)) addRoute(candidate, id);
+	} else {
+		if (!version(value.generation)) return;
+		if (value.state === "connected") {
+			if (!addRoute(value, value.connectionId)) return;
+		} else if (
+			typeof value.state !== "string" ||
+			!["disconnected", "checking", "connecting", "stopping", "reconnecting", "error"].includes(value.state)
+		) {
+			return;
 		}
+	}
+	return { epoch, revision, routes };
+}
+
+const offline = () =>
+	new Error(`${REMOTE_ROUTE_OFFLINE} Remote environment is not connected or its identity has changed`);
+
+/** One status observer per IPC instance; readiness queries and waiters belong to the bound environment. */
+export function installRemoteEventGate(ipc: EnvironmentIpc): Gate {
+	const existing = gates.get(ipc);
+	if (existing) return existing;
+
+	let status: Snapshot | undefined;
+	const pending = new Map<
+		string,
+		{ promise: Promise<RemoteEventBoundary>; resolve: (boundary: RemoteEventBoundary) => void }
+	>();
+	const accept = (next: Snapshot) => {
+		if (status && (next.epoch !== status.epoch || next.revision <= status.revision)) return false;
 		status = next;
 		return true;
 	};
-	const connected = () => validStatus(status) && (status as Record<string, unknown>).state === "connected";
-	const refresh = () => {
-		if (pending) return pending.promise;
-		let resolve!: () => void;
+	const refresh = (key: string) => {
+		const previous = pending.get(key);
+		if (previous) return previous.promise;
+		let resolve!: (boundary: RemoteEventBoundary) => void;
 		let reject!: (error: unknown) => void;
-		const promise = new Promise<void>((done, fail) => {
+		const promise = new Promise<RemoteEventBoundary>((done, fail) => {
 			resolve = done;
 			reject = fail;
 		});
 		const request = { promise, resolve };
-		pending = request;
+		pending.set(key, request);
 		void ipc.invoke(CHANNEL_TABLE.remoteGetStatus.channel, undefined).then(
 			(baseline) => {
-				if (pending !== request) return;
-				const accepted = accept(baseline);
-				const current = status as Record<string, unknown> | undefined;
-				pending = undefined;
-				if (
-					accepted ||
-					(validEnvelope(baseline) &&
-						current &&
-						baseline.epoch === current.epoch &&
-						(baseline.revision as number) <= (current.revision as number))
-				) {
-					if (connected()) resolve();
-					else reject(new Error(`${REMOTE_ROUTE_OFFLINE} Remote environment is not connected`));
-				} else reject(new Error("Invalid remote status baseline"));
+				if (pending.get(key) !== request) return;
+				pending.delete(key);
+				const next = readSnapshot(baseline);
+				// A newer snapshot may already have arrived through another target's query or the observer.
+				if (!next || (!accept(next) && next.epoch !== status?.epoch)) {
+					reject(new Error("Invalid remote status baseline"));
+					return;
+				}
+				const route = status?.routes.get(key);
+				if (route) resolve(route);
+				else reject(offline());
 			},
 			(error) => {
-				if (pending !== request) return;
-				pending = undefined;
+				if (pending.get(key) !== request) return;
+				pending.delete(key);
 				reject(error);
 			},
 		);
 		return promise;
 	};
+	const matches = (key: string, boundary: unknown) => {
+		const route = status?.routes.get(key);
+		return (
+			!!route &&
+			record(boundary) &&
+			route.epoch === boundary.epoch &&
+			route.generation === boundary.generation
+		);
+	};
 	const gate: Gate = {
-		prime() {
-			void refresh().catch(() => {});
+		prime(environment, force) {
+			const key = environmentKey(environment);
+			if (force || !status?.routes.has(key)) void refresh(key).catch(() => {});
 		},
-		ready() {
-			if (pending) return pending.promise;
-			return connected() ? Promise.resolve() : refresh();
+		whenReady(environment, send, waitForRefresh) {
+			const key = environmentKey(environment);
+			const observed = status?.routes.get(key);
+			// A mutation submitted while offline must not wait for and acquire a different attachment.
+			if (!waitForRefresh && !observed) return Promise.reject(offline());
+			const fresh = waitForRefresh ? pending.get(key)?.promise : undefined;
+			return (fresh ?? (observed ? Promise.resolve(observed) : refresh(key))).then((boundary) => {
+				if (!matches(key, boundary)) throw offline();
+				return send(boundary);
+			});
 		},
 		allows(environment, metadata) {
-			if (!status || typeof status !== "object" || !metadata || typeof metadata !== "object") return false;
-			const current = status as Record<string, unknown>;
-			const boundary = metadata as Record<string, unknown>;
-			if (
-				current.state !== "connected" ||
-				typeof current.epoch !== "string" ||
-				typeof current.generation !== "number" ||
-				current.epoch !== boundary.epoch ||
-				current.generation !== boundary.generation ||
-				environment.kind !== "ssh" ||
-				current.connectionId !== environment.connectionId
-			)
-				return false;
-			try {
-				return sameEnvironment(current.environment as EnvironmentRef, environment);
-			} catch {
-				return false;
-			}
+			return matches(environmentKey(environment), metadata);
 		},
 	};
 	gates.set(ipc, gate);
-	ipc.on(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel, (_event, next) => {
-		if (accept(next) && connected() && pending) {
-			const request = pending;
-			pending = undefined;
-			request.resolve();
+	ipc.on(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel, (_event, value) => {
+		const next = readSnapshot(value);
+		if (!next || !accept(next)) return;
+		for (const [key, request] of pending) {
+			const route = next.routes.get(key);
+			if (!route) continue;
+			pending.delete(key);
+			request.resolve(route);
 		}
 	});
-	if (queryBaseline) gate.prime();
 	return gate;
 }

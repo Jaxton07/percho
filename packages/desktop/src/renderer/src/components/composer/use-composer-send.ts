@@ -24,6 +24,7 @@ import {
 	takeDraft,
 	useDraftStore,
 } from "../../stores/drafts";
+import { notifyConversationSend } from "../../stores/session-reading-position";
 import { selectTargetModel, useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
@@ -217,6 +218,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 					: useTranscriptStore
 							.getState()
 							.appendOptimisticUser(sessionId, { text: content, images: draft.images, document });
+			if (useSessionsStore.getState().activeSessionId === sessionId) notifyConversationSend(sessionId);
 			await getExecutionApi(sessionId).prompt({
 				sessionId,
 				text: content,

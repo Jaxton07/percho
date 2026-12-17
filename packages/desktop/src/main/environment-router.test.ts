@@ -39,7 +39,7 @@ describe("bound environment execution through the public API", () => {
 				}),
 		);
 		router.registerLocal(CHANNEL_TABLE.exportSession.channel, local);
-		router.attach(remote, { invoke: remoteInvoke }, { epoch: "main", generation: 1 });
+		router.attach(remote, { invoke: remoteInvoke }, { epoch: status.epoch, generation: status.generation });
 		const ipc = {
 			invoke: async (channel: string, args: unknown) =>
 				channel === CHANNEL_TABLE.remoteGetStatus.channel
@@ -101,9 +101,9 @@ describe("bound environment execution through the public API", () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 
-	it("binds an immutable copy and does not allow replacing local or attaching a second remote", async () => {
+	it("binds an immutable copy and rejects replacing local or duplicating the exact remote", async () => {
 		const router = new EnvironmentRouter();
-		const mutable = { kind: "ssh" as const, connectionId: "company", environmentId: "original" };
+		const mutable = { ...remote };
 		const calls: unknown[] = [];
 		const api = createEnvironmentApi(
 			{
@@ -118,7 +118,12 @@ describe("bound environment execution through the public API", () => {
 		);
 		mutable.environmentId = "replacement";
 		await api.listAllSessions();
-		expect(calls).toEqual([environmentInvocation({ ...mutable, environmentId: "original" }, undefined)]);
+		expect(calls).toEqual([
+			{
+				...environmentInvocation(remote, undefined),
+				remoteBoundary: { epoch: status.epoch, generation: status.generation },
+			},
+		]);
 		expect("openPath" in api).toBe(false);
 		expect("saveUiState" in api).toBe(false);
 		const boundary = { epoch: "main", generation: 1 };
@@ -127,6 +132,53 @@ describe("bound environment execution through the public API", () => {
 		);
 		router.attach(remote, { invoke: vi.fn() }, boundary);
 		expect(() => router.attach(remote, { invoke: vi.fn() }, boundary)).toThrow("already attached");
+	});
+
+	it("keeps independent routes and rejects an old attachment boundary without detaching its replacement", () => {
+		const router = new EnvironmentRouter();
+		const other = { ...remote, connectionId: "personal" };
+		const initial = { epoch: "main", generation: 1 };
+		const replacement = { epoch: "main", generation: 2 };
+		const detach = router.attach(remote, { invoke: vi.fn() }, initial);
+		const invokeOther = vi.fn(() => "B");
+		router.attach(other, { invoke: invokeOther }, initial);
+		detach();
+		const invokeReplacement = vi.fn(() => "A");
+		router.attach(remote, { invoke: invokeReplacement }, replacement);
+		detach();
+		const request = { sessionId: "same", format: "jsonl" };
+		const channel = CHANNEL_TABLE.exportSession.channel;
+		expect(() => router.invoke(channel, environmentInvocation(remote, request, initial))).toThrow("changed");
+		expect(
+			router.invoke(
+				CHANNEL_TABLE.closeSession.channel,
+				environmentInvocation(
+					remote,
+					{
+						sessionId: "same",
+						intent: "gc",
+						boundary: replacement,
+					},
+					initial,
+				),
+			),
+		).toEqual({ closed: false });
+		expect(invokeReplacement).not.toHaveBeenCalled();
+		expect(router.invoke(channel, environmentInvocation(remote, request, replacement))).toBe("A");
+		expect(router.invoke(channel, environmentInvocation(other, request, initial))).toBe("B");
+	});
+
+	it("requires an observed attachment for SSH mutations", () => {
+		const router = new EnvironmentRouter();
+		const mutation = vi.fn();
+		const boundary = { epoch: "main", generation: 2 };
+		router.attach(remote, { invoke: mutation }, boundary);
+		const channel = CHANNEL_TABLE.respondPermission.channel;
+		const args = { requestId: "same", answer: "allow" };
+		expect(() => router.invoke(channel, environmentInvocation(remote, args))).toThrow("changed");
+		expect(mutation).not.toHaveBeenCalled();
+		router.invoke(channel, environmentInvocation(remote, args, boundary));
+		expect(mutation).toHaveBeenCalledExactlyOnceWith("respondPermission", args);
 	});
 
 	it("isolates entity keys even for identical IDs, paths and delimiter-like characters", () => {

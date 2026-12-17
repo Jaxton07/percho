@@ -1,12 +1,14 @@
-import { environmentEntityRef, sameEnvironment } from "@percho/shared";
+import { type EnvironmentRef, environmentEntityRef, type RemoteConnectionStatus } from "@percho/shared";
 import { useState } from "react";
 import { createPortal } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { displayPath } from "../../lib/path-display";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useInteractionStore } from "../../stores/interactions";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { recoveryForEnvironment, useRemoteConnectionStore } from "../../stores/remote-connection";
 import {
 	claimActivation,
 	currentUserIntentToken,
@@ -20,31 +22,73 @@ import { useTranscriptStore } from "../../stores/transcript";
 import { ServerIcon, WarningIcon } from "../icons";
 import { InteractionDock } from "../session/InteractionDock";
 
+function available(
+	state: Parameters<typeof recoveryForEnvironment>[0],
+	environment: EnvironmentRef,
+): boolean {
+	if (environment.kind !== "ssh" || statusForEnvironment(state.status, environment).state !== "connected")
+		return false;
+	const recovery = recoveryForEnvironment(state, environment);
+	return !recovery || recovery.state === "ready";
+}
+
+function sameAttachment(original: RemoteConnectionStatus, next: RemoteConnectionStatus) {
+	return (
+		next.state === "connected" &&
+		next.epoch === original.epoch &&
+		next.generation === original.generation &&
+		next.instanceId === original.instanceId
+	);
+}
+
 /** Passive source notice. It never focuses a control or switches projects on arrival. */
 export function RemoteAttentionBanner() {
 	const t = useT(),
 		active = useSessionsStore((state) => state.activeSessionId),
 		cwd = useSessionsStore(selectActiveCwd);
-	const environment = useRemoteConnectionStore((state) => state.status.environment);
-	const alias = useRemoteConnectionStore((state) => state.status.alias);
+	const remote = useRemoteConnectionStore(
+		useShallow(({ status, sessionRecovery, sessionRecoveries }) => ({
+			status,
+			sessionRecovery,
+			sessionRecoveries,
+		})),
+	);
+	const { status } = remote;
+	const [dialog, setDialog] = useState<{ sessionId: string; attachment: RemoteConnectionStatus } | null>(
+		null,
+	);
+	const dialogSession =
+		dialog &&
+		sameAttachment(
+			dialog.attachment,
+			statusForEnvironment(status, environmentEntityRef(dialog.sessionId).environment),
+		)
+			? dialog.sessionId
+			: null;
 	const selectedTrust = useInteractionStore((state) => state.selectedTrustId);
 	const trust = useInteractionStore((state) =>
 		state.trustRequests.find(
 			(request) =>
-				environment &&
-				sameEnvironment(environmentEntityRef(request.id).environment, environment) &&
+				available(remote, environmentEntityRef(request.id).environment) &&
 				request.id !== selectedTrust &&
 				request.cwd !== state.foregroundTrustTarget?.cwd &&
 				(request.cwd !== cwd || state.projectTrustRequestIds.has(request.id)),
 		),
 	);
 	const pending = useTranscriptStore((state) => {
+		const dialog = dialogSession && state.bySession[dialogSession];
+		if (
+			dialogSession &&
+			dialog &&
+			dialog.pendingDialogs.length &&
+			available(remote, environmentEntityRef(dialogSession).environment)
+		)
+			return dialogSession;
 		for (const [id, entry] of Object.entries(state.bySession))
 			if (
 				id !== active &&
-				environment &&
-				sameEnvironment(environmentEntityRef(id).environment, environment) &&
-				(entry.pendingPermissions.length || entry.pendingDialogs.length)
+				(entry.pendingPermissions.length || entry.pendingDialogs.length) &&
+				available(remote, environmentEntityRef(id).environment)
 			)
 				return id;
 		return null;
@@ -53,16 +97,32 @@ export function RemoteAttentionBanner() {
 	const pendingDialog = useTranscriptStore((state) =>
 		pending ? state.bySession[pending]?.pendingDialogs[0] : undefined,
 	);
-	const [dialogSession, setDialogSession] = useState<string | null>(null);
 	const [working, setWorking] = useState(false);
 	if (!trust && !pending) return null;
-	const source = trust?.cwd ?? meta?.cwd ?? pendingDialog?.cwd;
+	const owner = pending && dialogSession === pending ? pending : (trust?.id ?? pending);
+	const alias = owner
+		? statusForEnvironment(status, environmentEntityRef(owner).environment).alias
+		: undefined;
+	const source =
+		dialogSession === pending && pending
+			? (meta?.cwd ?? pendingDialog?.cwd)
+			: (trust?.cwd ?? meta?.cwd ?? pendingDialog?.cwd);
 	const open = async () => {
 		if (trust) {
 			useInteractionStore.getState().selectTrust(trust.id);
 			return;
 		}
 		if (!pending) return;
+		const environment = environmentEntityRef(pending).environment;
+		const original = statusForEnvironment(status, environment);
+		const current = () => {
+			const state = useRemoteConnectionStore.getState();
+			return (
+				available(state, environment) &&
+				sameAttachment(original, statusForEnvironment(state.status, environment))
+			);
+		};
+		if (!current()) return;
 		noteUserIntent();
 		const navigation = claimActivation();
 		const intent = currentUserIntentToken();
@@ -70,12 +130,12 @@ export function RemoteAttentionBanner() {
 		try {
 			if (!meta) {
 				const summaries = await getExecutionApi(pending).getLoadedSessions();
-				if (!isLatestActivation(navigation) || !isLatestUserIntent(intent)) return;
+				if (!current() || !isLatestActivation(navigation) || !isLatestUserIntent(intent)) return;
 				const found = summaries.find((item) => item.meta.sessionId === pending)?.meta;
 				if (!found) {
 					// session_start can await input before createSession returns or the registry owns it.
 					if (pendingDialog) {
-						setDialogSession(pending);
+						setDialog({ sessionId: pending, attachment: original });
 						return;
 					}
 					throw new Error(t("remote.pendingExpired"));
@@ -86,7 +146,8 @@ export function RemoteAttentionBanner() {
 			}
 			useSessionsStore.getState().switchSession(pending);
 		} catch (error) {
-			pushToast("warning", "remote.syncFailed", error instanceof Error ? error.message : String(error));
+			if (current() && isLatestActivation(navigation) && isLatestUserIntent(intent))
+				pushToast("warning", "remote.syncFailed", error instanceof Error ? error.message : String(error));
 		} finally {
 			setWorking(false);
 		}
@@ -104,7 +165,7 @@ export function RemoteAttentionBanner() {
 						<span className="flex min-w-0 items-center gap-2 break-all">
 							<ServerIcon size={13} className="shrink-0" /> {alias} {source ? `· ${displayPath(source)}` : ""}
 						</span>
-						<button type="button" onClick={() => setDialogSession(null)} aria-label={t("common.close")}>
+						<button type="button" onClick={() => setDialog(null)} aria-label={t("common.close")}>
 							✕
 						</button>
 					</div>
@@ -122,8 +183,10 @@ export function RemoteAttentionBanner() {
 					</span>
 					<span>{t("remote.pendingAttention")}</span>
 				</div>
-				{source && (
-					<p className="mt-1 break-all font-mono text-ui-11 text-ink-faint">{displayPath(source)}</p>
+				{(alias || source) && (
+					<p className="mt-1 break-all font-mono text-ui-11 text-ink-faint">
+						{[alias, source && displayPath(source)].filter(Boolean).join(" · ")}
+					</p>
 				)}
 				<button
 					type="button"
