@@ -4,13 +4,16 @@ import { isSessionSynchronizing } from "./session-event-boundary";
 import { historyOpenEpoch } from "./session-history";
 import { useTranscriptStore } from "./transcript";
 
+type PageInterest = { isCurrent: () => boolean; beforePrepend?: () => void };
+
 const inFlight = new Map<
 	string,
 	{
 		history: SessionHistoryWindow;
 		cursor: string;
 		opening: number;
-		promise: Promise<unknown>;
+		interests: PageInterest[];
+		promise: Promise<void>;
 	}
 >();
 
@@ -103,11 +106,16 @@ export function loadSessionNavigation(sessionId: string): Promise<SessionNavigat
 		});
 }
 
-export function loadOlderHistory(sessionId: string, beforePrepend?: () => void): Promise<void> {
+export function loadOlderHistory(
+	sessionId: string,
+	beforePrepend?: () => void,
+	intentIsCurrent: () => boolean = () => true,
+): Promise<void> {
 	if (isSessionSynchronizing(sessionId)) return Promise.resolve();
 	const history = useTranscriptStore.getState().bySession[sessionId]?.history,
 		cursor = history?.cursor;
-	if (!history?.hasOlder || !cursor) return Promise.resolve();
+	if (!history?.hasOlder || !cursor || !intentIsCurrent()) return Promise.resolve();
+	const interest = { isCurrent: intentIsCurrent, beforePrepend };
 	const opening = historyOpenEpoch(sessionId),
 		previous = inFlight.get(sessionId);
 	if (
@@ -115,8 +123,13 @@ export function loadOlderHistory(sessionId: string, beforePrepend?: () => void):
 		sameSource(previous.history, history) &&
 		previous.cursor === cursor &&
 		previous.opening === opening
-	)
-		return previous.promise as Promise<void>;
+	) {
+		previous.interests.push(interest);
+		return previous.promise;
+	}
+	const interests = [interest];
+	// A page may be shared by a newer jump or an ordinary load; discard it only if nobody still wants it.
+	const wanted = () => interests.some((entry) => entry.isCurrent());
 	const generation = history.generation;
 	useTranscriptStore.setState((state) => {
 		const current = state.bySession[sessionId];
@@ -130,12 +143,13 @@ export function loadOlderHistory(sessionId: string, beforePrepend?: () => void):
 	});
 	const promise = Promise.resolve()
 		.then(() => {
-			if (!isCurrent(sessionId, opening, history, cursor)) throw new Error("HISTORY_PAGE_OBSOLETE");
+			if (!isCurrent(sessionId, opening, history, cursor)) return;
 			return getExecutionApi(sessionId).getSessionHistoryPage({ sessionId, cursor });
 		})
 		.then((page) => {
-			if (!isCurrent(sessionId, opening, history, cursor)) return;
-			const installed = installOlderHistory(sessionId, generation, cursor, page, beforePrepend);
+			if (!page || !isCurrent(sessionId, opening, history, cursor) || !wanted()) return;
+			const anchor = interests.findLast((entry) => entry.beforePrepend && entry.isCurrent());
+			const installed = installOlderHistory(sessionId, generation, cursor, page, anchor?.beforePrepend);
 			const current = useTranscriptStore.getState().bySession[sessionId]?.history;
 			if (
 				!installed &&
@@ -146,7 +160,7 @@ export function loadOlderHistory(sessionId: string, beforePrepend?: () => void):
 				throw new Error("HISTORY_PAGE_STALE: reload the current history baseline");
 		})
 		.catch((error: unknown) => {
-			if (!isCurrent(sessionId, opening, history, cursor)) return;
+			if (!isCurrent(sessionId, opening, history, cursor) || !wanted()) return;
 			useTranscriptStore.setState((state) => {
 				const current = state.bySession[sessionId];
 				if (current?.history?.generation !== generation || current.history.cursor !== cursor) return state;
@@ -167,9 +181,17 @@ export function loadOlderHistory(sessionId: string, beforePrepend?: () => void):
 			});
 		})
 		.finally(() => {
-			if (inFlight.get(sessionId)?.promise === promise) inFlight.delete(sessionId);
+			if (inFlight.get(sessionId)?.promise !== promise) return;
+			inFlight.delete(sessionId);
+			if (!isCurrent(sessionId, opening, history, cursor)) return;
+			// An abandoned request leaves the original history and cursor ready for manual paging.
+			useTranscriptStore.setState((state) => {
+				const current = state.bySession[sessionId];
+				if (!current?.historyFetch?.loading) return state;
+				return { bySession: { ...state.bySession, [sessionId]: { ...current, historyFetch: undefined } } };
+			});
 		});
-	inFlight.set(sessionId, { history, cursor, opening, promise });
+	inFlight.set(sessionId, { history, cursor, opening, interests, promise });
 	return promise;
 }
 
@@ -194,9 +216,7 @@ export async function loadHistoryThrough(
 		if (!current?.history?.hasOlder || !cursor || seen.has(cursor)) return false;
 		seen.add(cursor);
 		const count = current.messages.length;
-		await loadOlderHistory(sessionId, () => {
-			if (intentIsCurrent() && isCurrent(sessionId, opening, history)) beforePrepend?.();
-		});
+		await loadOlderHistory(sessionId, beforePrepend, intentIsCurrent);
 		if (!isCurrent(sessionId, opening, history) || !intentIsCurrent()) return false;
 		const next = useTranscriptStore.getState().bySession[sessionId];
 		if (next?.messages.some(matches)) return true;

@@ -185,6 +185,16 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	const needsReadingSnapshot = useRef(false);
 	const [restoring, setRestoring] = useState(false);
 	const restoreDeferred = useRef(false);
+	const requestedRun = useRef<{
+		id: string;
+		sessionId: string;
+		opening: number;
+		generation: typeof historyGeneration;
+		handled: boolean;
+	} | null>(null);
+	const supersedeScheduledJump = useCallback(() => {
+		if (requestedRun.current?.sessionId === activeSessionId) requestedRun.current.handled = true;
+	}, [activeSessionId]);
 
 	const updateFollowing = useCallback((value: boolean) => {
 		if (followingRef.current === value) return;
@@ -193,7 +203,8 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	}, []);
 
 	const cancelIntent = useCallback(
-		(kind: "following" | "reading") => {
+		(kind: "following" | "reading", supersede = true) => {
+			if (supersede) supersedeScheduledJump();
 			const previous = intentRef.current;
 			intentRef.current = { kind, sequence: previous.sequence + 1 };
 			setRestoring(false);
@@ -209,7 +220,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			}
 			updateFollowing(kind === "following");
 		},
-		[updateFollowing],
+		[supersedeScheduledJump, updateFollowing],
 	);
 
 	// Session ids are environment-qualified. Epoch also rejects close/reopen of the same id.
@@ -232,12 +243,15 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		el.scrollTo({ top: el.scrollHeight, behavior });
 	}, []);
 
-	const followLatest = useCallback(() => {
-		scrollInput.current = false;
-		needsReadingSnapshot.current = false;
-		cancelIntent("following");
-		if (activeSessionId) sessionReadingPositions.delete(activeSessionId);
-	}, [activeSessionId, cancelIntent]);
+	const followLatest = useCallback(
+		(supersede = true) => {
+			scrollInput.current = false;
+			needsReadingSnapshot.current = false;
+			cancelIntent("following", supersede);
+			if (activeSessionId) sessionReadingPositions.delete(activeSessionId);
+		},
+		[activeSessionId, cancelIntent],
+	);
 	useLayoutEffect(
 		() =>
 			onConversationSend((sessionId) => {
@@ -550,6 +564,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			el.scrollTop !== lastScrollTopRef.current &&
 			intentRef.current.kind === "reading"
 		) {
+			supersedeScheduledJump();
 			needsReadingSnapshot.current = true;
 			intentRef.current.sequence++;
 		}
@@ -606,10 +621,11 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			finish: () => void;
 			isCurrent: () => boolean;
 		}) => void,
+		onAligned?: () => void,
 	) => {
 		if (!activeSessionId) return;
 		scrollInput.current = false;
-		cancelIntent("reading");
+		cancelIntent("reading", false);
 		if (restore) setRestoring(true);
 		const intent = {
 			kind: "jump" as const,
@@ -686,6 +702,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 				if (Math.abs(delta) <= 1 || intent.tries >= 4) {
 					needsReadingSnapshot.current = true;
 					finish();
+					onAligned?.();
 					rememberReadingRef.current();
 					return;
 				}
@@ -712,39 +729,47 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		});
 	};
 
-	const jumpToNode = (node: RailNode, behavior: ScrollBehavior = "instant", onMissing?: () => void) => {
+	const committedReading = useRef({ projection, messages: transcript.messages });
+	const jumpToNode = (
+		node: RailNode,
+		behavior: ScrollBehavior = "instant",
+		scheduled?: { onMissing: () => void; onAligned: () => void },
+	) => {
 		const sid = activeSessionId;
 		if (!sid) return;
-		positionContent(node.index >= 0 ? behavior : "instant", false, ({ start, finish, isCurrent }) => {
-			if (node.index >= 0) {
-				const key = rows[node.index]?.key;
-				if (key) start(key, JUMP_OFFSET);
-				else finish();
-				return;
-			}
-			if (!node.entryId) return finish();
-			const entryId = node.entryId;
-			const missing = () => {
-				if (!isCurrent()) return;
-				finish();
-				onMissing?.();
-			};
-			void loadHistoryThrough(sid, entryId, undefined, isCurrent).then((ok) => {
-				if (!isCurrent()) return;
-				const row =
-					ok &&
-					useTranscriptStore
-						.getState()
-						.bySession[sid]?.messages.find(
-							(message) => message.kind === "user" && message.entryId === entryId,
-						);
-				if (row) start(row.id, JUMP_OFFSET);
-				else missing();
-			}, missing);
-		});
+		if (!scheduled) supersedeScheduledJump();
+		positionContent(
+			node.index >= 0 ? behavior : "instant",
+			false,
+			({ start, finish, isCurrent }) => {
+				if (node.index >= 0) {
+					const key = rows[node.index]?.key;
+					if (key) start(key, JUMP_OFFSET);
+					else finish();
+					return;
+				}
+				if (!node.entryId) return finish();
+				const entryId = node.entryId;
+				const missing = () => {
+					if (!isCurrent()) return;
+					finish();
+					scheduled?.onMissing();
+				};
+				void loadHistoryThrough(sid, entryId, undefined, isCurrent).then((ok) => {
+					if (!isCurrent()) return;
+					const messages = useTranscriptStore.getState().bySession[sid]?.messages;
+					const row =
+						ok && messages?.find((message) => message.kind === "user" && message.entryId === entryId);
+					if (!row) return missing();
+					const alignPagedRow = () => start(row.id, JUMP_OFFSET);
+					if (committedReading.current.messages === messages) alignPagedRow();
+					else afterPageCommit.current = alignPagedRow;
+				}, missing);
+			},
+			scheduled?.onAligned,
+		);
 	};
 
-	const committedReading = useRef({ projection, messages: transcript.messages });
 	useLayoutEffect(() => {
 		committedReading.current = {
 			projection: { rows, positions, messagesById },
@@ -758,12 +783,12 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		const sid = activeSessionId;
 		const position = sid ? sessionReadingPositions.get(sid) : undefined;
 		if (!sid || !position) {
-			followLatest();
+			followLatest(false);
 			pinToBottom();
 			return;
 		}
 		if (historyGeneration === undefined && !transcript.messages.length) {
-			cancelIntent("reading");
+			cancelIntent("reading", false);
 			restoreDeferred.current = true;
 			return; // Reopening an unloaded session: the provisional empty view is not a baseline.
 		}
@@ -792,7 +817,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 				if (resolve(true)) return;
 				finish();
 				if (!restoreDeferred.current) {
-					followLatest();
+					followLatest(false);
 					pinToBottom();
 				}
 			};
@@ -854,13 +879,6 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 
 	const jumpNow = useRef(jumpToNode);
 	jumpNow.current = jumpToNode;
-	const requestedRun = useRef<{
-		id: string;
-		sessionId: string;
-		opening: number;
-		generation: typeof historyGeneration;
-		handled: boolean;
-	} | null>(null);
 	const targetEntry = scheduledRun?.entryId;
 	const targetTime = scheduledRun?.messageTimestamp;
 	const targetRun = scheduledRun?.id;
@@ -903,14 +921,20 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			handled: false,
 		};
 		requestedRun.current = intent;
+		const handled = () => {
+			if (requestedRun.current === intent) intent.handled = true;
+		};
 		const missing = () => {
-			if (requestedRun.current !== intent) return;
-			intent.handled = true;
+			if (requestedRun.current !== intent || isSessionSynchronizing(activeSessionId)) return;
+			handled();
 			pushToast("warning", "scheduledTasks.noTurn");
 		};
+		// A replacement baseline cancels the old jump without consuming the user's scheduled target.
 		const jump = (index: number, entryId?: string) => {
-			intent.handled = true;
-			jumpNow.current({ key: targetRun, excerpt: "", index, entryId }, "instant", missing);
+			jumpNow.current({ key: targetRun, excerpt: "", index, entryId }, "instant", {
+				onMissing: missing,
+				onAligned: handled,
+			});
 		};
 		if (targetRow >= 0 || targetEntry) {
 			jump(targetRow, targetEntry);
@@ -919,11 +943,8 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		let current = true;
 		const sequence = intentRef.current.sequence;
 		void readNavigation().then((navigation) => {
-			if (!current || requestedRun.current !== intent) return;
-			if (intentRef.current.sequence !== sequence) {
-				intent.handled = true;
-				return;
-			}
+			if (!current || requestedRun.current !== intent || intent.handled) return;
+			if (intentRef.current.sequence !== sequence) return;
 			const matches = navigation?.entries.filter((entry) => entry.timestamp === targetTime) ?? [];
 			const [match, duplicate] = matches;
 			if (match && !duplicate) jump(-1, match.entryId);

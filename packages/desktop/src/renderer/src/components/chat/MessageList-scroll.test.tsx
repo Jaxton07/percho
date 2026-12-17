@@ -44,6 +44,11 @@ vi.mock("../../stores/transcript", () => ({
 	selectTranscript: (state: any, id: string) => state.bySession[id],
 	useTranscriptStore: Object.assign((select: any) => select({ bySession: fixture.transcripts }), {
 		getState: () => ({ bySession: fixture.transcripts }),
+		setState: (
+			update: (state: { bySession: typeof fixture.transcripts }) => { bySession: typeof fixture.transcripts },
+		) => {
+			fixture.transcripts = update({ bySession: fixture.transcripts }).bySession;
+		},
 	}),
 }));
 vi.mock("../../stores/session-history", () => ({ historyOpenEpoch: () => 1, reloadSessionHistory: vi.fn() }));
@@ -540,6 +545,80 @@ it("finds and restores a live reply reprojected in an older turn after reconnect
 	await drainFrames();
 	expect(visibleOffset("persisted-reply")).toBe(-20);
 });
+
+it("keeps the first visible row when an abandoned reading page arrives after Home", async () => {
+	await readAt(315);
+	const pager = await vi.importActual<typeof import("../../stores/session-history-paging")>(
+		"../../stores/session-history-paging",
+	);
+	const page = { history: { generation: 2, hasOlder: false }, messages: [message("present")] };
+	let release!: (value: typeof page) => void;
+	const getSessionHistoryPage = vi.fn(
+		() =>
+			new Promise<typeof page>((done) => {
+				release = done;
+			}),
+	);
+	vi.stubGlobal("pi", { forEnvironment: () => ({ getSessionHistoryPage }) });
+	fixture.load.mockImplementationOnce(pager.loadHistoryThrough);
+	fixture.transcripts.A = {
+		...transcript(),
+		history: { generation: 2, hasOlder: true, cursor: "previous" },
+		messages: [message("first-loaded")],
+	};
+	rowPositions["first-loaded"] = 10;
+	await render();
+	expect(getSessionHistoryPage).toHaveBeenCalledOnce();
+	await act(async () => {
+		document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+		scrollTop = 0;
+		scroller().dispatchEvent(new Event("scroll", { bubbles: true }));
+	});
+	expect(visibleOffset("first-loaded")).toBe(10);
+	await act(async () => release(page));
+	// Emulate the geometry of a page prepended at scrollTop 0, where native scroll anchoring is inactive.
+	if (fixture.transcripts.A.messages[0].id === "present") rowPositions["first-loaded"] += 250;
+	await render();
+	await drainFrames();
+	expect(visibleOffset("first-loaded")).toBe(10);
+});
+
+it.each(["pending", "landed", "superseded"])(
+	"renews a scheduled target only while pending: %s",
+	async (action) => {
+		const old = deferred();
+		fixture.load.mockReturnValueOnce(old.promise);
+		const run = { id: "run", entryId: "old" } as ScheduleRun;
+		await render(run);
+		if (action === "landed") {
+			fixture.transcripts.A = { ...transcript(), messages: [message("present"), message("old-row", "old")] };
+			rowPositions["old-row"] = 320;
+			await complete(old);
+			await render(run);
+			await drainFrames();
+			expect(visibleOffset("old-row")).toBe(12);
+		} else if (action === "superseded") {
+			await readAt(315);
+		}
+		const renewed = deferred();
+		fixture.load.mockReturnValueOnce(renewed.promise);
+		fixture.transcripts.A = { ...transcript(), history: { generation: 2, hasOlder: true } };
+		await render(run);
+		expect(fixture.load).toHaveBeenCalledTimes(action === "pending" ? 2 : 1);
+		if (action === "landed") return;
+		await complete(old);
+		if (action === "pending") {
+			prepend();
+			await complete(renewed);
+			await render(run);
+			await drainFrames();
+			expect(visibleOffset("old-row")).toBe(12);
+		} else {
+			await drainFrames();
+			expect(visibleOffset("present")).toBe(-15);
+		}
+	},
+);
 
 it("does not jump to a scheduled turn whose late index arrives after a user scroll", async () => {
 	let release!: (navigation: { entries: { entryId: string; timestamp: number }[] }) => void;
