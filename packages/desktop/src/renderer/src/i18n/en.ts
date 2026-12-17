@@ -1332,6 +1332,7 @@ export const en: Messages = {
 	},
 	projects: {
 		refreshGit: "Reload branches",
+		branchReadFailed: "Unable to read branches",
 		daily: "Daily Chat",
 		untitled: "Untitled session",
 		selectProject: "Select project",

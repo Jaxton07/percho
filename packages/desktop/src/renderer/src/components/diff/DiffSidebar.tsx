@@ -30,6 +30,7 @@ function BranchRow() {
 	return <BranchRowForDirectory key={cwd ?? "none"} cwd={cwd} />;
 }
 function BranchRowForDirectory({ cwd }: { cwd: string | null }) {
+	const t = useT();
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
 	const messages = useTranscriptStore((s) =>
 		activeSessionId ? s.bySession[activeSessionId]?.messages : undefined,
@@ -37,7 +38,7 @@ function BranchRowForDirectory({ cwd }: { cwd: string | null }) {
 	const [branches, setBranches] = useState<string[]>([]);
 	const [current, setCurrent] = useState<string | null>(null);
 	const [open, setOpen] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [readFailed, setReadFailed] = useState(false);
 	const status = useRemoteConnectionStore((state) =>
 		cwd ? statusForEnvironment(state.status, environmentEntityRef(cwd).environment) : undefined,
 	);
@@ -62,10 +63,10 @@ function BranchRowForDirectory({ cwd }: { cwd: string | null }) {
 				if (cancelled) return;
 				setBranches(r.branches);
 				setCurrent(r.current);
-				setError(null);
+				setReadFailed(false);
 			})
-			.catch((error) => {
-				if (!cancelled) setError(error instanceof Error ? error.message : String(error));
+			.catch(() => {
+				if (!cancelled) setReadFailed(true);
 			});
 		return () => {
 			cancelled = true;
@@ -84,7 +85,7 @@ function BranchRowForDirectory({ cwd }: { cwd: string | null }) {
 	}, [open]);
 
 	if (!hasContent || !cwd) return null;
-	if (error) return <p className="px-3 text-ui-11 text-err">{error}</p>;
+	if (readFailed) return <p className="px-3 text-ui-11 text-err">{t("projects.branchReadFailed")}</p>;
 	if (!current || branches.length === 0) return null;
 
 	return (

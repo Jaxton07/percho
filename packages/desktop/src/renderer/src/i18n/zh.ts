@@ -1289,6 +1289,7 @@ export const zh = {
 	},
 	projects: {
 		refreshGit: "重新读取分支",
+		branchReadFailed: "无法读取分支",
 		daily: "日常聊天",
 		untitled: "未命名会话",
 		selectProject: "选择项目",
