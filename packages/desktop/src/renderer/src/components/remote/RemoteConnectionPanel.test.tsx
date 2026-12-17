@@ -1072,46 +1072,105 @@ it("keeps both pending identities on their own rows when one dialog is closed", 
 	]);
 });
 
-it("asks which connected host to browse and does not fall back if that host disconnects", async () => {
-	const { root } = await mount(true);
-	const { status: first } = useRemoteConnectionStore.getState();
-	const second = {
-		...first,
-		connectionId: "b",
-		environment: secondEnvironment,
-		alias: "second",
-		generation: 4,
-	};
-	const close = vi.fn();
-	await act(async () => {
-		useRemoteConnectionStore.setState({ status: { ...first, connections: { a: first, b: second } } });
-		root.render(<AddProjectDialog onClose={close} returnFocusRef={{ current: null }} />);
-	});
-	await click(button("remote.remoteProject"));
-	expect(document.querySelector('[role="dialog"]')?.textContent).toContain("remote.directory.chooseHost");
-	expect(execution.listProjectDirectories).not.toHaveBeenCalled();
-	await click(button("second"));
-	expect(forEnvironment).toHaveBeenCalledWith(secondEnvironment);
-	expect(forEnvironment).not.toHaveBeenCalledWith(connectedEnvironment);
-	expect(execution.listProjectDirectories).toHaveBeenCalledExactlyOnceWith({});
-	let finishValidation: (path: string) => void = () => {};
-	execution.validateProjectDirectory.mockReturnValueOnce(
-		new Promise<string>((resolve) => {
-			finishValidation = resolve;
-		}),
-	);
-	await click(button("remote.directory.select"));
-	expect(execution.validateProjectDirectory).toHaveBeenCalledExactlyOnceWith({ path: "/home/remote" });
-	await act(async () => {
-		useRemoteConnectionStore.setState({ status: { ...first, connections: { a: first } } });
-		finishValidation("/home/remote");
-	});
-	expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
-	expect(document.querySelector('[role="alert"]')?.textContent).toContain("remote.directory.disconnected");
-	expect(button("remote.directory.select")?.disabled).toBe(true);
-	expect(forEnvironment).not.toHaveBeenCalledWith(connectedEnvironment);
-	expect(close).not.toHaveBeenCalled();
-});
+it.each(["recovering", "failed"] as const)(
+	"only offers the ready host while another is %s",
+	async (state) => {
+		const { root } = await mount(true);
+		const { status: first } = useRemoteConnectionStore.getState();
+		const second = {
+			...first,
+			connectionId: "b",
+			environment: secondEnvironment,
+			alias: "second",
+			generation: 4,
+		};
+		await act(async () =>
+			useRemoteConnectionStore.setState({
+				status: { ...first, connections: { a: first, b: second } },
+				sessionRecoveries: new Map([
+					[
+						environmentKey(connectedEnvironment),
+						{ environment: connectedEnvironment, state, error: "summary pending" },
+					],
+					[environmentKey(secondEnvironment), { environment: secondEnvironment, state: "ready" }],
+				]),
+			}),
+		);
+		const addAction = (id: string) =>
+			document.querySelector(`[data-connection-id="${id}"] [aria-label="remote.ux.addProject"]`);
+		expect(addAction("a")).toBeNull();
+		expect(addAction("b")).not.toBeNull();
+		await act(async () =>
+			root.render(<AddProjectDialog onClose={vi.fn()} returnFocusRef={{ current: null }} />),
+		);
+		await click(button("remote.remoteProject"));
+		expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe(
+			"remote.directory.title",
+		);
+		expect(forEnvironment).toHaveBeenCalledExactlyOnceWith(secondEnvironment);
+	},
+);
+
+it.each(["disconnects", "starts recovering"] as const)(
+	"asks which ready host to browse and does not fall back if that host %s during validation",
+	async (loss) => {
+		const { root } = await mount(true);
+		const { status: first } = useRemoteConnectionStore.getState();
+		const second = {
+			...first,
+			connectionId: "b",
+			environment: secondEnvironment,
+			alias: "second",
+			generation: 4,
+		};
+		const close = vi.fn();
+		await act(async () => {
+			useRemoteConnectionStore.setState({
+				status: { ...first, connections: { a: first, b: second } },
+				sessionRecoveries: new Map([
+					[environmentKey(connectedEnvironment), { environment: connectedEnvironment, state: "ready" }],
+					[environmentKey(secondEnvironment), { environment: secondEnvironment, state: "ready" }],
+				]),
+			});
+			root.render(<AddProjectDialog onClose={close} returnFocusRef={{ current: null }} />);
+		});
+		await click(button("remote.remoteProject"));
+		expect(document.querySelector('[role="dialog"]')?.textContent).toContain("remote.directory.chooseHost");
+		expect(execution.listProjectDirectories).not.toHaveBeenCalled();
+		await click(button("second"));
+		expect(forEnvironment).toHaveBeenCalledWith(secondEnvironment);
+		expect(forEnvironment).not.toHaveBeenCalledWith(connectedEnvironment);
+		expect(execution.listProjectDirectories).toHaveBeenCalledExactlyOnceWith({});
+		let finishValidation: (path: string) => void = () => {};
+		execution.validateProjectDirectory.mockReturnValueOnce(
+			new Promise<string>((resolve) => {
+				finishValidation = resolve;
+			}),
+		);
+		await click(button("remote.directory.select"));
+		expect(execution.validateProjectDirectory).toHaveBeenCalledExactlyOnceWith({ path: "/home/remote" });
+		await act(async () => {
+			if (loss === "disconnects") {
+				useRemoteConnectionStore.setState({ status: { ...first, connections: { a: first } } });
+			} else {
+				const sessionRecoveries = new Map(useRemoteConnectionStore.getState().sessionRecoveries);
+				sessionRecoveries.set(environmentKey(secondEnvironment), {
+					environment: secondEnvironment,
+					state: "recovering",
+				});
+				useRemoteConnectionStore.setState({ sessionRecoveries });
+			}
+			finishValidation("/home/remote");
+		});
+		expect(execution.ensureProjectTrust).not.toHaveBeenCalled();
+		expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+			loss === "disconnects" ? "remote.directory.disconnected" : "remote.availability.syncingHint",
+		);
+		expect(button("remote.directory.select")?.disabled).toBe(true);
+		expect(forEnvironment).not.toHaveBeenCalledWith(connectedEnvironment);
+		expect(close).not.toHaveBeenCalled();
+	},
+);
 
 it("shows the confirmed startup preference per connection, including after a failed save", async () => {
 	const { connect } = await mount(true);

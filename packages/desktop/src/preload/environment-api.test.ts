@@ -190,6 +190,17 @@ describe("multi-host preload readiness", () => {
 		expect(route).not.toHaveBeenCalled();
 	});
 
+	it("rejects an approval while A is offline instead of waiting for its replacement", async () => {
+		const { ipc, route, status } = fakeIpc();
+		const api = createEnvironmentApi(ipc, a);
+		status(snapshot(1, { a: connected(a, 1), b: connected(b, 1) }));
+		status(snapshot(2, { b: connected(b, 1) }));
+		const approval = api.respondPermission({ requestId: "same-id", answer: "allow" });
+		status(snapshot(3, { a: connected(a, 2), b: connected(b, 1) }));
+		await expect(approval).rejects.toThrow(REMOTE_ROUTE_OFFLINE);
+		expect(route).not.toHaveBeenCalled();
+	});
+
 	it("sends an approval on its known attachment without waiting for a subscription refresh", async () => {
 		const { ipc, queries, route, status } = fakeIpc();
 		const api = createEnvironmentApi(ipc, a);

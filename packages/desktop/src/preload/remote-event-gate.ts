@@ -144,6 +144,8 @@ export function installRemoteEventGate(ipc: EnvironmentIpc): Gate {
 		whenReady(environment, send, waitForRefresh) {
 			const key = environmentKey(environment);
 			const observed = status?.routes.get(key);
+			// A mutation submitted while offline must not wait for and acquire a different attachment.
+			if (!waitForRefresh && !observed) return Promise.reject(offline());
 			const fresh = waitForRefresh ? pending.get(key)?.promise : undefined;
 			return (fresh ?? (observed ? Promise.resolve(observed) : refresh(key))).then((boundary) => {
 				if (!matches(key, boundary)) throw offline();

@@ -48,6 +48,7 @@ import { invalidateRemoteModelCatalog, useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
 export interface RemoteProjectEntry {
+	environment: NonNullable<RemoteConnectionStatus["environment"]>;
 	alias: string | undefined;
 	isConnected: (status: RemoteConnectionStatus) => boolean;
 	listDirectories: (path?: string) => ReturnType<EnvironmentApi["listProjectDirectories"]>;
@@ -109,6 +110,23 @@ export function recoveryForEnvironment(
 	if (state.status.connections) return state.sessionRecoveries?.get(environmentKey(environment)) ?? null;
 	const recovery = state.sessionRecovery;
 	return recovery && sameEnvironment(recovery.environment, environment) ? recovery : null;
+}
+
+export function isRemoteProjectReady(
+	state: Parameters<typeof recoveryForEnvironment>[0],
+	environment: EnvironmentRef,
+): boolean {
+	const recovery = recoveryForEnvironment(state, environment);
+	if (recovery) return recovery.state === "ready";
+	// Scalar snapshots predate explicit per-attachment readiness.
+	return !state.status.connections && statusForEnvironment(state.status, environment).state === "connected";
+}
+
+export function readyRemoteProjectStatuses(state: Parameters<typeof recoveryForEnvironment>[0]) {
+	return connectedRemoteStatuses(state.status).filter(
+		(status): status is RemoteConnectionStatus & { environment: RemoteProjectEntry["environment"] } =>
+			!!status.environment && isRemoteProjectReady(state, status.environment),
+	);
 }
 
 let projectAttempt = 0;
@@ -376,12 +394,13 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 	},
 	beginProjectEntry: (connectionId) => {
 		const { status, catalog } = get();
-		const connected = connectedRemoteStatuses(status);
-		if (!connectionId && connected.length > 1) throw new Error("Select a remote environment first");
-		const target = connectionId ? statusForConnection(status, connectionId) : connected[0];
+		const available = connectionId ? [] : readyRemoteProjectStatuses(get());
+		if (available.length > 1) throw new Error("Select a remote environment first");
+		const target = connectionId ? statusForConnection(status, connectionId) : available[0];
 		const environment = target?.environment;
 		if (target?.state !== "connected" || !environment)
 			throw new Error("Connect the remote environment first");
+		if (!isRemoteProjectReady(get(), environment)) throw new Error("Remote sessions are not ready");
 		const epoch = status.epoch;
 		const management = useSettingsStore.getState().remoteManagement;
 		const intent = beginProjectAddition();
@@ -394,24 +413,35 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 		let handedOff = false;
 		const isConnected = (latest: RemoteConnectionStatus) =>
 			latest.epoch === epoch && sameAttachment(target, statusForEnvironment(latest, environment));
-		const current = () =>
-			!cancelled &&
-			attempt === projectAttempt &&
-			isLatestUserIntent(userIntent) &&
-			isLatestActivation(navigation) &&
-			useSettingsStore.getState().remoteManagement === management &&
-			isConnected(get().status);
+		const assertAvailable = () => {
+			const state = get();
+			if (!isConnected(state.status)) throw new Error("Connect the remote environment first");
+			if (!isRemoteProjectReady(state, environment)) throw new Error("Remote sessions are not ready");
+		};
+		const current = () => {
+			const state = get();
+			return (
+				!cancelled &&
+				attempt === projectAttempt &&
+				isLatestUserIntent(userIntent) &&
+				isLatestActivation(navigation) &&
+				useSettingsStore.getState().remoteManagement === management &&
+				isConnected(state.status) &&
+				isRemoteProjectReady(state, environment)
+			);
+		};
 		return {
+			environment,
 			alias:
 				target.alias ??
 				catalog.records.find((record) => record.connectionId === environment.connectionId)?.alias,
 			isConnected,
 			listDirectories: async (path) => {
-				if (!isConnected(get().status)) throw new Error("Connect the remote environment first");
+				assertAvailable();
 				const directories = await getExecutionApi(environment).listProjectDirectories(
 					path === undefined ? {} : { path },
 				);
-				if (!isConnected(get().status)) throw new Error("Connect the remote environment first");
+				assertAvailable();
 				return directories;
 			},
 			cancelValidation: () => {
@@ -448,6 +478,7 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 				try {
 					const target = { cwd };
 					useInteractionStore.getState().setTrustTarget(target);
+					if (!valid()) return;
 					options?.onTrustHandoff?.();
 					if (!valid()) return;
 					stopTracking = trackProjectTrustRequest(target);

@@ -371,6 +371,41 @@ describe("saved SSH intent and identity", () => {
 		await expect(manager.add(request)).rejects.toThrow();
 		expect((await manager.getCatalog()).records).toHaveLength(2);
 	});
+	it("drains a pending catalog write during shutdown and refuses a later addition", async () => {
+		const { epoch, revision } = await manager.getCatalog();
+		const entered = deferred<void>(),
+			gate = deferred<void>();
+		const write = JsonStore.prototype.write;
+		const writes = vi.spyOn(JsonStore.prototype, "write").mockImplementationOnce(async function (
+			this: JsonStore<unknown>,
+			value,
+		) {
+			entered.resolve();
+			await gate.promise;
+			return write.call(this, value);
+		});
+		const adding = manager.add({ epoch, generation: 0, catalogRevision: revision, alias: "dev" });
+		await entered.promise;
+		const finished = vi.fn();
+		const shutdown = manager.shutdown().then(finished);
+		const lateResult = vi.fn();
+		const late = manager
+			.add({ epoch, generation: 0, catalogRevision: revision + 1, alias: "late" })
+			.then(lateResult, lateResult);
+		try {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(finished).not.toHaveBeenCalled();
+			expect(lateResult).toHaveBeenCalledWith(
+				expect.objectContaining({ message: "SSH connections are shutting down" }),
+			);
+		} finally {
+			gate.resolve();
+			await Promise.all([adding, late, shutdown]);
+		}
+		expect(writes).toHaveBeenCalledOnce();
+		const disk = JSON.parse(await readFile(`${fixture.directory}/remote-connection.json`, "utf8"));
+		expect(disk.records).toEqual([expect.objectContaining({ alias: "dev" })]);
+	});
 	it("refuses a changed preflight data identity without opening a transport", async () => {
 		await connect();
 		await disconnect();
@@ -660,6 +695,12 @@ describe("multiple SSH connections", () => {
 		resultA.resolve("A");
 		await expect(pending).resolves.toBe("A");
 
+		const lateA = deferred<string>(),
+			stableB = deferred<string>();
+		aLink.invoke.mockImplementationOnce(() => lateA.promise);
+		bLink.invoke.mockImplementationOnce(() => stableB.promise);
+		const staleRead = expect(exportFrom(aReady)).rejects.toThrow("Remote connection changed");
+		const healthyRead = expect(exportFrom(bReady)).resolves.toBe("B still in flight");
 		originalA.onClose();
 		expect(() => exportFrom(aReady)).toThrow("not attached");
 		await expect(exportFrom(bReady)).resolves.toBe("B");
@@ -673,6 +714,9 @@ describe("multiple SSH connections", () => {
 		originalA.onEvent("onEvent", { sessionId: "same" });
 		originalA.onClose();
 		expect(fixture.observe).not.toHaveBeenCalled();
+		lateA.resolve("old A");
+		stableB.resolve("B still in flight");
+		await Promise.all([staleRead, healthyRead]);
 		await expect(exportFrom(aNew)).resolves.toBe("A again");
 		await expect(exportFrom(bReady)).resolves.toBe("B");
 		expect(await recordStatus(b)).toEqual(bReady);
@@ -998,10 +1042,14 @@ describe("multiple SSH connections", () => {
 	function routeClose(status: Awaited<ReturnType<typeof connect>>, sessionId: string, gc = true) {
 		return environmentRouter.invoke(
 			CHANNEL_TABLE.closeSession.channel,
-			environmentInvocation(status.environment!, {
-				sessionId,
-				...(gc && { intent: "gc", boundary: { epoch: status.epoch, generation: status.generation } }),
-			}),
+			environmentInvocation(
+				status.environment!,
+				{
+					sessionId,
+					...(gc && { intent: "gc", boundary: { epoch: status.epoch, generation: status.generation } }),
+				},
+				gc ? undefined : { epoch: status.epoch!, generation: status.generation! },
+			),
 		);
 	}
 
@@ -1760,6 +1808,24 @@ describe("installation, retries and explicit stop", () => {
 		}
 		expect((await manager.getCatalog()).records).toHaveLength(0);
 		expect((await manager.getStatus()).state).toBe("disconnected");
+	});
+
+	it("allows an admitted removal to commit after shutdown starts", async () => {
+		await connect();
+		const record = (await manager.getCatalog()).records[0];
+		assert(record);
+		const closed = deferred<void>();
+		fixture.close.mockImplementationOnce(() => closed.promise);
+		const removing = manager.forget({ ...(await command()), recordRevision: record.revision });
+		let shutdown: Promise<void> | undefined;
+		try {
+			await vi.waitFor(() => expect(fixture.close).toHaveBeenCalledOnce());
+			shutdown = manager.shutdown();
+		} finally {
+			closed.resolve();
+			await Promise.all([removing, shutdown]);
+		}
+		expect((await manager.getCatalog()).records).toEqual([]);
 	});
 
 	it("a failed stop remains explicitly unconfirmed", async () => {

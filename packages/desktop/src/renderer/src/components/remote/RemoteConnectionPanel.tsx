@@ -13,6 +13,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
 import {
+	isRemoteProjectReady,
 	type RemoteProjectEntry,
 	statusForEnvironment,
 	useRemoteConnectionStore,
@@ -388,6 +389,7 @@ function ManagementVisit({
 						const advice = nodeFailureAdvice(failure?.failedPhase);
 						const actionError = rowErrors[record.connectionId];
 						const environment = connected ? status.environment : undefined;
+						const canAddProject = environment && isRemoteProjectReady(store, environment);
 						const projectKnown =
 							environment &&
 							addedProjects.some((cwd) =>
@@ -478,7 +480,7 @@ function ManagementVisit({
 									{actionError && <RemoteActionError message={actionError} />}
 								</div>
 								<div className="remote-actions">
-									{connected && (
+									{canAddProject && (
 										<Tooltip label={t("remote.openProject")} align="end">
 											<button
 												type="button"

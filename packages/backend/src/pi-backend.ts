@@ -196,7 +196,7 @@ import { ModelPrefsService } from "./settings/model-prefs";
 import { makeQuotaService } from "./settings/quota";
 import { SettingsService } from "./settings/settings";
 import { slashCommandsForLoader, slashCommandsForSession } from "./slash-commands";
-import { canonicalSubagentFile } from "./storage/path-policy";
+import { canonicalSubagentFile, inside } from "./storage/path-policy";
 import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
 import { makeAskUserTool } from "./tools/ask-user";
@@ -2458,14 +2458,20 @@ export class PiBackend {
 	 */
 	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
 		const target = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
-		const subagent = isSubagentSessionPath(target);
-		const key = subagent ? await canonicalSubagentFile(subagentSessionsRoot(), target) : target;
+		const source = this.fileOperations.key(target);
+		// Child ownership follows the source, but a spelled child path must never escape its root.
+		const agentDir = getAgentDir();
+		const childRoot = subagentSessionsRoot(agentDir);
+		const subagent =
+			inside(childRoot, target) || inside(subagentSessionsRoot(this.fileOperations.key(agentDir)), source);
+		const key = subagent ? await canonicalSubagentFile(childRoot, target) : target;
+		if (subagent && key !== source) throw new Error("Subagent session source changed during open");
 		const meta = await this.trackCreation(() =>
-			this.openFlights.run(this.fileOperations.key(key), () =>
+			this.openFlights.run(source, () =>
 				this.fileOperations.run([key], "open", async () => {
 					await this.assertSessionDailyAllowed(key, subagent);
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key, background, directory, subagent);
+					return this.openSessionOnce(key, source, background, directory, subagent);
 				}),
 			),
 		).catch(async (error: unknown) => {
@@ -2492,17 +2498,17 @@ export class PiBackend {
 
 	private async openSessionOnce(
 		filePath: string,
+		source: string,
 		background: boolean,
 		directory: WakeDirectory | undefined,
 		subagent: boolean,
 	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
-		const targetFile = this.fileOperations.key(filePath);
-		if (subagent && targetFile !== filePath) throw new Error("Subagent session source changed during open");
+		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
 		const registered = this.registry.list().find((entry) => {
 			if (!entry.session.sessionFile) return false;
 			try {
-				return this.fileOperations.key(entry.session.sessionFile) === targetFile;
+				return this.fileOperations.key(entry.session.sessionFile) === source;
 			} catch {
 				return false;
 			} // 无关的损坏来源不能阻止本次打开。
@@ -2517,12 +2523,13 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath, background, directory, subagent);
+				return this.openSessionOnce(filePath, source, background, directory, subagent);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
 		if (subagent) return this.openReadOnlySession(filePath);
 		await this.assertSessionDailyAllowed(filePath);
+		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
 		const sessionManager = await openSessionFile(filePath, sourceVersion);

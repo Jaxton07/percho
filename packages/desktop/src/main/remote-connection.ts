@@ -1173,6 +1173,11 @@ export class RemoteConnectionManager {
 		return result;
 	}
 
+	private admitCatalogCommit<T>(action: () => Promise<T>): Promise<T> {
+		if (this.closing) return Promise.reject(new Error("SSH connections are shutting down"));
+		return this.catalogCommit(action);
+	}
+
 	private claimOwner(identity: SshIdentity): OwnerClaim {
 		const owner = { ...identity };
 		const verify = () => {
@@ -1283,8 +1288,9 @@ export class RemoteConnectionManager {
 	}
 
 	private ensure(): Promise<void> {
-		this.loaded ??= this.catalog.load().then((catalog) => {
-			this.publishCatalog(catalog);
+		// Initial load may write a migration, so it also needs admission and draining.
+		this.loaded ??= this.admitCatalogCommit(async () => {
+			this.publishCatalog(await this.catalog.load());
 		});
 		return this.loaded;
 	}
@@ -1297,12 +1303,12 @@ export class RemoteConnectionManager {
 	async getCatalog(): Promise<RemoteCatalogSnapshot> {
 		await this.ensure();
 		if (!this.catalog.snapshot().error) return this.catalog.snapshot();
-		return this.catalogCommit(async () => this.publishCatalog(await this.catalog.load()));
+		return this.admitCatalogCommit(async () => this.publishCatalog(await this.catalog.load()));
 	}
 
 	async add(command: RemoteAddCommand): Promise<{ connectionId: string; catalog: RemoteCatalogSnapshot }> {
 		await this.ensure();
-		return this.catalogCommit(async () => {
+		return this.admitCatalogCommit(async () => {
 			if (command.epoch !== this.epoch) throw new Error("SSH catalog changed; refresh before adding");
 			const result = await this.catalog.add(command.alias, command.catalogRevision);
 			this.publishCatalog(result.catalog);
@@ -1312,7 +1318,7 @@ export class RemoteConnectionManager {
 
 	async setStartupAutoConnect(command: RemoteStartupAutoConnectCommand): Promise<RemoteCatalogSnapshot> {
 		await this.ensure();
-		return this.catalogCommit(async () => {
+		return this.admitCatalogCommit(async () => {
 			if (command.epoch !== this.epoch) throw new Error("SSH catalog changed; refresh before trying again");
 			return this.publishCatalog(
 				await this.catalog.setStartupAutoConnect(
@@ -1326,7 +1332,7 @@ export class RemoteConnectionManager {
 
 	async resetCatalog(command: { epoch: string; token: string }): Promise<RemoteCatalogSnapshot> {
 		await this.ensure();
-		return this.catalogCommit(async () => {
+		return this.admitCatalogCommit(async () => {
 			if (command.epoch !== this.epoch || this.records.size)
 				throw new Error("SSH reset confirmation expired");
 			return this.publishCatalog(await this.catalog.reset(command.token));
@@ -1404,10 +1410,16 @@ export class RemoteConnectionManager {
 
 	/** Application teardown only; no public IPC path may bypass observed target checks. */
 	shutdown(): Promise<void> {
-		this.closing ??= Promise.all([...this.records.values()].map((runtime) => runtime.shutdown())).then(
-			() => {},
-		);
+		this.closing ??= this.drain();
 		return this.closing;
+	}
+
+	private async drain(): Promise<void> {
+		// Already-admitted record operations (e.g. forget) can still enqueue short commits.
+		// Wait outside the catalog queue so neither drain can block the other.
+		const records = await Promise.allSettled([...this.records.values()].map((runtime) => runtime.shutdown()));
+		await this.catalogMutations;
+		for (const result of records) if (result.status === "rejected") throw result.reason;
 	}
 
 	async authGuide(environment: EnvironmentRef) {

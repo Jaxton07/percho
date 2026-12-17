@@ -82,6 +82,24 @@ it("verifies an explicitly addressed child for readonly navigation without index
 	expect((await backend.querySessionCatalog({ refresh: true })).sessions).toEqual([]);
 });
 
+it("opens a child read-only through an alternate directory spelling and reuses the canonical view", async () => {
+	const { backend, cwd, agentDir } = await fixture(true);
+	const childDir = join(agentDir, "sessions-subagents", "project");
+	const child = join(childDir, "child.jsonl");
+	const alternateDir = join(cwd, "child-transcripts");
+	await mkdir(childDir, { recursive: true });
+	await writeFile(
+		child,
+		`${JSON.stringify({ type: "session", version: 3, id: "child", cwd, timestamp: "2026-01-01T00:00:00Z" })}\n`,
+	);
+	await symlink(childDir, alternateDir, "junction");
+
+	const viaAlternate = await backend.openSession(join(alternateDir, "child.jsonl"));
+	expect(viaAlternate).toMatchObject({ sessionId: "child", sessionFile: child, readOnly: true });
+	await expect(backend.openSession(child)).resolves.toEqual(viaAlternate);
+	expect(backend.getLoadedSessions()).toHaveLength(1);
+});
+
 it("reports a first environment without session storage as a complete empty project list", async () => {
 	const base = resolve("../../.local/tmp/ssh-sidebar-implementation");
 	await mkdir(base, { recursive: true });

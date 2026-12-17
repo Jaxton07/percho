@@ -4,9 +4,9 @@ import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
 import {
-	connectedRemoteStatuses,
+	isRemoteProjectReady,
 	type RemoteProjectEntry,
-	statusForEnvironment,
+	readyRemoteProjectStatuses,
 	useRemoteConnectionStore,
 } from "../../stores/remote-connection";
 import { useLocalSettingsStore } from "../../stores/settings";
@@ -32,7 +32,7 @@ export function AddProjectDialog({
 
 	const openHost = (environment: Extract<EnvironmentRef, { kind: "ssh" }>) => {
 		const latest = useRemoteConnectionStore.getState();
-		if (statusForEnvironment(latest.status, environment)?.state === "connected") {
+		if (isRemoteProjectReady(latest, environment)) {
 			try {
 				setRemoteEntry(latest.beginProjectEntry(environment.connectionId));
 				return;
@@ -47,7 +47,7 @@ export function AddProjectDialog({
 	if (remoteEntry)
 		return <RemoteProjectPicker entry={remoteEntry} onClose={onClose} returnFocusRef={returnFocusRef} />;
 	if (choosingHost) {
-		const hosts = connectedRemoteStatuses(store.status);
+		const hosts = readyRemoteProjectStatuses(store);
 		return (
 			<RemoteModal
 				title={t("remote.directory.chooseHost")}
@@ -56,17 +56,14 @@ export function AddProjectDialog({
 				footer={<Button onClick={onClose}>{t("common.cancel")}</Button>}
 			>
 				<div className="mt-3 flex flex-col gap-2">
-					{hosts.map(
-						({ environment, alias }) =>
-							environment && (
-								<Button key={environment.connectionId} onClick={() => openHost(environment)}>
-									{alias ??
-										store.catalog.records.find((record) => record.connectionId === environment.connectionId)
-											?.alias ??
-										environment.connectionId}
-								</Button>
-							),
-					)}
+					{hosts.map(({ environment, alias }) => (
+						<Button key={environment.connectionId} onClick={() => openHost(environment)}>
+							{alias ??
+								store.catalog.records.find((record) => record.connectionId === environment.connectionId)
+									?.alias ??
+								environment.connectionId}
+						</Button>
+					))}
 					{(hostUnavailable || hosts.length === 0) && (
 						<p role="alert">{t("remote.unavailableEnvironment")}</p>
 					)}
@@ -96,9 +93,9 @@ export function AddProjectDialog({
 					</Button>
 					<Button
 						onClick={() => {
-							const hosts = connectedRemoteStatuses(useRemoteConnectionStore.getState().status);
+							const hosts = readyRemoteProjectStatuses(useRemoteConnectionStore.getState());
 							if (hosts.length > 1) setChoosingHost(true);
-							else if (hosts[0]?.environment) openHost(hosts[0].environment);
+							else if (hosts[0]) openHost(hosts[0].environment);
 							else {
 								onClose();
 								useLocalSettingsStore.getState().openRemoteManagement();

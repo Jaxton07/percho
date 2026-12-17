@@ -168,6 +168,19 @@ describe("bound environment execution through the public API", () => {
 		expect(router.invoke(channel, environmentInvocation(other, request, initial))).toBe("B");
 	});
 
+	it("requires an observed attachment for SSH mutations", () => {
+		const router = new EnvironmentRouter();
+		const mutation = vi.fn();
+		const boundary = { epoch: "main", generation: 2 };
+		router.attach(remote, { invoke: mutation }, boundary);
+		const channel = CHANNEL_TABLE.respondPermission.channel;
+		const args = { requestId: "same", answer: "allow" };
+		expect(() => router.invoke(channel, environmentInvocation(remote, args))).toThrow("changed");
+		expect(mutation).not.toHaveBeenCalled();
+		router.invoke(channel, environmentInvocation(remote, args, boundary));
+		expect(mutation).toHaveBeenCalledExactlyOnceWith("respondPermission", args);
+	});
+
 	it("isolates entity keys even for identical IDs, paths and delimiter-like characters", () => {
 		for (const id of ["same-id", "/work/公司/a:b", '["local","id"]']) {
 			const localKey = environmentEntityKey(LOCAL_ENVIRONMENT, id);

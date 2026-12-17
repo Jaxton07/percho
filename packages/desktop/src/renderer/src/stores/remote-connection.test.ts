@@ -1,4 +1,9 @@
-import { type EnvironmentRef, environmentEntityKey, type RemoteConnectionStatus } from "@percho/shared";
+import {
+	type EnvironmentRef,
+	environmentEntityKey,
+	environmentKey,
+	type RemoteConnectionStatus,
+} from "@percho/shared";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
@@ -646,6 +651,9 @@ describe("multi-host remote snapshots", () => {
 		const store = useRemoteConnectionStore.getState();
 		const alpha = host(environment, 7);
 		const beta = host(second, 3);
+		vi.mocked(synchronizeEnvironmentSessions)
+			.mockImplementationOnce(async (_environment, _token, ready) => ready?.())
+			.mockImplementationOnce(async (_environment, _token, ready) => ready?.());
 		store.accept(snapshot(1, alpha, beta));
 		expect(() => store.beginProjectEntry()).toThrow("Select a remote environment first");
 		const entry = store.beginProjectEntry(second.connectionId);
@@ -685,6 +693,9 @@ describe("multi-host remote snapshots", () => {
 				finish = resolve;
 			}),
 		);
+		vi.mocked(synchronizeEnvironmentSessions).mockImplementationOnce(async (_environment, _token, ready) =>
+			ready?.(),
+		);
 		store.accept(snapshot(1, beta, alpha));
 		const opening = store.beginProjectEntry(second.connectionId).submit(path);
 		await vi.waitFor(() => expect(fixture.target).toBe(cwdB));
@@ -695,6 +706,40 @@ describe("multi-host remote snapshots", () => {
 		expect(fixture.forEnvironment).toHaveBeenCalledExactlyOnceWith(second);
 		expect(useProjectVisibilityStore.getState().hiddenProjects).toEqual([cwdA]);
 		expect(fixture.draft).toHaveBeenCalledWith(cwdB, second);
+	});
+
+	it("releases only the selected host's trust handoff if it loses session readiness", async () => {
+		const store = useRemoteConnectionStore.getState();
+		const alpha = host(environment, 7);
+		const beta = host(second, 3);
+		const path = "/same";
+		const cwdB = environmentEntityKey(second, path);
+		let finish: (trusted: boolean) => void = () => {};
+		fixture.validate.mockResolvedValueOnce(path);
+		fixture.trust.mockReturnValueOnce(
+			new Promise<boolean>((resolve) => {
+				finish = resolve;
+			}),
+		);
+		vi.mocked(synchronizeEnvironmentSessions)
+			.mockImplementationOnce(async (_environment, _token, ready) => ready?.())
+			.mockImplementationOnce(async (_environment, _token, ready) => ready?.());
+		store.accept(snapshot(1, alpha, beta));
+		const opening = store.beginProjectEntry(second.connectionId).submit(path);
+		await vi.waitFor(() => expect(fixture.target).toBe(cwdB));
+		const sessionRecoveries = new Map(useRemoteConnectionStore.getState().sessionRecoveries);
+		sessionRecoveries.set(environmentKey(second), {
+			environment: second,
+			state: "failed",
+			error: "summary unavailable",
+		});
+		useRemoteConnectionStore.setState({ sessionRecoveries });
+		expect(fixture.target).toBeNull();
+		finish(true);
+		await opening;
+		expect(fixture.forEnvironment).toHaveBeenCalledExactlyOnceWith(second);
+		expect(fixture.add).not.toHaveBeenCalled();
+		expect(fixture.draft).not.toHaveBeenCalled();
 	});
 });
 
