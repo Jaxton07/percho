@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { ScheduleRun } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ const fixture = vi.hoisted(() => ({
 	renderRow: vi.fn(),
 	transcripts: {} as Record<string, any>,
 	load: vi.fn(),
+	navigation: vi.fn(),
 	older: vi.fn(),
 	windowed: false,
 	longWindow: false,
@@ -48,7 +50,7 @@ vi.mock("../../stores/session-history", () => ({ historyOpenEpoch: () => 1, relo
 vi.mock("../../stores/session-history-paging", () => ({
 	loadHistoryThrough: fixture.load,
 	loadOlderHistory: fixture.older,
-	loadSessionNavigation: vi.fn(async () => null),
+	loadSessionNavigation: fixture.navigation,
 }));
 vi.mock("../../stores/ui-preferences", () => ({
 	useUiPreferencesStore: (select: any) =>
@@ -106,6 +108,7 @@ vi.mock("./SubagentRunCard", () => ({ SubagentRunCard: () => null }));
 vi.mock("./TurnDiffChip", () => ({ TurnDiffChip: () => null }));
 vi.mock("../../plugins/Slot", () => ({ Slot: () => null }));
 
+import { notifyConversationSend, sessionReadingPositions } from "../../stores/session-reading-position";
 import { MessageList } from "./MessageList";
 import { RowPositions } from "./row-positions";
 
@@ -124,6 +127,7 @@ let writes: number[];
 let scrollTop: number;
 let height: number;
 let rowShift: number;
+let rowPositions: Record<string, number>;
 let observers: TestResizeObserver[];
 
 class TestResizeObserver {
@@ -138,8 +142,8 @@ class TestResizeObserver {
 	}
 }
 
-async function render() {
-	await act(async () => root.render(<MessageList />));
+async function render(scheduledRun?: ScheduleRun) {
+	await act(async () => root.render(<MessageList scheduledRun={scheduledRun} />));
 }
 
 async function flushFrame() {
@@ -187,9 +191,11 @@ function prepend() {
 }
 
 beforeEach(async () => {
+	sessionReadingPositions.clear();
 	fixture.active = "A";
 	fixture.transcripts = { A: transcript(), B: transcript() };
 	fixture.load.mockReset();
+	fixture.navigation.mockReset().mockResolvedValue(null);
 	fixture.older.mockReset();
 	fixture.windowed = false;
 	fixture.longWindow = false;
@@ -198,6 +204,7 @@ beforeEach(async () => {
 	observers = [];
 	height = 1000;
 	rowShift = 0;
+	rowPositions = {};
 	frames = new Map();
 	frameId = 0;
 	writes = [];
@@ -223,7 +230,8 @@ beforeEach(async () => {
 	vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
 	vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => height);
 	vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-		const top = this.hasAttribute("data-target") ? 300 + rowShift - scrollTop : 0;
+		const key = this.getAttribute("data-target");
+		const top = key ? (rowPositions[key] ?? 300) + rowShift - scrollTop : 0;
 		return { top, bottom: top + 40, height: 40, left: 0, right: 100, width: 100, x: 0, y: top, toJSON() {} };
 	});
 	host = document.createElement("div");
@@ -354,6 +362,214 @@ describe("MessageList scroll regressions", () => {
 		await drainFrames();
 		expect(writes).toContain(positions.offsetOf(1) - 12);
 	});
+});
+
+async function readAt(top: number) {
+	await act(async () => scroller().dispatchEvent(new WheelEvent("wheel", { deltaY: -500, bubbles: true })));
+	scrollTop = top;
+	await act(async () => scroller().dispatchEvent(new Event("scroll", { bubbles: true })));
+	await drainFrames();
+}
+
+function visibleOffset(id: string) {
+	const row = host.querySelector(`[data-target="${id}"]`);
+	return row ? row.getBoundingClientRect().top - scroller().getBoundingClientRect().top : null;
+}
+
+it("restores each conversation's visible message instead of its old scrollTop", async () => {
+	fixture.transcripts.A.messages = [message("a-reading")];
+	fixture.transcripts.B.messages = [message("b-reading")];
+	await render();
+	await drainFrames();
+	await readAt(310);
+	expect(visibleOffset("a-reading")).toBe(-10);
+	fixture.active = "B";
+	await render();
+	await drainFrames();
+	expect(writes.at(-1)).toBe(height);
+	await readAt(275);
+	expect(visibleOffset("b-reading")).toBe(25);
+	fixture.active = "A";
+	rowShift = 200;
+	height += 800;
+	await render();
+	await drainFrames();
+	expect(visibleOffset("a-reading")).toBe(-10);
+	fixture.active = "B";
+	rowShift = 0;
+	await render();
+	await drainFrames();
+	expect(visibleOffset("b-reading")).toBe(25);
+});
+
+it("keeps reading through replacement history and a passive near-bottom resize", async () => {
+	await readAt(315);
+	fixture.transcripts.A = {
+		...fixture.transcripts.A,
+		messages: [message("restored-present", "present"), message("newest-user")],
+		history: { generation: 2, hasOlder: true },
+	};
+	await render();
+	await drainFrames();
+	expect(visibleOffset("restored-present")).toBe(-15);
+	height = 540;
+	await act(async () => scroller().dispatchEvent(new Event("scroll", { bubbles: true })));
+	height = 1500;
+	await act(async () => {
+		for (const observer of observers) observer.trigger();
+	});
+	await drainFrames();
+	expect(visibleOffset("restored-present")).toBe(-15);
+	await click("message.scrollToBottom");
+	height = 2000;
+	await act(async () => {
+		for (const observer of observers) observer.trigger();
+	});
+	await drainFrames();
+	expect(writes.at(-1)).toBe(2000);
+});
+
+it("follows an explicit send, not a user row received in the background", async () => {
+	await readAt(310);
+	fixture.transcripts.A = {
+		...fixture.transcripts.A,
+		messages: [...fixture.transcripts.A.messages, message("background-user")],
+	};
+	await render();
+	await drainFrames();
+	expect(visibleOffset("present")).toBe(-10);
+	await act(async () => notifyConversationSend("B"));
+	expect(visibleOffset("present")).toBe(-10);
+	await act(async () => notifyConversationSend("A"));
+	expect(writes.at(-1)).toBe(height);
+});
+
+it.each(["restore", "switch", "wheel"])("handles a paged bookmark after unload: %s", async (action) => {
+	await readAt(315);
+	fixture.active = "B";
+	await render();
+	fixture.transcripts.A = { messages: [] };
+	fixture.active = "A";
+	writes = [];
+	await render();
+	await drainFrames();
+	expect(writes).toEqual([]);
+	const job = deferred();
+	fixture.load.mockReturnValueOnce(job.promise);
+	fixture.transcripts.A = {
+		...transcript(),
+		history: { generation: 2, hasOlder: true },
+		messages: [message("new-tail")],
+	};
+	await render();
+	expect(fixture.load).toHaveBeenCalledWith("A", "present", undefined, expect.any(Function));
+	expect((host.querySelector("[data-chat-column]") as HTMLElement).style.visibility).toBe("hidden");
+	if (action === "switch") {
+		fixture.active = "B";
+		await render();
+	} else if (action === "wheel") await readAt(270);
+	await drainFrames();
+	writes = [];
+	fixture.transcripts.A = {
+		...fixture.transcripts.A,
+		messages: [message("old-reprojected", "present"), message("new-tail")],
+	};
+	await complete(job); // Store installation can finish before React has committed its new rows.
+	await render();
+	await drainFrames();
+	if (action === "restore") expect(visibleOffset("old-reprojected")).toBe(-15);
+	else expect(writes).toEqual([]);
+});
+
+it("uses a nearby row during a paging failure without replacing the original bookmark", async () => {
+	rowPositions.nearby = 350;
+	fixture.transcripts.A.messages.push(message("nearby"));
+	await render();
+	await readAt(322);
+	fixture.load.mockResolvedValueOnce(false);
+	fixture.transcripts.A = {
+		...transcript(),
+		history: { generation: 2, hasOlder: true },
+		messages: [message("nearby")],
+		historyFetch: { error: "fixture read failed" },
+	};
+	writes = [];
+	await render();
+	await drainFrames();
+	expect(visibleOffset("nearby")).toBe(28);
+	expect((host.querySelector("[data-chat-column]") as HTMLElement).style.visibility).not.toBe("hidden");
+	const job = deferred();
+	fixture.load.mockReturnValueOnce(job.promise);
+	await click("message.historyLoadEarlier");
+	fixture.transcripts.A = { ...fixture.transcripts.A, messages: [message("present")] };
+	await render();
+	await complete(job);
+	await drainFrames();
+	expect(visibleOffset("present")).toBe(-22);
+});
+
+it("finds and restores a live reply reprojected in an older turn after reconnect", async () => {
+	const sent = { ...message("live-user"), entryId: undefined, timestamp: 42 };
+	const reply = { id: "live-reply", kind: "assistant", text: "A long in-progress reply." };
+	rowPositions["live-user"] = 50;
+	fixture.transcripts.A.messages = [sent, reply];
+	await render();
+	await readAt(320);
+	fixture.navigation.mockResolvedValueOnce({
+		entries: [{ entryId: "persisted-turn", timestamp: sent.timestamp }],
+	});
+	const job = deferred();
+	fixture.load.mockReturnValueOnce(job.promise);
+	fixture.transcripts.A = {
+		...transcript(),
+		history: { generation: 2, hasOlder: true },
+		messages: [message("newer-turn"), { ...reply, id: "unrelated-same-text" }],
+	};
+	await render();
+	expect(fixture.load).toHaveBeenCalledWith("A", "persisted-turn", undefined, expect.any(Function));
+	const finishedReply = { ...reply, id: "persisted-reply", text: `${reply.text} More text.` };
+	fixture.transcripts.A.messages = [
+		{ ...sent, id: "persisted-user", entryId: "persisted-turn" },
+		finishedReply,
+		...fixture.transcripts.A.messages,
+	];
+	rowPositions["persisted-user"] = 50;
+	rowPositions["persisted-reply"] = 500;
+	await complete(job);
+	await render();
+	await drainFrames();
+	expect(visibleOffset("persisted-reply")).toBe(-20);
+});
+
+it("does not jump to a scheduled turn whose late index arrives after a user scroll", async () => {
+	let release!: (navigation: { entries: { entryId: string; timestamp: number }[] }) => void;
+	fixture.navigation.mockReturnValueOnce(
+		new Promise((resolve) => {
+			release = resolve;
+		}),
+	);
+	fixture.transcripts.A.history = { generation: 2, hasOlder: true };
+	await render({ id: "run", messageTimestamp: 413 } as ScheduleRun);
+	await readAt(320);
+	await act(async () => release({ entries: [{ entryId: "old", timestamp: 413 }] }));
+	await drainFrames();
+	expect(fixture.load).not.toHaveBeenCalled();
+	expect(visibleOffset("present")).toBe(-20);
+});
+
+it("End resumes following when a layout clamp is already at the bottom", async () => {
+	await readAt(310);
+	height = 510;
+	await act(async () => scroller().dispatchEvent(new Event("scroll", { bubbles: true })));
+	await act(async () =>
+		document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })),
+	);
+	height = 1200;
+	await act(async () => {
+		for (const observer of observers) observer.trigger();
+	});
+	await drainFrames();
+	expect(writes.at(-1)).toBe(1200);
 });
 
 describe("MessageList jump races", () => {

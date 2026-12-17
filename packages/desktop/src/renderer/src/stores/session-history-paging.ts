@@ -1,4 +1,4 @@
-import type { SessionHistoryPage, SessionHistoryWindow, SessionNavigation } from "@percho/shared";
+import type { SessionHistoryPage, SessionHistoryWindow, SessionNavigation, UIMessage } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
 import { isSessionSynchronizing } from "./session-event-boundary";
 import { historyOpenEpoch } from "./session-history";
@@ -175,17 +175,21 @@ export function loadOlderHistory(sessionId: string, beforePrepend?: () => void):
 
 export async function loadHistoryThrough(
 	sessionId: string,
-	entryId: string,
+	target: string | ((message: UIMessage) => boolean),
 	beforePrepend?: () => void,
 	intentIsCurrent: () => boolean = () => true,
 ): Promise<boolean> {
+	const matches =
+		typeof target === "string"
+			? (message: UIMessage) => "entryId" in message && message.entryId === target
+			: target;
 	const history = useTranscriptStore.getState().bySession[sessionId]?.history;
 	if (!history || !intentIsCurrent() || isSessionSynchronizing(sessionId)) return false;
 	const opening = historyOpenEpoch(sessionId);
 	const seen = new Set<string>();
 	while (isCurrent(sessionId, opening, history) && intentIsCurrent()) {
 		const current = useTranscriptStore.getState().bySession[sessionId];
-		if (current?.messages.some((message) => "entryId" in message && message.entryId === entryId)) return true;
+		if (current?.messages.some(matches)) return true;
 		const cursor = current?.history?.cursor;
 		if (!current?.history?.hasOlder || !cursor || seen.has(cursor)) return false;
 		seen.add(cursor);
@@ -195,7 +199,7 @@ export async function loadHistoryThrough(
 		});
 		if (!isCurrent(sessionId, opening, history) || !intentIsCurrent()) return false;
 		const next = useTranscriptStore.getState().bySession[sessionId];
-		if (next?.messages.some((message) => "entryId" in message && message.entryId === entryId)) return true;
+		if (next?.messages.some(matches)) return true;
 		if (next?.historyFetch?.error || next?.history?.cursor === cursor || next?.messages.length === count)
 			return false;
 		await new Promise<void>((resolve) => setTimeout(resolve, 0));
