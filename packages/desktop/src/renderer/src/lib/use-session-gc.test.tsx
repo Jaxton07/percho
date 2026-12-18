@@ -22,6 +22,7 @@ import { useTranscriptStore } from "../stores/transcript";
 import { useSessionGc } from "./use-session-gc";
 
 const remote = { kind: "ssh", connectionId: "company", environmentId: "fixture" } as const;
+const peer = { ...remote, connectionId: "peer" } as const;
 const key = (id: string) => environmentEntityKey(remote, id);
 const session = (sessionId: string): SessionMeta => ({
 	sessionId,
@@ -40,7 +41,9 @@ const remoteSummaries: LoadedSessionSummary[] = ["first", "second", "running"].m
 }));
 const closeLocal = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
 const closeRemote = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
+const closePeer = vi.fn(async (_input: { sessionId: string; intent?: string }) => ({ closed: true }));
 const getLoadedSessions = vi.fn<() => Promise<LoadedSessionSummary[]>>();
+const getPeerSessions = vi.fn<() => Promise<LoadedSessionSummary[]>>();
 const listModels = vi.fn(async (): Promise<AvailableModel[]> => []);
 const verifySessionCatalog = vi.fn();
 const openSession = vi.fn();
@@ -81,7 +84,9 @@ beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	closeLocal.mockClear();
 	closeRemote.mockReset();
+	closePeer.mockReset();
 	getLoadedSessions.mockReset();
+	getPeerSessions.mockReset();
 	listModels.mockReset();
 	verifySessionCatalog.mockReset();
 	openSession.mockReset();
@@ -113,8 +118,10 @@ beforeEach(() => {
 			};
 		},
 		forEnvironment: (env: EnvironmentRef) => ({
-			closeSession: env.kind === "local" ? closeLocal : closeRemote,
-			getLoadedSessions,
+			closeSession:
+				env.kind === "local" ? closeLocal : env.connectionId === peer.connectionId ? closePeer : closeRemote,
+			getLoadedSessions:
+				env.kind === "ssh" && env.connectionId === peer.connectionId ? getPeerSessions : getLoadedSessions,
 			getPendingInteractions: async () => ({ revision: 1, permissions: [], dialogs: [], trust: [] }),
 			setViewedSubagent: async () => {},
 			listModels,
@@ -271,6 +278,53 @@ it("leaves cached remote sessions alone while offline or recovering, without sto
 		{ sessionId: "second", intent: "gc", boundary: { epoch: "test-main", generation: revision } },
 	]);
 	expect(openIds()).toEqual([key("running")]);
+});
+
+it("runs a newly ready peer's GC on the next tick without duplicating a pending remote close", async () => {
+	const pending = deferred<{ closed: boolean }>();
+	const peerRecovery = deferred<LoadedSessionSummary[]>();
+	getLoadedSessions.mockResolvedValue(remoteSummaries);
+	getPeerSessions.mockReturnValue(peerRecovery.promise);
+	closeRemote.mockReturnValueOnce(pending.promise);
+
+	await mount();
+	connection("connected", 1);
+	await tick(20_000);
+	const original = useRemoteConnectionStore.getState().status;
+	expect(closeRemote).toHaveBeenCalledTimes(1);
+
+	// The second host has the same raw session ID and attachment generation, but a different route.
+	const peerStatus = { ...original, environment: peer, connectionId: peer.connectionId };
+	onStatus?.({
+		...peerStatus,
+		revision: ++revision,
+		connections: { [remote.connectionId]: original, [peer.connectionId]: peerStatus },
+	});
+	try {
+		await tick(0);
+		expect(closePeer).not.toHaveBeenCalled();
+		peerRecovery.resolve(remoteSummaries.slice(0, 1));
+		await tick(0);
+		expect(openIds()).toContain(environmentEntityKey(peer, "first"));
+		expect(closePeer).not.toHaveBeenCalled();
+		await tick(20_000);
+		expect(closePeer).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "first",
+			intent: "gc",
+			boundary: { epoch: "test-main", generation: 1 },
+		});
+		expect(closeRemote).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "first",
+			intent: "gc",
+			boundary: { epoch: "test-main", generation: 1 },
+		});
+		expect(openIds()).toContain(key("first"));
+		expect(openIds()).not.toContain(environmentEntityKey(peer, "first"));
+	} finally {
+		pending.resolve({ closed: true });
+		await tick(0);
+	}
+	expect(closeRemote.mock.calls.map(([input]) => input.sessionId)).toEqual(["first", "second"]);
 });
 
 it("does not dispatch the next candidate after a disconnect in the same round; manual failure still notifies", async () => {

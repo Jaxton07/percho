@@ -1136,12 +1136,19 @@ code {
 	margin: 0.55rem 0;
 }
 /* 普通词间空格无需 pre-wrap；在数 MB 的纯文本上，它会显著增加 Chromium
-   序列化无障碍树的时间。不拆文本节点，保留整段原生查找、选择和朗读。 */
+   序列化无障碍树的时间。 */
 .markdown-body[data-single-spaced-prose] .text-node {
 	white-space: normal;
 	text-rendering: optimizeSpeed;
 	font-kerning: none;
 	font-variant-ligatures: none;
+}
+/* 超长纯文本按句分组，保留组尾空格，以免整段复制时单词粘连。 */
+.markdown-body[data-single-spaced-prose] .text-node:not(:only-child) {
+	display: inline-block;
+	width: 100%;
+	vertical-align: top;
+	white-space: break-spaces;
 }
 .markdown-body ul,
 .markdown-body ol {

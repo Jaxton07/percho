@@ -5,11 +5,13 @@ import { dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import type { SessionCatalogQuery, SessionCatalogReference, SessionMeta } from "@percho/shared";
+// @ts-expect-error Node requires the extension for source workers.
+import { canonicalSubagentFile } from "../storage/path-policy.ts";
 // Node executes the source worker directly; the workspace compiler does not enable TS extensions.
 // @ts-expect-error Node requires the extension for source workers.
 import { catalogFingerprint, summarizeCatalogFile } from "./catalog-summary.ts";
 // @ts-expect-error Node requires the extension for source workers.
-import { readSessionHeader } from "./session-header.ts";
+import { readAppendableSessionHeader, readSessionHeader } from "./session-header.ts";
 
 const port = parentPort;
 if (!port) throw new Error("Catalog worker requires a parent port");
@@ -170,7 +172,8 @@ const belongs = (path: string, root: string) => {
 		r = resolve(root);
 	return p === r || p.startsWith(r + sep);
 };
-const excluded = (path: string) => belongs(path, `${resolve(sessionsDir)}-subagents`);
+const subagentRoot = `${resolve(sessionsDir)}-subagents`;
+const excluded = (path: string) => belongs(path, subagentRoot);
 async function allowed(path: string) {
 	if (excluded(path)) return false;
 	try {
@@ -450,7 +453,7 @@ function queueIdentityRefresh() {
 		})();
 	});
 }
-async function verify(references: unknown) {
+async function verify(references: unknown, includeSubagents = false) {
 	if (!Array.isArray(references) || references.length > 100) throw new Error("Invalid catalog references");
 	for (const ref of references) {
 		if (!object(ref)) throw new Error("Invalid catalog reference");
@@ -467,8 +470,16 @@ async function verify(references: unknown) {
 			const result = (status: string, extra: object = {}) => ({ reference, status, ...extra });
 			if (!sessionId && !sessionFile) return result("unknown", { error: "Missing reference" });
 			if (sessionFile) {
-				if (!(await allowed(sessionFile))) return result("unknown", { error: "Path outside catalog" });
-				const summary = await readSessionHeader(sessionFile, countIdentityBytes);
+				const subagent = includeSubagents && excluded(sessionFile);
+				// Match openSession's lexical normalization before following filesystem links.
+				const target = subagent ? resolve(sessionFile) : sessionFile;
+				const source = subagent
+					? await canonicalSubagentFile(subagentRoot, target).catch(() => undefined)
+					: target;
+				if (!source || (!subagent && !(await allowed(source))))
+					return result("unknown", { error: "Path outside catalog" });
+				const readHeader = subagent ? readAppendableSessionHeader : readSessionHeader;
+				const summary = await readHeader(source, countIdentityBytes);
 				if (summary.status === "ambiguous") return result("ambiguous", { error: summary.reason });
 				if (summary.status === "unknown" && summary.reason !== "ENOENT")
 					return result("unknown", { error: summary.reason });
@@ -481,10 +492,12 @@ async function verify(references: unknown) {
 						.all(summary.meta.sessionId) as unknown as Row[];
 					let canonical: string;
 					try {
-						canonical = await realpath(sessionFile);
+						canonical = await realpath(target);
 					} catch {
 						return result("unknown", { error: "Path changed during verification" });
 					}
+					if (subagent && canonical !== source)
+						return result("unknown", { error: "Path changed during verification" });
 					for (const match of matches) {
 						if (match.path === sessionFile) continue;
 						try {
@@ -494,6 +507,8 @@ async function verify(references: unknown) {
 						}
 						return result("ambiguous", { error: "Duplicate session ID" });
 					}
+					// Exact-path navigation only: never index the child or make it discoverable by ID.
+					if (subagent) return result("present", { meta: { ...summary.meta, sessionFile, readOnly: true } });
 					const row = byPath(sessionFile) ?? matches[0],
 						a = overlay.get(sessionFile) ?? (row && overlay.get(row.path));
 					if (row && row.id !== summary.meta.sessionId)
@@ -514,7 +529,7 @@ async function verify(references: unknown) {
 					};
 					return result(value.archivedAt != null ? "archived" : "present", { meta: value });
 				}
-				if (!sessionId)
+				if (subagent || !sessionId)
 					return result("unknown", { error: "Missing path does not establish a missing session identity" });
 			}
 			if (!sessionId || !complete || errors)
@@ -615,11 +630,12 @@ async function run(method: string, params: any) {
 			return query(rest);
 		}
 		case "verify":
-			if (!Array.isArray(params)) {
-				if (!object(params)) throw new Error("Invalid catalog references");
-				keys(params, ["references"]);
-			}
-			return verify(Array.isArray(params) ? params : params.references);
+			if (Array.isArray(params)) return verify(params);
+			if (!object(params)) throw new Error("Invalid catalog references");
+			keys(params, ["references", "includeSubagents"]);
+			if (params.includeSubagents !== undefined && typeof params.includeSubagents !== "boolean")
+				throw new Error("Invalid catalog parameters");
+			return verify(params.references, params.includeSubagents);
 		case "refresh":
 			if (params !== undefined && (!object(params) || Object.keys(params).length))
 				throw new Error("Invalid catalog parameters");

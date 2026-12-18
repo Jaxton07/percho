@@ -1,5 +1,6 @@
 import { environmentKey } from "@percho/shared";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import {
 	getChannelHistorySnapshot,
 	mergeChannelHistoryPage,
@@ -174,7 +175,7 @@ export function useChannelHistory(input: ChannelViewTarget) {
 		[kind, connectionId, environmentId, databaseId, projectRoot, topic],
 	);
 	const status = useRemoteConnectionStore((state) =>
-		target.environment.kind === "local" ? undefined : state.status,
+		target.environment.kind === "local" ? undefined : statusForEnvironment(state.status, target.environment),
 	);
 	const id = channelTargetKey(target);
 	const subscribe = useCallback((notify: () => void) => subscribeChannelHistory(target, notify), [target]);
@@ -199,7 +200,7 @@ export function useChannelHistory(input: ChannelViewTarget) {
 		const ownerId = JSON.stringify([id, epoch, generation, instanceId]);
 		const isSourceCurrent = () => {
 			if (target.environment.kind === "local") return true;
-			const current = useRemoteConnectionStore.getState().status;
+			const current = statusForEnvironment(useRemoteConnectionStore.getState().status, target.environment);
 			return (
 				current.state === "connected" &&
 				!!current.environment &&

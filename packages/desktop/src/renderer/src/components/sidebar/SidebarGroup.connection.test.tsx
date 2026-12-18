@@ -221,6 +221,96 @@ it("retains cached rows and cursor, disables more and has no offline settings ac
 	expect(api.querySessionCatalog).not.toHaveBeenCalled();
 });
 
+it("retries the bound SSH connection from a collapsed project after the automatic attempts stop", async () => {
+	const failed = {
+		state: "error",
+		revision: 2,
+		epoch: "test",
+		generation: 5,
+		connectionId: "host",
+		environment,
+		errorKind: "network",
+		error: "Connection timed out",
+	} satisfies RemoteConnectionStatus;
+	useRemoteConnectionStore.setState({ status: failed });
+	let finish!: (status: RemoteConnectionStatus) => void;
+	api.remoteConnect.mockReturnValueOnce(
+		new Promise((resolve) => {
+			finish = resolve;
+		}),
+	);
+	await render(false);
+	await openStatus();
+	const reconnect = dialogButton("remote.ux.reconnect");
+	expect(reconnect).toBeDefined();
+	await act(async () => {
+		reconnect?.click();
+		reconnect?.click();
+	});
+	expect(api.remoteConnect).toHaveBeenCalledExactlyOnceWith({
+		epoch: "test",
+		generation: 5,
+		connectionId: "host",
+	});
+	expect(useLocalSettingsStore.getState().open).toBe(false);
+	expect(api.querySessionCatalog).not.toHaveBeenCalled();
+	expect(batching.toggleGroup).not.toHaveBeenCalled();
+	await act(async () => finish({ ...failed, revision: 3, state: "reconnecting" }));
+	expect(dialogButton("remote.ux.reconnect")).toBeUndefined();
+});
+
+it("retries the project from its cloud without changing another active SSH connection", async () => {
+	const active = { kind: "ssh", connectionId: "second", environmentId: "other" } as const;
+	const second: RemoteConnectionStatus = {
+		state: "connected",
+		revision: 2,
+		epoch: "test",
+		generation: 6,
+		connectionId: active.connectionId,
+		environment: active,
+	};
+	const failed: RemoteConnectionStatus = {
+		state: "error",
+		revision: 1,
+		epoch: "test",
+		generation: 3,
+		connectionId: "host",
+		environment,
+		errorKind: "network",
+		error: "Connection timed out",
+	};
+	useRemoteConnectionStore.setState({ status: { ...second, connections: { host: failed, second } } });
+	api.remoteConnect.mockResolvedValueOnce({
+		...second,
+		revision: 3,
+		connections: { host: { ...failed, state: "reconnecting" }, second },
+	});
+	await render(false);
+	await openStatus();
+	const reconnect = dialogButton("remote.ux.reconnect");
+	expect(reconnect).toBeDefined();
+	await act(async () => reconnect?.click());
+	expect(api.remoteConnect).toHaveBeenCalledExactlyOnceWith({
+		epoch: "test",
+		generation: 3,
+		connectionId: "host",
+	});
+	expect(useLocalSettingsStore.getState().open).toBe(false);
+	expect(useRemoteConnectionStore.getState().status.connections?.second).toEqual(second);
+});
+
+it.each(["authentication", "hostKey"] as const)(
+	"does not offer a blind reconnect for %s",
+	async (errorKind) => {
+		useRemoteConnectionStore.setState({
+			status: { state: "error", revision: 2, connectionId: "host", environment, errorKind },
+		});
+		await render(false);
+		await openStatus();
+		expect(dialogButton("remote.ux.reconnect")).toBeUndefined();
+	},
+);
+
 it("refreshes a cached error page when the same environment reconnects", async () => {
 	await cache("old", undefined, true);
 	await render();

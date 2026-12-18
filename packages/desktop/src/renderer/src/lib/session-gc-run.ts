@@ -1,4 +1,4 @@
-import { type EnvironmentRef, environmentEntityRef, sameEnvironment } from "@percho/shared";
+import { type EnvironmentRef, environmentEntityRef, environmentKey, sameEnvironment } from "@percho/shared";
 import { pickUnloadCandidates, type SessionGcEntry, type SessionGcOpen } from "./session-gc";
 
 /**
@@ -61,33 +61,37 @@ export async function runSessionGcRound(deps: SessionGcRoundDeps): Promise<Sessi
 	return { skipped: null, unloaded, refused };
 }
 
-/** The existing policy runs independently for each environment. */
-export async function runEnvironmentSessionGc(
-	environments: readonly EnvironmentRef[],
-	deps: SessionGcRoundDeps & {
-		/** Stable token for the current ready generation, or undefined while unavailable. */
-		availability: (environment: EnvironmentRef) => object | undefined;
-	},
-): Promise<SessionGcRoundResult[]> {
-	return Promise.all(
-		environments.flatMap((environment) => {
-			const token = deps.availability(environment);
-			if (!token) return [];
-			return runSessionGcRound({
-				...deps,
-				getOpen: () => {
-					const state = deps.getOpen();
-					return {
-						...state,
-						open:
-							deps.availability(environment) !== token
-								? []
-								: state.open.filter((session) =>
-										sameEnvironment(environmentEntityRef(session.sessionId).environment, environment),
-									),
-					};
-				},
-			});
-		}),
-	);
+/** Ticks share a lock per environment; a slow close only delays that environment's next round. */
+export function createEnvironmentSessionGcRunner() {
+	const inFlight = new Set<string>();
+	return (
+		environments: readonly EnvironmentRef[],
+		deps: SessionGcRoundDeps & {
+			/** Stable token for the current ready generation, or undefined while unavailable. */
+			availability: (environment: EnvironmentRef) => object | undefined;
+		},
+	): Promise<SessionGcRoundResult[]> =>
+		Promise.all(
+			environments.flatMap((environment) => {
+				const key = environmentKey(environment);
+				const token = deps.availability(environment);
+				if (!token || inFlight.has(key)) return [];
+				inFlight.add(key);
+				return runSessionGcRound({
+					...deps,
+					getOpen: () => {
+						const state = deps.getOpen();
+						return {
+							...state,
+							open:
+								deps.availability(environment) !== token
+									? []
+									: state.open.filter((session) =>
+											sameEnvironment(environmentEntityRef(session.sessionId).environment, environment),
+										),
+						};
+					},
+				}).finally(() => inFlight.delete(key));
+			}),
+		);
 }

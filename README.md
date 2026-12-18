@@ -25,13 +25,13 @@
 
 ## Demo
 
-![Percho new-session page](docs/assets/img/chat_001.png)
+![Percho new-session page](docs/assets/img/chat_001-en.png)
 
-![Percho project and session sidebar](docs/assets/img/chat_002.png)
+![Percho project and session sidebar](docs/assets/img/chat_002-en.png)
 
-![Percho per-turn diff sidebar](docs/assets/img/chat_003.png)
+![Percho per-turn diff sidebar](docs/assets/img/chat_003-en.png)
 
-![UI plugins settings — the whale maid desk pet ships built in](docs/assets/img/percho_ui_plugins.png)
+![UI plugins settings — the whale maid desk pet ships built in](docs/assets/img/percho_ui_plugins-en.png)
 
 **Chat**
 

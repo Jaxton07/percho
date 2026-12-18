@@ -239,7 +239,17 @@ describe("导航与目标页", () => {
 		await expect(result).resolves.toBe(false);
 		expect(beforePrepend).not.toHaveBeenCalled();
 		expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
-		expect(useTranscriptStore.getState().bySession.session?.historyFetch?.error).toBeUndefined();
+		expect(useTranscriptStore.getState().bySession.session).toMatchObject({
+			messages: [message("tail")],
+			history: { cursor: "cursor:one" },
+		});
+		expect(useTranscriptStore.getState().bySession.session?.historyFetch).toBeUndefined();
+		api.getSessionHistoryPage.mockResolvedValueOnce(page());
+		await loadOlderHistory("session");
+		expect(api.getSessionHistoryPage).toHaveBeenLastCalledWith({
+			sessionId: "session",
+			cursor: "cursor:one",
+		});
 	});
 	it("新目标共享在途普通页，旧意图失效后仍可继续", async () => {
 		const pending = deferred<SessionHistoryPage>();

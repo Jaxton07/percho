@@ -10,6 +10,7 @@ import {
 	onDailyDirectoriesChanged,
 } from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
 import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../stores/projects";
@@ -156,18 +157,20 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 	const t = useT();
 	const [branches, setBranches] = useState<string[]>([]);
 	const [current, setCurrent] = useState<string | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ kind: "read" } | { kind: "checkout"; message: string } | null>(null);
 	const [revision, setRevision] = useState(0);
 	const [changing, setChanging] = useState(false);
-	const remoteStatus = useRemoteConnectionStore((state) => state.status);
+	const remoteStatus = useRemoteConnectionStore((state) =>
+		cwd ? statusForEnvironment(state.status, environmentEntityRef(cwd).environment) : undefined,
+	);
 	const remote = cwd ? environmentEntityRef(cwd).environment.kind === "ssh" : false;
 	const online =
 		!remote ||
-		(remoteStatus.state === "connected" &&
+		(remoteStatus?.state === "connected" &&
 			!!remoteStatus.environment &&
 			!!cwd &&
 			sameEnvironment(environmentEntityRef(cwd).environment, remoteStatus.environment));
-	const instance = remote ? remoteStatus.instanceId : undefined;
+	const instance = remote ? remoteStatus?.instanceId : undefined;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision 是显式刷新，instance 是同址服务重启；两者均要求重新对账
 	useEffect(() => {
@@ -181,18 +184,19 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 				setCurrent(result.current);
 				setError(null);
 			})
-			.catch((error) => {
-				if (!cancelled) setError(error instanceof Error ? error.message : String(error));
+			.catch(() => {
+				if (!cancelled) setError({ kind: "read" });
 			});
 		return () => {
 			cancelled = true;
 		};
 	}, [cwd, revision, online, instance]);
 
-	if (error && !current)
+	const errorText = error?.kind === "read" ? t("projects.branchReadFailed") : error?.message;
+	if (errorText && !current)
 		return (
 			<span className="text-ui-11 text-err">
-				{error}{" "}
+				{errorText}{" "}
 				<button type="button" disabled={!online} onClick={() => setRevision((value) => value + 1)}>
 					{t("projects.refreshGit")}
 				</button>
@@ -230,7 +234,9 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 										void getExecutionApi(cwd)
 											.checkoutBranch({ cwd, branch })
 											.then(() => setRevision((value) => value + 1))
-											.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+											.catch((e: unknown) =>
+												setError({ kind: "checkout", message: e instanceof Error ? e.message : String(e) }),
+											)
 											.finally(() => setChanging(false));
 									}
 									close();
@@ -243,7 +249,7 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 					</>
 				)}
 			</Dropdown>
-			{error && <span className="text-ui-11 text-red-500">{error}</span>}
+			{errorText && <span className="text-ui-11 text-red-500">{errorText}</span>}
 		</>
 	);
 }

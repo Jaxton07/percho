@@ -936,3 +936,27 @@ describe("SDK exclusive idle maintenance", () => {
 		}
 	});
 });
+
+describe("SDK request context projection", () => {
+	const history = () => [{ role: "user" as const, content: "original", timestamp: 1 }];
+
+	it("skips cloning history when no context transforms are registered", async () => {
+		const { session } = await fixture();
+		const messages = history();
+		expect(await session.agent.transformContext?.(messages)).toBe(messages);
+	});
+
+	it.each(["context", "context_with_system"] as const)("isolates edits by %s handlers", async (type) => {
+		const { session } = await fixture((pi) => {
+			const edit = (event: { messages: unknown[] }) => {
+				const user = event.messages[0] as { content: string };
+				user.content = "changed";
+			};
+			if (type === "context") pi.on("context", edit);
+			else pi.on("context_with_system", edit);
+		});
+		const messages = history();
+		expect(await session.agent.transformContext?.(messages)).toMatchObject([{ content: "changed" }]);
+		expect(messages).toEqual(history());
+	});
+});

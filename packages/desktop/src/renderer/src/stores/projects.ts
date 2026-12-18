@@ -23,6 +23,7 @@ import {
 } from "./project-visibility";
 import { useSessionCatalogStore } from "./session-catalog";
 import { claimActivation, isLatestActivation, noteUserIntent } from "./session-navigation";
+import { sessionReadingPositions } from "./session-reading-position";
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSessionsStore } from "./sessions";
 import { useSubagentReturnStore } from "./subagent-return";
@@ -227,6 +228,7 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 				sessionId: session.sessionId,
 				sessionFile: session.sessionFile,
 			});
+			sessionReadingPositions.delete(session.sessionId);
 			useLocalSessionsStore.getState().forget(session.sessionId);
 			invalidateImageOwner(session.sessionId);
 			// 置顶列表清理：会话没了就没人能取消置顶，留着会变成永久残留 id

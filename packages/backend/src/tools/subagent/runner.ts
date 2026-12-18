@@ -116,6 +116,7 @@ function parentMessage(message: SubagentInputMessage) {
 }
 
 export interface RunSubagentDeps {
+	memoryContext?: () => Promise<string>;
 	agentDocsDir?: string;
 	checkParent?: (parent: AgentSession) => void;
 	getModelRuntime: () => Promise<ModelRuntime>;
@@ -358,6 +359,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const currentBranch = () => sessionManager.getBranch().filter((entry) => !priorEntries.has(entry.id));
 	const additional = deps.createExtensions?.(sessionManager.getSessionId(), input.cwd, boundChannels);
 	const eventBus = createEventBus();
+	const memory = await deps.memoryContext?.();
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: input.cwd,
 		agentDir,
@@ -379,6 +381,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		// 保留角色指令，同时让 SDK 按父会话信任态发现 APPEND_SYSTEM.md。
 		appendSystemPromptOverride: (base) => [
 			input.agent.systemPrompt,
+			...(memory ? [memory] : []),
 			SUBAGENT_CORE,
 			describeBoundaries(policy),
 			REPORT_GUIDE,

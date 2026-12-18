@@ -4,9 +4,11 @@ import {
 	CHANNEL_TABLE,
 	environmentInvocation,
 	executionContract,
+	type RemoteConnectionStatus,
 	type RemoteRecordCommand,
 	type RuntimeInfo,
 	type SshPreflight,
+	SUBSCRIPTION_TABLE,
 } from "@percho/shared";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -141,9 +143,10 @@ let manager: RemoteConnectionManager;
 async function command(id?: string): Promise<RemoteRecordCommand> {
 	const status = await manager.getStatus();
 	const connectionId = id ?? status.connectionId;
-	if (!connectionId || !status.epoch || status.generation === undefined)
+	const target = connectionId ? status.connections?.[connectionId] : undefined;
+	if (!connectionId || !target?.epoch || target.generation === undefined)
 		throw new Error("Missing test target");
-	return { epoch: status.epoch, generation: status.generation, connectionId };
+	return { epoch: target.epoch, generation: target.generation, connectionId };
 }
 async function add(alias = "dev"): Promise<string> {
 	const catalog = await manager.getCatalog(),
@@ -176,9 +179,7 @@ function deferred<T>() {
 beforeEach(async () => {
 	vi.resetAllMocks();
 	fixture.failCatalogRename = false;
-	const root = fileURLToPath(
-		new URL("../../../../.local/tmp/ssh-offline-session-gc/manager-tests", import.meta.url),
-	);
+	const root = fileURLToPath(new URL("../../../../.local/tmp/multi-ssh-main/manager-tests", import.meta.url));
 	await mkdir(root, { recursive: true });
 	fixture.directory = await mkdtemp(`${root}/case-`);
 	fixture.probe.mockImplementation(async (alias: string) => ({ ...probe, alias }));
@@ -353,7 +354,7 @@ describe("saved SSH intent and identity", () => {
 		});
 		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBe(id);
 	});
-	it("rejects stale and duplicate additions and keeps connected state revision independent", async () => {
+	it("rejects stale and duplicate additions without changing the existing record's status", async () => {
 		await connect();
 		const status = await manager.getStatus(),
 			catalog = await manager.getCatalog();
@@ -364,9 +365,46 @@ describe("saved SSH intent and identity", () => {
 			alias: "other",
 		};
 		await manager.add(request);
-		expect((await manager.getStatus()).revision).toBe(status.revision);
+		const updated = await manager.getStatus();
+		expect(updated.revision).toBeGreaterThan(status.revision);
+		expect(updated.connections?.[status.connectionId!]).toEqual(status.connections?.[status.connectionId!]);
 		await expect(manager.add(request)).rejects.toThrow();
 		expect((await manager.getCatalog()).records).toHaveLength(2);
+	});
+	it("drains a pending catalog write during shutdown and refuses a later addition", async () => {
+		const { epoch, revision } = await manager.getCatalog();
+		const entered = deferred<void>(),
+			gate = deferred<void>();
+		const write = JsonStore.prototype.write;
+		const writes = vi.spyOn(JsonStore.prototype, "write").mockImplementationOnce(async function (
+			this: JsonStore<unknown>,
+			value,
+		) {
+			entered.resolve();
+			await gate.promise;
+			return write.call(this, value);
+		});
+		const adding = manager.add({ epoch, generation: 0, catalogRevision: revision, alias: "dev" });
+		await entered.promise;
+		const finished = vi.fn();
+		const shutdown = manager.shutdown().then(finished);
+		const lateResult = vi.fn();
+		const late = manager
+			.add({ epoch, generation: 0, catalogRevision: revision + 1, alias: "late" })
+			.then(lateResult, lateResult);
+		try {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(finished).not.toHaveBeenCalled();
+			expect(lateResult).toHaveBeenCalledWith(
+				expect.objectContaining({ message: "SSH connections are shutting down" }),
+			);
+		} finally {
+			gate.resolve();
+			await Promise.all([adding, late, shutdown]);
+		}
+		expect(writes).toHaveBeenCalledOnce();
+		const disk = JSON.parse(await readFile(`${fixture.directory}/remote-connection.json`, "utf8"));
+		expect(disk.records).toEqual([expect.objectContaining({ alias: "dev" })]);
 	});
 	it("refuses a changed preflight data identity without opening a transport", async () => {
 		await connect();
@@ -601,36 +639,349 @@ describe("saved SSH intent and identity", () => {
 	});
 });
 
-describe("multiple bookmarks and one active connection", () => {
-	it("requires atomic switch authorization and never sends the old environment while connecting another host", async () => {
+function distinctHosts() {
+	const other = { ...probe, environmentId: "data-b", target: { ...probe.target, hostname: "server-b" } };
+	fixture.probe.mockImplementation(async (alias: string) => ({
+		...(alias === "dev" ? probe : other),
+		alias,
+	}));
+	return other;
+}
+
+async function recordStatus(id: string) {
+	const status = (await manager.getStatus()).connections?.[id];
+	assert(status);
+	return status;
+}
+
+function exportFrom(status: RemoteConnectionStatus) {
+	assert(status.environment);
+	return environmentRouter.invoke(
+		CHANNEL_TABLE.exportSession.channel,
+		environmentInvocation(status.environment, { sessionId: "same", format: "jsonl" }),
+	);
+}
+
+const statusEvents = () =>
+	fixture.send.mock.calls
+		.filter(([channel]) => channel === SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel)
+		.map(([, status]) => status as RemoteConnectionStatus);
+
+describe("multiple SSH connections", () => {
+	it("routes identical session IDs to both hosts and ignores old callbacks after reconnecting only A", async () => {
+		distinctHosts();
+		const a = await add(),
+			b = await add("other");
+		const catalog = await manager.getCatalog();
+		const initial = await manager.getStatus();
+		expect(initial.connections?.[a]).toMatchObject({ state: "disconnected", generation: 0 });
+		expect(initial.connections?.[b]).toMatchObject({ state: "disconnected", generation: 0 });
+		const bCommand = await command(b);
+		await manager.connect(await command(a));
+		const aReady = await recordStatus(a);
+		const both = await manager.connect(bCommand);
+		const bReady = await recordStatus(b);
+		expect(both.connections).toEqual({ [a]: aReady, [b]: bReady });
+		expect(both.epoch).toBe(catalog.epoch);
+		const aLink = await fixture.connect.mock.results[0]?.value;
+		const bLink = await fixture.connect.mock.results[1]?.value;
+		const originalA = fixture.connect.mock.calls[0]?.[1];
+		assert(originalA);
+		const resultA = deferred<string>();
+		aLink.invoke.mockImplementationOnce(() => resultA.promise);
+		bLink.invoke.mockResolvedValue("B");
+		const pending = exportFrom(aReady);
+		await expect(exportFrom(bReady)).resolves.toBe("B");
+		resultA.resolve("A");
+		await expect(pending).resolves.toBe("A");
+
+		const lateA = deferred<string>(),
+			stableB = deferred<string>();
+		aLink.invoke.mockImplementationOnce(() => lateA.promise);
+		bLink.invoke.mockImplementationOnce(() => stableB.promise);
+		const staleRead = expect(exportFrom(aReady)).rejects.toThrow("Remote connection changed");
+		const healthyRead = expect(exportFrom(bReady)).resolves.toBe("B still in flight");
+		originalA.onClose();
+		expect(() => exportFrom(aReady)).toThrow("not attached");
+		await expect(exportFrom(bReady)).resolves.toBe("B");
+		const cancelled = await manager.disconnect(await command(a));
+		expect(cancelled.connections?.[b]).toEqual(bReady);
+		await manager.connect(await command(a));
+		const aNew = await recordStatus(a);
+		const nextLink = await fixture.connect.mock.results[2]?.value;
+		nextLink.invoke.mockResolvedValue("A again");
+		expect(aNew.generation).toBeGreaterThan(aReady.generation ?? 0);
+		originalA.onEvent("onEvent", { sessionId: "same" });
+		originalA.onClose();
+		expect(fixture.observe).not.toHaveBeenCalled();
+		lateA.resolve("old A");
+		stableB.resolve("B still in flight");
+		await Promise.all([staleRead, healthyRead]);
+		await expect(exportFrom(aNew)).resolves.toBe("A again");
+		await expect(exportFrom(bReady)).resolves.toBe("B");
+		expect(await recordStatus(b)).toEqual(bReady);
+		expect(fixture.close).toHaveBeenCalledOnce();
+		const events = statusEvents();
+		for (const [index, snapshot] of events.entries()) {
+			expect(snapshot.revision).toBeGreaterThan(events[index - 1]?.revision ?? 0);
+			expect(snapshot.epoch).toBe(catalog.epoch);
+			for (const status of Object.values(snapshot.connections ?? {}))
+				expect(status).not.toHaveProperty("connections");
+		}
+	});
+
+	it("keeps the single startup target pending while another host connects manually", async () => {
+		distinctHosts();
+		const a = await add(),
+			b = await add("other"),
+			c = await add("untouched");
+		await manager.connect(await command(a));
+		await manager.shutdown();
+		manager = new RemoteConnectionManager();
+		fixture.connect.mockClear();
+		const inspectA = deferred<SshPreflight>();
+		fixture.probe.mockImplementationOnce(() => inspectA.promise);
+		const startup = manager.startAutoConnect(async () => {});
+		try {
+			await vi.waitFor(async () => expect((await recordStatus(a)).state).toBe("connecting"));
+			await expect(manager.connect(await command(a))).rejects.toThrow("already being established");
+			const ready = await manager.connect(await command(b));
+			expect(ready.connections?.[a]?.state).toBe("connecting");
+			expect(ready.connections?.[b]?.state).toBe("connected");
+			expect(ready.connections?.[c]).toMatchObject({ state: "disconnected", generation: 0 });
+		} finally {
+			inspectA.resolve(probe);
+			await startup;
+		}
+		expect((await recordStatus(a)).state).toBe("connected");
+		expect((await recordStatus(b)).state).toBe("connected");
+		expect(fixture.connect.mock.calls.map(([alias]) => alias)).toEqual(["other", "dev"]);
+		expect(fixture.probe.mock.calls.some(([alias]) => alias === "untouched")).toBe(false);
+	});
+
+	it("exhausts A's own retry budget without resetting it when B connects", async () => {
+		distinctHosts();
+		const a = await add(),
+			b = await add("other");
+		const bProbe = (await fixture.probe("other")) as SshPreflight;
+		fixture.probe.mockClear();
+		fixture.probe.mockImplementation(async (alias: string) => {
+			if (alias === "dev") throw new Error("Connection timed out");
+			return bProbe;
+		});
+		vi.useFakeTimers();
+		await expect(manager.connect(await command(a))).rejects.toThrow("timed out");
+		await vi.advanceTimersByTimeAsync(1000);
+		const retryingA = await recordStatus(a);
+		expect(retryingA.state).toBe("reconnecting");
+		const ready = await manager.connect(await command(b));
+		const readyB = await recordStatus(b);
+		expect(ready.connections?.[a]).toEqual(retryingA);
+		await vi.runAllTimersAsync();
+		expect((await recordStatus(a)).state).toBe("error");
+		expect(await recordStatus(b)).toEqual(readyB);
+		expect(fixture.probe.mock.calls.filter(([alias]) => alias === "dev")).toHaveLength(6);
+		expect(fixture.connect.mock.calls.map(([alias]) => alias)).toEqual(["other"]);
+		expect(fixture.close).not.toHaveBeenCalled();
+	});
+
+	it("targets receipt verification and stop at the correct host even when remote receipt IDs match", async () => {
+		distinctHosts();
+		const a = await add(),
+			b = await add("other");
+		await manager.connect(await command(a));
+		await manager.connect(await command(b));
+		const aReady = await recordStatus(a),
+			bReady = await recordStatus(b);
+		const aLink = await fixture.connect.mock.results[0]?.value;
+		const bLink = await fixture.connect.mock.results[1]?.value;
+		const reference = { instanceId: "instance", epoch: 1, sequence: 1 };
+		for (const link of [aLink, bLink])
+			link.invoke.mockRejectedValueOnce(
+				new RemoteMutationUnknownError(reference, "closeSession", Date.now()),
+			);
+		await expect(routeClose(aReady, "same", false)).rejects.toThrow();
+		await expect(routeClose(bReady, "same", false)).rejects.toThrow();
+		const [aReceipt] = (await recordStatus(a)).operations ?? [];
+		const [bReceipt] = (await recordStatus(b)).operations ?? [];
+		assert(aReceipt && bReceipt);
+		expect(aReceipt.id).not.toBe(bReceipt.id);
+		aLink.queryReceipt = vi.fn().mockResolvedValue({ state: "succeeded" });
+		bLink.queryReceipt = vi.fn().mockResolvedValue({ state: "rejected" });
+		await expect(manager.checkOperation(aReceipt.id)).resolves.toEqual({ state: "succeeded" });
+		expect(aLink.queryReceipt).toHaveBeenCalledExactlyOnceWith(reference);
+		expect(bLink.queryReceipt).not.toHaveBeenCalled();
+
+		const stoppingA = deferred<void>();
+		aLink.stopService = vi.fn(() => stoppingA.promise);
+		bLink.stopService = vi.fn();
+		bLink.invoke.mockResolvedValue("B stays online");
+		const stopping = manager.stopService(await command(a));
+		try {
+			await vi.waitFor(async () => expect((await recordStatus(a)).state).toBe("stopping"));
+			await expect(exportFrom(bReady)).resolves.toBe("B stays online");
+			await expect(manager.checkOperation(bReceipt.id)).resolves.toEqual({ state: "rejected" });
+		} finally {
+			stoppingA.resolve();
+			await stopping;
+		}
+		expect(bLink.stopService).not.toHaveBeenCalled();
+		expect((await recordStatus(a)).serviceStopped).toBe(true);
+		await expect(manager.checkOperation(aReceipt.id)).rejects.toThrow("original environment");
+		await expect(exportFrom(bReady)).resolves.toBe("B stays online");
+	});
+
+	it("retains unknown receipts even if their bridge reports them during or after forgetting the bookmark", async () => {
+		distinctHosts();
+		const a = await add(),
+			b = await add("other");
+		await manager.connect(await command(a));
+		await manager.connect(await command(b));
+		const aReady = await recordStatus(a),
+			bReady = await recordStatus(b);
+		const aLink = await fixture.connect.mock.results[0]?.value;
+		const bLink = await fixture.connect.mock.results[1]?.value;
+		const unknown = (sequence: number) =>
+			new RemoteMutationUnknownError(
+				{ instanceId: "instance", epoch: 1, sequence },
+				"closeSession",
+				sequence,
+			);
+		aLink.invoke.mockRejectedValueOnce(unknown(1));
+		await expect(routeClose(aReady, "gc-session")).rejects.toThrow();
+		const [first] = (await recordStatus(a)).operations ?? [];
+		assert(first);
+		manager.dismissOperation(first.id);
+		expect((await recordStatus(a)).operations).toContainEqual(first);
+
+		const finishQuery = deferred<{ state: "succeeded" }>();
+		aLink.queryReceipt = vi.fn(() => finishQuery.promise);
+		bLink.queryReceipt = vi.fn();
+		const checking = expect(manager.checkOperation(first.id)).resolves.toEqual({ state: "unknown" });
+		const duringClose = deferred<void>(),
+			afterClose = deferred<void>(),
+			closed = deferred<void>();
+		aLink.invoke
+			.mockImplementationOnce(() =>
+				duringClose.promise.then(() => {
+					throw unknown(2);
+				}),
+			)
+			.mockImplementationOnce(() =>
+				afterClose.promise.then(() => {
+					throw unknown(3);
+				}),
+			);
+		const duringRequest = expect(routeClose(aReady, "during", false)).rejects.toThrow();
+		const afterRequest = expect(routeClose(aReady, "after", false)).rejects.toThrow();
+		const record = (await manager.getCatalog()).records.find((record) => record.connectionId === a);
+		assert(record);
+		fixture.close.mockImplementationOnce(() => closed.promise);
+		const forgetting = manager.forget({ ...(await command(a)), recordRevision: record.revision });
+		try {
+			await vi.waitFor(async () => expect((await recordStatus(a)).phase).toBe("cancelling"));
+			duringClose.resolve();
+			await duringRequest;
+		} finally {
+			duringClose.resolve();
+			closed.resolve();
+			await forgetting;
+			afterClose.resolve();
+			finishQuery.resolve({ state: "succeeded" });
+		}
+		await afterRequest;
+		await checking;
+		const status = await manager.getStatus();
+		expect(status.connections).toEqual({ [b]: bReady });
+		expect(status.operations?.map(({ operation }) => operation.sequence)).toEqual([1, 2, 3]);
+		expect(
+			status.operations?.every(
+				({ environment }) => environment.kind === "ssh" && environment.connectionId === a,
+			),
+		).toBe(true);
+		for (const { id } of status.operations ?? []) {
+			await expect(manager.checkOperation(id)).resolves.toEqual({ state: "unknown" });
+			manager.dismissOperation(id);
+		}
+		expect(await manager.getStatus()).toMatchObject({ operations: [] });
+		expect(bLink.queryReceipt).not.toHaveBeenCalled();
+	});
+
+	it("bounds archived receipts across forgotten bookmarks and reports truncation", async () => {
+		distinctHosts();
+		for (const [index, alias] of ["dev", "other"].entries()) {
+			const status = await connect(alias);
+			const target = await fixture.connect.mock.results[index]?.value;
+			for (let offset = 0; offset < 65; offset++) {
+				const sequence = index * 65 + offset;
+				target.invoke.mockRejectedValueOnce(
+					new RemoteMutationUnknownError(
+						{ instanceId: "instance", epoch: 1, sequence },
+						"closeSession",
+						sequence,
+					),
+				);
+				await expect(routeClose(status, "same", false)).rejects.toThrow();
+			}
+			const [bookmark] = (await manager.getCatalog()).records;
+			assert(bookmark);
+			await manager.forget({ ...(await command(bookmark.connectionId)), recordRevision: bookmark.revision });
+		}
+		const status = await manager.getStatus();
+		expect(status.connections).toEqual({});
+		expect(status.operationsTruncated).toBe(true);
+		expect(status.operations).toHaveLength(128);
+		expect(status.operations?.[0]?.operation.sequence).toBe(2);
+	});
+
+	it("holds verified owner exclusivity during maintenance even through another address", async () => {
+		const a = await add(),
+			b = await add("other");
+		fixture.probe.mockImplementation(async (alias: string) =>
+			alias === "dev"
+				? { ...probe, installedReleaseId: "v0.9.0" }
+				: { ...probe, alias, target: { ...probe.target, hostname: "alternate-address" } },
+		);
+		const archive = deferred<string>();
+		fixture.download.mockImplementationOnce(() => archive.promise);
+		const upgrading = manager.connect(await command(a));
+		try {
+			await vi.waitFor(() => expect(fixture.download).toHaveBeenCalledOnce());
+			await expect(manager.connect(await command(b))).rejects.toThrow("already owned");
+			expect(fixture.connect).not.toHaveBeenCalled();
+		} finally {
+			const cancellation = manager.disconnect(await command(a));
+			await vi.waitFor(async () => expect((await recordStatus(a)).phase).toBe("cancelling"));
+			archive.resolve("/isolated/archive");
+			await Promise.all([upgrading, cancellation]);
+		}
+		await manager.connect(await command(b));
+		expect((await recordStatus(b)).state).toBe("connected");
+		expect(fixture.install).not.toHaveBeenCalled();
+	});
+
+	it("refuses a second alias until the original owner explicitly disconnects", async () => {
 		const a = await connect();
+		assert(a.connectionId);
 		const b = await add("other");
 		await expect(manager.connect(await command(b))).rejects.toThrow();
-		const pending = deferred<unknown>();
-		fixture.connect.mockImplementationOnce(() => pending.promise);
-		const switching = manager.switchConnection({
-			...(await command(b)),
-			currentConnectionId: a.connectionId ?? "",
+		expect(await recordStatus(a.connectionId)).toMatchObject({
+			state: "connected",
+			environment: a.environment,
 		});
-		await vi.waitFor(() => expect((fixture.connect.mock.calls.at(-1) ?? [])[0]).toBe("other"));
-		expect((await manager.getStatus()).environment).toBeUndefined();
-		pending.resolve({
-			info: { ...runtimeInfo(), instanceId: "other" },
-			disconnect: fixture.close,
-			stopService: fixture.stop,
-		});
-		await switching;
-		expect((await manager.getStatus()).connectionId).toBe(b);
+		await manager.disconnect(await command(a.connectionId));
+		await manager.connect(await command(b));
+		expect(await recordStatus(b)).toMatchObject({ state: "connected" });
 		expect(fixture.stop).not.toHaveBeenCalled();
 	});
-	it("a failed switch does not fall back or replace the last successful record", async () => {
+	it("a failed connect does not drop another host or replace the last successful record", async () => {
 		const a = await connect(),
 			b = await add("other");
+		assert(a.connectionId);
 		fixture.probe.mockRejectedValueOnce(new Error("Permission denied"));
-		await expect(
-			manager.switchConnection({ ...(await command(b)), currentConnectionId: a.connectionId ?? "" }),
-		).rejects.toThrow();
-		expect((await manager.getStatus()).connectionId).toBe(b);
+		await expect(manager.connect(await command(b))).rejects.toThrow();
+		expect(await recordStatus(a.connectionId)).toMatchObject({ state: "connected" });
+		expect(await recordStatus(b)).toMatchObject({ state: "error" });
 		expect((await manager.getCatalog()).lastSuccessfulConnectionId).toBe(a.connectionId);
 	});
 	it("reconnect opens a new transport and rejects a previously captured disconnect", async () => {
@@ -691,10 +1042,14 @@ describe("multiple bookmarks and one active connection", () => {
 	function routeClose(status: Awaited<ReturnType<typeof connect>>, sessionId: string, gc = true) {
 		return environmentRouter.invoke(
 			CHANNEL_TABLE.closeSession.channel,
-			environmentInvocation(status.environment!, {
-				sessionId,
-				...(gc && { intent: "gc", boundary: { epoch: status.epoch, generation: status.generation } }),
-			}),
+			environmentInvocation(
+				status.environment!,
+				{
+					sessionId,
+					...(gc && { intent: "gc", boundary: { epoch: status.epoch, generation: status.generation } }),
+				},
+				gc ? undefined : { epoch: status.epoch!, generation: status.generation! },
+			),
 		);
 	}
 
@@ -793,8 +1148,8 @@ describe("multiple bookmarks and one active connection", () => {
 		const { operations, operationsTruncated } = await manager.getStatus();
 		expect(operations).toHaveLength(128);
 		expect(operationsTruncated).toBe(true);
-		expect(operations?.map(({ id }) => id)).toContain("instance:1:1");
-		expect(operations?.map(({ id }) => id)).not.toContain("instance:1:2");
+		expect(operations?.map(({ operation }) => operation.sequence)).toContain(1);
+		expect(operations?.map(({ operation }) => operation.sequence)).not.toContain(2);
 		await expect(routeClose(status, "one")).resolves.toEqual({ closed: false });
 	});
 
@@ -835,11 +1190,12 @@ describe("multiple bookmarks and one active connection", () => {
 		},
 	);
 
-	it("derives auth maintenance instructions from the original identity, not the active alias", async () => {
+	it("derives auth maintenance instructions from the original identity, not the last connected alias", async () => {
+		distinctHosts();
 		const ready = await connect();
 		const original = ready.environment!;
 		const b = await add("other");
-		await manager.switchConnection({ ...(await command(b)), currentConnectionId: ready.connectionId! });
+		await manager.connect(await command(b));
 		expect((await manager.authGuide(original)).sshCommand).toBe("ssh dev");
 		await expect(manager.authGuide({ ...original, environmentId: "different" })).rejects.toThrow(
 			"this environment",
@@ -1215,7 +1571,9 @@ describe("startup connection preference", () => {
 			startupAutoConnect: true,
 		});
 		expect(enabled.records[0]).toMatchObject({ startupAutoConnect: true, binding: record.binding });
-		expect(await manager.getStatus()).toEqual(status);
+		const afterPreference = await manager.getStatus();
+		expect(afterPreference.revision).toBeGreaterThan(status.revision);
+		expect(afterPreference.connections).toEqual(status.connections);
 		expect(fixture.connect).toHaveBeenCalledTimes(1);
 		expect(fixture.close).not.toHaveBeenCalled();
 		expect(fixture.stop).not.toHaveBeenCalled();
@@ -1450,6 +1808,24 @@ describe("installation, retries and explicit stop", () => {
 		}
 		expect((await manager.getCatalog()).records).toHaveLength(0);
 		expect((await manager.getStatus()).state).toBe("disconnected");
+	});
+
+	it("allows an admitted removal to commit after shutdown starts", async () => {
+		await connect();
+		const record = (await manager.getCatalog()).records[0];
+		assert(record);
+		const closed = deferred<void>();
+		fixture.close.mockImplementationOnce(() => closed.promise);
+		const removing = manager.forget({ ...(await command()), recordRevision: record.revision });
+		let shutdown: Promise<void> | undefined;
+		try {
+			await vi.waitFor(() => expect(fixture.close).toHaveBeenCalledOnce());
+			shutdown = manager.shutdown();
+		} finally {
+			closed.resolve();
+			await Promise.all([removing, shutdown]);
+		}
+		expect((await manager.getCatalog()).records).toEqual([]);
 	});
 
 	it("a failed stop remains explicitly unconfirmed", async () => {

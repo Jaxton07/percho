@@ -181,6 +181,7 @@ describe("single-source subscription contract and real bundled preload", () => {
 			__perchoEnvironment: 1,
 			environment: { kind: "ssh", connectionId: "company", environmentId: "data" },
 			args: { cwd: "/project" },
+			remoteBoundary: { epoch: "run", generation: 1 },
 		});
 		expect("openPath" in bound).toBe(false);
 		const local = vi.fn(),

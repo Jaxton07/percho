@@ -28,6 +28,8 @@ export interface ScheduledCreation {
 
 interface Host {
 	dir: string;
+	memoryEnabled: () => boolean;
+	memoryRun: (id: string) => Promise<void>;
 	registry: SessionRegistry;
 	writable(id: string): WritableRegisteredSession;
 	model(settings?: ScheduleSettings): Promise<NonNullable<WritableRegisteredSession["session"]["model"]>>;
@@ -165,6 +167,10 @@ export class ScheduledSessions {
 	}
 
 	private async validate(draft: ScheduleDraft, target?: ScheduleSession) {
+		if (draft.mode === "memory") {
+			if (!this.host.memoryEnabled()) throw new Error("Memory disabled");
+			return;
+		}
 		this.host.checkProject(draft.cwd);
 		if (target) {
 			await this.host.checkTarget(target);
@@ -271,6 +277,11 @@ export class ScheduledSessions {
 	}
 
 	private async dispatch(plan: ScheduledPlan, run: ScheduleRun) {
+		if (plan.mode === "memory") {
+			await this.engine.patchRun(run.id, { status: "running", startedAt: Date.now() });
+			await this.host.memoryRun(run.id);
+			return;
+		}
 		let cold = false;
 		let entry: WritableRegisteredSession | undefined;
 		const checkProject = () => {
