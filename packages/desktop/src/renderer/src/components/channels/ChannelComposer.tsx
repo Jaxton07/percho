@@ -1,6 +1,7 @@
 import { type ChannelHumanPostRejectionCode, composerDocumentText, environmentKey } from "@percho/shared";
 import { useEffect, useRef } from "react";
 import { type MessageKey, useT } from "../../i18n";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { channelDraftKey, EMPTY_CHANNEL_DRAFT, useChannelDrafts } from "../../stores/channel-drafts";
 import { useChannelPosts } from "../../stores/channel-post";
 import type { ChannelViewTarget } from "../../stores/channel-target";
@@ -28,7 +29,7 @@ export function ChannelComposer({ target, disabled }: { target: ChannelViewTarge
 	const draft = useChannelDrafts((state) => state.drafts[key] ?? EMPTY_CHANNEL_DRAFT);
 	const pending = useChannelPosts((state) => state.pending[key]);
 	const remote = useRemoteConnectionStore((state) =>
-		target.environment.kind === "ssh" ? state.status : undefined,
+		target.environment.kind === "ssh" ? statusForEnvironment(state.status, target.environment) : undefined,
 	);
 	const canRead =
 		target.environment.kind === "local" ||

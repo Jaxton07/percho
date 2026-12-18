@@ -27,6 +27,7 @@
 | 目录、工作区、历史回放 | renderer `stores/session-catalog.ts`、`session-workspace.ts`、`transcript.ts`；回放来源在 backend `session/messages.ts` |
 | 输入与消息展示 | renderer `components/composer/`、`components/chat/`；消息派生共用 shared `transcript/` |
 | 权限、信任、工具与协作 | backend `permissions/`、`project/`、`tools/`；频道及子代理自动投递看 `session/automatic-delivery.ts` |
+| 本机长期记忆、管理员和历史回溯 | shared `memory.ts`、backend `memory/`、renderer `components/settings/MemoryPanel.tsx`，见[长期记忆验收](memory-evaluation.md) |
 | 本机定时任务、运行历史 | shared `schedule-time.ts`、`scheduled-tasks.ts`；backend `schedule/`；renderer `stores/scheduled-tasks.ts`、`components/scheduled/`；桌面电源和通知看 `main/index.ts`、`main/task-notifications.ts` |
 | 模型、登录、MCP 与设置 | backend `settings/`、`mcp/`；renderer `components/settings/` |
 | 窗口、更新、界面插件 | desktop `main/window.ts`、`main/updater.ts`、`main/ui-plugins/`；插件渲染在 renderer `plugins/` |

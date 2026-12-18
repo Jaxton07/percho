@@ -1,6 +1,7 @@
 import { type ChannelDirectoryEntry, type EnvironmentRef, environmentKey } from "@percho/shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { getSettingsStore } from "../../stores/settings";
@@ -68,7 +69,7 @@ export function useChannelDirectory(filter: DirectoryFilter, selectedEnvironment
 		};
 		const start = (environment: EnvironmentRef, identity: string): Source => {
 			const api = channelApi(environment);
-			const status = useRemoteConnectionStore.getState().status;
+			const status = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 			let active = true;
 			let enabled = false;
 			let configSeq = 0;
@@ -81,7 +82,7 @@ export function useChannelDirectory(filter: DirectoryFilter, selectedEnvironment
 			const current = () => {
 				if (!alive || !active) return false;
 				if (environment.kind === "local") return true;
-				const now = useRemoteConnectionStore.getState().status;
+				const now = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 				return (
 					now.state === "connected" &&
 					!!now.environment &&
@@ -264,21 +265,20 @@ export function useChannelDirectory(filter: DirectoryFilter, selectedEnvironment
 			};
 		};
 		const sync = () => {
-			const status = useRemoteConnectionStore.getState().status;
+			const snapshot = useRemoteConnectionStore.getState().status;
 			const wanted = getEnvironments().filter(
-				(env) =>
-					env.kind === "local" ||
-					(status.state === "connected" &&
-						status.environment &&
-						environmentKey(status.environment) === environmentKey(env)),
+				(env) => env.kind === "local" || statusForEnvironment(snapshot, env).state === "connected",
 			);
 			const identities = new Map(
-				wanted.map((env) => [
-					environmentKey(env),
-					env.kind === "local"
-						? "local"
-						: JSON.stringify([status.epoch, status.generation, status.instanceId]),
-				]),
+				wanted.map((env) => {
+					const status = statusForEnvironment(snapshot, env);
+					return [
+						environmentKey(env),
+						env.kind === "local"
+							? "local"
+							: JSON.stringify([status.epoch, status.generation, status.instanceId]),
+					];
+				}),
 			);
 			for (const [key, source] of map)
 				if (identities.get(key) !== source.identity) {

@@ -83,6 +83,9 @@ import {
 	formatSkillCommand,
 	isMcpReconnectable,
 	isModelVisible,
+	MEMORY_PLAN_ID,
+	type MemoryCommand,
+	type MemoryTask,
 	parseComposerDocument,
 	parseExpandedSkillInvocation,
 	projectMcpRuntime,
@@ -103,6 +106,8 @@ import { isGitUnavailableError } from "./git";
 import { createLogger } from "./log";
 import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
 import { McpRuntimeStore } from "./mcp/runtime-store";
+import { core, memoryExtension, memoryTools } from "./memory/chat";
+import { MemoryService } from "./memory/service";
 import { PackageAdmin } from "./packages/admin";
 import { loadPermissionConfig } from "./permissions";
 import {
@@ -170,7 +175,7 @@ import {
 	type WritableRegisteredSession,
 } from "./session/registry";
 import { renameSessionFile } from "./session/rename";
-import { readSessionHeader } from "./session/session-header";
+import { readAppendableSessionHeader, readSessionHeader } from "./session/session-header";
 import { emitSessionShutdown } from "./session/shutdown";
 import { KeyedSingleFlight } from "./session/single-flight";
 import { SessionSourceSnapshots } from "./session/source-snapshot";
@@ -191,6 +196,7 @@ import { ModelPrefsService } from "./settings/model-prefs";
 import { makeQuotaService } from "./settings/quota";
 import { SettingsService } from "./settings/settings";
 import { slashCommandsForLoader, slashCommandsForSession } from "./slash-commands";
+import { canonicalSubagentFile, inside } from "./storage/path-policy";
 import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
 import { makeAskUserTool } from "./tools/ask-user";
@@ -206,7 +212,12 @@ import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
 import { makeShowChartTool } from "./tools/show-chart";
-import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
+import {
+	discoverAgents,
+	isSubagentSessionPath,
+	makeSubagentTool,
+	subagentSessionsRoot,
+} from "./tools/subagent";
 import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
 import { makeSubagentReportsExtension } from "./tools/subagent/reports";
@@ -331,6 +342,74 @@ type SessionReloadReport = {
 export class PiBackend {
 	private mcpRestartRequired = false;
 	private readonly registry = new SessionRegistry();
+	private memory?: MemoryService;
+	private readonly memoryChanged = new Emitter<null>();
+	async startMemory(directory = join(getAgentDir(), "memory")) {
+		this.assertRunning();
+		if (this.options.validateWorkspace || this.options.disabledDailyAgentDir)
+			throw new Error("Memory unavailable on remote hosts");
+		if (this.memory) return;
+		const memory = new MemoryService({
+			directory,
+			agentDir: getAgentDir(),
+			runtime: () => this.getModelRuntime(),
+			changed: () => this.memoryChanged.emit(null),
+			list: () => this.listAllSessions(),
+			accessible: async (file, id) => {
+				await (await this.archives()).assertOpen(file, id);
+			},
+			finished: (task) => {
+				if (task.runId)
+					void this.schedules?.engine
+						.patchRun(task.runId, this.memoryResult(task))
+						.catch((error) => log.warn("Memory schedule result failed", error));
+			},
+		});
+		await memory.start();
+		this.memory = memory;
+		if (this.schedules) memory.schedulerReady();
+	}
+	private localMemory() {
+		this.assertRunning();
+		if (!this.memory) throw new Error("Memory service unavailable");
+		return this.memory;
+	}
+	async getMemoryModel() {
+		return this.localMemory().currentModel();
+	}
+	async previewMemory(range: import("@percho/shared").MemoryRange) {
+		return this.localMemory().preview(range);
+	}
+	async memoryLog(id: string) {
+		return this.localMemory().log(id);
+	}
+	async memorySource(id: string) {
+		return this.localMemory().source(id);
+	}
+	async getMemory() {
+		return this.localMemory().snapshot();
+	}
+	private memoryResult(task: MemoryTask): Partial<ScheduleRun> {
+		return {
+			status: task.status === "done" ? "done" : task.status === "paused" ? "stopped" : "failed",
+			summary: [`${task.completed}/${task.total}`, task.error || task.summary].filter(Boolean).join(" · "),
+		};
+	}
+	async memoryCommand(command: MemoryCommand) {
+		const memory = this.localMemory();
+		if (command.action === "time") {
+			if (!memory.enabled || !this.schedules) throw new Error("Schedule unavailable");
+			await this.schedules.engine.syncMemory(memory.host.directory, true, command.time);
+			return memory.snapshot();
+		}
+		const result = await memory.command(command);
+		if (command.action === "enable" || command.action === "disable")
+			await this.schedules?.engine.syncMemory(memory.host.directory, memory.enabled);
+		return result;
+	}
+	onMemoryChanged(handler: (payload: null) => void) {
+		return this.memoryChanged.subscribe(handler);
+	}
 	private schedules?: ScheduledSessions;
 	private readonly scheduleChanged = new Emitter<null>();
 	private readonly scheduledResult = new Emitter<{ plan: ScheduledPlan; run: ScheduleRun }>();
@@ -358,6 +437,10 @@ export class PiBackend {
 			return scan;
 		};
 		const schedules = new ScheduledSessions({
+			memoryEnabled: () => !!this.memory?.enabled,
+			memoryRun: async (id) => {
+				await this.localMemory().submit({ kind: "consolidate", runId: id });
+			},
 			dir: getAgentDir(),
 			registry: this.registry,
 			writable: (id) => {
@@ -425,6 +508,13 @@ export class PiBackend {
 				return model;
 			},
 			recover: async (run) => {
+				if (run.planId === MEMORY_PLAN_ID) {
+					const task = this.memory?.snapshot().tasks.find((t) => t.runId === run.id);
+					if (!task) return;
+					return task.status === "queued" || task.status === "running"
+						? { status: "running" }
+						: this.memoryResult(task);
+				}
 				if (!run.session) return;
 				const { sessionFile, sessionId } = run.session;
 				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
@@ -440,8 +530,11 @@ export class PiBackend {
 		this.schedules = schedules;
 		try {
 			await schedules.start();
+			if (this.memory) await schedules.engine.syncMemory(this.memory.host.directory, this.memory.enabled);
+			this.memory?.schedulerReady();
 		} catch (error) {
 			this.schedules = undefined;
+			await schedules.engine.stop();
 			throw error;
 		} finally {
 			recovery.clear();
@@ -576,6 +669,7 @@ export class PiBackend {
 			const disposed = await Promise.allSettled(entries.map((entry) => this.disposeSession(entry)));
 			for (const result of [...aborted, ...disposed])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
+			await this.memory?.stop();
 			await this.schedules?.engine.stop();
 			this.schedules = undefined;
 			const channels = await this.stopChannels();
@@ -1249,6 +1343,7 @@ export class PiBackend {
 					? (this.options.localSessionPaths?.resolveFile(r.sessionFile, true) ?? r.sessionFile)
 					: undefined,
 			})),
+			{ includeSubagents: true },
 		);
 	}
 	onSessionCatalogChanged(
@@ -1569,6 +1664,7 @@ export class PiBackend {
 		modeRef: PermissionModeRef,
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
+		if (this.memory) tools.push(...memoryTools(this.memory));
 		if (this.schedules) {
 			const schedules = this.schedules;
 			tools.push(
@@ -1616,6 +1712,7 @@ export class PiBackend {
 					return "Subagent project trust was revoked; explicit authorization is required";
 			};
 			const deps = {
+				memoryContext: () => (this.memory ? core(this.memory, true) : Promise.resolve("")),
 				agentDocsDir: this.options.agentDocsDir,
 				getModelRuntime: () => this.getModelRuntime(),
 				checkParent: (parent: AgentSession) => {
@@ -1751,6 +1848,7 @@ export class PiBackend {
 			| ReturnType<typeof makeChannelsExtension>
 			| ReturnType<typeof makeCompactionGuardExtension>
 		> = [];
+		if (this.memory) factories.push(memoryExtension(this.memory));
 		factories.push((pi) => {
 			pi.on("input", () => (this.stopping ? { action: "handled" } : { action: "continue" }));
 		});
@@ -2257,9 +2355,9 @@ export class PiBackend {
 		}
 	}
 
-	private async assertSessionDailyAllowed(file: string): Promise<void> {
+	private async assertSessionDailyAllowed(file: string, subagent = false): Promise<void> {
 		if (!this.options.disabledDailyAgentDir) return;
-		const header = await readSessionHeader(file);
+		const header = await (subagent ? readAppendableSessionHeader(file) : readSessionHeader(file));
 		if (header.status !== "valid") throw new Error(`Session header unavailable: ${header.reason}`);
 		await this.assertDailyAllowed(header.meta.cwd);
 	}
@@ -2359,13 +2457,21 @@ export class PiBackend {
 	 * - 失败（含构造失败）必清 in-flight key → 可重试。
 	 */
 	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
-		const key = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
+		const target = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
+		const source = this.fileOperations.key(target);
+		// Child ownership follows the source, but a spelled child path must never escape its root.
+		const agentDir = getAgentDir();
+		const childRoot = subagentSessionsRoot(agentDir);
+		const subagent =
+			inside(childRoot, target) || inside(subagentSessionsRoot(this.fileOperations.key(agentDir)), source);
+		const key = subagent ? await canonicalSubagentFile(childRoot, target) : target;
+		if (subagent && key !== source) throw new Error("Subagent session source changed during open");
 		const meta = await this.trackCreation(() =>
-			this.openFlights.run(this.fileOperations.key(key), () =>
+			this.openFlights.run(source, () =>
 				this.fileOperations.run([key], "open", async () => {
-					await this.assertSessionDailyAllowed(key);
+					await this.assertSessionDailyAllowed(key, subagent);
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key, background, directory);
+					return this.openSessionOnce(key, source, background, directory, subagent);
 				}),
 			),
 		).catch(async (error: unknown) => {
@@ -2392,20 +2498,23 @@ export class PiBackend {
 
 	private async openSessionOnce(
 		filePath: string,
-		background = false,
-		directory?: WakeDirectory,
+		source: string,
+		background: boolean,
+		directory: WakeDirectory | undefined,
+		subagent: boolean,
 	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
-		const targetFile = this.fileOperations.key(filePath);
+		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
 		const registered = this.registry.list().find((entry) => {
 			if (!entry.session.sessionFile) return false;
 			try {
-				return this.fileOperations.key(entry.session.sessionFile) === targetFile;
+				return this.fileOperations.key(entry.session.sessionFile) === source;
 			} catch {
 				return false;
 			} // 无关的损坏来源不能阻止本次打开。
 		});
 		if (registered) {
+			if (subagent && !registered.readOnly) throw new Error("Subagent session is loaded as writable");
 			await this.assertDailyAllowed(registered.cwd);
 			if (this.projectDeletion?.isDeleting(registered.cwd))
 				throw new Error("Project deletion is in progress");
@@ -2414,12 +2523,13 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath, background, directory);
+				return this.openSessionOnce(filePath, source, background, directory, subagent);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
-		if (isSubagentSessionPath(filePath)) return this.openReadOnlySession(filePath);
+		if (subagent) return this.openReadOnlySession(filePath);
 		await this.assertSessionDailyAllowed(filePath);
+		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
 		const sessionManager = await openSessionFile(filePath, sourceVersion);
@@ -4689,6 +4799,8 @@ export class PiBackend {
 	dispose(): void {
 		this.stopping = true;
 		void this.schedules?.engine.stop().catch((error) => log.warn("Schedule cleanup failed", error));
+		void this.memory?.stop();
+		this.memoryChanged.clear();
 		this.scheduleChanged.clear();
 		this.scheduledResult.clear();
 		this.automaticDelivery.dispose();

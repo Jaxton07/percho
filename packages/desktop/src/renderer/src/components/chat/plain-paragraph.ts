@@ -1,5 +1,23 @@
 import type { NodeRendererProps } from "markstream-react";
 
+// Long inline formatting contexts make Chromium serialize tens of thousands of
+// line boxes together. Keep each sentence intact and avoid tiny trailing groups.
+function proseParts(content: string) {
+	const size = 32 * 1024;
+	if (content.length < 1024 * 1024 || content.includes("  ")) return [content];
+	const parts: string[] = [];
+	const boundary = /[.!?] |[。！？] ?/gu;
+	let start = 0;
+	while (start + 2 * size < content.length) {
+		boundary.lastIndex = start + size;
+		if (!boundary.test(content) || boundary.lastIndex > content.length - size) break;
+		parts.push(content.slice(start, boundary.lastIndex));
+		start = boundary.lastIndex;
+	}
+	parts.push(content.slice(start));
+	return parts;
+}
+
 /** Only already-final, unambiguous single paragraphs; keep the library's DOM and typography. */
 export function plainParagraphNodes(
 	text: string,
@@ -15,7 +33,7 @@ export function plainParagraphNodes(
 	const paragraph = {
 		type: "paragraph",
 		raw: content,
-		children: [{ type: "text", content, raw: content, center: false }],
+		children: proseParts(content).map((part) => ({ type: "text", content: part, raw: part, center: false })),
 	};
 	return [paragraph];
 }

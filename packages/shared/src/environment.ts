@@ -1,3 +1,5 @@
+import type { RemoteEventBoundary } from "./remote-runtime";
+
 /** Stable execution identity. Connection/instance epochs are transport state, never UI identity. */
 export type EnvironmentRef =
 	| { readonly kind: "local" }
@@ -75,12 +77,23 @@ export interface EnvironmentInvocation {
 	readonly __perchoEnvironment: 1;
 	readonly environment: EnvironmentRef;
 	readonly args: unknown;
+	/** Attachment observed immediately before the preload dispatches a remote call. */
+	readonly remoteBoundary?: RemoteEventBoundary;
 }
 
 export function isEnvironmentInvocation(value: unknown): value is EnvironmentInvocation {
 	return !!value && typeof value === "object" && "__perchoEnvironment" in value;
 }
 
-export function environmentInvocation(environment: EnvironmentRef, args: unknown): EnvironmentInvocation {
-	return { __perchoEnvironment: 1, environment: environmentRef(environment), args };
+export function environmentInvocation(
+	environment: EnvironmentRef,
+	args: unknown,
+	remoteBoundary?: RemoteEventBoundary,
+): EnvironmentInvocation {
+	return {
+		__perchoEnvironment: 1,
+		environment: environmentRef(environment),
+		args,
+		...(remoteBoundary ? { remoteBoundary } : {}),
+	};
 }

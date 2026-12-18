@@ -38,7 +38,7 @@ interface ScheduleFormProps {
 	onClose: () => void;
 }
 
-type Mode = ScheduleDraft["mode"];
+type Mode = Exclude<ScheduleDraft["mode"], "memory">;
 type RowName = "time" | "local" | "project" | "mode" | "model" | "permission" | "name";
 type FocusField = "prompt" | "project" | "model" | "repeat" | "time" | "zone";
 const NO_MODEL = "";
@@ -115,7 +115,9 @@ export function ScheduleForm({
 	const [now, setNow] = useState(Date.now);
 	const [prompt, setPrompt] = useState(initial?.prompt ?? "");
 	const [name, setName] = useState(initial?.name ?? "");
-	const [mode, setMode] = useState<Mode>(initial?.mode ?? "dedicated");
+	const [mode, setMode] = useState<Mode>(
+		initial?.mode === "memory" ? "dedicated" : (initial?.mode ?? "dedicated"),
+	);
 	const [chosenProject, setProject] = useState<string>();
 	const [chosenModel, setModel] = useState<string>();
 	const [thinking, setThinking] = useState(

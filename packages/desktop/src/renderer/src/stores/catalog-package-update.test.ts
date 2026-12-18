@@ -1,4 +1,9 @@
-import type { EnvironmentRef, InstalledPackageInfo, PackageUpdateResult } from "@percho/shared";
+import {
+	type EnvironmentRef,
+	environmentEntityKey,
+	type InstalledPackageInfo,
+	type PackageUpdateResult,
+} from "@percho/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { packageUpdateKey } from "../lib/package-updates";
 
@@ -224,7 +229,7 @@ it.each(["single", "batch"] as const)(
 		const { release, environment, remote, connection } = await remoteSetup();
 		const operation = {
 			environment,
-			id: "operation",
+			id: environmentEntityKey(environment, "runtime:1:2"),
 			operation: { instanceId: "runtime", epoch: 1, sequence: 2 },
 			createdAt: 1,
 		};
@@ -232,7 +237,7 @@ it.each(["single", "batch"] as const)(
 			connection.setState({
 				status: { revision: 2, state: "connected", environment, generation: 1, operations: [operation] },
 			});
-			throw new Error("[PERCHO_REMOTE_OUTCOME_UNKNOWN] unknown (operation)");
+			throw new Error("[PERCHO_REMOTE_OUTCOME_UNKNOWN] unknown (runtime:1:2)");
 		});
 		try {
 			await remote.getState().updateConfiguredPackage(user, "2.0.0");

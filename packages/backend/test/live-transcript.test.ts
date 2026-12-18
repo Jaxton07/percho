@@ -17,6 +17,38 @@ const assistant = (text: string, timestamp: number) =>
 	}) as Message;
 
 describe("current-turn baseline projection", () => {
+	it("keeps the memory query receipt while running and on failure", () => {
+		const manager = SessionManager.inMemory();
+		const live = new LiveTranscript();
+		const emit = (event: unknown) => live.apply(event as SessionEvent, manager.getBranch());
+		const snapshot = () =>
+			live.snapshot(manager.getBranch(), { streaming: true, compacting: false }).streaming?.tools[0];
+		const action = { toolCallId: "ask", toolName: "memory_query", args: { content: "history?" } };
+		const result = { content: [], details: { memoryTaskId: "query-1" } };
+		emit({ type: "agent_start" });
+		emit({ type: "turn_start" });
+		emit({
+			type: "message_update",
+			assistantMessageEvent: {
+				type: "toolcall_start",
+				contentIndex: 0,
+				partial: { toolCalls: [{ name: "memory_query" }] },
+			},
+		});
+		emit({
+			type: "message_update",
+			assistantMessageEvent: {
+				type: "toolcall_end",
+				contentIndex: 0,
+				toolCall: { id: "ask", name: "memory_query", arguments: action.args },
+			},
+		});
+		emit({ type: "tool_execution_start", ...action });
+		emit({ type: "tool_execution_update", ...action, partialResult: result });
+		expect(snapshot()).toMatchObject({ state: "running", memoryTaskId: "query-1" });
+		emit({ type: "tool_execution_end", ...action, result, isError: true });
+		expect(snapshot()).toMatchObject({ state: "error", memoryTaskId: "query-1" });
+	});
 	it("重试退避和活动回复的基线都不把已省略的中间尝试显示成最终失败", () => {
 		const manager = SessionManager.inMemory();
 		const failure = {

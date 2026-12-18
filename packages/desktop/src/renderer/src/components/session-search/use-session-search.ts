@@ -1,6 +1,12 @@
 import { type EnvironmentRef, environmentEntityRef, environmentKey, type SessionMeta } from "@percho/shared";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { getEnvironments, onEnvironmentsChanged } from "../../environment-registry";
+import {
+	catalogEnvironmentSource,
+	useCatalogAttachments,
+	useCatalogEnvironmentLinks,
+	useCatalogEnvironmentWatches,
+} from "../../lib/catalog-environment-links";
 import {
 	getDailyDirectoriesRevision,
 	isRetiredRemoteDailyCwd,
@@ -11,8 +17,6 @@ import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import {
-	catalogConnection,
-	catalogConnectionKey,
 	catalogQueryFacts,
 	isRejectedCatalogReference,
 	useSessionCatalogStore,
@@ -30,7 +34,6 @@ export function useSessionSearch(search: string): {
 } {
 	const environments = useSyncExternalStore(onEnvironmentsChanged, getEnvironments, getEnvironments);
 	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
-	const status = useRemoteConnectionStore((state) => state.status);
 	const records = useRemoteConnectionStore((state) => state.catalog.records);
 	const catalog = useSessionCatalogStore((state) => state.byEnvironment);
 	const hiddenProjects = useProjectVisibilityStore((state) => state.hiddenProjects);
@@ -43,40 +46,25 @@ export function useSessionSearch(search: string): {
 		() => ({ search: term || undefined, archived: false, sort: "modified" as const, limit: 20 }),
 		[term],
 	);
-	const online = useMemo(
-		() =>
-			environments.filter(
-				(environment) =>
-					environment.kind === "local" ||
-					(status.state === "connected" &&
-						status.environment &&
-						environmentKey(environment) === environmentKey(status.environment)),
-			),
-		[environments, status.state, status.environment],
-	);
-	const connection = catalogConnectionKey(status);
-	useEffect(() => {
-		if (connection !== catalogConnectionKey(useRemoteConnectionStore.getState().status)) return;
-		const store = useSessionCatalogStore.getState();
-		const stops = online.map((environment) =>
-			store.watch(
+	const { online, links } = useCatalogEnvironmentLinks(environments);
+	useCatalogEnvironmentWatches(online, links);
+	const startPage = useCallback(
+		(environment: EnvironmentRef, attachment: string | undefined) => {
+			const store = useSessionCatalogStore.getState();
+			void store.loadPage(
 				environment,
-				catalogConnection(environment, connection, () => useRemoteConnectionStore.getState().status),
-			),
-		);
-		for (const environment of online) void store.loadPage(environment, query);
-		return () => {
-			for (const environment of online) store.releasePage(environment, query);
-			for (const stop of stops) stop();
-		};
-	}, [online, query, connection]);
+				query,
+				false,
+				false,
+				catalogEnvironmentSource(environment, attachment),
+			);
+			return () => store.releasePage(environment, query);
+		},
+		[query],
+	);
+	useCatalogAttachments(online, links, startPage);
 	const sources = online.map((environment) =>
-		catalogQueryFacts(
-			catalog[environmentKey(environment)],
-			query,
-			true,
-			environment.kind === "ssh" ? connection : undefined,
-		),
+		catalogQueryFacts(catalog[environmentKey(environment)], query, true, links[environmentKey(environment)]),
 	);
 	const loading = sources.some((source) => source.loading);
 	const onlineHasMore = sources.some((source) => source.hasMore);
@@ -104,9 +92,10 @@ export function useSessionSearch(search: string): {
 	const seenIds = new Set<string>();
 	const seenFiles = new Set<string>();
 	const add = (session: SessionMeta, environment: EnvironmentRef, offline: boolean) => {
-		if (seenIds.has(session.sessionId) || (session.sessionFile && seenFiles.has(session.sessionFile))) return;
+		const file = session.sessionFile && JSON.stringify([environmentKey(environment), session.sessionFile]);
+		if (seenIds.has(session.sessionId) || (file && seenFiles.has(file))) return;
 		seenIds.add(session.sessionId);
-		if (session.sessionFile) seenFiles.add(session.sessionFile);
+		if (file) seenFiles.add(file);
 		if (
 			isProjectHidden(session.cwd, hiddenProjects) ||
 			session.archivedAt ||

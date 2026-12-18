@@ -6,6 +6,7 @@ import {
 	environmentKey,
 	environmentRef,
 	isEnvironmentInvocation,
+	REMOTE_ROUTE_CHANGED,
 	REMOTE_ROUTE_OFFLINE,
 	type RemoteConnectionBoundary,
 } from "@percho/shared";
@@ -20,9 +21,10 @@ export class EnvironmentRouter {
 		Object.entries(CHANNEL_TABLE).map(([method, def]) => [def.channel, { method, def }]),
 	);
 	private readonly local = new Map<string, (args: unknown) => unknown>();
-	private remote:
-		| { key: string; executor: EnvironmentExecutor; boundary: RemoteConnectionBoundary }
-		| undefined;
+	private readonly remote = new Map<
+		string,
+		{ executor: EnvironmentExecutor; boundary: RemoteConnectionBoundary }
+	>();
 
 	registerLocal(channel: string, handler: (args: unknown) => unknown): void {
 		if (!this.channels.has(channel)) throw new Error("Unknown execution channel");
@@ -37,11 +39,12 @@ export class EnvironmentRouter {
 	): () => void {
 		const ref = environmentRef(environment);
 		if (ref.kind !== "ssh") throw new Error("The local execution environment cannot be replaced");
-		if (this.remote) throw new Error("A remote execution environment is already attached");
-		const target = { key: environmentKey(ref), executor, boundary };
-		this.remote = target;
+		const key = environmentKey(ref);
+		if (this.remote.has(key)) throw new Error("This remote execution environment is already attached");
+		const target = { executor, boundary };
+		this.remote.set(key, target);
 		return () => {
-			if (this.remote === target) this.remote = undefined;
+			if (this.remote.get(key) === target) this.remote.delete(key);
 		};
 	}
 
@@ -57,25 +60,30 @@ export class EnvironmentRouter {
 			if (!handler) throw new Error("Local execution handler is not available");
 			return handler(request.args);
 		}
-		const target = this.remote;
-		const attached = target?.key === environmentKey(environment);
+		const target = this.remote.get(environmentKey(environment));
+		const observed = request.remoteBoundary;
+		const matchesBoundary = (boundary: RemoteConnectionBoundary | undefined) =>
+			!!target &&
+			boundary?.epoch === target.boundary.epoch &&
+			boundary.generation === target.boundary.generation;
+		let args = request.args;
 		if (entry.method === "closeSession") {
-			const { boundary, ...args } = request.args as typeof CHANNEL_TABLE.closeSession.args;
-			if (
-				args.intent === "gc" &&
-				(!attached ||
-					boundary?.epoch !== target.boundary.epoch ||
-					boundary.generation !== target.boundary.generation)
-			)
-				return { closed: false };
-			if (attached) return target.executor.invoke("closeSession", args);
+			const { boundary, ...close } = args as typeof CHANNEL_TABLE.closeSession.args;
+			if (close.intent === "gc") {
+				if (!target || !matchesBoundary(boundary) || (observed !== undefined && !matchesBoundary(observed)))
+					return { closed: false };
+				return target.executor.invoke("closeSession", close);
+			}
+			args = close;
 		}
-		if (!attached) {
+		if (!target) {
 			throw new Error(
 				`${REMOTE_ROUTE_OFFLINE} Execution environment is not attached or its identity has changed`,
 			);
 		}
-		return target.executor.invoke(entry.method as EnvironmentMethod, request.args);
+		if ((observed !== undefined || entry.def.operation === "mutation") && !matchesBoundary(observed))
+			throw new Error(`${REMOTE_ROUTE_CHANGED} Remote connection changed`);
+		return target.executor.invoke(entry.method as EnvironmentMethod, args);
 	}
 }
 

@@ -1,5 +1,6 @@
 import { environmentEntityKey, sameEnvironment, type TaskNotificationClick } from "@percho/shared";
 import { getPi } from "../api";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "./remote-connection";
 import { currentUserIntentToken } from "./session-navigation";
 import { useSessionsStore } from "./sessions";
@@ -25,8 +26,9 @@ export function initTaskNotificationNavigation(openScheduledRun: (planId: string
 		const id = environmentEntityKey(target.environment, target.sessionId);
 		let remoteBoundary: { epoch: string; generation: number } | undefined;
 		if (target.environment.kind === "ssh") {
-			const status = await getPi().remoteGetStatus();
+			const snapshot = await getPi().remoteGetStatus();
 			if (disposed || attempt !== ownAttempt) return;
+			const status = statusForEnvironment(snapshot, target.environment);
 			if (
 				status.state !== "connected" ||
 				!status.environment ||
@@ -37,7 +39,7 @@ export function initTaskNotificationNavigation(openScheduledRun: (planId: string
 				pushToast("warning", "notifications.targetUnavailable");
 				return;
 			}
-			useRemoteConnectionStore.getState().accept(status);
+			useRemoteConnectionStore.getState().accept(snapshot);
 			remoteBoundary = { epoch: status.epoch, generation: status.generation };
 		}
 		let started = false;
@@ -47,7 +49,7 @@ export function initTaskNotificationNavigation(openScheduledRun: (planId: string
 			(started || intent === currentUserIntentToken()) &&
 			(!remoteBoundary ||
 				(() => {
-					const status = useRemoteConnectionStore.getState().status;
+					const status = statusForEnvironment(useRemoteConnectionStore.getState().status, target.environment);
 					return (
 						status.state === "connected" &&
 						status.epoch === remoteBoundary.epoch &&

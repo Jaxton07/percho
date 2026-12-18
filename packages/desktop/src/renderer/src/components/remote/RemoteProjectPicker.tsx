@@ -1,7 +1,12 @@
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
-import { type RemoteProjectEntry, useRemoteConnectionStore } from "../../stores/remote-connection";
+import {
+	isRemoteProjectReady,
+	type RemoteProjectEntry,
+	recoveryForEnvironment,
+	useRemoteConnectionStore,
+} from "../../stores/remote-connection";
 import { pushToast } from "../../stores/toasts";
 import { ArrowLeftIcon, ChevronRightIcon } from "../icons";
 import { SettingsIcon } from "../icons/SettingsIcon";
@@ -11,6 +16,15 @@ type DirectoryRequest = { path?: string };
 type DirectoryResult =
 	| { request: DirectoryRequest; listing: Awaited<ReturnType<RemoteProjectEntry["listDirectories"]>> }
 	| { request: DirectoryRequest; error: string };
+
+function projectHostState(
+	state: ReturnType<typeof useRemoteConnectionStore.getState>,
+	entry: RemoteProjectEntry,
+) {
+	if (!entry.isConnected(state.status)) return "offline";
+	if (isRemoteProjectReady(state, entry.environment)) return "ready";
+	return recoveryForEnvironment(state, entry.environment)?.state === "failed" ? "failed" : "syncing";
+}
 
 export function RemoteProjectPicker({
 	entry,
@@ -22,7 +36,8 @@ export function RemoteProjectPicker({
 	returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
 	const t = useT();
-	const connected = useRemoteConnectionStore((state) => entry.isConnected(state.status));
+	const hostState = useRemoteConnectionStore((state) => projectHostState(state, entry));
+	const ready = hostState === "ready";
 	const [request, setRequest] = useState<DirectoryRequest>({});
 	const [result, setResult] = useState<DirectoryResult>();
 	const [manual, setManual] = useState(false);
@@ -40,7 +55,7 @@ export function RemoteProjectPicker({
 		};
 	}, []);
 	useEffect(() => {
-		if (!connected) return;
+		if (!ready) return;
 		let active = true;
 		void entry.listDirectories(request.path).then(
 			(listing) => {
@@ -53,7 +68,7 @@ export function RemoteProjectPicker({
 		return () => {
 			active = false;
 		};
-	}, [entry, connected, request]);
+	}, [entry, ready, request]);
 	useEffect(() => {
 		if (manual) pathInput.current?.focus();
 	}, [manual]);
@@ -73,7 +88,12 @@ export function RemoteProjectPicker({
 		onClose();
 	};
 	const choose = async () => {
-		if (submitting.current || !connected || !selected) return;
+		if (
+			submitting.current ||
+			!selected ||
+			projectHostState(useRemoteConnectionStore.getState(), entry) !== "ready"
+		)
+			return;
 		if (!selected.startsWith("/")) {
 			setSubmitError(t("remote.ux.absolutePath"));
 			return;
@@ -90,7 +110,11 @@ export function RemoteProjectPicker({
 					onClose();
 				},
 			});
-			if (!handedOff && active.current && entry.isConnected(useRemoteConnectionStore.getState().status)) {
+			if (
+				!handedOff &&
+				active.current &&
+				projectHostState(useRemoteConnectionStore.getState(), entry) === "ready"
+			) {
 				if (outcome === "directory-changed") {
 					setResult({ request, error: t("remote.directory.changed") });
 				} else close();
@@ -122,7 +146,7 @@ export function RemoteProjectPicker({
 						<button
 							type="button"
 							className="remote-primary text-ui-12"
-							disabled={!selected || !connected || working}
+							disabled={!selected || !ready || working}
 							onClick={() => void choose()}
 						>
 							{working ? t("remote.ux.working") : t("remote.directory.select")}
@@ -132,7 +156,16 @@ export function RemoteProjectPicker({
 			}
 		>
 			<p className="truncate text-ui-12 text-ink-faint">
-				{entry.alias ?? t("remote.label")} · {t(connected ? "remote.connected" : "remote.disconnected")}
+				{entry.alias ?? t("remote.label")} ·{" "}
+				{t(
+					hostState === "offline"
+						? "remote.disconnected"
+						: hostState === "failed"
+							? "remote.availability.syncFailed"
+							: hostState === "syncing"
+								? "remote.availability.syncing"
+								: "remote.connected",
+				)}
 			</p>
 			<div className="mt-4 flex min-w-0 items-center gap-2">
 				{manual ? (
@@ -142,7 +175,7 @@ export function RemoteProjectPicker({
 						className="h-9 min-w-0 flex-1 rounded-lg border border-border px-2 font-mono text-ui-12 text-ink-2"
 						id="remote-project-path"
 						value={input}
-						disabled={!connected || working}
+						disabled={!ready || working}
 						placeholder="/home/user/project"
 						onChange={(event) => {
 							setInput(event.target.value);
@@ -158,7 +191,7 @@ export function RemoteProjectPicker({
 							type="button"
 							aria-label={t("remote.directory.parent")}
 							className="flex size-9 shrink-0 items-center justify-center rounded-full border border-border text-ink-2 transition-colors hover:bg-hover disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-ink-faint"
-							disabled={!parent || !connected || working}
+							disabled={!parent || !ready || working}
 							onClick={() => move(parent)}
 						>
 							<ArrowLeftIcon />
@@ -171,7 +204,7 @@ export function RemoteProjectPicker({
 								type="button"
 								className="rounded px-1 hover:bg-hover"
 								aria-current={listing?.path === "/" ? "location" : undefined}
-								disabled={!connected || working || listing?.path === "/"}
+								disabled={!ready || working || listing?.path === "/"}
 								onClick={() => move("/")}
 							>
 								/
@@ -189,7 +222,7 @@ export function RemoteProjectPicker({
 											type="button"
 											className="max-w-full overflow-hidden text-ellipsis whitespace-pre rounded px-1 hover:bg-hover"
 											aria-current={absolute === listing?.path ? "location" : undefined}
-											disabled={!connected || working || absolute === listing?.path}
+											disabled={!ready || working || absolute === listing?.path}
 											onClick={() => move(absolute)}
 										>
 											{part}
@@ -203,7 +236,7 @@ export function RemoteProjectPicker({
 				<button
 					type="button"
 					className="remote-button shrink-0 text-ui-12 disabled:opacity-40"
-					disabled={!connected || working}
+					disabled={!ready || working}
 					onClick={() => {
 						setSubmitError(undefined);
 						setManual(!manual);
@@ -212,9 +245,15 @@ export function RemoteProjectPicker({
 					{t(manual ? "remote.directory.browse" : "remote.directory.enterPath")}
 				</button>
 			</div>
-			{!connected ? (
+			{!ready ? (
 				<p role="alert" className="mt-3 text-ui-12 text-ink-dim">
-					{t("remote.directory.disconnected")}
+					{t(
+						hostState === "offline"
+							? "remote.directory.disconnected"
+							: hostState === "failed"
+								? "remote.availability.syncFailedHint"
+								: "remote.availability.syncingHint",
+					)}
 				</p>
 			) : manual ? (
 				<p className="mt-2 text-ui-12 text-ink-faint">{t("remote.ux.absolutePath")}</p>
@@ -276,7 +315,7 @@ export function RemoteProjectPicker({
 					</div>
 				</>
 			)}
-			{connected && submitError && (
+			{ready && submitError && (
 				<p role="alert" className="mt-2 break-all text-ui-12 text-err">
 					{submitError}
 				</p>

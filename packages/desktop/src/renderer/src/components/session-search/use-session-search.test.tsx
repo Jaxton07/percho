@@ -84,6 +84,48 @@ afterEach(async () => {
 	host.remove();
 });
 
+it("keeps local and B search results and pagination when A disconnects", async () => {
+	const second = { kind: "ssh", connectionId: "second", environmentId: "remote" } as const;
+	const a = {
+		state: "connected",
+		epoch: "search-test",
+		generation: 1,
+		revision: 2,
+		connectionId: remote.connectionId,
+		environment: remote,
+	} as const;
+	const b = { ...a, connectionId: second.connectionId, environment: second };
+	unregister = registerEnvironment(remote);
+	const unregisterSecond = registerEnvironment(second);
+	try {
+		useRemoteConnectionStore.setState({ status: { ...b, connections: { host: a, second: b } } });
+		api.querySessionCatalog
+			.mockResolvedValueOnce(page([meta("local")]))
+			.mockResolvedValueOnce(page([meta(environmentEntityKey(remote, "A"))]))
+			.mockResolvedValueOnce(page([meta(environmentEntityKey(second, "B"))], "second-page"));
+		await render("");
+		expect(result.items).toHaveLength(3);
+		expect(result.hasMore).toBe(true);
+		await act(async () =>
+			useRemoteConnectionStore.setState({
+				status: {
+					...a,
+					revision: 3,
+					state: "reconnecting",
+					connections: { host: { ...a, state: "reconnecting" }, second: b },
+				},
+			}),
+		);
+		expect(api.querySessionCatalog).toHaveBeenCalledTimes(3);
+		expect(result.items.map(({ session }) => session.sessionId)).toEqual(
+			expect.arrayContaining(["local", environmentEntityKey(second, "B")]),
+		);
+		expect(result.hasMore).toBe(true);
+	} finally {
+		await act(() => unregisterSecond());
+	}
+});
+
 it("filters exact project identities across online, memory and offline results and restores them", async () => {
 	const remoteCwd = environmentEntityKey(remote, "/p");
 	const remoteItem = meta(environmentEntityKey(remote, "remote-id"), {
