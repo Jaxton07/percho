@@ -51,6 +51,9 @@ const kinds = [
 	"channelSubscribe",
 	"channelUnsubscribe",
 	"channelList",
+	"scheduleDraft",
+	"scheduleEnd",
+	"scheduleReportFailure",
 	"thinking",
 	"working",
 	"test",
@@ -93,6 +96,12 @@ const tools: Record<string, ActivityStatusKind> = {
 	channel_subscribe: "channelSubscribe",
 	channel_unsubscribe: "channelUnsubscribe",
 	channel_list: "channelList",
+};
+
+const scheduleTools: Record<string, ActivityStatusKind> = {
+	propose_schedule: "scheduleDraft",
+	end_schedule: "scheduleEnd",
+	report_schedule_failure: "scheduleReportFailure",
 };
 
 const actions = new Map<string, ActivityStatusKind>([
@@ -290,9 +299,12 @@ export function contributesActivity(name: string) {
 	return name !== "show_image" && name !== "parallel";
 }
 
-export function activityStatus(name: string, args?: string): ActivityStatus | null {
+export function activityStatus(name: string, args?: string, finished = false): ActivityStatus | null {
 	if (!contributesActivity(name)) return null;
 	if (name === "bash") return classifyCommand(args);
+	// Use the neutral tool name after the call; it describes the action without claiming an outcome.
+	const scheduleKind = Object.hasOwn(scheduleTools, name) ? scheduleTools[name] : undefined;
+	if (scheduleKind) return finished ? { kind: "legacy", name } : STATUS[scheduleKind];
 	const kind = Object.hasOwn(tools, name) ? tools[name] : undefined;
 	return kind ? STATUS[kind] : { kind: "legacy", name };
 }

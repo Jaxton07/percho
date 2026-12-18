@@ -209,8 +209,11 @@ export default function App() {
 											<RegionHost region={UI_REGIONS.CornerBottomLeft} />
 											<RegionHost region={UI_REGIONS.CornerBottomRight} />
 										</main>
-										{proposalBar}
-										<DockSlot sessionId={activeSessionId} hideComposer={showSessionIntro} />
+										<DockSlot
+											sessionId={activeSessionId}
+											hideComposer={showSessionIntro}
+											aboveInput={proposalBar}
+										/>
 									</div>
 									{(!scheduledDestination || scheduledDestination.page === "chat") && <DiffSidebar />}
 								</>

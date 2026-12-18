@@ -22,6 +22,28 @@
 	background: color-mix(in srgb, var(--color-overlay) 14%, transparent);
 	backdrop-filter: blur(1.5px);
 }
+.sf-dialog[data-confirming] {
+	width: min(650px, calc(100% - 32px));
+}
+@media (prefers-reduced-motion: no-preference) {
+	.sf-dialog[data-proposal][open] {
+		animation: schedule-proposal-dialog-in 220ms var(--sf-spring) both;
+	}
+	.sf-dialog[data-proposal][open]::backdrop {
+		animation: schedule-proposal-backdrop-in 180ms ease-out both;
+	}
+}
+@keyframes schedule-proposal-dialog-in {
+	from {
+		opacity: 0;
+		transform: translateY(12px) scale(0.985);
+	}
+}
+@keyframes schedule-proposal-backdrop-in {
+	from {
+		opacity: 0;
+	}
+}
 .sf-form {
 	display: flex;
 	flex-direction: column;
@@ -145,6 +167,9 @@
 		/* biome-ignore lint/correctness/noUnknownProperty: Chromium supports CSS interactivity; closed disclosures must not receive focus during their exit animation. */
 		interactivity: inert;
 	}
+	.sf-dialog .sf-run-settings[open]::details-content {
+		block-size: auto;
+	}
 }
 @media (prefers-reduced-motion: no-preference) {
 	@supports (interpolate-size: allow-keywords) {
@@ -157,6 +182,10 @@
 			transition:
 				block-size 280ms var(--sf-spring),
 				content-visibility 280ms allow-discrete;
+		}
+		/* The confirmation grows with this disclosure, so ease both ends instead of sprinting into a new height. */
+		.sf-body details.sf-run-settings::details-content {
+			transition-timing-function: ease-in-out, ease;
 		}
 	}
 	.sf-body :is(summary, .sf-row-trigger) svg {
@@ -370,12 +399,14 @@
 .sf-primary:not(:disabled):hover {
 	background: var(--color-ink-2);
 }
-.sf-intro {
-	margin-bottom: 12px;
-	color: var(--color-ink-2);
+.sf-dialog[data-confirming] .sf-header {
+	padding-block: 13px 8px;
+}
+.sf-dialog[data-confirming] .sf-footer {
+	padding-block: 9px 13px;
 }
 .sf-receipt {
-	padding: 13px;
+	padding: 11px;
 	border: 1px solid var(--color-border);
 	border-radius: 12px;
 }
@@ -395,18 +426,9 @@
 	border-radius: 10px;
 	flex: none;
 }
-.sf-badge {
-	margin-inline-start: auto;
-	flex: none;
-	border: 1px solid var(--color-border);
-	border-radius: 999px;
-	padding: 2px 7px;
-	color: var(--color-ink-2);
-	background: var(--color-hover);
-}
 .sf-prompt-summary {
-	margin: 10px 0;
-	padding: 8px 10px;
+	margin: 8px 0;
+	padding: 6px 9px;
 	background: var(--color-hover);
 	border-radius: 7px;
 	white-space: pre-wrap;
@@ -417,8 +439,15 @@
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 8px 12px;
 }
+.sf-run-details {
+	margin: 4px 0 8px;
+}
+.sf-run-warning {
+	margin-top: 8px;
+	color: var(--color-warn);
+}
 .sf-summary-grid > div {
-	padding-top: 7px;
+	padding-top: 5px;
 	border-top: 1px solid var(--color-border);
 	min-width: 0;
 }
@@ -434,6 +463,12 @@
 	color: var(--color-ink-dim);
 	font-weight: 400;
 }
+.sf-summary-path {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 .sf-receipt + .sf-invalid {
 	margin-top: 7px;
 }
@@ -443,7 +478,8 @@
 	}
 }
 @media (max-width: 370px) {
-	.sf-dialog {
+	.sf-dialog,
+	.sf-dialog[data-confirming] {
 		--sf-pad: 12px;
 		width: calc(100% - 16px);
 	}
@@ -452,8 +488,8 @@
 	}
 }
 @media (max-height: 430px) {
-	.sf-header,
-	.sf-footer {
+	.sf-dialog :is(.sf-header, .sf-footer),
+	.sf-dialog[data-confirming] :is(.sf-header, .sf-footer) {
 		padding-block: 7px;
 	}
 }

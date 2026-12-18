@@ -123,9 +123,10 @@ export function useRuleCopy() {
 	const language = useI18nStore((s) => s.language);
 	const dates = new Intl.DateTimeFormat(language, { timeZone: "UTC", weekday: "short" });
 	const weekday = (day: number) => dates.format(Date.UTC(2026, 0, 4 + day));
+	const isWorkweek = (days: number[]) =>
+		days.length === WORKDAYS.length && WORKDAYS.every((day) => days.includes(day));
 	const repeat = (rule: ScheduleRule) => {
-		if (rule.type === "weekly" && rule.days.length === 5 && WORKDAYS.every((day) => rule.days.includes(day)))
-			return t("scheduleForm.weekdays");
+		if (rule.type === "weekly" && isWorkweek(rule.days)) return t("scheduleForm.weekdays");
 		return t(`scheduleForm.${rule.type}`);
 	};
 	const timing = (rule: ScheduleRule) => {
@@ -147,6 +148,12 @@ export function useRuleCopy() {
 				return rule.expression || "—";
 		}
 	};
+	const reviewTiming = (rule: ScheduleRule, hasNext: boolean) => {
+		if (rule.type === "once" && hasNext) return repeat(rule); // The exact time is already shown under Next run.
+		if (rule.type === "weekly" && isWorkweek(rule.days))
+			return t("scheduleForm.workdayTiming", { time: rule.time });
+		return `${repeat(rule)} · ${timing(rule)}`;
+	};
 	const formatTime = (epoch: number, timeZone: string) =>
 		new Intl.DateTimeFormat(language, {
 			timeZone,
@@ -163,7 +170,7 @@ export function useRuleCopy() {
 			.formatToParts(epoch)
 			.find(({ type }) => type === "timeZoneName")
 			?.value.replace("GMT", "UTC");
-	return { repeat, timing, formatTime, offset, weekday };
+	return { repeat, timing, reviewTiming, formatTime, offset, weekday };
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {

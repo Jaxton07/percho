@@ -60,7 +60,13 @@ const COMPOSER_FOCUS_BLOCKERS =
  * 逻辑域拆在同目录 hooks（use-composer-send / use-slash-menu / use-at-completion），
  * 本组件只做装配与键盘事件的分发组合。
  */
-export function Composer({ centered = false }: { centered?: boolean }) {
+export function Composer({
+	centered = false,
+	aboveInput,
+}: {
+	centered?: boolean;
+	aboveInput?: React.ReactNode;
+}) {
 	const t = useT();
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
 	/** 只读会话（subagent 产物检视）：输入/发送/图片全禁，模型与思考档位选择器置灰 */
@@ -417,6 +423,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 					onPreview={setPreviewImage}
 					onRemove={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
 				/>
+				{aboveInput}
 				<ComposerSurface onMouseDown={handleComposerMouseDown}>
 					{/* 引用胶囊区：独占顶部一行贴边（专为选中引用留的位置，不占正文宽度） */}
 					{quotes.length > 0 && (
