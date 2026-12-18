@@ -1934,23 +1934,6 @@ describe("transcript store 扩展对话框/预填（issue #45）", () => {
 		store.loadHistory("s1", []);
 		expect(entry("s1")?.pendingDialogs.map((d) => d.id)).toEqual(["dlg-s1-1"]);
 	});
-
-	it("预填来源：mark 写入、首次 clearExtensionPrefill 清除（重复清除 no-op）", () => {
-		const store = useTranscriptStore.getState();
-		store.markExtensionPrefill("s1", "qna");
-		expect(entry("s1")?.extensionPrefillSource).toBe("qna");
-		store.clearExtensionPrefill("s1");
-		expect(entry("s1")?.extensionPrefillSource).toBeUndefined();
-		store.clearExtensionPrefill("s1");
-		expect(entry("s1")?.extensionPrefillSource).toBeUndefined();
-		// applyEvent 不丢预填提示
-		store.markExtensionPrefill("s1", "qna");
-		store.applyEvent("s1", ev("agent_start"));
-		expect(entry("s1")?.extensionPrefillSource).toBe("qna");
-		// 空串来源归一为 undefined（无来源不提示）
-		store.markExtensionPrefill("s2", "");
-		expect(entry("s2")?.extensionPrefillSource).toBeUndefined();
-	});
 });
 
 describe("REDUCED_EVENT_TYPES 与 reducer 分支对齐（单一事实源）", () => {

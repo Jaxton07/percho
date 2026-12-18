@@ -68,10 +68,6 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const cwd = useSessionsStore(selectActiveCwd);
 	/** 信任决策应答后递增：新会话页的斜杠菜单按新决策（信任与否）重拉命令 */
 	const trustVersion = useSessionsStore((s) => s.trustVersion);
-	/** 扩展 setEditorText 预填来源（一次性提示；用户首次键入清除） */
-	const extensionPrefillSource = useTranscriptStore(
-		(s) => selectTranscript(s, activeSessionId).extensionPrefillSource,
-	);
 	const agentActive = useTranscriptStore((s) => selectTranscript(s, activeSessionId).agentActive);
 	const subagentsActive = useTranscriptStore(
 		(s) =>
@@ -90,7 +86,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
 	const draft = useDraftStore((s) => s.bySession[draftKey] ?? EMPTY_DRAFT);
 	const failedDraft = useDraftStore((s) => s.failedBySession[draftKey]);
-	const { document, images, slashCommand, quotes } = draft;
+	const { document, extensionPrefillSource, images, slashCommand, quotes } = draft;
 	const text = draftText(draft);
 	const updateDraft = useDraftStore((s) => s.updateDraft);
 	const setText = (updater: string | ((prev: string) => string)) => {
@@ -248,9 +244,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		return () => window.removeEventListener("pointerdown", onPointerDown);
 	}, [slash.slashOpen, at.atOpen, setSlashDismissed, setAtDismissed]);
 
-	/** 文本变化：重置菜单折叠态 + 探测光标前 @ / slash token（驱动两个菜单）；同时清预填来源提示 */
+	/** 文本变化：重置菜单折叠态 + 探测光标前 @ / slash token（驱动两个菜单） */
 	const handleTextChange = (next: ComposerDocument, value: string, cursor: number) => {
-		if (extensionPrefillSource) useTranscriptStore.getState().clearExtensionPrefill(activeSessionId ?? "");
 		slash.setSlashDismissed(false);
 		at.setAtDismissed(false);
 		updateDraft(draftKey, (d) => ({ ...d, document: next }));
@@ -410,7 +405,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 							: undefined
 					}
 				/>
-				{/* 扩展 setEditorText 预填提示（画板⑩）：一次性来源标注，首次键入即清除 */}
+				{/* 来源标注仅随当前草稿正文显示。 */}
 				{extensionPrefillSource && (
 					<div className="flex items-center gap-1.5 px-1 text-ui-11 text-ink-faint">
 						<PencilIcon size={11} />
