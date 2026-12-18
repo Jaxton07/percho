@@ -71,5 +71,27 @@ export function registerUiPluginsIpc(
 			if (!dir) return;
 			void shell.openPath(dir);
 		},
+		uiPluginsReadState: async (args) => {
+			const name = pluginStateTarget(args);
+			if (!name || !manager.canUseState(name)) return {};
+			return manager.pluginState.read(name);
+		},
+		uiPluginsWriteState: async (args) => {
+			const name = pluginStateTarget(args);
+			if (!name) return { ok: false as const, error: "Invalid plugin state request" };
+			if (!manager.canUseState(name)) return { ok: false as const, error: "Plugin is not enabled" };
+			try {
+				await manager.pluginState.apply(name, args.changes);
+				return { ok: true as const };
+			} catch (error) {
+				return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+			}
+		},
 	});
+}
+
+function pluginStateTarget(args: unknown): string | undefined {
+	if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+	const { name } = args as { name?: unknown };
+	return typeof name === "string" ? name : undefined;
 }

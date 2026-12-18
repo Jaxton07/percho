@@ -16,6 +16,7 @@ const log = createLogger("ui-plugins");
 
 import { newestMtime } from "./fs-tree";
 import { filterContributions, NAME_RE, readManifest, validateManifest } from "./manifest";
+import { PluginStateStore } from "./plugin-state";
 import { builtinPluginsDir, pluginsDir, seedBuiltinPlugins, seedDocs } from "./seeder";
 
 /** manifest 读取 + 校验 + contributions 过滤（manifest.ts）；资源目录等路径原语见 seeder.ts */
@@ -23,6 +24,7 @@ export { filterContributions } from "./manifest";
 export { uiPluginsResourcesDir } from "./seeder";
 
 export class UiPluginManager {
+	readonly pluginState = new PluginStateStore(join(app.getPath("userData"), "ui-plugin-state"));
 	/** name → 扫描信息（scanAll 合成；buildError 是内存态，保留在 Map 里跨扫描存活） */
 	private infos = new Map<string, UiPluginInfo>();
 	/** name → 插件目录绝对路径（白名单：readCode/openDir 只接受扫描到的合法名） */
@@ -147,6 +149,12 @@ export class UiPluginManager {
 	/** 按名取单个插件信息（无效名/未知插件返回 null） */
 	info(name: string): UiPluginInfo | null {
 		return this.infos.get(name) ?? null;
+	}
+
+	/** 状态通道遵守总开关和单插件启用/信任；共享工作台不提供调用者隔离。 */
+	canUseState(name: string): boolean {
+		const info = this.info(name);
+		return this.config.enabled && Boolean(info?.enabled && info.trusted && !info.invalidReason);
 	}
 
 	/**

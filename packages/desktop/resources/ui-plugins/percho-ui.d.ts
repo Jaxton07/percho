@@ -189,6 +189,18 @@ declare module "@percho/plugin-api" {
 		useQuota(): QuotaInfo | null;
 		/** 当前界面语言（"zh" | "en"）——插件自有文案跟随中英 */
 		useLanguage(): "zh" | "en";
+		/**
+		 * 插件持久化状态（重启 Percho 后仍在），用法同 useState：
+		 * `const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 })`。
+		 * - 按宿主提供的插件名分区（并非安全沙箱）；主进程检查总开关以及单插件的启用和信任标记。
+		 * - key 以字母或数字开头、最长 64（`[A-Za-z0-9._-]`）；每个插件最多 64 个 key、整份 JSON 最多 64 KiB。
+		 * - 遵循 JSON 序列化语义；传入或返回 undefined（类型应包含 undefined）删除键，null 是值。不得存私密数据。
+		 * - renderer 按 microtask 批次提交，main 提供缓存读并按插件合并写入（300 ms）。
+		 * - 正常退出等待 main 已接收的写入；强制退出或尚未送达 main 的写入不保证。
+		 * - ready 表示初始读取结束，不代表已经保存；读回缺失或失败时使用 fallback。
+		 * - 只能在插件组件中调用（无头插件的 activate() 里不可用）。
+		 */
+		usePluginState<T>(key: string, fallback: T): [T, (next: T | ((prev: T) => T)) => void, boolean];
 	};
 	export const stores: {
 		useTranscriptStore: unknown;
@@ -211,6 +223,7 @@ declare module "@percho/plugin-api" {
 	export const useContextUsage: typeof hooks.useContextUsage;
 	export const useQuota: typeof hooks.useQuota;
 	export const useLanguage: typeof hooks.useLanguage;
+	export const usePluginState: typeof hooks.usePluginState;
 	// store hooks 顶层便捷导出（与 shim 解构一致，例：import { useSessionsStore } from "@percho/plugin-api"）
 	export const useTranscriptStore: unknown;
 	export const useSessionsStore: unknown;

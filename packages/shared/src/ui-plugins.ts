@@ -117,6 +117,16 @@ export interface UiPluginsConfig {
 	assignments: Record<string, string>;
 }
 
+/** 按插件名分区的小状态变更；省略 json 表示删除，"null" 表示 JSON null。 */
+export interface UiPluginStateChange {
+	key: string;
+	json?: string;
+}
+
+export function isValidUiPluginStateKey(key: unknown): key is string {
+	return typeof key === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(key);
+}
+
 /** main → renderer 事件载荷 */
 export type UiPluginsEventPayload = { kind: "changed"; name: string } | { kind: "config" };
 

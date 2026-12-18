@@ -173,6 +173,7 @@ installAppShutdown(app, async () => {
 		backend?.shutdown(),
 		lanObserver?.stop(),
 		remoteConnectionManager.shutdown(),
+		uiPluginsManager?.pluginState.shutdown(),
 	]);
 	for (const result of results)
 		if (result.status === "rejected") log.warn("quit cleanup failed", result.reason);

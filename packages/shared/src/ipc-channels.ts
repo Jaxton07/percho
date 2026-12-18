@@ -105,7 +105,13 @@ import type {
 } from "./settings";
 import type { StorageStartupAction, StorageStartupState } from "./storage-startup";
 import type { TodoItem } from "./todo";
-import type { UiPluginInfo, UiPluginManifest, UiPluginsConfig, UiPluginsEventPayload } from "./ui-plugins";
+import type {
+	UiPluginInfo,
+	UiPluginManifest,
+	UiPluginStateChange,
+	UiPluginsConfig,
+	UiPluginsEventPayload,
+} from "./ui-plugins";
 import type { UpdateState } from "./update";
 import type { UpdateDiagnosticsInfo } from "./update-diagnostics";
 
@@ -1150,6 +1156,13 @@ export const UI_PLUGINS_CHANNELS = {
 	>(),
 	/** 打开插件目录（不传 name 开根目录；shell.openPath） */
 	uiPluginsOpenDir: ch("uiPlugins:openDir", "desktop")<{ name?: string }, void>(),
+	/** 读指定插件最新已接收的整份状态；未启用、未信任时读空。 */
+	uiPluginsReadState: ch("uiPlugins:readState", "desktop")<{ name: string }, Record<string, unknown>>(),
+	/** 批量提交小状态修改；成功表示主进程已接收，磁盘写入另行合批。 */
+	uiPluginsWriteState: ch("uiPlugins:writeState", "desktop")<
+		{ name: string; changes: UiPluginStateChange[] },
+		{ ok: true } | { ok: false; error: string }
+	>(),
 } as const;
 
 /** Each control action is bound to the observed desktop epoch, slot and saved target. */
