@@ -1,126 +1,151 @@
+import { isValidUiPluginStateKey, type UiPluginStateChange } from "@percho/shared";
 import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import { getPi } from "../api";
 
-/** 当前渲染的插件名；由 PluginBoundary 提供，插件代码无法伪造（hook 只从 context 读） */
+/** 插件名由 PluginBoundary 提供，用于给共享工作台中的状态分区，不是安全隔离。 */
 export const PluginNameContext = createContext<string | null>(null);
 
-type Snapshot = { loaded: boolean; values: Record<string, unknown> };
-type Entry = { snapshot: Snapshot; listeners: Set<() => void>; loading?: Promise<void> };
+type Entry = {
+	name: string;
+	ready: boolean;
+	loadStarted: boolean;
+	values: Map<string, unknown>;
+	// 记录读盘结算前的本地变更，包括已经发出 IPC、在 values 中已不存在的删除。
+	changedDuringLoad: Set<string>;
+	pending: Map<string, UiPluginStateChange>;
+	listeners: Set<() => void>;
+};
 
-const WRITE_DEBOUNCE_MS = 300;
 const entries = new Map<string, Entry>();
-const pendingWrites = new Map<string, { timer: ReturnType<typeof setTimeout>; value: unknown }>();
 
 function entryFor(name: string): Entry {
 	let entry = entries.get(name);
 	if (!entry) {
-		entry = { snapshot: { loaded: false, values: {} }, listeners: new Set() };
+		entry = {
+			name,
+			ready: false,
+			loadStarted: false,
+			values: new Map(),
+			changedDuringLoad: new Set(),
+			pending: new Map(),
+			listeners: new Set(),
+		};
 		entries.set(name, entry);
 	}
 	return entry;
 }
 
-function publish(name: string, values: Record<string, unknown>): void {
-	const entry = entryFor(name);
-	entry.snapshot = { loaded: true, values };
+function notify(entry: Entry): void {
 	for (const listener of entry.listeners) listener();
 }
 
-function ensureLoaded(name: string): void {
-	const entry = entryFor(name);
-	if (entry.snapshot.loaded || entry.loading) return;
-	entry.loading = getPi()
-		.uiPluginsReadState({ name })
-		.then(
-			// 加载期间已写入的 key 以本地为准，不被磁盘旧值覆盖
-			(stored) => publish(name, { ...stored, ...entry.snapshot.values }),
-			(error) => {
-				console.warn(`[ui-plugins] ${name} 读取状态失败:`, error);
-				publish(name, entry.snapshot.values);
-			},
-		);
-}
-
-/** 拖动等高频更新只在静止 300ms 后落盘一次；同一 key 新值覆盖旧值 */
-function scheduleWrite(name: string, key: string, value: unknown): void {
-	const id = `${name}\u0000${key}`;
-	const pending = pendingWrites.get(id);
-	if (pending) clearTimeout(pending.timer);
-	const timer = setTimeout(() => {
-		pendingWrites.delete(id);
-		void getPi()
-			.uiPluginsWriteState(value === undefined ? { name, key } : { name, key, value })
-			.then((result) => {
-				if (!result.ok) console.warn(`[ui-plugins] ${name} 保存状态失败:`, result.error);
-			});
-	}, WRITE_DEBOUNCE_MS);
-	pendingWrites.set(id, { timer, value });
-}
-
-/** 立刻落盘所有排队中的写入（窗口关闭前调用，避免最后一次拖动丢失） */
-export function flushPluginStateWrites(): void {
-	for (const [id, pending] of pendingWrites) {
-		clearTimeout(pending.timer);
-		pendingWrites.delete(id);
-		const [name, key] = id.split("\u0000") as [string, string];
-		void getPi().uiPluginsWriteState(
-			pending.value === undefined ? { name, key } : { name, key, value: pending.value },
-		);
+async function ensureLoaded(entry: Entry): Promise<void> {
+	if (entry.loadStarted) return;
+	entry.loadStarted = true;
+	try {
+		const stored = await getPi().uiPluginsReadState({ name: entry.name });
+		for (const [key, value] of Object.entries(stored)) {
+			if (!entry.changedDuringLoad.has(key)) entry.values.set(key, value);
+		}
+	} catch {
+		// 不输出 IPC 异常内容：其中可能包含插件的状态值。
+		console.warn(`[ui-plugins] ${entry.name} 读取状态失败`);
 	}
+	entry.changedDuringLoad.clear();
+	entry.ready = true;
+	notify(entry);
+}
+
+async function sendWrites(entry: Entry): Promise<void> {
+	if (!entry.pending.size) return;
+	const changes = [...entry.pending.values()];
+	entry.pending.clear();
+	try {
+		const result = await getPi().uiPluginsWriteState({ name: entry.name, changes });
+		if (result.ok) return;
+	} catch {
+		// IPC 拒绝与宿主拒绝都保留乐观值；不记录可能包含状态值的错误详情。
+	}
+	console.warn(`[ui-plugins] ${entry.name} 保存状态失败`);
+}
+
+/** 同一微任务批次按插件合并，只发每个 key 的最后一次变更；主进程负责落盘防抖。 */
+function enqueueWrite(entry: Entry, change: UiPluginStateChange): void {
+	if (!entry.pending.size) queueMicrotask(() => void sendWrites(entry));
+	entry.pending.set(change.key, change);
 }
 
 /**
  * 插件持久化状态：`const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 })`。
- * - 每个插件只能读写自己的状态（插件名由宿主注入，不是参数）；重启 Percho 后仍在。
- * - value 必须是 JSON 数据；整份上限 64 KB、最多 64 个 key（超出时保存失败，界面上仍是新值）。
- * - ready 为 false 表示还在读磁盘，此时返回的是 fallback；需要「读到再显示」的插件可据此延后渲染。
+ * - 状态按插件名分区，跨 Percho 重启保留；同一工作台共享运行环境，不提供安全隔离。
+ * - 写入按 JSON 语义正规化，`undefined` 删除该 key；整份上限 64 KB、最多 64 个 key。
+ * - ready 只表示首次读取已结算，不表示已落盘。保存失败时保留乐观值直至重载。
  */
 export function usePluginState<T>(
 	key: string,
 	fallback: T,
 ): [T, (next: T | ((prev: T) => T)) => void, boolean] {
 	const name = useContext(PluginNameContext);
+	const entry = name ? entryFor(name) : undefined;
 	const fallbackRef = useRef(fallback);
 	fallbackRef.current = fallback;
 	const subscribe = useCallback(
 		(listener: () => void) => {
-			if (!name) return () => {};
-			const entry = entryFor(name);
+			if (!entry) return () => {};
 			entry.listeners.add(listener);
 			return () => entry.listeners.delete(listener);
 		},
-		[name],
+		[entry],
 	);
-	const snapshot = useSyncExternalStore(subscribe, () => (name ? entryFor(name).snapshot : EMPTY));
+	const stored = useSyncExternalStore(subscribe, () => entry?.values.get(key) as T | undefined);
+	const ready = useSyncExternalStore(subscribe, () => entry?.ready ?? true);
 	useEffect(() => {
-		if (name) ensureLoaded(name);
-	}, [name]);
-	const stored = Object.hasOwn(snapshot.values, key) ? (snapshot.values[key] as T) : fallback;
+		if (entry) void ensureLoaded(entry);
+	}, [entry]);
 	const set = useCallback(
 		(next: T | ((prev: T) => T)) => {
-			if (!name) return;
-			const entry = entryFor(name);
-			const prev = Object.hasOwn(entry.snapshot.values, key)
-				? (entry.snapshot.values[key] as T)
-				: fallbackRef.current;
+			if (!entry) return;
+			if (!isValidUiPluginStateKey(key)) {
+				console.warn(`[ui-plugins] ${entry.name} 状态键无效`);
+				return;
+			}
+			const stored = entry.values.get(key) as T | undefined;
+			const prev = stored === undefined ? fallbackRef.current : stored;
 			const value = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
-			const values = { ...entry.snapshot.values };
-			if (value === undefined) delete values[key];
-			else values[key] = value;
-			entry.snapshot = { loaded: entry.snapshot.loaded, values };
-			for (const listener of entry.listeners) listener();
-			scheduleWrite(name, key, value);
+			let change: UiPluginStateChange;
+			if (value === undefined) {
+				entry.values.delete(key);
+				change = { key };
+			} else {
+				try {
+					const json = JSON.stringify(value);
+					if (json === undefined) throw new TypeError("Not a JSON value");
+					// 对象无需二次 stringify（避免重复执行 getter/toJSON）；简单标量无需 parse。
+					const normalized =
+						value === null ||
+						typeof value === "string" ||
+						typeof value === "boolean" ||
+						(typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0))
+							? value
+							: JSON.parse(json);
+					entry.values.set(key, normalized);
+					change = { key, json };
+				} catch {
+					console.warn(`[ui-plugins] ${entry.name} 状态无法序列化为 JSON`);
+					return;
+				}
+			}
+			if (!entry.ready) entry.changedDuringLoad.add(key);
+			enqueueWrite(entry, change);
+			notify(entry);
 		},
-		[name, key],
+		[entry, key],
 	);
-	return [stored, set, snapshot.loaded || !name];
+	return [stored === undefined ? fallback : stored, set, ready];
 }
-
-const EMPTY: Snapshot = { loaded: true, values: {} };
 
 /** internal：测试用，清空内存缓存与排队写入 */
 export function resetPluginStateForTests(): void {
-	for (const pending of pendingWrites.values()) clearTimeout(pending.timer);
-	pendingWrites.clear();
+	for (const entry of entries.values()) entry.pending.clear();
 	entries.clear();
 }

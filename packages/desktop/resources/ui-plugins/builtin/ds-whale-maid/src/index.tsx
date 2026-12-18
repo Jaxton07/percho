@@ -89,6 +89,23 @@ const petCss = `
 	.dsm-frame { transition: none; }
 }`;
 
+type Offset = { x: number; y: number };
+const DEFAULT_OFFSET: Offset = { x: 0, y: 0 };
+
+function isOffset(value: unknown): value is Offset {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		!Array.isArray(value) &&
+		"x" in value &&
+		typeof value.x === "number" &&
+		Number.isFinite(value.x) &&
+		"y" in value &&
+		typeof value.y === "number" &&
+		Number.isFinite(value.y)
+	);
+}
+
 interface DragState {
 	pointerId: number;
 	startX: number;
@@ -97,6 +114,7 @@ interface DragState {
 	baseY: number;
 	moved: boolean;
 	lastX: number;
+	lastY: number;
 }
 
 export const Pet = memo(function Pet() {
@@ -107,35 +125,32 @@ export const Pet = memo(function Pet() {
 		activeSessionId ? (s.bySession[activeSessionId]?.agentActive ?? false) : false,
 	);
 
-	const [offset, setOffset] = useState({ x: 0, y: 0 });
+	const [offset, setOffset] = useState<Offset | null>(null);
 	// 拖到哪里记到哪里（#72）：拖动中只更新内存，松手时存一次；重启后读回并按当前窗口 clamp
-	const [savedOffset, saveOffset, offsetReady] = usePluginState("offset", { x: 0, y: 0 });
+	const [savedOffset, saveOffset, offsetReady] = usePluginState<unknown>("offset", DEFAULT_OFFSET);
 	const [dragging, setDragging] = useState(false); // 已越过位移阈值
 	const [happyTick, setHappyTick] = useState(0); // 0 = 非开心；>0 每次点击 +1（key 重挂载重启弹跳/爱心动画）
 	const [blinking, setBlinking] = useState(false);
 	const [jelly, setJelly] = useState({ sx: 1, sy: 1 });
 
-	const stageRef = useRef<HTMLButtonElement | null>(null);
+	const boundsRef = useRef<HTMLDivElement | null>(null);
 	const dragRef = useRef<DragState | null>(null);
-	const offsetRef = useRef(offset);
-	offsetRef.current = offset;
+	const offsetRef = useRef<Offset | null>(null);
 	const happyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-	/** 以 stage 当前 rect 反推「无偏移基准位」，把目标 offset clamp 进视口（留 10px 边距）；只用 refs/window，useCallback 稳定引用 */
-	const clampOffset = useCallback((nx: number, ny: number) => {
-		const el = stageRef.current;
-		if (!el) return { x: nx, y: ny };
-		const cur = offsetRef.current;
-		const r = el.getBoundingClientRect();
-		const baseL = r.left - cur.x;
-		const baseR = r.right - cur.x;
-		const baseT = r.top - cur.y;
-		const baseB = r.bottom - cur.y;
-		const M = 10;
-		return {
-			x: Math.min(Math.max(nx, M - baseL), window.innerWidth - M - baseR),
-			y: Math.min(Math.max(ny, M - baseT), window.innerHeight - M - baseB),
+	// 从不参与 translate/动画的外层取基准，避免拿批处理前的 DOM 去减批处理后的 offset。
+	const moveTo = useCallback((x: number, y: number) => {
+		const bounds = boundsRef.current;
+		if (!bounds) return null;
+		const { left, top } = bounds.getBoundingClientRect();
+		const margin = 10;
+		const next = {
+			x: Math.min(Math.max(x, margin - left), window.innerWidth - margin - left - PET_W),
+			y: Math.min(Math.max(y, margin - top), window.innerHeight - margin - top - PET_H),
 		};
+		offsetRef.current = next;
+		setOffset(next);
+		return next;
 	}, []);
 
 	// 眨眼循环：仅在「纯 idle」时跑（working/拖拽/开心都不眨），随机 2.4s~5.2s 间隔，闭 150ms
@@ -166,20 +181,28 @@ export const Pet = memo(function Pet() {
 		};
 	}, [agentActive, dragging, happyTick]);
 
-	// 窗口缩放时重新 clamp，防宠物被甩出视口
+	// 窗口缩放只更新本地位置。活跃手势以夹紧后的位置继续，松手不会跳回缩放前的目标。
 	useEffect(() => {
-		const onResize = () => setOffset((o) => clampOffset(o.x, o.y));
+		const onResize = () => {
+			const current = offsetRef.current;
+			if (!current) return;
+			const next = moveTo(current.x, current.y);
+			const drag = dragRef.current;
+			if (next && drag) {
+				drag.baseX = next.x - (drag.lastX - drag.startX);
+				drag.baseY = next.y - (drag.lastY - drag.startY);
+			}
+		};
 		window.addEventListener("resize", onResize);
 		return () => window.removeEventListener("resize", onResize);
-	}, [clampOffset]);
+	}, [moveTo]);
 
-	// 读到上次保存的位置后只恢复一次（窗口可能变小了，先 clamp 进视口）
-	const restoredRef = useRef(false);
+	// 读完后只恢复一次；隐藏时仍保留布局，夹紧默认或已保存的位置后才显示。
 	useEffect(() => {
-		if (!offsetReady || restoredRef.current) return;
-		restoredRef.current = true;
-		if (savedOffset.x !== 0 || savedOffset.y !== 0) setOffset(clampOffset(savedOffset.x, savedOffset.y));
-	}, [offsetReady, savedOffset, clampOffset]);
+		if (!offsetReady || offsetRef.current) return;
+		const restored = isOffset(savedOffset) ? savedOffset : DEFAULT_OFFSET;
+		moveTo(restored.x, restored.y);
+	}, [offsetReady, savedOffset, moveTo]);
 
 	// 开心定时器卸载清理
 	useEffect(
@@ -207,12 +230,17 @@ export const Pet = memo(function Pet() {
 						: "idle";
 
 	return (
-		<>
+		<div
+			ref={boundsRef}
+			className="m-5 select-none"
+			style={{ visibility: offset ? undefined : "hidden" }}
+			inert={!offset}
+		>
 			<style>{petCss}</style>
-			{/* 拖拽位移层（state）；宿主 overlay 容器是 pointer-events-none，这里自己开回 auto */}
+			{/* 拖拽位移层；准备好后才恢复宿主 overlay 默认关闭的指针交互 */}
 			<div
-				className="pointer-events-auto m-5 select-none"
-				style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
+				className={offset ? "pointer-events-auto" : undefined}
+				style={{ transform: offset ? `translate(${offset.x}px, ${offset.y}px)` : undefined }}
 			>
 				{/* 浮动循环层（CSS） */}
 				<div className="dsm-float">
@@ -220,7 +248,6 @@ export const Pet = memo(function Pet() {
 					<div key={happyTick} className={happyTick > 0 ? "dsm-bounce" : undefined}>
 						{/* 果冻/交互层（state scale + pointer 事件）；原生 button 拿键盘/读屏语义，宿主 Tailwind preflight 已重置默认样式 */}
 						<button
-							ref={stageRef}
 							type="button"
 							className="dsm-stage block"
 							aria-label={
@@ -237,16 +264,18 @@ export const Pet = memo(function Pet() {
 								cursor: dragging ? "grabbing" : "grab",
 							}}
 							onPointerDown={(e) => {
-								if (e.button !== 0) return;
+								const current = offsetRef.current;
+								if (!offset || !current || e.button !== 0 || dragRef.current) return;
 								e.currentTarget.setPointerCapture(e.pointerId);
 								dragRef.current = {
 									pointerId: e.pointerId,
 									startX: e.clientX,
 									startY: e.clientY,
-									baseX: offsetRef.current.x,
-									baseY: offsetRef.current.y,
+									baseX: current.x,
+									baseY: current.y,
 									moved: false,
 									lastX: e.clientX,
+									lastY: e.clientY,
 								};
 							}}
 							onPointerMove={(e) => {
@@ -259,10 +288,11 @@ export const Pet = memo(function Pet() {
 									d.moved = true;
 									setDragging(true);
 								}
-								setOffset(clampOffset(d.baseX + dx, d.baseY + dy));
+								moveTo(d.baseX + dx, d.baseY + dy);
 								// 果冻：按横向速度拉伸，松手后 CSS transition 回弹
 								const vx = e.clientX - d.lastX;
 								d.lastX = e.clientX;
+								d.lastY = e.clientY;
 								const k = Math.min(Math.abs(vx) * 0.004, 0.07);
 								setJelly({ sx: 1 + k, sy: 1 - k * 0.7 });
 							}}
@@ -271,9 +301,12 @@ export const Pet = memo(function Pet() {
 								if (!d || e.pointerId !== d.pointerId) return;
 								dragRef.current = null;
 								setJelly({ sx: 1, sy: 1 });
-								if (d.moved) {
+								const dx = e.clientX - d.startX;
+								const dy = e.clientY - d.startY;
+								if (d.moved || Math.hypot(dx, dy) > 5) {
 									setDragging(false);
-									saveOffset(offsetRef.current);
+									const finalOffset = moveTo(d.baseX + dx, d.baseY + dy);
+									if (finalOffset) saveOffset(finalOffset);
 								} else triggerHappy();
 							}}
 							onPointerCancel={(e) => {
@@ -316,6 +349,6 @@ export const Pet = memo(function Pet() {
 					</div>
 				</div>
 			</div>
-		</>
+		</div>
 	);
 });

@@ -105,7 +105,13 @@ import type {
 } from "./settings";
 import type { StorageStartupAction, StorageStartupState } from "./storage-startup";
 import type { TodoItem } from "./todo";
-import type { UiPluginInfo, UiPluginManifest, UiPluginsConfig, UiPluginsEventPayload } from "./ui-plugins";
+import type {
+	UiPluginInfo,
+	UiPluginManifest,
+	UiPluginStateChange,
+	UiPluginsConfig,
+	UiPluginsEventPayload,
+} from "./ui-plugins";
 import type { UpdateState } from "./update";
 import type { UpdateDiagnosticsInfo } from "./update-diagnostics";
 
@@ -1150,11 +1156,11 @@ export const UI_PLUGINS_CHANNELS = {
 	>(),
 	/** 打开插件目录（不传 name 开根目录；shell.openPath） */
 	uiPluginsOpenDir: ch("uiPlugins:openDir", "desktop")<{ name?: string }, void>(),
-	/** 读插件自己的持久化状态（整份）。name 必须是已启用、受信任的插件；否则返回空对象 */
+	/** 读指定插件最新已接收的整份状态；未启用、未信任时读空。 */
 	uiPluginsReadState: ch("uiPlugins:readState", "desktop")<{ name: string }, Record<string, unknown>>(),
-	/** 写插件状态的一个 key（value 省略 = 删除）。只接受 JSON 数据，整份有大小上限 */
+	/** 批量提交小状态修改；成功表示主进程已接收，磁盘写入另行合批。 */
 	uiPluginsWriteState: ch("uiPlugins:writeState", "desktop")<
-		{ name: string; key: string; value?: unknown },
+		{ name: string; changes: UiPluginStateChange[] },
 		{ ok: true } | { ok: false; error: string }
 	>(),
 } as const;

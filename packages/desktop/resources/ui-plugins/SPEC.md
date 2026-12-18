@@ -127,7 +127,7 @@ export const hooks: {
 	useContextUsage(sessionId: string | null): ContextUsageInfo | null; // 上下文用量（圆环数据）
 	useQuota(): QuotaInfo | null;      // opencode-go 套餐额度（全局；null = 无订阅，插件应隐藏）
 	useLanguage(): "zh" | "en";       // 插件自有文案跟随中英
-	// 持久化状态（重启 Percho 后仍在），用法同 useState；只能读写本插件自己的那份
+	// 持久化小状态（按插件名分区），用法同 useState
 	usePluginState<T>(key: string, fallback: T): [T, (next: T | ((prev: T) => T)) => void, boolean /* ready */];
 };
 export const stores: {                      // 宿主 zustand store（与宿主同一实例）
@@ -142,14 +142,15 @@ export const stores: {                      // 宿主 zustand store（与宿主�
 
 ```tsx
 const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
-// 拖动中用普通 useState 更新画面，松手时 setPos(最终位置) 存一次；ready 后按当前窗口 clamp 再恢复
+// 等 ready，校验读回的值并夹紧到当前视口，再显示并开放交互。
+// 拖动中只更新本地画面，松手时 setPos(最终位置) 存一次。
 ```
 
-- 存在 `userData/ui-plugin-state/<插件名>.json`；插件名由宿主注入，只能读写自己的那份，禁用或未信任的插件读到空、写入被拒。
-- key：字母数字开头、最长 64（`[A-Za-z0-9._-]`）；value：JSON 数据（函数被丢弃、Date 变字符串）；整份上限 64 KB、最多 64 个 key。`setX(undefined)` 删除该 key。
-- set 立刻更新画面；落盘在 300ms 无新值后合并成一次，关窗前会把排队的写入立刻写出。
-- `ready` 为 false 时还在读磁盘，返回的是 fallback；需要「读到再显示」可据此延后渲染。
-- 只能在插件组件渲染时使用（无头插件的 `activate()` 里不可用）。不要存密钥或会话内容——文件是明文 JSON。
+- 公开 Hook 按宿主提供的插件名分区，保存到 `userData/ui-plugin-state/<插件名>.json`。主进程对状态读写检查全局总开关以及单插件的启用和信任标记；不满足时读到空、写入被拒。这是公开接口的分区约定，不是插件间的安全沙箱。
+- key 必须以字母或数字开头，最长 64 个字符（`[A-Za-z0-9._-]`）；每个插件最多 64 个 key，整份 JSON 以 UTF-8 编码计最多 64 KiB。值遵循 `JSON.stringify` 的语义（如 Date 变为字符串，循环引用或 BigInt 不可序列化）。传 `undefined` 或让 updater 返回 `undefined` 删除该 key（类型应包含 `undefined`）；`null` 是会保存的 JSON 值。
+- setter 乐观更新本地状态，渲染进程按 microtask 批次提交写入；主进程按插件缓存状态供读取，各插件的写入在 300 ms 内合并。应用正常退出时等待主进程已接收的写入；强制退出或写入尚未送达主进程时，不保证保存。
+- `ready` 表示初始读取已结束，不是保存回执。读回缺失或读取失败时使用 fallback；不要把读回的旧值直接当成当前类型，应校验后再使用。保存失败时，当前页面可继续显示乐观值；手动修改状态文件要重启后才会重新读取。
+- 只能在插件组件中调用（无头插件的 `activate()` 里不可用）。状态文件是明文 JSON，不得存密钥、会话内容或其他私密数据。
 
 ## 5. 样式纪律（强制）
 
