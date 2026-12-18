@@ -42,8 +42,6 @@ export interface SessionEntry extends SessionTranscriptState {
 	pendingPermissions: PermissionRequest[];
 	/** 扩展对话框待应答队列（InteractionDock 渲染队首；D6 仲裁时权限优先于对话框） */
 	pendingDialogs: ExtensionDialogRequest[];
-	/** setEditorText 预填来源（一次性提示，用户首次键入清除）；undefined = 无提示 */
-	extensionPrefillSource?: string;
 }
 
 const EMPTY_ENTRY: SessionEntry = { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] };
@@ -107,9 +105,6 @@ interface TranscriptStore {
 	/** 扩展对话框入队/结算（结算幂等 filter，IPC 应答与 resolved 事件双路径都安全） */
 	addExtensionDialog: (sessionId: string, req: ExtensionDialogRequest) => void;
 	resolveExtensionDialog: (sessionId: string, requestId: string) => void;
-	/** 扩展草稿预填来源提示（setEditorText 写入；用户首次键入清除） */
-	markExtensionPrefill: (sessionId: string, source: string) => void;
-	clearExtensionPrefill: (sessionId: string) => void;
 	resetSession: (sessionId: string) => void;
 	/** 打开历史会话时回放已有消息（不触发 reducer 事件流） */
 	loadHistory: (sessionId: string, messages: UIMessage[]) => void;
@@ -139,7 +134,6 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						unseenCompletion,
 						pendingPermissions: current?.pendingPermissions ?? [],
 						pendingDialogs: current?.pendingDialogs ?? [],
-						extensionPrefillSource: current?.extensionPrefillSource,
 					},
 				},
 			};
@@ -288,29 +282,6 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			};
 		});
 	},
-	markExtensionPrefill: (sessionId, source) => {
-		set((state) => {
-			const current = state.bySession[sessionId];
-			return {
-				bySession: {
-					...state.bySession,
-					[sessionId]: { ...(current ?? { ...EMPTY_ENTRY }), extensionPrefillSource: source || undefined },
-				},
-			};
-		});
-	},
-	clearExtensionPrefill: (sessionId) => {
-		set((state) => {
-			const current = state.bySession[sessionId];
-			if (!current?.extensionPrefillSource) return state;
-			return {
-				bySession: {
-					...state.bySession,
-					[sessionId]: { ...current, extensionPrefillSource: undefined },
-				},
-			};
-		});
-	},
 	resolvePermission: (sessionId, requestId) => {
 		set((state) => {
 			const current = state.bySession[sessionId];
@@ -372,7 +343,6 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						retrying: null,
 						pendingPermissions: current?.pendingPermissions ?? [],
 						pendingDialogs: current?.pendingDialogs ?? [],
-						extensionPrefillSource: current?.extensionPrefillSource,
 					}),
 				},
 			};

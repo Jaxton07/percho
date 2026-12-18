@@ -498,15 +498,8 @@ it.each<[string, SessionEvent]>([
 
 it("扩展预填草稿同步到已挂载编辑器时保留来源提示，直到用户实际编辑才清除", async () => {
 	await act(() => root.render(<Composer />));
-	await act(() => {
-		useDraftStore.getState().updateDraft("fixture", (draft) => ({
-			...draft,
-			document: composerDocumentFromText("prefilled draft"),
-		}));
-		useTranscriptStore.getState().markExtensionPrefill("fixture", "sample-ext");
-	});
+	await act(() => useDraftStore.getState().prefillFromExtension("fixture", "prefilled draft", "sample-ext"));
 	expect(editor()?.textContent).toBe("prefilled draft");
-	expect(useTranscriptStore.getState().bySession.fixture?.extensionPrefillSource).toBe("sample-ext");
 	expect(container.textContent).toContain("interaction.prefillNote");
 
 	await act(() =>
@@ -516,6 +509,22 @@ it("扩展预填草稿同步到已挂载编辑器时保留来源提示，直到�
 		),
 	);
 	expect(editor()?.textContent).toBe("prefilled draft!");
-	expect(useTranscriptStore.getState().bySession.fixture?.extensionPrefillSource).toBeUndefined();
+	expect(container.textContent).not.toContain("interaction.prefillNote");
+});
+
+it("直接发送扩展填写的草稿后，空输入框不保留来源提示", async () => {
+	fixture.prompt.mockReset().mockResolvedValue(undefined);
+	await act(() => root.render(<Composer />));
+	await act(() => useDraftStore.getState().prefillFromExtension("fixture", "prefilled draft", "sample-ext"));
+	expect(container.textContent).toContain("interaction.prefillNote");
+
+	await act(async () => sendButton()?.click());
+	expect(fixture.prompt).toHaveBeenCalledExactlyOnceWith({
+		sessionId: "fixture",
+		text: "prefilled draft",
+		document: undefined,
+		images: undefined,
+	});
+	expect(editor()?.textContent).toBe("");
 	expect(container.textContent).not.toContain("interaction.prefillNote");
 });

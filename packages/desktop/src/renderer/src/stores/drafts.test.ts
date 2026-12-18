@@ -45,6 +45,35 @@ describe("输入快照与失败恢复", () => {
 		expect(draftText(useDraftStore.getState().bySession.a ?? EMPTY_DRAFT)).toBe("发送前");
 		expect(draftText(useDraftStore.getState().failedBySession.a ?? EMPTY_DRAFT)).toBe("等待期间新写的");
 	});
+	it("扩展预填的来源随正文快照走，不串到发送期间填入的新内容", () => {
+		const store = useDraftStore.getState();
+		store.prefillFromExtension("a", "原草稿", "first");
+		const sent = takeDraft("a");
+		expect(useDraftStore.getState().bySession.a).toBeUndefined();
+
+		store.prefillFromExtension("a", "下一份草稿", "second");
+		restoreRejectedDraft("a", sent);
+		expect(useDraftStore.getState().bySession.a).toMatchObject({
+			document: composerDocumentFromText("下一份草稿"),
+			extensionPrefillSource: "second",
+		});
+		restoreFailedDraft("a");
+		expect(useDraftStore.getState().bySession.a).toMatchObject({
+			document: composerDocumentFromText("原草稿"),
+			extensionPrefillSource: "first",
+		});
+	});
+	it("正文被其他操作替换或扩展没有写入正文时，不沿用预填来源", () => {
+		const store = useDraftStore.getState();
+		store.prefillFromExtension("a", "扩展草稿", "sample");
+		store.updateDraft("a", (entry) => withDraftText(entry, "替换内容"));
+		expect(useDraftStore.getState().bySession.a?.extensionPrefillSource).toBeUndefined();
+
+		store.prefillFromExtension("a", "来源未知的草稿");
+		expect(useDraftStore.getState().bySession.a?.extensionPrefillSource).toBeUndefined();
+		store.prefillFromExtension("a", "", "sample");
+		expect(useDraftStore.getState().bySession.a).toBeUndefined();
+	});
 	it("目标未再编辑时完整恢复附件和原输入，不影响其他会话", () => {
 		useDraftStore.getState().updateDraft("a", (d) => ({
 			...withDraftText(d, "内容"),
