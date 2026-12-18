@@ -1,14 +1,24 @@
 import { environmentEntityRef, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
-import { getDailyDirCached, isDailyCwd } from "../../lib/daily";
+import {
+	getDailyDirCached,
+	getDailyDirectoriesRevision,
+	isDailyCwd,
+	onDailyDirectoriesChanged,
+} from "../../lib/daily";
 import { pathLastSegment } from "../../lib/path-display";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
+import { useNavigationPersistenceStatus } from "../../stores/navigation-persistence-status";
+import { useProjectVisibilityStore } from "../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
 import { CoffeeIcon } from "../icons";
+import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator";
 import { AddProjectDialog } from "../sidebar/AddProjectDialog";
 import { Dropdown } from "../ui/Dropdown";
@@ -17,9 +27,11 @@ import { Dropdown } from "../ui/Dropdown";
 export function ProjectBranchPicker() {
 	const cwd = useSessionsStore(selectActiveCwd);
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const navigationReady = useNavigationPersistenceStatus((s) => s.read === "ready");
 	// 真实会话的项目在创建时已绑定、不可更改：只在新会话页（无 active）提供切换，
 	// 避免选择器看起来能切、实际不生效的假交互
 	if (activeSessionId) return null;
+	if (!navigationReady) return <NavigationPersistenceNotice />;
 	// 日常空间目录不是 git 仓库：隐藏分支选择器，只留归属 chip（可下拉切回项目）
 	const daily = isDailyCwd(cwd);
 	return (
@@ -37,26 +49,37 @@ export function ProjectBranchPicker() {
 
 function ProjectPicker() {
 	const [adding, setAdding] = useState(false);
+	const projectButton = useRef<HTMLButtonElement>(null);
 	const t = useT();
 	const cwd = useSessionsStore(selectActiveCwd);
 	const pickDirectory = useSessionsStore((s) => s.pickDirectory);
 	const setDraftCwd = useSessionsStore((s) => s.setDraftCwd);
 	const allSessions = useProjectsStore((s) => s.allSessions);
 	const addedProjects = useProjectsStore((s) => s.addedProjects);
-	const projects = useMemo(
-		() => deriveProjects({ allSessions, addedProjects }),
-		[allSessions, addedProjects],
+	const hiddenProjects = useProjectVisibilityStore((s) => s.hiddenProjects);
+	const catalogs = useSessionCatalogStore((s) => s.byEnvironment);
+	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
+	const projects = deriveProjects(
+		{ allSessions, addedProjects, hiddenProjects },
+		Object.values(catalogs).flatMap((entry) => entry.projects?.projects ?? []),
 	);
 	const name = cwd ? pathLastSegment(cwd) : undefined;
 	const daily = isDailyCwd(cwd);
 	// 模块缓存（load() 已 await 初始化；空态 EmptyState 挂载即触发 load）
-	const dailyDir = getDailyDirCached(cwd ? environmentEntityRef(cwd).environment : LOCAL_ENVIRONMENT);
+	const dailyDir = getDailyDirCached();
 	const remote = cwd ? environmentEntityRef(cwd).environment.kind === "ssh" : false;
 
 	return (
 		<>
-			{adding && <AddProjectDialog onClose={() => setAdding(false)} onLocalProject={pickDirectory} />}
+			{adding && (
+				<AddProjectDialog
+					onClose={() => setAdding(false)}
+					onLocalProject={pickDirectory}
+					returnFocusRef={projectButton}
+				/>
+			)}
 			<Dropdown
+				triggerRef={projectButton}
 				trigger={
 					<span className="flex items-center gap-1.5" data-project-picker>
 						{daily ? t("projects.daily") : (name ?? t("projects.selectProject"))}
@@ -87,11 +110,6 @@ function ProjectPicker() {
 										<CoffeeIcon size={10} />
 									</span>
 									<span className="truncate">{t("projects.daily")}</span>
-									{remote && (
-										<RemoteEnvironmentIndicator
-											environment={cwd ? environmentEntityRef(cwd).environment : LOCAL_ENVIRONMENT}
-										/>
-									)}
 								</button>
 								{projects.length > 0 && <div className="my-0.5 border-t border-border" />}
 							</>
@@ -139,18 +157,20 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 	const t = useT();
 	const [branches, setBranches] = useState<string[]>([]);
 	const [current, setCurrent] = useState<string | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ kind: "read" } | { kind: "checkout"; message: string } | null>(null);
 	const [revision, setRevision] = useState(0);
 	const [changing, setChanging] = useState(false);
-	const remoteStatus = useRemoteConnectionStore((state) => state.status);
+	const remoteStatus = useRemoteConnectionStore((state) =>
+		cwd ? statusForEnvironment(state.status, environmentEntityRef(cwd).environment) : undefined,
+	);
 	const remote = cwd ? environmentEntityRef(cwd).environment.kind === "ssh" : false;
 	const online =
 		!remote ||
-		(remoteStatus.state === "connected" &&
+		(remoteStatus?.state === "connected" &&
 			!!remoteStatus.environment &&
 			!!cwd &&
 			sameEnvironment(environmentEntityRef(cwd).environment, remoteStatus.environment));
-	const instance = remote ? remoteStatus.instanceId : undefined;
+	const instance = remote ? remoteStatus?.instanceId : undefined;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: revision 是显式刷新，instance 是同址服务重启；两者均要求重新对账
 	useEffect(() => {
@@ -164,18 +184,19 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 				setCurrent(result.current);
 				setError(null);
 			})
-			.catch((error) => {
-				if (!cancelled) setError(error instanceof Error ? error.message : String(error));
+			.catch(() => {
+				if (!cancelled) setError({ kind: "read" });
 			});
 		return () => {
 			cancelled = true;
 		};
 	}, [cwd, revision, online, instance]);
 
-	if (error && !current)
+	const errorText = error?.kind === "read" ? t("projects.branchReadFailed") : error?.message;
+	if (errorText && !current)
 		return (
 			<span className="text-ui-11 text-err">
-				{error}{" "}
+				{errorText}{" "}
 				<button type="button" disabled={!online} onClick={() => setRevision((value) => value + 1)}>
 					{t("projects.refreshGit")}
 				</button>
@@ -213,7 +234,9 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 										void getExecutionApi(cwd)
 											.checkoutBranch({ cwd, branch })
 											.then(() => setRevision((value) => value + 1))
-											.catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+											.catch((e: unknown) =>
+												setError({ kind: "checkout", message: e instanceof Error ? e.message : String(e) }),
+											)
 											.finally(() => setChanging(false));
 									}
 									close();
@@ -226,7 +249,7 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 					</>
 				)}
 			</Dropdown>
-			{error && <span className="text-ui-11 text-red-500">{error}</span>}
+			{errorText && <span className="text-ui-11 text-red-500">{errorText}</span>}
 		</>
 	);
 }

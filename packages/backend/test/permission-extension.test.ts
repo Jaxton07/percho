@@ -18,7 +18,7 @@ import { makePermissionGateExtension, type PermissionConfirm } from "../src/perm
 import { PermissionGate } from "../src/permissions/gate";
 import { isTemporaryPath } from "../src/permissions/tmp-zone";
 import { workspaceConfigPath } from "../src/project/workspace-store";
-import { READ_ONLY_GIT_COMMANDS, type SubagentPolicy } from "../src/tools/subagent/policy";
+import type { SubagentPolicy } from "../src/tools/subagent/policy";
 
 type ToolCallHandler = ExtensionHandler<ToolCallEvent, ToolCallEventResult>;
 
@@ -119,32 +119,57 @@ function makeHarness(
 }
 
 describe("permission-gate 扩展", () => {
-	it("代理 git 白名单覆盖参数、包装与替换，非 git 不受影响", async () => {
+	it("代理允许本地 Git，push 的全局参数、包装与替换仍拒绝", async () => {
 		const dir = makeAgentDir();
 		try {
 			const { call, confirms } = makeHarness(dir, false, { subagentPolicy: { agentDir: dir, deny: [] } });
 			for (const command of [
-				"git commit",
-				"git -c user.name=x commit",
-				"git -C /repo commit",
+				"git push",
+				"git -c user.name=x push",
+				"git -C /repo push",
 				"/usr/bin/git push",
 				'bash -c "git push"',
 				"echo $(git push)",
-				"git fetch",
-				"git branch -D x",
-				"git config",
-				"git gc",
-				"git apply",
-				"git --git-dir=x status",
-				"git --work-tree=x status",
+				"git --git-dir=x push",
+				"git --work-tree x push",
+				"git --no-pager -C/repo -cuser.name=x push",
+				"git status && git push",
+				"git -C . pu\\\nsh --dry-run",
+				'git "pu\\\nsh" --dry-run',
+				"bash -c 'git -C . pu\\\nsh --dry-run'",
+				"bash -c 'ba\\\nsh -c \"git pu\\\nsh --dry-run\"'",
+				"(git push --dry-run)",
+				"if true; then git push --dry-run; fi",
+				"env GIT_EDITOR=true git push --dry-run",
+				"env -i -u GIT_DIR git push --dry-run",
+				"command git push --dry-run",
+				"git -C repo{test} push --dry-run",
+				"git --git-dir=repo{test} push --dry-run",
+				"git -c user.name=Name{team} push --dry-run",
+				"X={x} git push --dry-run",
 			]) {
 				expect(await call("bash", { command }), command).toMatchObject({
 					block: true,
 					reason: expect.stringContaining("代理边界"),
 				});
 			}
-			for (const subcommand of READ_ONLY_GIT_COMMANDS)
-				expect(await call("bash", { command: `git ${subcommand}` })).toBeUndefined();
+			for (const command of [
+				"git status",
+				"git diff",
+				"git add -- file.txt",
+				"git commit -m push",
+				"git -c user.name=x commit",
+				"git -C /repo status",
+				"git --git-dir=x log",
+				"git branch task",
+				"git switch task",
+				"git restore --staged file.txt",
+				"git 'pu\\\nsh' --dry-run",
+				"git grep 'git push'",
+				"git commit -m '(git push)'",
+				"command -v git push",
+			])
+				expect(await call("bash", { command }), command).toBeUndefined();
 			expect(await call("bash", { command: "npm test" })).toBeUndefined();
 			expect(confirms).toHaveLength(0);
 		} finally {
@@ -248,28 +273,38 @@ describe("permission-gate 扩展", () => {
 
 	it("项目边界：界外写确认（含 ../../ 相对逃逸），界内与不设边界放行", async () => {
 		const dir = makeAgentDir();
-		const root = join(dir, "proj");
+		const fixtureParent = fileURLToPath(
+			new URL("../../../.local/tmp/session-archive-catalog/tests/", import.meta.url),
+		);
+		mkdirSync(fixtureParent, { recursive: true });
+		const fixture = mkdtempSync(join(fixtureParent, "permission-boundary-"));
+		const root = join(fixture, "nested", "proj");
 		mkdirSync(root, { recursive: true });
-		const { call, confirms } = makeHarness(dir, false, { projectRoot: root });
-		// 根内绝对/相对路径直接放行
-		await expect(call("edit", { path: join(root, "a.ts") })).resolves.toBeUndefined();
-		await expect(call("read", { path: "src/b.ts" })).resolves.toBeUndefined();
-		// 根外绝对路径与相对逃逸都确认（confirmAnswer=false → block）；沙箱在 tmpdir 下，
-		// 逃逸深度 +1 才能落出临时区（../../escape.ts 落入 T 根，会被 temporary=allow 豁免）
-		await expect(call("edit", { path: "/etc/hosts" })).resolves.toMatchObject({ block: true });
-		const escapePath = resolve(root, "../../../escape.ts");
-		const escapeResult = await call("write", { path: "../../../escape.ts" });
-		expect(escapeResult).toMatchObject({ block: true });
-		// 标题 = 记忆模式键：macOS 的临时区有父目录，按目录授权；Linux 会逃到 /，
-		// 根目录过宽时降级为精确文件授权。
-		const expectedEscapeTitle =
-			dirname(escapePath) === sep ? `write: ${escapePath}` : `write: ${dirname(escapePath)}${sep}*`;
-		expect(confirms.map((c) => c.title)).toEqual(["edit: /etc/*", expectedEscapeTitle]);
-		// 不传 projectRoot → 无边界检查，任意路径放行
-		const open = makeHarness(dir, false);
-		await expect(open.call("edit", { path: "/etc/hosts" })).resolves.toBeUndefined();
-		// bash 无法路径约束，不受边界影响
-		await expect(call("bash", { command: "ls /etc" })).resolves.toBeUndefined();
+		try {
+			const { call, confirms } = makeHarness(dir, false, { projectRoot: root });
+			// 根内绝对/相对路径直接放行
+			await expect(call("edit", { path: join(root, "a.ts") })).resolves.toBeUndefined();
+			await expect(call("read", { path: "src/b.ts" })).resolves.toBeUndefined();
+			// 根外绝对路径与相对逃逸都确认（confirmAnswer=false → block）。
+			expect(isTemporaryPath(resolve(root, "../../../escape.ts"))).toBe(false);
+			await expect(call("edit", { path: "/etc/hosts" })).resolves.toMatchObject({ block: true });
+			const escapePath = resolve(root, "../../../escape.ts");
+			const escapeResult = await call("write", { path: "../../../escape.ts" });
+			expect(escapeResult).toMatchObject({ block: true });
+			// 标题 = 记忆模式键：macOS 的临时区有父目录，按目录授权；Linux 会逃到 /，
+			// 根目录过宽时降级为精确文件授权。
+			const expectedEscapeTitle =
+				dirname(escapePath) === sep ? `write: ${escapePath}` : `write: ${dirname(escapePath)}${sep}*`;
+			expect(confirms.map((c) => c.title)).toEqual(["edit: /etc/*", expectedEscapeTitle]);
+			// 不传 projectRoot → 无边界检查，任意路径放行
+			const open = makeHarness(dir, false);
+			await expect(open.call("edit", { path: "/etc/hosts" })).resolves.toBeUndefined();
+			// bash 无法路径约束，不受边界影响
+			await expect(call("bash", { command: "ls /etc" })).resolves.toBeUndefined();
+		} finally {
+			rmSync(fixture, { recursive: true, force: true });
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("读写分离：界外读默认放行（outside.read=allow）", async () => {
@@ -432,6 +467,24 @@ describe("permission-gate 扩展", () => {
 		await expect(call("subagent", { task: "x" })).resolves.toBeUndefined();
 		await expect(call("todo", { todos: [] })).resolves.toBeUndefined();
 		expect(confirms).toHaveLength(0);
+	});
+
+	it("web_search 默认放行；显式规则 deny 直接 block、ask 时弹窗", async () => {
+		const tools = [toolInfo("web_search", { path: "<sdk:web_search>", readOnlyHint: true })];
+		const allowed = makeHarness(makeAgentDir(), false, { tools });
+		await expect(allowed.call("web_search", { queries: ["a"] })).resolves.toBeUndefined();
+		expect(allowed.confirms).toHaveLength(0);
+
+		const denying = makeAgentDir();
+		writeFileSync(join(denying, "permissions.json"), JSON.stringify({ rules: { web_search: "deny" } }));
+		const blocked = makeHarness(denying, false, { tools });
+		await expect(blocked.call("web_search", { queries: ["a"] })).resolves.toMatchObject({ block: true });
+
+		const asking = makeAgentDir();
+		writeFileSync(join(asking, "permissions.json"), JSON.stringify({ rules: { web_search: "ask" } }));
+		const prompted = makeHarness(asking, false, { tools });
+		await expect(prompted.call("web_search", { queries: ["a"] })).resolves.toMatchObject({ block: true });
+		expect(prompted.confirms).toHaveLength(1);
 	});
 
 	it("codemode 默认放行，内部工具各自检查权限", async () => {

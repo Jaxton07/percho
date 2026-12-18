@@ -1,26 +1,22 @@
 import gt from "semver/functions/gt.js";
 import valid from "semver/functions/valid.js";
 
-/** pi.dev 社区包目录（packages 页）跨进程类型 */
-
 /** npm 不在 PATH 上的错误哨兵（backend 抛出、renderer 映射为 i18n 文案；IPC 只保留 message，故放 message 前缀） */
 export const NPM_NOT_FOUND_SENTINEL = "PERCHO_NPM_NOT_FOUND";
 
 export type CatalogPackageType = "extension" | "skill" | "prompt" | "theme";
 
-/** 目录中的一个包（从 pi.dev/packages SSR HTML 解析，非官方 JSON API） */
+/** 社区目录快照中的 npm 包，仅包含展示字段。 */
 export interface CatalogPackage {
 	name: string;
 	description: string;
 	author: string;
-	/** data-package-types 空格分隔；无标记时为 ["package"] */
+	/** 官网未分类时为空数组。 */
 	types: string[];
 	/** 月下载量 */
 	downloads: number;
 	/** 更新时间（ms epoch） */
 	updatedAt: number;
-	/** 安装源（npm:<name>，对应 pi install npm:<name>） */
-	installSource: string;
 }
 
 /** 启发式识别提供 subagent 能力的社区包（安装提醒，不作为安全边界）。 */
@@ -28,9 +24,20 @@ export function isSubagentPackage(pkg: Pick<CatalogPackage, "name" | "descriptio
 	return /sub-?agent/i.test(`${pkg.name} ${pkg.description}`);
 }
 
-export interface CatalogSearchResult {
+export interface CatalogSnapshot {
+	generatedAt: string;
+	/** 按下载量降序，同下载量按包名排序。 */
 	packages: CatalogPackage[];
-	/** 全量匹配总数（分页用） */
+}
+
+/** 旧环境搜索卡片：无类别时为 ["package"]，并带有 npm 安装源。 */
+export interface LegacyCatalogPackage extends CatalogPackage {
+	installSource: string;
+}
+
+/** 仅供旧版桌面端的环境目录搜索 RPC。 */
+export interface LegacyCatalogSearchResult {
+	packages: LegacyCatalogPackage[];
 	total: number;
 	page: number;
 	pageSize: number;
@@ -44,6 +51,33 @@ export interface ConfiguredPackageInfo {
 	installedVersion?: string;
 }
 
+export interface InstalledPackageInfo extends ConfiguredPackageInfo {
+	id: string;
+	name: string;
+	description: string;
+	types: CatalogPackageType[];
+	kind: "package" | "local";
+	installedPath?: string;
+	status: "installed" | "missing" | "unreadable" | "conflict";
+	error?: string;
+	declarations: string[];
+	projectOverrides?: string[];
+}
+
+export interface PackageInventory {
+	packages: InstalledPackageInfo[];
+	userError?: string;
+	project?: { path: string; error?: string };
+}
+
+export interface BuiltinCapabilityInfo {
+	id: string;
+	name: string;
+	description: string;
+	available: boolean;
+	reason?: string;
+}
+
 /** 同一安装源可以同时存在于用户与项目范围。 */
 export function configuredPackageKey(pkg: { source: string; scope: string }): string {
 	return `${pkg.scope}:${pkg.source}`;
@@ -54,6 +88,35 @@ export interface PackageUpdateInfo {
 	name: string;
 	/** registry 上的 latest；查不到时为空串 */
 	latest: string;
+}
+
+export type PackageUpdateResult =
+	| {
+			status: "updated" | "unchanged" | "skipped";
+			from: string;
+			to: string;
+			reload?: { reloaded: number; busy: number; failed: number };
+	  }
+	| {
+			status: "failed";
+			stage: "context" | "before-install" | "install" | "verify";
+			error: string;
+			from?: string;
+			to?: string;
+	  };
+
+export function isExactPackageVersion(version: string): boolean {
+	return Boolean(
+		valid(version) && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version),
+	);
+}
+
+/** Only unpinned and latest npm sources are eligible for updates. */
+export function updatableNpmPackageName(source: string): string | null {
+	const match = /^npm:((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@latest)?$/.exec(source);
+	const name = match?.[1];
+	if (!name || name.length > 214 || name === "node_modules" || name === "favicon.ico") return null;
+	return name;
 }
 
 export function isNewerVersion(latest: string, installed: string): boolean {

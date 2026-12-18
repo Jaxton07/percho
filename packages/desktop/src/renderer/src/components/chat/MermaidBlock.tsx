@@ -1,3 +1,4 @@
+import { truncateDetail } from "@percho/shared";
 import {
 	MermaidBlockNode,
 	type MermaidBlockNodeProps,
@@ -6,7 +7,8 @@ import {
 } from "markstream-react";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { type Language, translate, useI18nStore, useT } from "../../i18n";
-import { ChevronRightIcon, CopyIcon, ErrorCircleIcon } from "../icons";
+import { CopyIcon } from "../icons";
+import { ErrorCard } from "./ErrorCard";
 
 /**
  * mermaid 图表卡（markstream 的 code_block + language=mermaid 节点，走 customComponents 接管）。
@@ -100,15 +102,20 @@ function syncMarkstreamI18n(language: Language): void {
 export function MermaidBlock(props: MermaidBlockNodeProps) {
 	const t = useT();
 	const code = props.node.code ?? "";
+	// YAML 前置配置和 init 指令都可能指定 Mermaid 自己的主题或文字颜色。
+	const hasAuthoredConfig =
+		/^---[ \t]*\r?\n/.test(code.trimStart()) || /%%\{\s*init(?:ialize)?\s*:/i.test(code);
 	const streaming = Boolean(props.node.loading);
 	const [failure, setFailure] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
+	const [copyFailed, setCopyFailed] = useState(false);
 
 	// 源码更新（流式续写、重新生成）先清掉旧失败态，避免旧错误停在界面上
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 仅在源码变化时重置
 	useEffect(() => {
 		setFailure(null);
 		setCopied(false);
+		setCopyFailed(false);
 	}, [code]);
 
 	// 库内部 render 阶段抛错（parse 已通过）也归到同一个失败态
@@ -134,9 +141,11 @@ export function MermaidBlock(props: MermaidBlockNodeProps) {
 		try {
 			await navigator.clipboard.writeText(code);
 			setCopied(true);
+			setCopyFailed(false);
 			window.setTimeout(() => setCopied(false), 1800);
 		} catch {
-			// 剪贴板不可用（权限/非安全上下文）：静默
+			setCopied(false);
+			setCopyFailed(true);
 		}
 	};
 
@@ -144,33 +153,47 @@ export function MermaidBlock(props: MermaidBlockNodeProps) {
 		<div
 			className="md-mermaid"
 			data-failed={failure ? "1" : undefined}
+			data-mermaid-authored-config={hasAuthoredConfig || undefined}
 			// 库里「Rendering diagram…」是硬编码英文，用 CSS 变量把我们的文案传给 ::after（见 globals.css）
 			style={{ "--md-mermaid-rendering": `"${t("mermaid.rendering")}"` } as CSSProperties}
 		>
-			<MermaidBlockNode {...props} {...MERMAID_PROPS} onRenderError={handleRenderError} />
+			{/* Markstream 只按源码复用 SVG；换主题时重绘，让文字和线条也跟随主题。 */}
+			<MermaidBlockNode
+				key={props.isDark ? "dark" : "light"}
+				{...props}
+				{...MERMAID_PROPS}
+				// 放大预览只克隆图，不会带上外层卡片的属性。
+				onOpenModal={({ svgElement }) =>
+					svgElement?.toggleAttribute("data-mermaid-authored-config", hasAuthoredConfig)
+				}
+				onRenderError={handleRenderError}
+			/>
 			{failure && (
-				<details className="error-note drawer-details md-mermaid-fail">
-					<summary>
-						<span className="error-note-sev text-err">
-							<ErrorCircleIcon size={14} />
-						</span>
-						<span className="error-note-title truncate">{t("mermaid.renderFailed")}</span>
-						<span className="error-note-meta">{failure}</span>
-						<span className="error-note-chev">
-							<ChevronRightIcon size={13} />
-						</span>
-					</summary>
-					<div className="error-note-body">
-						<pre className="error-note-detail md-mermaid-fail-code">{code}</pre>
-						<div className="error-note-actions">
-							<button type="button" className="error-note-act" onClick={copySource}>
-								<CopyIcon size={12} />
-								{t("mermaid.copy")}
-							</button>
-							<span className={`error-note-copied${copied ? " on" : ""}`}>{t("mermaid.copied")}</span>
-						</div>
-					</div>
-				</details>
+				<div className="md-mermaid-fail">
+					<ErrorCard
+						title={t("mermaid.renderFailed")}
+						severity="error"
+						detail={truncateDetail(failure)}
+						hint={
+							<>
+								<span className="error-note-detail md-mermaid-fail-code block whitespace-pre-wrap select-text">
+									{code}
+								</span>
+								{copyFailed && <span role="status">{t("mermaid.copyFailed")}</span>}
+							</>
+						}
+						copy={false}
+						actions={
+							<>
+								<button type="button" className="error-note-act" onClick={copySource}>
+									<CopyIcon size={12} />
+									{t("mermaid.copy")}
+								</button>
+								<span className={`error-note-copied${copied ? " on" : ""}`}>{t("mermaid.copied")}</span>
+							</>
+						}
+					/>
+				</div>
 			)}
 		</div>
 	);

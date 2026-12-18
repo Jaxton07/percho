@@ -1,5 +1,6 @@
 # 本地文件
 .local/
+.scratch/
 /openspec/
 AGENTS.md
 
@@ -11,6 +12,7 @@ dist/
 dist-electron/
 out/
 *.tsbuildinfo
+/packages/desktop/resources/package-catalog/
 
 # 日志
 *.log

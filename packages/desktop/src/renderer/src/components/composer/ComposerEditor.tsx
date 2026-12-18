@@ -45,6 +45,7 @@ interface Props {
 	draftKey: string;
 	document: ComposerDocument;
 	placeholder: string;
+	ariaLabel?: string;
 	readOnly: boolean;
 	className?: string;
 	onChange: (document: ComposerDocument, text: string, cursor: number) => void;
@@ -162,7 +163,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, Props>(function C
 			<div ref={host} className={`relative ${props.className ?? ""}`}>
 				<ContentEditable
 					className="composer-editor w-full min-h-[2lh] max-h-[200px] overflow-y-auto bg-transparent text-ui-14 leading-relaxed outline-none select-text thin-scrollbar"
-					aria-label={props.placeholder}
+					aria-label={props.ariaLabel ?? props.placeholder}
 					onContextMenu={(event) => {
 						void getPi()
 							.showComposerEditMenu({ token: menuToken, x: event.clientX, y: event.clientY })

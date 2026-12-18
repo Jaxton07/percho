@@ -12,7 +12,6 @@ export type RunningSessionSource = Pick<
 	| "messages"
 	| "isStreaming"
 	| "isCompacting"
-	| "compactionPause"
 	| "pendingMessageCount"
 	| "resourceLoader"
 	| "thinkingLevel"
@@ -101,9 +100,6 @@ export class ReadOnlySessionView {
 	get isCompacting(): boolean {
 		return this.live()?.isCompacting ?? false;
 	}
-	get compactionPause() {
-		return this.live()?.compactionPause;
-	}
 	get pendingMessageCount(): number {
 		return this.live()?.pendingMessageCount ?? 0;
 	}
@@ -134,13 +130,14 @@ export class ReadOnlySessionView {
 				value.cost && typeof value.cost === "object" ? (value.cost as { total?: unknown }).total : undefined;
 			if (typeof amount === "number" && Number.isFinite(amount)) cost += amount;
 		};
-		for (const entry of this.sessionManager.getBranch()) {
+		for (const entry of this.sessionManager.getEntries()) {
 			if (
 				entry.type === "message" &&
 				(entry.message.role === "assistant" || entry.message.role === "toolResult")
 			)
 				add(entry.message.usage);
-			else if (entry.type === "usage") add(entry.usage);
+			else if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary")
+				add(entry.usage);
 		}
 		tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
 		return {

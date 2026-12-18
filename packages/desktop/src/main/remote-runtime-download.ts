@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { REMOTE_PROTOCOL_VERSION, RUNTIME_NODE_RANGE } from "@percho/shared";
+import managedNodePin from "./managed-node-pin.json";
 
 const MAX_ARCHIVE = 256 * 1024 * 1024;
 export interface RuntimeArtifact {
@@ -11,6 +12,25 @@ export interface RuntimeArtifact {
 	sha256: string;
 	bytes: number;
 }
+export interface ManagedNodeArtifact extends RuntimeArtifact {
+	arch: "x64" | "arm64";
+	version: string;
+	executableSha256: string;
+}
+
+export function managedNodeArtifact(arch: "x64" | "arm64"): ManagedNodeArtifact {
+	if (arch !== "x64" && arch !== "arm64") throw new Error("Unsupported managed Node architecture");
+	const version = managedNodePin.version;
+	const asset = `node-v${version}-linux-${arch}.tar.gz`;
+	return {
+		arch,
+		version,
+		asset,
+		url: `https://nodejs.org/dist/v${version}/${asset}`,
+		...managedNodePin.artifacts[arch],
+	};
+}
+
 export interface RuntimeManifest {
 	version: 1;
 	releaseId: string;
@@ -64,6 +84,7 @@ export async function downloadRuntimeArtifact(
 	directory: string,
 	signal: AbortSignal,
 	request: typeof fetch = fetch,
+	onDownloading?: () => void,
 ): Promise<string> {
 	await mkdir(directory, { recursive: true, mode: 0o700 });
 	const destination = join(directory, `${item.sha256}.tar.gz`);
@@ -78,6 +99,8 @@ export async function downloadRuntimeArtifact(
 	if (signal.aborted) abort();
 	const timer = setTimeout(() => controller.abort(new Error("Official runtime download timed out")), 120_000);
 	try {
+		controller.signal.throwIfAborted();
+		onDownloading?.();
 		// Fetch follows GitHub's signed asset redirect. Every response is still checked against the bundled digest.
 		const response = await request(item.url, { signal: controller.signal, redirect: "follow" });
 		if (!response.ok || !response.body)

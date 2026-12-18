@@ -59,7 +59,7 @@ Percho 把官方 Pi SDK（`@earendil-works/pi-coding-agent`）跑在 Electron �
 - 统一报错系统 —— 对话内错误卡一键重试、自动重试状态行、渲染进程全屏崩溃恢复
 - 扎实的会话工作台 —— 从助手回复或选中的上下文分叉、撤回自己的消息回输入框、todo 面板、逐轮 diff 侧栏、斜杠命令面板、@ 文件补全
 - 流式 Markdown 渲染、图片预览、消息复制
-- Agent 主动发图 —— 内置 `show_image` 工具让 agent 在需要时把图片（单张或成组）直接显示到对话区，而不是把所有工具结果都变成噪音
+- 对话内多媒体 —— 本地和 SSH 会话都能直接预览 Markdown 图片、放大查看原图、播放视频和音频。
 - 自定义背景图与遮罩透明度，浅色/深色/跟随系统主题
 - 跨设备互联 —— 手机/平板浏览器扫码查看会话；可选开启远程发送、停止生成，以及允许一次/拒绝权限请求
 
@@ -85,6 +85,18 @@ Percho 把官方 Pi SDK（`@earendil-works/pi-coding-agent`）跑在 Electron �
 > 更新在应用内检查。Windows 上也在应用内下载安装（点下载，再点重启）；macOS 上 adhoc 签名的构建无法自动安装，点击会跳到 Releases 页 —— 新下载的版本首次打开还会再被 Gatekeeper 拦一次。Windows 上 SmartScreen 提示时点「更多信息」→「仍要运行」。
 >
 > Linux：首次运行前给 AppImage 加执行位（`chmod +x percho-linux-x86_64.AppImage`）；Ubuntu 22.04+/24.04+ 及衍生发行版需先安装 `libfuse2`（AppImage 依赖 FUSE 2 挂载，新版系统默认未装）。Linux 版在应用内下载并安装更新。
+
+## 隐私与使用统计
+
+正式版和 Beta 版每天最多发送一次匿名心跳，用来统计有多少人在使用 Percho。内容只有：随机安装 ID（本地生成，与账号、设备无关）、应用版本、发行通道、系统和处理器架构。不包含对话、提示词、文件、路径、项目名、模型配置或密钥。服务端记录 Cloudflare 附带的国家信息，不保存 IP。
+
+可以在 **设置 → 通用 → 发送匿名使用统计** 中关闭，或设置环境变量 `DO_NOT_TRACK=1`。接收端是一个很小的 Cloudflare Worker，完整源码见 [`services/usage-worker`](services/usage-worker)。
+
+## 社群交流
+
+欢迎加入 Percho 微信交流群，交流使用心得、反馈问题、分享想法。使用微信扫描下方二维码即可加入：
+
+<img src="docs/assets/img/percho-wechat-group.jpg" alt="Percho 微信交流群二维码" width="320">
 
 ## 开发
 

@@ -65,6 +65,9 @@ function originalMime(bytes: Uint8Array, fallback: string): string {
 export class SessionMediaStore {
 	private readonly root: string;
 	private readonly owners = new Map<string, OwnerState>();
+	// Consecutive display ranges share one verified original per store. Integrity checks for
+	// export, maintenance and forks always use a fresh read.
+	private display?: { owner: string; identity: string; bytes: Buffer };
 	private readonly verified = new Map<string, string>();
 	private rootReady: Promise<void> | null = null;
 	constructor(
@@ -84,6 +87,7 @@ export class SessionMediaStore {
 		state.identity = identity;
 	}
 	closeOwner(owner: string, expected?: object): void {
+		if (this.display?.owner === owner) this.display = undefined;
 		const state = this.state(owner);
 		if (expected && state.identity !== expected) return;
 		state.epoch++;
@@ -181,10 +185,14 @@ export class SessionMediaStore {
 		await this.readOriginal(owner, id, revision);
 	}
 
+	async readForDisplay(owner: string, digest: string) {
+		return this.readOriginal(owner, `asset:${digest}`, digest, true);
+	}
 	private async readOriginal(
 		owner: string,
 		id: string,
 		revision: string,
+		forDisplay = false,
 	): Promise<{ mimeType: string; bytes: Buffer; byteLength: number }> {
 		const digest = this.digest(id, revision),
 			directory = await this.directory(owner, false);
@@ -196,12 +204,16 @@ export class SessionMediaStore {
 		await this.safeFile(file);
 		const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 		try {
-			const info = await handle.stat();
-			if (!info.isFile() || info.size !== metadata.byteLength || info.size > DISPLAY_IMAGE_BYTES)
+			const info = await handle.stat({ bigint: true });
+			if (!info.isFile() || Number(info.size) !== metadata.byteLength || info.size > DISPLAY_IMAGE_BYTES)
 				throw new Error("Media size changed");
+			const identity = `${digest}:${info.dev}:${info.ino}:${info.ctimeNs}`;
+			if (forDisplay && this.display?.owner === owner && this.display.identity === identity)
+				return { mimeType: metadata.mimeType, bytes: this.display.bytes, byteLength: metadata.byteLength };
 			const bytes = await handle.readFile();
 			if (bytes.byteLength !== metadata.byteLength || sha(bytes) !== digest)
 				throw new Error("Media checksum mismatch");
+			if (forDisplay) this.display = { owner, identity, bytes };
 			return { mimeType: metadata.mimeType, bytes, byteLength: bytes.byteLength };
 		} finally {
 			await handle.close();
@@ -247,6 +259,7 @@ export class SessionMediaStore {
 	}
 
 	async deleteOwner(owner: string): Promise<void> {
+		if (this.display?.owner === owner) this.display = undefined;
 		this.owner(owner);
 		const state = this.state(owner);
 		state.epoch++;

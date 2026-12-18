@@ -172,8 +172,8 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 								? (provider.oauth.loginLabel ?? t("settings.providers.login"))
 								: t("settings.providers.loginApiKey")
 						}
-						disabled={loginActive || environment.kind === "ssh"}
-						onClick={() => void startLogin(provider)}
+						disabled={loginActive}
+						onClick={() => void startLogin(provider, environment)}
 					>
 						<LoginIcon />
 					</IconAction>

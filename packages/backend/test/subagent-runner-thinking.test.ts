@@ -70,6 +70,7 @@ function stubSession() {
 			return () => listeners.delete(fn);
 		},
 		setSessionName: () => undefined,
+		getActiveToolNames: () => ["read"],
 		bindExtensions: async () => undefined,
 		prompt: async () => {
 			for (const fn of listeners) fn({ type: "agent_settled", aborted: false });
@@ -97,7 +98,7 @@ async function run(options: { definition: SubagentDefinition; preferred?: string
 				record: () => undefined,
 			} as unknown as SessionTraces,
 		},
-		{ agent: options.definition, task: "do the thing", cwd, projectTrusted: false },
+		{ agent: options.definition, title: "Do the thing", task: "do the thing", cwd, projectTrusted: false },
 	);
 	return { result, session };
 }

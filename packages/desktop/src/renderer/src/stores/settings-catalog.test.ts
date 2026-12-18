@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
 	listProviders: vi.fn(),
+	getModelDiagnostics: vi.fn(async (): Promise<string | null> => null),
 	listSubagents: vi.fn(),
 	getLoadedResources: vi.fn(),
 	getPermissionConfig: vi.fn(),
@@ -29,7 +30,8 @@ const api = vi.hoisted(() => ({
 	setProviderBaseUrl: vi.fn(),
 	installPackage: vi.fn(),
 	removePackage: vi.fn(),
-	listConfiguredPackages: vi.fn(),
+	getPackageInventory: vi.fn(),
+	checkPackageUpdates: vi.fn(),
 	startProviderLogin: vi.fn(),
 	onProviderLoginEvent: vi.fn(),
 }));
@@ -42,11 +44,23 @@ vi.mock("../api", () => ({
 			},
 		}),
 }));
+vi.mock("../i18n", () => ({
+	translate: (_: string, key: string) => key,
+	useI18nStore: { getState: () => ({ language: "en" }) },
+}));
 const toasts = vi.hoisted(() => ({ pushToast: vi.fn() }));
 vi.mock("./toasts", () => ({ pushToast: toasts.pushToast }));
-// settings store 只用到 sessions store 的 activeSessionId + loadModels
-const sessionsState = vi.hoisted(() => ({ activeSessionId: null as string | null, loadModels: vi.fn() }));
+// 目录同步还会捕获会话基线代次；这些目录仲裁用例不装配会话。
+const sessionsState = vi.hoisted(() => ({
+	sessions: [],
+	activeSessionId: null as string | null,
+	loadModels: vi.fn(),
+	setModelDiagnostic: vi.fn(),
+}));
 vi.mock("./sessions", () => ({ useSessionsStore: { getState: () => sessionsState } }));
+vi.mock("./remote-connection", () => ({
+	useRemoteConnectionStore: { getState: () => ({ status: { state: "disconnected" } }) },
+}));
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -76,6 +90,7 @@ let store: typeof import("./settings").useSettingsStore;
 beforeEach(async () => {
 	vi.resetModules();
 	vi.resetAllMocks();
+	api.getModelDiagnostics.mockResolvedValue(null);
 	api.getPermissionConfig.mockResolvedValue({ enabled: true });
 	api.getChannelWatchConfig.mockResolvedValue({ enabled: true });
 	api.lanGetStatus.mockResolvedValue(null);
@@ -100,6 +115,18 @@ beforeEach(async () => {
 	sessionsState.activeSessionId = null;
 	sessionsState.loadModels = api.loadModels;
 	store = (await import("./settings")).useSettingsStore;
+});
+
+it("模型告警与目录一起更新，修复后清除而不隐藏仍可使用的模型", async () => {
+	api.listProviders.mockResolvedValue(providers("usable"));
+	api.getModelDiagnostics.mockResolvedValue("Provider composition failed");
+	await store.getState().refreshProvidersFromNetwork();
+	expect(store.getState().providers.map((p) => p.id)).toEqual(["usable"]);
+	expect(store.getState().modelDiagnostic).toBe("Provider composition failed");
+	expect(store.getState().error).toBeNull();
+	api.getModelDiagnostics.mockResolvedValue(null);
+	await store.getState().refreshProvidersFromNetwork();
+	expect(store.getState().modelDiagnostic).toBeNull();
 });
 
 describe("V03 settings consumer matrix (ticket 11 target)", () => {
@@ -255,9 +282,14 @@ describe("D10 consumer and mutation responsibilities", () => {
 		async (outcome) => {
 			const off = vi.fn();
 			api.onProviderLoginEvent.mockReturnValue(off);
-			api.startProviderLogin.mockResolvedValue(
-				outcome === "failed" ? { ok: false, error: "login denied" } : { ok: false, cancelled: true },
-			);
+			api.startProviderLogin.mockImplementation(async ({ loginId }) => {
+				api.onProviderLoginEvent.mock.calls[0]?.[0]({
+					loginId,
+					kind: "result",
+					result:
+						outcome === "failed" ? { ok: false, error: "login denied" } : { ok: false, cancelled: true },
+				});
+			});
 			const login = (await import("./provider-login")).useProviderLoginStore;
 			await login.getState().startProviderLogin(providers("login-provider")[0] as ProviderInfo);
 			expect(off).toHaveBeenCalledOnce();
@@ -284,22 +316,37 @@ describe("D10 consumer and mutation responsibilities", () => {
 	});
 	it("actual package install/remove and login success delegate the domain mutation entry, without broad refresh", async () => {
 		api.listProviders.mockResolvedValue([]);
-		api.listConfiguredPackages.mockResolvedValue([]);
+		const pkg = {
+			id: "user:fixture",
+			name: "fixture",
+			source: "npm:fixture",
+			scope: "user" as const,
+			description: "",
+			types: [],
+			kind: "package" as const,
+			status: "installed" as const,
+			declarations: ["npm:fixture"],
+		};
+		api.getPackageInventory.mockResolvedValue({ packages: [pkg] });
+		api.checkPackageUpdates.mockResolvedValue([]);
 		api.installPackage.mockResolvedValue(undefined);
 		api.removePackage.mockResolvedValue(undefined);
 		sessionsState.activeSessionId = "packages";
 		const catalog = (await import("./catalog")).useCatalogStore;
+		catalog.setState({ inventory: { packages: [] }, inventoryLoading: false, inventoryError: null });
 		await catalog.getState().installCatalogPackage("fixture");
 		await vi.waitFor(() => expect(api.loadModels).toHaveBeenCalledTimes(1));
-		await catalog.getState().removeConfiguredPackage("fixture", "user");
+		await catalog.getState().removeConfiguredPackage(pkg);
 		await vi.waitFor(() => expect(api.loadModels).toHaveBeenCalledTimes(2));
 		expect(api.getLoadedResources).toHaveBeenCalledTimes(2);
 		const off = vi.fn();
 		api.onProviderLoginEvent.mockReturnValue(off);
-		api.startProviderLogin.mockResolvedValue({ ok: true });
+		api.startProviderLogin.mockImplementation(async ({ loginId }) => {
+			api.onProviderLoginEvent.mock.calls[0]?.[0]({ loginId, kind: "result", result: { ok: true } });
+		});
 		const login = (await import("./provider-login")).useProviderLoginStore;
 		await login.getState().startProviderLogin(providers("login-provider")[0] as ProviderInfo);
-		expect(api.loadModels).toHaveBeenCalledTimes(3);
+		await vi.waitFor(() => expect(api.loadModels).toHaveBeenCalledTimes(3));
 		expect(api.getLoadedResources).toHaveBeenCalledTimes(2);
 		expect(off).toHaveBeenCalledOnce();
 		expect(login.getState().login).toBeNull();

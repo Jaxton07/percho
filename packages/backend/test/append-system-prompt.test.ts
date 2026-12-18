@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { ProjectTrustStore, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MEDIA_PRESENTATION_PROMPT } from "../src/media-prompt";
 import type { PermissionGate } from "../src/permissions/gate";
 import { ProjectResourceLoader } from "../src/project/trust-loader";
 import type { SessionTraces } from "../src/session/traces";
@@ -61,6 +62,7 @@ async function mainLoader(
 		integration?: boolean;
 		projectTrust?: boolean;
 		additionalSkillPaths?: string[];
+		builtinSkillsDir?: string;
 	} = {},
 ) {
 	const trustStore = new ProjectTrustStore(agentDir);
@@ -72,6 +74,7 @@ async function mainLoader(
 		canAsk: () => false,
 		buildExtensions: () => [],
 		projectTrust: options.projectTrust,
+		builtinSkillsDir: options.builtinSkillsDir,
 		desktopIntegration:
 			options.integration === false
 				? undefined
@@ -94,6 +97,7 @@ async function childLoader(trusted: boolean) {
 		messages: [],
 		sessionManager: { getSessionDir: () => join(root, "child-session") },
 		setSessionName: () => {},
+		getActiveToolNames: () => ["read"],
 		bindExtensions: async () => {},
 		subscribe: (listener: (event: AgentSessionEvent) => void) => {
 			listeners.add(listener);
@@ -120,6 +124,7 @@ async function childLoader(trusted: boolean) {
 		{
 			cwd,
 			projectTrusted: trusted,
+			title: "Check project instructions",
 			task: "check append system prompt",
 			agent: { name: "scout", description: "test", source: "user", tools: [], systemPrompt: AGENT },
 		},
@@ -175,38 +180,38 @@ it("both loaders feed file content and injected text into the real SDK system pr
 describe("main session APPEND_SYSTEM discovery with desktop integration", () => {
 	it("keeps desktop text and trusted project file; project takes precedence over user", async () => {
 		const { resourceLoader } = await mainLoader();
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, PROJECT]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT, PROJECT]);
 		expect(resourceLoader.getAppendSystemPromptSources()).toEqual([{ path: projectFile }]);
 	});
 
 	it("does not load an untrusted project append; falls back to user file", async () => {
 		const { resourceLoader, settingsManager } = await mainLoader({ trusted: false });
 		expect(settingsManager.isProjectTrusted()).toBe(false);
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, USER]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT, USER]);
 		expect(resourceLoader.getAppendSystemPromptSources()).toEqual([{ path: userFile }]);
 	});
 
 	it("falls back to user file when trusted project has no append file", async () => {
 		await rm(projectFile);
 		const { resourceLoader } = await mainLoader();
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, USER]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT, USER]);
 	});
 
-	it("keeps desktop text alone when no append file exists", async () => {
+	it("keeps desktop and media guidance when no append file exists", async () => {
 		await Promise.all([rm(projectFile), rm(userFile)]);
 		const { resourceLoader } = await mainLoader();
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT]);
 	});
 
 	it.each([false, true])("preserves discovery with absent/empty integration: empty=%s", async (empty) => {
 		const { resourceLoader } = await mainLoader({ integration: empty, injected: [] });
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([PROJECT]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([MEDIA_PRESENTATION_PROMPT, PROJECT]);
 	});
 
 	it("also merges in unattended projectTrust=false mode", async () => {
 		const { resourceLoader, settingsManager } = await mainLoader({ trusted: false, projectTrust: false });
 		expect(settingsManager.isProjectTrusted()).toBe(true);
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, PROJECT]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT, PROJECT]);
 	});
 
 	it("reload sees file edits and trust changes without duplicating desktop text", async () => {
@@ -214,11 +219,51 @@ describe("main session APPEND_SYSTEM discovery with desktop integration", () => 
 		await writeFile(projectFile, "PROJECT_UPDATED");
 		await resourceLoader.reload();
 		await resourceLoader.reload();
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, "PROJECT_UPDATED"]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([
+			DESKTOP,
+			MEDIA_PRESENTATION_PROMPT,
+			"PROJECT_UPDATED",
+		]);
 		settingsManager.setProjectTrusted(false);
 		await resourceLoader.reload();
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, USER]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT, USER]);
 		expect(resourceLoader.getAppendSystemPromptSources()).toEqual([{ path: userFile }]);
+	});
+
+	it("discovers shipped video skills independently of desktop integration and preserves trust and precedence", async () => {
+		const builtinSkillsDir = resolve("skills");
+		const name = "video-creation";
+		const makeSkill = async (dir: string) => {
+			const path = join(dir, "skills", name);
+			await mkdir(path, { recursive: true });
+			await writeFile(join(path, "SKILL.md"), `---\nname: ${name}\ndescription: override\n---\nLocal`);
+			return join(path, "SKILL.md");
+		};
+		const project = await makeSkill(join(cwd, ".pi"));
+		const { resourceLoader, settingsManager } = await mainLoader({
+			builtinSkillsDir,
+			trusted: false,
+			integration: false,
+		});
+		const paths = (skillName: string) =>
+			resourceLoader
+				.getSkills()
+				.skills.filter((skill) => skill.name === skillName)
+				.map((skill) => skill.filePath);
+		expect(paths(name)).toEqual([join(builtinSkillsDir, name, "SKILL.md")]);
+		expect(paths("video-understanding")).toEqual([join(builtinSkillsDir, "video-understanding", "SKILL.md")]);
+		settingsManager.setProjectTrusted(true);
+		await resourceLoader.reload();
+		expect(paths(name)).toEqual([project]);
+		expect(
+			resourceLoader
+				.getSkills()
+				.diagnostics.some((d) => d.type === "collision" && d.collision?.name === name),
+		).toBe(true);
+		settingsManager.setProjectTrusted(false);
+		const user = await makeSkill(agentDir);
+		await resourceLoader.reload();
+		expect(paths(name)).toEqual([user]);
 	});
 
 	it("still passes additional desktop skill paths and keeps SYSTEM.md separate", async () => {
@@ -232,7 +277,7 @@ describe("main session APPEND_SYSTEM discovery with desktop integration", () => 
 		const { resourceLoader } = await mainLoader({ additionalSkillPaths: [skill] });
 		expect(resourceLoader.getSkills().skills.some((s) => s.name === "append-test")).toBe(true);
 		expect(resourceLoader.getSystemPrompt()).toBe("PROJECT_SYSTEM_MARKER");
-		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, PROJECT]);
+		expect(resourceLoader.getAppendSystemPrompt()).toEqual([DESKTOP, MEDIA_PRESENTATION_PROMPT, PROJECT]);
 	});
 });
 

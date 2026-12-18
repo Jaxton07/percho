@@ -12,8 +12,13 @@ import type {
 	UpstreamModelInfo,
 	UpstreamModelsInput,
 	UpstreamModelsResult,
+	WebSearchSettings,
+	WebSearchSettingsInput,
 } from "@percho/shared";
+import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { JsonStore } from "../json-store";
+import { readWebSearchSettings, writeWebSearchOverride } from "../tools/websearch";
+import { modelDiagnosticMessage } from "./model-diagnostics";
 import {
 	BASE_URL_PROBE_TIMEOUT_MS,
 	buildMetaIndex,
@@ -111,9 +116,12 @@ type JsonObject = Record<string, unknown>;
 /** 联网刷新模型目录的整体超时（SDK fetchWithRetry 默认无超时，网络不可达时会一直挂） */
 const NETWORK_REFRESH_TIMEOUT_MS = 15_000;
 
-/** models.json 支持 JSONC 注释；写入时统一输出纯 JSON */
-function stripJsonComments(raw: string): string {
-	return raw.replace(/\/\/[^\n"]*(?=\n)/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+/** models.json/auth.json 支持 JSONC 注释、尾逗号与 BOM；语法错误或顶层不是对象都抛出，让 JsonStore 拒绝覆盖。写入时统一输出纯 JSON */
+function parseJsoncObject(raw: string): JsonObject {
+	const errors: ParseError[] = [];
+	const value: unknown = parseJsonc(raw.replace(/^\uFEFF/, ""), errors, { allowTrailingComma: true });
+	if (errors.length > 0 || !isRecord(value)) throw new SyntaxError("Invalid JSONC object");
+	return value;
 }
 
 /** auth/models 的 JsonStore：JSONC 读侧 + 损坏时 read 回退 {}（写入拒损坏由 update 保证） */
@@ -122,7 +130,7 @@ function jsonStoreFor(path: string, mode?: number): JsonStore<JsonObject> {
 		path,
 		defaultValue: () => ({}),
 		mode,
-		parse: (raw) => JSON.parse(stripJsonComments(raw)) as JsonObject,
+		parse: parseJsoncObject,
 	});
 }
 
@@ -196,6 +204,7 @@ export class SettingsService {
 				signal: AbortSignal.timeout(NETWORK_REFRESH_TIMEOUT_MS),
 			});
 			if (result.aborted) throw new Error("刷新模型目录超时，请检查网络后重试");
+			if (result.errors.size > 0) throw new Error("刷新模型目录失败，请检查网络或服务商状态后重试");
 		} else {
 			// 默认纯本地：内置目录 + models-store.json 缓存（refresh 的 allowNetwork 缺省为 true，必须显式关）
 			await runtime.refresh({ allowNetwork: false });
@@ -279,6 +288,11 @@ export class SettingsService {
 				};
 			})
 			.sort((a, b) => Number(b.configured) - Number(a.configured) || a.id.localeCompare(b.id));
+	}
+
+	/** Cached diagnostics: do not refresh a remote catalog to read a warning. */
+	async getModelDiagnostics(): Promise<string | null> {
+		return modelDiagnosticMessage((await this.getRuntime()).getError());
 	}
 
 	/** 保存 API key 到 auth.json（chmod 0600），立即生效 */
@@ -543,6 +557,15 @@ export class SettingsService {
 			});
 		}
 		await this.refreshLocalModels();
+	}
+
+	/** 内置 web_search 的独立端点/凭据（key 不回读；空值表示跟随 deepseek provider） */
+	getWebSearch(): WebSearchSettings {
+		return readWebSearchSettings();
+	}
+
+	async setWebSearch(input: WebSearchSettingsInput): Promise<void> {
+		await writeWebSearchOverride(input);
 	}
 
 	/** 真实发一个最小请求验证凭证可用 */

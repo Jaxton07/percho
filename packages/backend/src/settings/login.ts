@@ -57,12 +57,15 @@ export function filterAuthSelectOptions<TOption extends { id: string; label: str
 
 export class LoginService {
 	private active: ActiveLogin | undefined;
+	private readonly running = new Set<Promise<void>>();
 	private settingsManager: SettingsManager | undefined;
 
 	constructor(private readonly deps: LoginServiceDeps) {}
 
-	async startLogin(loginId: string, providerId: string): Promise<LoginResult> {
+	/** 仅等待受理预检；授权与凭据保存的终态经 result 事件交付。 */
+	async startLogin(loginId: string, providerId: string): Promise<void> {
 		if (!loginId) throw new Error("loginId 不能为空");
+		if (!providerId) throw new Error("providerId 不能为空");
 		// 单例登录流：已有进行中的流程时先取消它（renderer 崩溃/刷新后旧 prompt 无人应答会永久占位；
 		// 对话框本身就是模态单例，重新发起必然意味着放弃旧流程），再原子占位。
 		if (this.active) {
@@ -90,9 +93,26 @@ export class LoginService {
 					? ("api_key" as const)
 					: undefined;
 			if (!method) throw new Error(`${provider.name || providerId} 不支持登录`);
-			// 凭证持久化由 SDK models.login 内部完成（auth.json + 运行时可用性同步）
+			const operation = this.runLogin(login, runtime, method);
+			this.running.add(operation);
+			void operation.then(() => this.running.delete(operation));
+		} catch (error) {
+			if (login.abort.signal.aborted) {
+				this.finish(login, { ok: false, cancelled: true, error: "Login cancelled" });
+				return;
+			}
+			this.settle(login);
+			// 未进入 SDK 的预检失败直接拒绝 invoke，不再发送第二份结果。
+			throw error;
+		}
+	}
+
+	private async runLogin(login: ActiveLogin, runtime: ModelRuntime, method: "oauth" | "api_key") {
+		let result: LoginResult;
+		try {
+			// SDK 按 provider 串行执行凭据操作，等待其持久化与运行时同步后才发终态。
 			await runtime.login(
-				providerId,
+				login.providerId,
 				method,
 				{
 					signal: login.abort.signal,
@@ -109,14 +129,18 @@ export class LoginService {
 					},
 				},
 			);
-			return { ok: true };
+			result = { ok: true };
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			const cancelled = login.abort.signal.aborted || message === "Login cancelled";
-			return { ok: false, cancelled, error: message };
-		} finally {
-			this.settle(login);
+			result = { ok: false, cancelled, error: message };
 		}
+		this.finish(login, result);
+	}
+
+	private finish(login: ActiveLogin, result: LoginResult): void {
+		this.settle(login);
+		this.deps.send({ loginId: login.loginId, kind: "result", result });
 	}
 
 	/** renderer 应答提示；promptId 已被外部取消（浏览器回调先到）时静默忽略 */
@@ -135,10 +159,13 @@ export class LoginService {
 	}
 
 	private notify(login: ActiveLogin, event: LoginAuthEvent): void {
+		if (login.abort.signal.aborted) return;
 		this.deps.send({ loginId: login.loginId, kind: "event", event });
 	}
 
 	private prompt(login: ActiveLogin, prompt: InteractionPrompt): Promise<string> {
+		if (login.abort.signal.aborted || prompt.signal?.aborted)
+			return Promise.reject(new Error("Login cancelled"));
 		const promptId = `${login.loginId}:${++login.promptSeq}`;
 		// signal 是 AbortSignal 不可结构化克隆，剥离后跨进程发送；取消经 prompt-cancel 事件表达
 		const wire: LoginAuthPrompt =
@@ -150,23 +177,38 @@ export class LoginService {
 					}
 				: { type: prompt.type, message: prompt.message, placeholder: prompt.placeholder };
 		return new Promise<string>((resolve, reject) => {
-			// 先登记再通知：send 的同步 handler 立即 respond 也不会丢（防同步时序争用）
-			login.prompts.set(promptId, { resolve, reject });
-			this.deps.send({ loginId: login.loginId, kind: "prompt", promptId, prompt: wire });
+			const cleanup = () => {
+				prompt.signal?.removeEventListener("abort", onAbort);
+				login.abort.signal.removeEventListener("abort", onAbort);
+			};
 			const onAbort = () => {
 				if (!login.prompts.delete(promptId)) return;
+				cleanup();
 				this.deps.send({ loginId: login.loginId, kind: "prompt-cancel", promptId });
 				reject(new Error("Login cancelled"));
 			};
-			// prompt.signal：浏览器回调先完成时 SDK 外部取消挂起的手动输入（如 codex/anthropic）
-			if (prompt.signal) {
-				if (prompt.signal.aborted) onAbort();
-				else prompt.signal.addEventListener("abort", onAbort, { once: true });
-			}
-			// 整体取消：SDK race 会拒掉 login 本体，这里同步拒掉挂起 prompt 防泄漏
-			if (login.abort.signal.aborted) onAbort();
-			else login.abort.signal.addEventListener("abort", onAbort, { once: true });
+			login.prompts.set(promptId, {
+				resolve: (value) => {
+					cleanup();
+					resolve(value);
+				},
+				reject: (error) => {
+					cleanup();
+					reject(error);
+				},
+			});
+			// 浏览器先完成只取消对应 prompt；整体取消同时释放全部挂起输入。
+			prompt.signal?.addEventListener("abort", onAbort, { once: true });
+			login.abort.signal.addEventListener("abort", onAbort, { once: true });
+			// 先登记与监听再通知：同步 respond/cancel 也不会丢失或遗留监听。
+			this.deps.send({ loginId: login.loginId, kind: "prompt", promptId, prompt: wire });
 		});
+	}
+
+	/** 请求受理已结束，但 SDK 仍可能保存凭据；远端停服必须等待这些操作结算。 */
+	async shutdown(): Promise<void> {
+		this.dispose();
+		await Promise.all(this.running);
 	}
 
 	/** 流程结束回收：防御性拒掉仍挂起的 prompt（正常完成时列表已为空） */

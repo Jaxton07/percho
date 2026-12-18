@@ -1,15 +1,26 @@
 import { parseSessionEntries, type SessionEntry, type SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+	ASK_USER_TOOL_NAME,
+	channelWakeDetails,
 	composerDocumentText,
 	displayImagesFromDetails,
 	extractSubagentRuns,
 	type ImageInput,
 	isReferenceImage,
+	MARKDOWN_IMAGES,
+	modelGenerationStats,
 	parseExpandedSkillInvocation,
+	readAskUserReceipt,
+	readChartDetails,
 	readComposerDocument,
+	readMemoryTaskId,
+	readSubagentInputText,
 	type SessionMessage,
 	type SessionToolCall,
+	SUBAGENT_INPUT_CUSTOM_TYPE,
 } from "@percho/shared";
+import { hasSavedResultRead } from "./legacy-tool-results";
+import { projectUiResults } from "./ui-result-history";
 
 /**
  * pi 消息 → 中立 SessionMessage 的纯函数集（历史回放 / fork / recall / 导出共用）。
@@ -32,6 +43,8 @@ export interface RawMessage {
 	role: string;
 	/** 由 entry 外壳注入，绝不从 message 的同名持久字段采信。 */
 	sourceEntryId?: string;
+	/** 仅由当前分支的 context_edit 事实派生，不采信 message 的同名持久字段。 */
+	sourceErrorOmitted?: boolean;
 	perchoInput?: unknown;
 	content?: string | ContentBlock[];
 	toolCallId?: string;
@@ -45,6 +58,9 @@ export interface RawMessage {
 	customType?: string;
 	/** LLM 停因（assistant 消息；"error" 时历史回放产错误卡；旧会话文件无此字段 → undefined） */
 	stopReason?: string;
+	/** 模型输出用量与生成耗时，旧记录可能缺失。 */
+	usage?: { output?: number };
+	durationMs?: number;
 	/** LLM 错误详情（stopReason==="error" 时存在） */
 	errorMessage?: string;
 	/** 压缩回放标记（合成项，role==="compaction"）：摘要正文 */
@@ -204,16 +220,65 @@ export function readSessionMessagesFromContent(content: string): SessionMessage[
 export function toBranchSessionMessages(
 	branch: readonly SessionEntry[],
 	ownerSessionId?: string,
+	uiResultSource: readonly SessionEntry[] = branch,
 ): SessionMessage[] {
 	// 摊平成「消息 + 压缩标记」混合流后再走 toSessionMessages：toolResult 靠 toolCallId 配对，
 	// 标记插在中间不影响回填；assignEntryIds 只认 user/assistant，自动跳过标记
+	// SDK 重试/恢复会保留失败原文，并用 context_edit(null) 持久省略该次尝试。
+	// 只影响最终错误卡判定，不将上下文投影的删改应用到完整 UI 历史。
+	const omitted = new Set<string>();
+	for (const entry of branch) {
+		if (entry.type !== "context_edit") continue;
+		if (entry.replacement === null) omitted.add(entry.targetId);
+		else omitted.delete(entry.targetId);
+	}
 	const raw: unknown[] = [];
 	for (const entry of branch) {
-		if (entry.type === "message") raw.push({ ...entry.message, sourceEntryId: entry.id });
+		if (entry.type === "message")
+			raw.push({
+				...entry.message,
+				sourceEntryId: entry.id,
+				sourceErrorOmitted: omitted.has(entry.id),
+			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
+		else if (
+			entry.type === "custom_message" &&
+			entry.customType === SUBAGENT_INPUT_CUSTOM_TYPE &&
+			entry.display
+		)
+			raw.push({
+				role: "custom",
+				customType: entry.customType,
+				content: entry.content,
+				details: entry.details,
+				sourceEntryId: entry.id,
+				timestamp: new Date(entry.timestamp).getTime(),
+			});
 	}
-	const messages = toSessionMessages(raw, ownerSessionId);
+	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), uiResultSource, ownerSessionId);
 	assignEntryIds(messages, branch);
+	const snapshots = new Map<string, import("@percho/shared").MarkdownImages>();
+	for (const entry of uiResultSource) {
+		if (entry.type !== "custom" || entry.customType !== MARKDOWN_IMAGES) continue;
+		const data = entry.data as { version?: number; sourceEntryId?: string; payload?: unknown } | null;
+		if (data?.version !== 1 || !data.sourceEntryId) continue;
+		const payload = displayImagesFromDetails(data.payload);
+		if (!payload) continue;
+		snapshots.set(
+			data.sourceEntryId,
+			payload.images.flatMap((image, i) => {
+				const path = payload.paths?.[i];
+				return path && isReferenceImage(image) && image.id === `asset:${image.revision}`
+					? [{ path, asset: image.revision }]
+					: [];
+			}),
+		);
+	}
+	if (snapshots.size)
+		for (const m of messages) {
+			if (m.role === "assistant" && m.text && m.entryId && snapshots.has(m.entryId))
+				m.markdownImages = snapshots.get(m.entryId);
+		}
 	return messages;
 }
 
@@ -242,6 +307,30 @@ export function toSessionMessages(
 	for (const raw of rawMessages as RawMessage[]) {
 		const start = out.length;
 		try {
+			const parentText = readSubagentInputText(raw);
+			if (parentText !== null) {
+				out.push({
+					role: "user",
+					fromParentAgent: true,
+					...(raw.sourceEntryId ? { entryId: raw.sourceEntryId } : {}),
+					text: parentText,
+					thinking: "",
+					tools: [],
+					images: [],
+					timestamp: raw.timestamp ?? Date.now(),
+				});
+				continue;
+			}
+			const wake = channelWakeDetails(raw);
+			if (wake) {
+				out.push({
+					role: "channel-wakeup",
+					text: "",
+					topics: wake.topics,
+					timestamp: raw.timestamp ?? Date.now(),
+				});
+				continue;
+			}
 			if (raw.role === "compaction") {
 				// 历史回放的压缩分割线（实时路径由 compaction_start/end 事件产生）
 				out.push({
@@ -271,11 +360,22 @@ export function toSessionMessages(
 				const content = Array.isArray(raw.content) ? raw.content : [];
 				const toolBlocks = blockToolCalls(content);
 				const tools = toolBlocks.map((b) => b.tool);
-				for (const tool of tools) toolById.set(tool.id, tool);
+				for (const tool of tools) {
+					tool.missingResult = true;
+					toolById.set(tool.id, tool);
+				}
 				const text = blockText(raw.content);
-				// 正文后的工具（块序在首个 text 块之后，同 turn 内 text→toolCall 交错）：拆成独立 meta 消息
+				const generation = modelGenerationStats(raw);
+				const errorFields = {
+					...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
+					...(raw.stopReason === "error" && raw.sourceErrorOmitted === true ? { errorOmitted: true } : {}),
+					...(typeof raw.errorMessage === "string" && raw.errorMessage.length > 0
+						? { errorMessage: raw.errorMessage }
+						: {}),
+				};
+				// 正文后的工具（块序在首个非空白 text 块之后，同 turn 内 text→toolCall 交错）：拆成独立 meta 消息
 				// 排在正文消息之后，与 renderer finalizeStreaming 的拆分一致——否则渲染时会被倒挂到正文上方
-				const textIndex = content.findIndex((c) => c?.type === "text" && c.text);
+				const textIndex = content.findIndex((c) => c?.type === "text" && c.text?.trim());
 				const postBlocks = text && textIndex >= 0 ? toolBlocks.filter((b) => b.index > textIndex) : [];
 				if (postBlocks.length > 0) {
 					const preTools = toolBlocks.filter((b) => b.index < textIndex).map((b) => b.tool);
@@ -286,6 +386,7 @@ export function toSessionMessages(
 							text,
 							thinking: blockThinking(content),
 							tools: preTools,
+							...(generation ? { generation } : {}),
 							images: [],
 							timestamp,
 						});
@@ -295,8 +396,10 @@ export function toSessionMessages(
 						text: "",
 						thinking: "",
 						tools: postBlocks.map((b) => b.tool),
+						generation: null,
 						images: [],
 						timestamp,
+						...errorFields,
 					});
 					continue;
 				}
@@ -305,25 +408,35 @@ export function toSessionMessages(
 					text,
 					thinking: blockThinking(content),
 					tools,
+					...(generation ? { generation } : {}),
 					images: [],
 					timestamp: raw.timestamp ?? Date.now(),
-					...(raw.stopReason ? { stopReason: raw.stopReason } : {}),
-					...(typeof raw.errorMessage === "string" && raw.errorMessage.length > 0
-						? { errorMessage: raw.errorMessage }
-						: {}),
+					...errorFields,
 				};
-				// 错误轮次（LLM 请求失败）text/thinking/tools 全空，但错误信息必须在回放中可见——
-				// 否则历史回放产不出错误卡（live 产卡与回放必须一致，spec §2 原则 1）
-				if (message.text || message.thinking || message.tools.length > 0 || message.stopReason === "error") {
-					out.push(message);
-				}
+				// 真实空回复也是请求：保留未知统计，避免把缺失请求跳过后误显整轮均速。
+				// 无内容的 assistant 不生成可见行；错误卡仍按 stopReason/errorMessage 派生。
+				out.push(message);
 				continue;
 			}
 			if (raw.role === "toolResult") {
 				const tool = raw.toolCallId ? toolById.get(raw.toolCallId) : undefined;
 				if (tool) {
+					delete tool.missingResult;
 					tool.output = blockText(raw.content);
+					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;
+					const memoryTaskId = readMemoryTaskId(tool.name, raw.details);
+					if (memoryTaskId) tool.memoryTaskId = memoryTaskId;
+					if (tool.name === "show_chart") {
+						delete tool.chart;
+						const chart = !tool.isError ? readChartDetails(raw.details) : null;
+						if (chart) tool.chart = chart;
+					}
+					if (tool.name === ASK_USER_TOOL_NAME) {
+						delete tool.askUser;
+						const receipt = !tool.isError ? readAskUserReceipt(raw.details) : null;
+						if (receipt) tool.askUser = receipt;
+					}
 					// 工具执行结束时刻（entry 自带；轮次计时 deriveTurnTimings 的历史回放数据源）
 					if (typeof raw.timestamp === "number") tool.endedAt = raw.timestamp;
 					// edit：unified patch 提取进 SessionToolCall.diff（diff 侧栏历史回放数据源；模型不可见）
@@ -348,7 +461,7 @@ export function toSessionMessages(
 						}
 					}
 					// subagent：details 带 results/sessionFile → 独立子代理消息（结构检测，不依赖工具名）
-					if (!tool.isError) {
+					if (!tool.isError || tool.name === "subagent") {
 						const runs = extractSubagentRuns(raw.details);
 						if (runs) {
 							out.push({

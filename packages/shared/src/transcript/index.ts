@@ -6,7 +6,7 @@
  * - mapping.ts  messagesToUIMessages（历史消息回放映射）
  */
 
-export { buildChatRows, type ChatRow, isAgentWorking, type MetaItem } from "./chat-rows";
+export { type ActiveSubagent, buildChatRows, type ChatRow, isAgentWorking, type MetaItem } from "./chat-rows";
 export { messagesToUIMessages } from "./mapping";
 export {
 	categoryOf,
@@ -17,8 +17,18 @@ export {
 	type ToolCategory,
 } from "./meta-summary";
 export { type PatchHunk, type PatchLine, parsePatch, patchStat } from "./parse-patch";
-export { appendOptimisticUserMessage, removeOptimisticUserMessage } from "./pending-user";
-export { REDUCED_EVENT_TYPES, type ReducedEventTypeName, reduceEvent } from "./reducer";
+export {
+	appendOptimisticUserMessage,
+	removeOptimisticUserMessage,
+	removeSteeringUserMessage,
+	syncSteeringUserMessages,
+} from "./pending-user";
+export {
+	applySubagentSnapshot,
+	REDUCED_EVENT_TYPES,
+	type ReducedEventTypeName,
+	reduceEvent,
+} from "./reducer";
 export {
 	type DiffSection,
 	deriveTurnChanges,

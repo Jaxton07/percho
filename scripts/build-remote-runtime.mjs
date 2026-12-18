@@ -1,4 +1,5 @@
 /** Build on the target Linux CPU. All dependency installs and intermediates stay under --out. */
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -19,8 +20,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import nodePolicy from "../packages/shared/src/runtime-node-policy.json" with { type: "json" };
+import { stageAgentDocs } from "./agent-docs.mjs";
+import { stageBuiltinSkills } from "./builtin-skills.mjs";
+import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 import { currentRelease } from "./release/plan.mjs";
-import { runtimeBuildAliases, runtimeBuildLock } from "./remote-runtime/production-lock.mjs";
+import {
+	RUNTIME_NPM_REGISTRY,
+	runtimeBuildAliases,
+	runtimeBuildLock,
+} from "./remote-runtime/production-lock.mjs";
 
 const exec = promisify(execFile),
 	repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,27 +49,44 @@ const work = await mkdtemp(join(out, ".runtime-build-")),
 	stage = join(work, "package");
 const release = await currentRelease();
 const releaseId = release.tag;
+const home = join(work, "home");
+await mkdir(home, { mode: 0o700 });
 const run = (command, argv, cwd = stage) =>
 	exec(command, argv, {
 		cwd,
-		env: { ...process.env, npm_config_cache: join(out, ".npm-cache"), TMPDIR: work },
+		env: {
+			...process.env,
+			npm_config_cache: join(out, ".npm-cache"),
+			HOME: home,
+			TMPDIR: work,
+			PI_CODING_AGENT_DIR: join(work, "agent"),
+			PI_OFFLINE: "1",
+		},
 		timeout: 300000,
 		maxBuffer: 4 * 1024 * 1024,
 	});
 try {
 	await mkdir(stage);
+	await stageAgentDocs(join(repo, "packages/backend/agent-docs"), stage);
+	await stageBuiltinSkills(join(repo, "packages/backend/skills"), stage);
 	const selected = runtimeBuildLock(
 		JSON.parse(await readFile(join(repo, "package-lock.json"), "utf8")),
 		release.version,
 	);
 	await writeFile(join(stage, "package.json"), JSON.stringify(selected.manifest, null, 2));
 	await writeFile(join(stage, "package-lock.json"), JSON.stringify(selected.lock, null, 2));
-	await run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]);
+	await run("npm", [
+		"ci",
+		`--registry=${RUNTIME_NPM_REGISTRY}`,
+		"--ignore-scripts",
+		"--no-audit",
+		"--no-fund",
+	]);
 	const patches = join(work, "patches");
 	await mkdir(patches);
 	for (const name of [
-		"@earendil-works+pi-agent-core+1.4.0.patch",
-		"@earendil-works+pi-coding-agent+1.4.0.patch",
+		`@earendil-works+pi-agent-core+${PI_SDK_VERSION}.patch`,
+		`@earendil-works+pi-coding-agent+${PI_SDK_VERSION}.patch`,
 	]) {
 		await copyFile(join(repo, "patches", name), join(patches, name));
 	}
@@ -78,7 +103,10 @@ try {
 			cli: "packages/backend/src/runtime/cli.ts",
 			client: "packages/backend/src/runtime/client.ts",
 			server: "packages/backend/src/runtime/server.ts",
+			"session-open-worker": "packages/backend/src/session/session-open-worker.ts",
 			"session-media-worker": "packages/backend/src/session/media-maintenance-worker.ts",
+			"session-catalog-worker": "packages/backend/src/session/catalog-worker.ts",
+			"channels-worker": "packages/backend/src/tools/channels/worker.ts",
 		},
 		bundle: true,
 		splitting: true,
@@ -89,19 +117,26 @@ try {
 		target: "node22",
 		outdir: stage,
 		outExtension: { ".js": ".mjs" },
-		external: ["@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"],
+		// Runtime packages stay external so Node loads CommonJS dependencies and their built-ins.
+		external: Object.keys(selected.manifest.dependencies),
 		alias: runtimeBuildAliases(repo, stage),
 		logLevel: "warning",
 	});
 	await copyFile(join(repo, "packages/backend/src/runtime/entry.mjs"), join(stage, "entry.mjs"));
+	// Offline verification cannot resolve dependencies from the checkout.
 	await build({
 		absWorkingDir: repo,
-		entryPoints: ["packages/shared/src/transcript/index.ts"],
+		entryPoints: {
+			"recovery-projection": "packages/shared/src/transcript/index.ts",
+			"installer-bootstrap": "packages/backend/src/runtime/install-script.ts",
+		},
 		bundle: true,
 		platform: "node",
 		format: "esm",
 		target: "node22",
-		outfile: join(out, "recovery-projection.mjs"),
+		outdir: out,
+		outExtension: { ".js": ".mjs" },
+		alias: runtimeBuildAliases(repo, stage),
 		logLevel: "warning",
 	});
 	const tools = JSON.parse(await readFile(join(repo, "scripts/remote-runtime/tools.json"), "utf8"));
@@ -144,7 +179,10 @@ try {
 	await access(sdkRequire.resolve("@silvia-odwyer/photon-node/photon_rs_bg.wasm"));
 	await access(sdkRequire.resolve("quickjs-wasi/quickjs.wasm"));
 	for (const file of [
+		"session-open-worker.mjs",
 		"session-media-worker.mjs",
+		"session-catalog-worker.mjs",
+		"channels-worker.mjs",
 		"node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 		"node_modules/@earendil-works/pi-coding-agent/dist/core/export-html/template.html",
 	])
@@ -153,6 +191,7 @@ try {
 		(await run(process.execPath, [join(stage, "entry.mjs"), "check", "--root", join(work, "offline-check")]))
 			.stdout,
 	);
+	assert.equal(checked.sdkVersion, PI_SDK_VERSION, "Built runtime SDK version");
 	const asset = `percho-runtime-linux-${arch}.tar.gz`,
 		archive = join(work, asset);
 	await run("tar", [

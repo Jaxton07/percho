@@ -25,13 +25,13 @@
 
 ## Demo
 
-![Percho new-session page](docs/assets/img/chat_001.png)
+![Percho new-session page](docs/assets/img/chat_001-en.png)
 
-![Percho project and session sidebar](docs/assets/img/chat_002.png)
+![Percho project and session sidebar](docs/assets/img/chat_002-en.png)
 
-![Percho per-turn diff sidebar](docs/assets/img/chat_003.png)
+![Percho per-turn diff sidebar](docs/assets/img/chat_003-en.png)
 
-![UI plugins settings — the whale maid desk pet ships built in](docs/assets/img/percho_ui_plugins.png)
+![UI plugins settings — the whale maid desk pet ships built in](docs/assets/img/percho_ui_plugins-en.png)
 
 **Chat**
 
@@ -59,7 +59,7 @@ And for those who prefer a GUI over a TUI:
 - Unified error system — in-chat error cards with one-click retry, an auto-retry status line, and full-page renderer crash recovery
 - Solid session workspace — fork from assistant turns or selected context, recall your own message back into the composer, todo panel, per-turn diff sidebar, slash-command menu and @-file completion
 - Streaming markdown rendering, image previews, message copy
-- Agent-initiated image display — a built-in `show_image` tool lets the agent deliberately show you images inline (single or grouped), without turning every tool result into noise
+- Inline media — Markdown images, videos and audio appear directly in local and SSH conversations. Open an image at full size or play media in place.
 - Custom background image with adjustable overlay dimming, light/dark/system themes
 - Cross-device — monitor sessions from a phone or tablet browser via QR code; optionally enable remote prompts, stop generation, and allow-once/deny approval decisions
 
@@ -85,6 +85,18 @@ Prebuilt installers are published on the [Releases](https://github.com/Jaxton07/
 > Updates are checked in-app. On Windows they download and install there too (click download, then restart). On macOS the ad-hoc signed build cannot self-install, so the app jumps to the Releases page — and a freshly downloaded version will hit Gatekeeper once again. On Windows, click "More info" → "Run anyway" when SmartScreen appears.
 >
 > On Linux: make the AppImage executable before first launch (`chmod +x percho-linux-x86_64.AppImage`). On Ubuntu 22.04+/24.04+ and derivatives, install `libfuse2` first — AppImages mount via FUSE 2, which is no longer preinstalled. Linux builds download and install updates in-app.
+
+## Privacy & usage statistics
+
+Official and Beta builds send one anonymous heartbeat per day so we can count how many people use Percho. It contains only a random install ID (generated locally, unrelated to your account or device), the app version, release channel, OS and CPU architecture. It never includes conversations, prompts, files, paths, project names, model settings or keys. The server records the country Cloudflare attaches to the request but not your IP address.
+
+Turn it off in **Settings → General → Send anonymous usage statistics**, or set the environment variable `DO_NOT_TRACK=1`. The receiving server is a small Cloudflare Worker; its full source is in [`services/usage-worker`](services/usage-worker).
+
+## Community
+
+Join the Percho WeChat group to share tips, ask questions, and discuss ideas. Scan the QR code below with WeChat:
+
+<img src="docs/assets/img/percho-wechat-group.jpg" alt="Percho WeChat community group QR code" width="320">
 
 ## Development
 

@@ -15,22 +15,45 @@ export async function verifyDiffViewState(renderer, snapshot, round) {
 		assert(Date.now() < end, "Source focus did not settle");
 		await pause(50);
 	}
-	let previous = -1;
-	for (;;) {
-		const current = await renderer.eval("document.querySelector('[data-diff-scroll-root]').scrollTop");
-		if (Math.abs(current - previous) < 1) break;
-		assert(Date.now() < end, "Smooth focus did not settle");
-		previous = current;
+	// Focus consumption precedes virtual mounting/anchor restoration; await the visible outcome too.
+	while (
+		!(await renderer.eval(
+			`(()=>{const e=document.querySelector('[data-section-key="'+CSS.escape(${JSON.stringify(target)})+'"]'),root=document.querySelector('[data-diff-scroll-root]');if(!e||!root)return false;const a=e.getBoundingClientRect(),b=root.getBoundingClientRect();return a.bottom>b.top&&a.top<b.bottom&&__renderDiag.core.views.getState().bySession[__renderDiag.sid].scope==='all'})()`,
+		))
+	) {
+		assert(Date.now() < end, "Later source section must become visible outside latest scope");
+		await pause(50);
+	}
+	// A cleared focus just starts smooth scrolling. Initial scrollTop can remain
+	// zero for several frames before the target comes into view. Compare the
+	// actual, settled source position to its saved anchor before closing.
+	let previous;
+	let anchor;
+	while (!anchor) {
+		const sample = await renderer.eval(`(()=>{
+   const d=__renderDiag,root=document.querySelector('[data-diff-scroll-root]');
+   const saved=d.core.views.getState().bySession[d.sid].anchor;
+   if(!saved||!root)return null;
+   const card=root.querySelector('[data-view-key="'+CSS.escape(saved.key)+'"]');
+   if(!card)return null;
+   return {saved,top:root.scrollTop,offset:card.getBoundingClientRect().top-root.getBoundingClientRect().top};
+  })()`);
+		if (
+			sample &&
+			previous &&
+			sample.saved.key === previous.saved.key &&
+			Math.abs(sample.top - previous.top) < 1 &&
+			Math.abs(sample.offset - previous.offset) < 1 &&
+			Math.abs(sample.offset - sample.saved.offset) < 2 &&
+			Math.abs(sample.top - sample.saved.scrollTop) < 1
+		) {
+			anchor = sample.saved;
+			break;
+		}
+		assert(Date.now() < end, "Focused view must settle and capture its visible source anchor");
+		previous = sample;
 		await pause(150);
 	}
-	assert(
-		await renderer.eval(
-			`(()=>{const e=document.querySelector('[data-section-key="'+CSS.escape(${JSON.stringify(target)})+'"]'),root=document.querySelector('[data-diff-scroll-root]');if(!e||!root)return false;const a=e.getBoundingClientRect(),b=root.getBoundingClientRect();return a.bottom>b.top&&a.top<b.bottom&&__renderDiag.core.views.getState().bySession[__renderDiag.sid].scope==='all'})()`,
-		),
-		"Later source section must become visible outside latest scope",
-	);
-	const anchor = await renderer.eval("__renderDiag.core.views.getState().bySession[__renderDiag.sid].anchor");
-	assert(anchor, "Focused view must capture a source anchor");
 	await renderer.eval("__renderDiag.ui.getState().setDiffSidebarOpen(false)");
 	await pause(500);
 	assert.equal(

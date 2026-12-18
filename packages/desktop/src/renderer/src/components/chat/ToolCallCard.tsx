@@ -1,9 +1,11 @@
+import { ASK_USER_TOOL_NAME } from "@percho/shared";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { UIToolCall } from "../../stores/transcript";
 import { ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
+import { MemoryReceipt } from "./MemoryReceipt";
 import { displayName } from "./tool-label";
 
 export { displayName } from "./tool-label";
@@ -104,11 +106,29 @@ export function summarizeArgs(args: string): string {
 	return trimmed.length < args.length ? `${trimmed}…` : trimmed;
 }
 
+/** ask_user 折叠摘要：第一题短标签（多题附题数），参数未完整时不显示 */
+export function summarizeAskUserArgs(args: string, t: ReturnType<typeof useT>): string {
+	try {
+		const questions = (JSON.parse(args) as { questions?: Array<{ header?: unknown }> }).questions;
+		const header = questions?.[0]?.header;
+		if (typeof header !== "string") return "";
+		return questions && questions.length > 1
+			? t("tool.askUserSummary", { header, count: questions.length })
+			: header;
+	} catch {
+		return "";
+	}
+}
+
 /** 工具调用行：无边框、默认折叠；折叠态 = 工具名 + 执行对象（单行渐变截断），展开显示完整参数与结果 */
 export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolCall }) {
 	const t = useT();
+	const memory = tool.name === "memory_save" || tool.name === "memory_query";
 	const name = displayName(tool.name, t);
-	const summary = useMemo(() => summarizeArgs(tool.args), [tool.args]);
+	const summary = useMemo(
+		() => (tool.name === ASK_USER_TOOL_NAME ? summarizeAskUserArgs(tool.args, t) : summarizeArgs(tool.args)),
+		[tool.args, tool.name, t],
+	);
 	/** 内容是否超过一行（决定渐变 + 箭头是否贴行尾） */
 	const [overflowing, setOverflowing] = useState(false);
 	const textRef = useRef<HTMLSpanElement>(null);
@@ -133,7 +153,7 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 		};
 	}, [summary, name]);
 
-	// running 时工具名加高光扫过动画（与 MetaGroup 状态行同款光带渐变）
+	// 详情中的运行工具名沿用扫光；折叠组状态标题独立使用粒子动画。
 	const nameClass = `shrink-0 font-mono text-ui-13 font-semibold text-ink-dim transition-colors group-hover/row:text-ink${
 		tool.state === "running" ? " shimmer-sweep" : ""
 	}`;
@@ -149,7 +169,11 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 			summary={
 				<>
 					<span className={nameClass}>{name}</span>
-					{summary && (
+					{memory && <MemoryReceipt tool={tool} />}
+					{tool.name === "show_chart" && (
+						<span className="text-ui-12 text-ink-faint">{t(`tool.chart.${tool.state}`)}</span>
+					)}
+					{summary && tool.name !== "show_chart" && (
 						<span
 							ref={textRef}
 							className={overflowing ? `${summaryClass} min-w-0 flex-1` : `${summaryClass} shrink-0`}
@@ -177,7 +201,8 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 							<SelectableText text={tool.args} />
 						</pre>
 					)}
-					{tool.output && (
+					{memory && <MemoryReceipt tool={tool} details />}
+					{tool.output && (!memory || (tool.name === "memory_save" && tool.state === "error")) && (
 						<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-2 select-text">
 							<SelectableText text={tool.output} />
 						</pre>

@@ -112,16 +112,33 @@ declare module "@percho/plugin-api" {
 
 	export interface SubagentRunSummary {
 		changedFiles: Array<{ path: string; added: number; removed: number }>;
-		commands: Array<{ command: string; isError: boolean }>;
+		/** 旧记录可能没有 outcome。仅 succeeded 表示已确认成功。 */
+		commands: Array<{
+			command: string;
+			isError: boolean;
+			outcome?: "succeeded" | "failed" | "interrupted" | "unknown";
+		}>;
 		failedCommands: number;
 		durationMs: number;
 	}
 
 	export interface SubagentRunUi {
+		shortId?: string;
+		title?: string;
 		key: string;
 		agent: string;
 		task?: string;
-		status: "running" | "done" | "error" | "queued" | "aborted";
+		status:
+			| "running"
+			| "done"
+			| "error"
+			| "queued"
+			| "aborted"
+			| "starting"
+			| "cancelling"
+			| "interrupted"
+			| "waiting"
+			| "retrying";
 		summary?: SubagentRunSummary;
 		index?: number;
 		model?: string;
@@ -188,7 +205,7 @@ declare module "@percho/plugin-api" {
 		useUiStore: unknown;
 		useProjectsStore: unknown;
 		useSettingsStore: unknown;
-		/** 应用级 UI 偏好（ui-state.json 持久化）：barSessionsVisible / sidebarCollapsed / centerOrbEnabled 等 */
+		/** 应用级 UI 偏好（ui-state.json 持久化）：barSessionsVisible / sidebarCollapsed 等 */
 		useUiPreferencesStore: unknown;
 	};
 	// 具名便捷导出复用分组声明，不另写一套props/签名。

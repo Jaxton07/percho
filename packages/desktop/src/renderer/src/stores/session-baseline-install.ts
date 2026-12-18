@@ -1,9 +1,9 @@
-import type { SessionBaseline } from "@percho/shared";
+import { readLegacyCompactionPause, type SessionBaseline, syncSteeringUserMessages } from "@percho/shared";
 import { measureRendererSwitch } from "../lib/session-switch-probe";
 import { sessionDetailKeys } from "../lib/session-view-keys";
 import { finishSessionBaseline } from "./session-event-boundary";
 import { useSessionViewStore } from "./session-view";
-import { useTranscriptStore } from "./transcript";
+import { preserveErrorRetry, useTranscriptStore } from "./transcript";
 
 /** 历史和进行中轮次一同替换，之后按sequence重放读取期间的增量。 */
 export function installSessionBaseline(
@@ -20,13 +20,31 @@ export function installSessionBaseline(
 		useTranscriptStore.setState((state) => ({
 			bySession: {
 				...state.bySession,
-				[sessionId]: {
-					...baseline.transcript,
-					baselineRevision: (previous?.baselineRevision ?? 0) + 1,
-					phase: previous?.pendingPermissions.length ? "awaiting_permission" : baseline.transcript.phase,
-					pendingPermissions: previous?.pendingPermissions ?? [],
-					pendingDialogs: previous?.pendingDialogs ?? [],
-				},
+				[sessionId]: preserveErrorRetry(
+					previous,
+					syncSteeringUserMessages({
+						...baseline.transcript,
+						compactionPause: readLegacyCompactionPause(baseline.transcript.compactionPause),
+						channelWakePause:
+							baseline.channelWakePause !== undefined
+								? baseline.channelWakePause
+								: (baseline.transcript.channelWakePause ?? null),
+						// A snapshot start belongs to the server clock, not a live start observed here.
+						streaming: baseline.transcript.streaming
+							? {
+									...baseline.transcript.streaming,
+									tools: baseline.transcript.streaming.tools.map((tool) => ({
+										...tool,
+										startedAt: undefined,
+									})),
+								}
+							: null,
+						baselineRevision: (previous?.baselineRevision ?? 0) + 1,
+						phase: previous?.pendingPermissions.length ? "awaiting_permission" : baseline.transcript.phase,
+						pendingPermissions: previous?.pendingPermissions ?? [],
+						pendingDialogs: previous?.pendingDialogs ?? [],
+					}),
+				),
 			},
 		}));
 		land?.();

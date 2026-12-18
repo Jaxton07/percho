@@ -1,6 +1,6 @@
 FROM ubuntu:22.04
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils git util-linux libatomic1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils git util-linux libatomic1 ffmpeg && rm -rf /var/lib/apt/lists/*
 ARG NODE_VERSION=22.19.0
 RUN set -eu; case "$TARGETARCH" in arm64) node_arch=arm64 ;; amd64) node_arch=x64 ;; *) exit 1 ;; esac; \
     archive="node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \

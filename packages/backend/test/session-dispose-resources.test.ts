@@ -1,11 +1,11 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelSubscriptionRegistry } from "../src/channel-subscriptions";
 import { PermissionGate } from "../src/permissions/gate";
 import { PiBackend } from "../src/pi-backend";
+import type { SessionCatalog } from "../src/session/catalog";
 import { ExtensionDialogHost } from "../src/session/extension-dialog-host";
 import type { SessionHydrationGate } from "../src/session/hydration-gate";
 import { SessionMediaStore } from "../src/session/media-store";
@@ -18,22 +18,23 @@ const channelFactory = vi.hoisted(() => ({
 	options: undefined as
 		| undefined
 		| {
-				onSubscriptionsChanged: (id: string, topics: ReadonlySet<string>) => void;
+				onSnapshot: (id: string, entries: Array<{ topic: string; unread: number }>) => void;
+				onSessionCleanup: (cleanup: () => void) => void;
 				isSessionAlive: (id: string) => boolean;
 		  },
 }));
-// Intercept watcher construction only; the captured producer callbacks and all lifecycle state are real.
-vi.mock("../src/tools/channel-watch", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../src/tools/channel-watch")>()),
-	makeChannelWatchExtension: (options: NonNullable<typeof channelFactory.options>) => {
+// Intercept the channel extension only; callbacks and lifecycle state remain real.
+vi.mock("../src/tools/channels/extension", () => ({
+	makeChannelsExtension: (options: NonNullable<typeof channelFactory.options>) => {
 		channelFactory.options = options;
-		return () => {};
+		return { name: "channels", factory: () => {} };
 	},
 }));
 
 interface Internals {
 	buildExtensionFactories(cwd: string, confirm: undefined, modeRef: RegisteredSession["modeRef"]): unknown[];
 	registry: SessionRegistry;
+	sessionCatalog?: SessionCatalog;
 	sourceSnapshots: SessionSourceSnapshots;
 	media: SessionMediaStore;
 	historyGate: SessionHydrationGate;
@@ -46,17 +47,43 @@ interface Internals {
 }
 const backends: PiBackend[] = [];
 const pendingResourceCleanup: Array<() => void> = [];
-afterEach(() => {
-	for (const backend of backends.splice(0)) backend.dispose();
+const fixtureRoot = join(
+	import.meta.dirname,
+	"../../../.local/tmp/session-archive-catalog/final-dispose-fixture",
+);
+let directory: string;
+beforeEach(() => {
+	mkdirSync(fixtureRoot, { recursive: true });
+	directory = mkdtempSync(join(fixtureRoot, "case-"));
+	const agentDir = join(directory, "agent");
+	mkdirSync(join(agentDir, "sessions"), { recursive: true });
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+});
+afterEach(async () => {
 	// Assertions may fail before a deferred release; settle retained resource timers independently.
 	for (const cleanup of pendingResourceCleanup.splice(0)) cleanup();
+	for (const backend of backends.splice(0)) {
+		await (backend as unknown as Internals).sessionCatalog?.dispose();
+		backend.dispose();
+	}
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+	rmSync(directory, { recursive: true, force: true });
 });
+function sessionFile(fixture: ReturnType<typeof setup>, id: string) {
+	const project = join(directory, "agent", "sessions", "project");
+	mkdirSync(project, { recursive: true });
+	const file = join(project, "session.jsonl");
+	writeFileSync(
+		file,
+		`${JSON.stringify({ type: "session", id, cwd: fixture.entry.cwd, timestamp: new Date().toISOString() })}\n`,
+	);
+	vi.spyOn(fixture.entry.session.sessionManager, "getSessionFile").mockReturnValue(file);
+	return file;
+}
 function setup(id: string, shutdown: () => Promise<void> = async () => {}) {
 	const backend = new PiBackend({
-		sessionMediaStore: new SessionMediaStore(
-			join(import.meta.dirname, "../../../.local/tmp/session-dispose-resources/media"),
-		),
+		sessionMediaStore: new SessionMediaStore(join(directory, "media")),
 		projectTrust: false,
 		permissionGates: false,
 		subagentPreferBuiltin: false,
@@ -101,23 +128,24 @@ function setup(id: string, shutdown: () => Promise<void> = async () => {}) {
 		}),
 		gate,
 		dialogs,
-		cwd: "/isolated/fixture",
+		cwd: directory,
 		modeRef: { current: "default" },
 	} as unknown as RegisteredSession;
 	internal.registry.add(entry);
 	internal.sourceSnapshots.capture(entry, { sessionId: id, branch: () => [], entries: () => [] });
 	internal.media.openOwner(id, entry.modeRef);
 	const mediaLease = internal.media.lease(id, () => true);
+	channelFactory.options = undefined;
 	internal.buildExtensionFactories(entry.cwd, undefined, entry.modeRef);
 	const producer = channelFactory.options;
-	if (!producer) throw Error("watcher producer callbacks not captured");
+	if (!producer) throw Error("channel producer callbacks not captured");
 	internal.channelSubs.noteSessionOpened(id);
 	internal.channelSubs.report(id, new Set(["topic"]));
 	internal.eventRates.tick(id);
 	const watcher = vi.fn(() => {
 		order.push("watcher");
 	});
-	internal.channelWatchCleanups.set(entry.modeRef, watcher);
+	producer.onSessionCleanup(watcher);
 	// Real pending resources; cancel/dispose must settle them rather than merely call spies.
 	const permission = gate.confirm("Approval", "fixture operation");
 	const dialog = dialogs.ask("confirm", { title: "Dialog", message: "fixture" }, { timeout: 60000 });
@@ -169,7 +197,7 @@ function assertAuxiliaryReleased(fixture: ReturnType<typeof setup>, id: string) 
 	expect(fixture.sdkEvents.listenerCount("event")).toBe(0);
 	expect(internal.channelWatchCleanups.has(entry.modeRef)).toBe(false);
 	expect(internal.eventRates.snapshot().has(id)).toBe(false);
-	expect(internal.channelSubs.snapshot(id)).toMatchObject({ live: false, topics: [] });
+	expect(internal.channelSubs.snapshot(id)).toMatchObject({ live: false, topics: ["topic"] });
 	expect(
 		internal.streamGuard.inspect(id, {
 			type: "message_update",
@@ -277,12 +305,12 @@ describe("registered session lifetime uses real pending resources and auxiliary 
 			expect(await fixture.permission).toBe(false);
 			expect(await fixture.dialog).toBe(false);
 			expect(await fixture.history).toBe(false);
-			fixture.producer.onSubscriptionsChanged("quit", new Set());
+			fixture.producer.onSnapshot("quit", []);
 			expect(fixture.producer.isSessionAlive("quit")).toBe(false);
 			expect(fixture.internal.channelSubs.snapshot("quit")).toMatchObject({
 				generation,
 				live: false,
-				topics: [],
+				topics: ["topic"],
 			});
 			fixture.backend.dispose();
 			for (const spy of [
@@ -392,7 +420,7 @@ describe("registered session lifetime uses real pending resources and auxiliary 
 			expect(await fixture.permission).toBe(false);
 			expect(await fixture.dialog).toBe(false);
 			expect(await fixture.history).toBe(false);
-			expect(internal.channelSubs.snapshot(`aux-${path}`)).toMatchObject({ live: false, topics: [] });
+			expect(internal.channelSubs.snapshot(`aux-${path}`)).toMatchObject({ live: false, topics: ["topic"] });
 			expect(internal.eventRates.snapshot().has(`aux-${path}`)).toBe(false);
 		},
 	);
@@ -400,11 +428,11 @@ describe("registered session lifetime uses real pending resources and auxiliary 
 		const fixture = setup("reopen");
 		const before = fixture.internal.channelSubs.snapshot("reopen");
 		await fixture.backend.closeSession("reopen");
-		fixture.producer.onSubscriptionsChanged("reopen", new Set());
+		fixture.producer.onSnapshot("reopen", []);
 		expect(fixture.internal.channelSubs.snapshot("reopen")).toMatchObject({
 			generation: before.generation,
 			live: false,
-			topics: [],
+			topics: ["topic"],
 		});
 		const next = {
 			...fixture.entry,
@@ -418,7 +446,7 @@ describe("registered session lifetime uses real pending resources and auxiliary 
 		fixture.internal.channelSubs.noteSessionOpened("reopen");
 		fixture.internal.channelSubs.report("reopen", new Set(["new"]));
 		const current = fixture.internal.channelSubs.snapshot("reopen");
-		fixture.producer.onSubscriptionsChanged("reopen", new Set(["late-old"]));
+		fixture.producer.onSnapshot("reopen", [{ topic: "late-old", unread: 0 }]);
 		expect(fixture.producer.isSessionAlive("reopen")).toBe(false);
 		expect(fixture.internal.channelSubs.snapshot("reopen")).toEqual(current);
 		expect(current.generation).toBeGreaterThan(before.generation);
@@ -430,12 +458,10 @@ describe("normal disposal errors and overlapping entry ownership", () => {
 	it.each(["SDK", "entry", "trace"])(
 		"%s failure preserves first error identity, cleans tail and prevents delete unlink",
 		async (stage) => {
-			const directory = mkdtempSync(join(tmpdir(), "dispose-error-")),
-				file = join(directory, "session.jsonl");
 			const failure = Error(`${stage} first`),
 				later = Error("later trace error");
 			const fixture = setup(`error-${stage}`);
-			writeFileSync(file, "fixture");
+			const file = sessionFile(fixture, `error-${stage}`);
 			const stop = vi.spyOn(fixture.internal.traces, "stop");
 			if (stage === "SDK")
 				vi.mocked(fixture.entry.session.dispose).mockImplementation(() => {
@@ -447,26 +473,22 @@ describe("normal disposal errors and overlapping entry ownership", () => {
 					throw failure;
 				});
 			stop.mockRejectedValue(stage === "trace" ? failure : later);
-			try {
-				const close = fixture.backend.closeSession(`error-${stage}`),
-					deletion = fixture.backend.deleteSession(`error-${stage}`, file);
-				await Promise.all([expect(close).rejects.toBe(failure), expect(deletion).rejects.toBe(failure)]);
-				expect(existsSync(file)).toBe(true);
-				assertAuxiliaryReleased(fixture, `error-${stage}`);
-				expect(await fixture.permission).toBe(false);
-				expect(await fixture.dialog).toBe(false);
-				expect(await fixture.history).toBe(false);
-				for (const spy of [
-					fixture.entry.session.dispose,
-					fixture.entry.unsubscribe,
-					fixture.gateDispose,
-					fixture.dialogDispose,
-					stop,
-				])
-					expect(spy).toHaveBeenCalledOnce();
-			} finally {
-				rmSync(directory, { recursive: true, force: true });
-			}
+			const close = fixture.backend.closeSession(`error-${stage}`),
+				deletion = fixture.backend.deleteSession(`error-${stage}`, file);
+			await Promise.all([expect(close).rejects.toBe(failure), expect(deletion).rejects.toBe(failure)]);
+			expect(existsSync(file)).toBe(true);
+			assertAuxiliaryReleased(fixture, `error-${stage}`);
+			expect(await fixture.permission).toBe(false);
+			expect(await fixture.dialog).toBe(false);
+			expect(await fixture.history).toBe(false);
+			for (const spy of [
+				fixture.entry.session.dispose,
+				fixture.entry.unsubscribe,
+				fixture.gateDispose,
+				fixture.dialogDispose,
+				stop,
+			])
+				expect(spy).toHaveBeenCalledOnce();
 		},
 	);
 	it.each(["close", "delete"])(
@@ -481,9 +503,7 @@ describe("normal disposal errors and overlapping entry ownership", () => {
 						releaseShutdown = resolve;
 					}),
 			);
-			const directory = mkdtempSync(join(tmpdir(), "dispose-overlap-")),
-				file = join(directory, "session.jsonl");
-			writeFileSync(file, "fixture");
+			const file = sessionFile(fixture, `overlap-${secondAction}`);
 			const channel = vi.spyOn(fixture.internal.channelSubs, "dispose");
 			const traceCompleted = new Promise<void>((resolve) => {
 				releaseTrace = resolve;
@@ -531,7 +551,6 @@ describe("normal disposal errors and overlapping entry ownership", () => {
 				releaseShutdown();
 				releaseTrace();
 				await Promise.allSettled([first, second]);
-				rmSync(directory, { recursive: true, force: true });
 			}
 		},
 	);
@@ -701,6 +720,39 @@ describe("registry owns entry release, not SDK lifetime on delete", () => {
 });
 
 describe("irreversible remote shutdown", () => {
+	it("waits for the real catalog worker to release its SQLite database before shutdown resolves", async () => {
+		const { backend } = setup("catalog-stop");
+		const catalog = backend.getSessionCatalog();
+		await catalog.projects();
+		const dispose = catalog.dispose.bind(catalog);
+		let stopped = false,
+			closing: Promise<void> | undefined;
+		vi.spyOn(catalog, "dispose").mockImplementation(() => {
+			closing = dispose().then(() => {
+				stopped = true;
+			});
+			return closing;
+		});
+		try {
+			await backend.shutdown();
+			expect(stopped).toBe(true);
+		} finally {
+			await closing;
+		}
+	});
+	it("reports a catalog close failure after releasing the remaining backend resources", async () => {
+		const { backend, internal, entry } = setup("catalog-failed-stop");
+		const dispose = vi
+			.spyOn(backend.getSessionCatalog(), "dispose")
+			.mockRejectedValue(new Error("Catalog close failed"));
+		try {
+			await expect(backend.shutdown()).rejects.toThrow("did not complete cleanly");
+			expect(entry.session.dispose).toHaveBeenCalledOnce();
+			expect(internal.registry.list()).toEqual([]);
+		} finally {
+			dispose.mockRestore();
+		}
+	});
 	it("cancels pending work, fences channel wakeups and awaits shutdown before invalidating SDK context", async () => {
 		let finish!: () => void;
 		const waiting = new Promise<void>((resolve) => {
@@ -777,6 +829,7 @@ it("stopping also cancels a dialog opened while a session is still being constru
 		dispose = vi.fn();
 	const session = {
 		sessionId: "constructing",
+		agent: {},
 		setCompactionPolicy: vi.fn(),
 		bindExtensions: async ({ uiContext }: { uiContext: { input: (title: string) => Promise<unknown> } }) => {
 			entered();

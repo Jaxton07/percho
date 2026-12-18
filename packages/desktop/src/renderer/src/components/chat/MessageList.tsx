@@ -3,7 +3,9 @@ import {
 	type ChatRow,
 	deriveTurnChanges,
 	deriveTurnTimings,
-	isAgentWorking,
+	type ScheduleRun,
+	truncateDetail,
+	type UIMessage,
 } from "@percho/shared";
 import {
 	type CSSProperties,
@@ -16,22 +18,27 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { useT } from "../../i18n";
+import { useShallow } from "zustand/react/shallow";
+import { useI18nStore, useT } from "../../i18n";
+import { formatScheduledTime } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { Slot } from "../../plugins/Slot";
 import { UI_SLOTS } from "../../plugins/slots";
-import { historyOpenEpoch, reloadSessionHistory } from "../../stores/session-history";
+import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
+import { isSessionSynchronizing } from "../../stores/session-event-boundary";
+import { historyOpenEpoch } from "../../stores/session-history";
 import {
 	loadHistoryThrough,
 	loadOlderHistory,
 	loadSessionNavigation,
 } from "../../stores/session-history-paging";
-import { useSessionsStore } from "../../stores/sessions";
+import { onConversationSend, sessionReadingPositions } from "../../stores/session-reading-position";
+import { reloadSessionHistory, useSessionsStore } from "../../stores/sessions";
+import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionViewContext } from "../ui/DeferredDetails";
-import { CenterOrb } from "./CenterOrb";
-import { CompactionPauseNote } from "./CompactionPauseNote";
+import { ErrorCard } from "./ErrorCard";
 import { HistoryImageRootProvider } from "./history-image/history-image-root";
 import { thumbnailService } from "./history-image/history-image-service";
 import { MessageItem } from "./MessageItem";
@@ -39,15 +46,16 @@ import { MessageRail } from "./MessageRail";
 import { MetaGroup } from "./MetaGroup";
 import { type RailNode, railNodes, turnsInView } from "./message-rail";
 import { RetryNote } from "./RetryNote";
+import { captureReadingAnchors, estimateReadingAnchor, resolveReadingAnchor } from "./reading-anchor";
 import { type RowKind, RowPositions } from "./row-positions";
 import { SelectionToolbar } from "./SelectionToolbar";
+import { SessionModelDiagnostic } from "./SessionModelDiagnostic";
 import { SubagentRunCard } from "./SubagentRunCard";
 import { scrollIntentIsCurrent } from "./scroll-intent";
 import { TurnDiffChip } from "./TurnDiffChip";
 import { useNativeSelectionRange } from "./use-native-selection-range";
 import { restoreRowAnchor, useRowGeometry } from "./use-row-geometry";
-import { useShownWorking } from "./use-shown-working";
-import { windowFor } from "./virtual-window";
+import { windowFor, windowsWithSelection } from "./virtual-window";
 
 /** 距底 ≤ 此值视为「在底部」，自动恢复跟随 */
 const BOTTOM_THRESHOLD = 48;
@@ -57,6 +65,31 @@ const ROW_GAP = 24;
 const HISTORY_TRIGGER_PX = 1000;
 /** 跳转目标落在视口顶下方的距离 */
 const JUMP_OFFSET = 12;
+
+function visibleTurns(
+	positions: RowPositions,
+	nodes: readonly RailNode[],
+	viewport: { top: number; height: number },
+) {
+	const top = Math.max(0, viewport.top);
+	// 顶部判定线略过跳转偏移，保证跳转到的轮次位于高亮范围内。
+	return turnsInView(
+		nodes,
+		positions.indexAt(top + JUMP_OFFSET + 4),
+		positions.indexAt(top + viewport.height - 1),
+	);
+}
+
+function ScheduledRunMarker({ run, zone }: { run: ScheduleRun; zone?: string }) {
+	const t = useT();
+	const language = useI18nStore((s) => s.language);
+	const when = formatScheduledTime(run.startedAt ?? run.dueAt, zone ?? "UTC", language);
+	return (
+		<p data-scheduled-run-id={run.id} className="mb-2 text-center text-ui-12 text-ink-dim">
+			{t(`scheduledTasks.${run.trigger}`)} · {when} · {t(`scheduledTasks.${run.status}`)}
+		</p>
+	);
+}
 
 const rowKind = (row: ChatRow): RowKind =>
 	row.kind === "message"
@@ -76,29 +109,51 @@ const rowKind = (row: ChatRow): RowKind =>
  * 合并规则：assistant 消息的思考/工具全部并入一个折叠组，正文（text）是边界。
  *
  * 底部跟随：ResizeObserver 监听内容/容器尺寸，跟随中即时贴底；仅「向上滚动」脱离跟随，
- * 回到底部恢复；用户发出新消息与切换会话时强制回底。
+ * 主动回到底部或发送恢复跟随；切换会话和重装历史都尊重该会话的阅读位置。
  *
  * 有界渲染（#110）：只渲染视口和附近行，其余用上下占位撑出高度；120 行是常态预算，
  * 超大视口可超过预算。行高按 key 缓存，未测行用估算，位置查询走前缀树。
  * 锚定仍交给浏览器原生滚动锚定（占位不参与选锚，见下），视口上方行的异步定型（Monaco、图片）
  * 与窗口移动都由它补偿；顶部前插及测量失效使用实际偏移补差。
  */
-export function MessageList() {
+export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {}) {
 	const t = useT();
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
-	const transcript = useTranscriptStore((s) => selectTranscript(s, activeSessionId));
+	const runs = useScheduledTasksStore((s) => s.snapshot.runs);
+	const plans = useScheduledTasksStore((s) => s.snapshot.plans);
+	const runMarkers = useMemo(() => {
+		const zones = new Map(plans.map((plan) => [plan.id, plan.timeZone]));
+		const byEntry = new Map<string, ScheduleRun[]>();
+		const byTime = new Map<number, ScheduleRun[]>();
+		for (const run of runs) {
+			if (run.session?.sessionId !== activeSessionId) continue;
+			if (run.entryId) byEntry.set(run.entryId, [...(byEntry.get(run.entryId) ?? []), run]);
+			if (run.messageTimestamp !== undefined)
+				byTime.set(run.messageTimestamp, [...(byTime.get(run.messageTimestamp) ?? []), run]);
+		}
+		return {
+			zones,
+			forMessage: (message: Extract<UIMessage, { kind: "user" }>) => {
+				const exact = message.entryId ? byEntry.get(message.entryId) : undefined;
+				const approximate = byTime.get(message.timestamp)?.filter((run) => !message.entryId || !run.entryId);
+				return [...(exact ?? []), ...(approximate ?? [])];
+			},
+		};
+	}, [activeSessionId, runs, plans]);
+	const transcript = useTranscriptStore(
+		useShallow((state) => {
+			// Full activity belongs to the task panel; history only needs its own display fields.
+			const { subagents: _subagents, ...display } = selectTranscript(state, activeSessionId);
+			return display;
+		}),
+	);
 	const streaming = transcript.streaming;
 	const historyGeneration = transcript.history?.generation ?? transcript.baselineRevision;
-	const agentWorking = isAgentWorking(transcript);
+	const historyError = transcript.historyFetch?.error ?? transcript.historyLoadError;
+	const historyTooLarge = historyError?.includes("HISTORY_PAGE_TOO_LARGE") ?? false;
 
-	const centerOrbEnabled = useUiPreferencesStore((s) => s.centerOrbEnabled);
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
 	const uiFontSize = useUiPreferencesStore((s) => s.uiFontSize);
-	const shownWorking = useShownWorking(
-		agentWorking,
-		transcript.compacting || Boolean(streaming?.text) || !transcript.agentActive,
-		activeSessionId,
-	);
 
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
@@ -120,21 +175,41 @@ export function MessageList() {
 		  }
 	>({ kind: "following", sequence: 0 });
 	const jumpCleanupRef = useRef<(() => void) | null>(null);
+	const afterPageCommit = useRef<(() => void) | null>(null);
 	const bottomCleanupRef = useRef<(() => void) | null>(null);
 	const followingRef = useRef(true);
 	const [following, setFollowing] = useState(true);
 	const lastScrollTopRef = useRef(0);
 	const lastRemainingRef = useRef(0);
+	const scrollInput = useRef(false);
+	const needsReadingSnapshot = useRef(false);
+	const [restoring, setRestoring] = useState(false);
+	const restoreDeferred = useRef(false);
+	const requestedRun = useRef<{
+		id: string;
+		sessionId: string;
+		opening: number;
+		generation: typeof historyGeneration;
+		handled: boolean;
+	} | null>(null);
+	const supersedeScheduledJump = useCallback(() => {
+		if (requestedRun.current?.sessionId === activeSessionId) requestedRun.current.handled = true;
+	}, [activeSessionId]);
 
 	const updateFollowing = useCallback((value: boolean) => {
+		if (followingRef.current === value) return;
 		followingRef.current = value;
 		setFollowing(value);
 	}, []);
 
 	const cancelIntent = useCallback(
-		(kind: "following" | "reading") => {
+		(kind: "following" | "reading", supersede = true) => {
+			if (supersede) supersedeScheduledJump();
 			const previous = intentRef.current;
 			intentRef.current = { kind, sequence: previous.sequence + 1 };
+			setRestoring(false);
+			restoreDeferred.current = false;
+			afterPageCommit.current = null;
 			jumpCleanupRef.current?.();
 			jumpCleanupRef.current = null;
 			const wasBottomScrolling = bottomCleanupRef.current !== null;
@@ -145,16 +220,11 @@ export function MessageList() {
 			}
 			updateFollowing(kind === "following");
 		},
-		[updateFollowing],
+		[supersedeScheduledJump, updateFollowing],
 	);
 
 	// Session ids are environment-qualified. Epoch also rejects close/reopen of the same id.
 	const opening = activeSessionId ? historyOpenEpoch(activeSessionId) : 0;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each identity change invalidates pending work
-	useLayoutEffect(() => {
-		cancelIntent("following");
-		return () => cancelIntent("reading");
-	}, [activeSessionId, opening, historyGeneration, cancelIntent]);
 
 	const pinToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
 		const el = scrollRef.current;
@@ -173,27 +243,35 @@ export function MessageList() {
 		el.scrollTo({ top: el.scrollHeight, behavior });
 	}, []);
 
-	const lastMessage = transcript.messages[transcript.messages.length - 1];
-	const lastUserMessageId = lastMessage?.kind === "user" ? lastMessage.id : null;
-	useEffect(() => {
-		if (!lastUserMessageId) return;
-		cancelIntent("following");
-		pinToBottom();
-	}, [lastUserMessageId, pinToBottom, cancelIntent]);
+	const followLatest = useCallback(
+		(supersede = true) => {
+			scrollInput.current = false;
+			needsReadingSnapshot.current = false;
+			cancelIntent("following", supersede);
+			if (activeSessionId) sessionReadingPositions.delete(activeSessionId);
+		},
+		[activeSessionId, cancelIntent],
+	);
+	useLayoutEffect(
+		() =>
+			onConversationSend((sessionId) => {
+				if (sessionId !== activeSessionId || scrollRef.current?.closest("[inert]")) return;
+				followLatest();
+				pinToBottom();
+			}),
+		[activeSessionId, followLatest, pinToBottom],
+	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是刻意的重跑触发器
 	useEffect(() => {
 		thumbnailService().cancelView();
 	}, [activeSessionId]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 是刻意的重跑触发器（切换会话时重新贴底）
-	useEffect(() => {
-		updateFollowing(true);
-		pinToBottom();
-	}, [activeSessionId, historyGeneration, pinToBottom, updateFollowing]);
-
 	const handleSummaryToggle = (e: MouseEvent) => {
-		if (e.target instanceof Element && e.target.closest("summary")) cancelIntent("reading");
+		if (!(e.target instanceof Element && e.target.closest("summary"))) return;
+		cancelIntent("reading");
+		needsReadingSnapshot.current = true;
+		rememberReading();
 	};
 
 	const turnChanges = useMemo(() => deriveTurnChanges(transcript.messages), [transcript.messages]);
@@ -283,20 +361,25 @@ export function MessageList() {
 			: -1;
 	const start = Math.min(
 		normalWindow.start,
-		selectionRange?.start ?? normalWindow.start,
 		anchorIndex >= 0 ? anchorIndex : normalWindow.start,
 		geometryAnchorIndex >= 0 ? geometryAnchorIndex : normalWindow.start,
 	);
 	const end = Math.max(
 		normalWindow.end,
-		selectionRange?.end ?? normalWindow.end,
 		anchorIndex >= 0 ? anchorIndex + 1 : normalWindow.end,
 		geometryAnchorIndex >= 0 ? geometryAnchorIndex + 1 : normalWindow.end,
 	);
-	const topSpacer = positions.offsetOf(start);
+	const ranges = windowsWithSelection({ start, end }, selectionRange);
+	const rendered = ranges.flatMap(({ start: from, end: to }, index) => {
+		const previous = ranges[index - 1]?.end ?? 0;
+		const height = positions.offsetOf(from) - positions.offsetOf(previous) - ROW_GAP;
+		const items: (ChatRow | { kind: "spacer"; height: number; key: string })[] = rows.slice(from, to);
+		if (from > previous) items.unshift({ kind: "spacer", height, key: `gap-${from}` });
+		return items;
+	});
+	const last = ranges.at(-1)?.end ?? 0;
 	const bottomSpacer =
-		end > 0 && end < rows.length ? positions.total() - positions.offsetOf(end) + ROW_GAP : 0;
-	const rendered = rows.slice(start, end);
+		last > 0 && last < rows.length ? positions.total() - positions.offsetOf(last) + ROW_GAP : 0;
 	const windowRef = useRef({ start, end });
 	windowRef.current = normalWindow;
 	void layoutTick;
@@ -306,6 +389,34 @@ export function MessageList() {
 		const content = contentRef.current;
 		return content ? content.offsetTop + Number.parseFloat(getComputedStyle(content).paddingTop) : 0;
 	}, []);
+	const messagesById = useMemo(
+		() => new Map(transcript.messages.map((message) => [message.id, message])),
+		[transcript.messages],
+	);
+	const projection = { rows, positions, messagesById };
+	const rememberReading = (estimateIfUnpainted = false) => {
+		const scroll = scrollRef.current;
+		const content = contentRef.current;
+		if (
+			!needsReadingSnapshot.current ||
+			!scroll ||
+			!content ||
+			!activeSessionId ||
+			intentRef.current.kind !== "reading" ||
+			restoreDeferred.current
+		)
+			return;
+		const anchors = captureReadingAnchors(content, scroll, projection);
+		if (anchors.length) needsReadingSnapshot.current = false;
+		else if (estimateIfUnpainted) {
+			const anchor = estimateReadingAnchor(projection, scroll.scrollTop - rowTop());
+			if (anchor) anchors.push(anchor);
+		}
+		if (anchors.length)
+			sessionReadingPositions.set(activeSessionId, { anchors, generation: historyGeneration });
+	};
+	const rememberReadingRef = useRef(rememberReading);
+	rememberReadingRef.current = rememberReading;
 	const scheduleRef = useRef(0);
 	/** 滚动/尺寸变化合并到一帧：读视口 → 必要时触发重渲染（区间变化才 setState） */
 	const scheduleLayout = useCallback(() => {
@@ -320,9 +431,14 @@ export function MessageList() {
 			// 跳转对齐期间由 alignJump 自己推进窗口，这里不重算（否则两边互相覆盖）
 			if (intentRef.current.kind === "jump" && intentRef.current.phase === "aligning") return;
 			const next = windowFor(positions, viewportRef.current.top, el.clientHeight, followingRef.current);
-			if (next.start !== windowRef.current.start || next.end !== windowRef.current.end)
+			if (next.start !== windowRef.current.start || next.end !== windowRef.current.end) {
 				setLayoutTick((n) => n + 1);
-			setRailTick((n) => n + 1);
+				return;
+			}
+			rememberReadingRef.current();
+			const { nodes, inView } = railKeys.current;
+			const turns = visibleTurns(positions, nodes, viewportRef.current);
+			if (turns?.from !== inView?.from || turns?.to !== inView?.to) setRailTick((n) => n + 1);
 		});
 	}, [positions, rowTop]);
 	// 取消时必须清零：StrictMode 会卸载再挂载，残留的帧 id 会让 scheduleLayout 永远提前返回
@@ -357,6 +473,7 @@ export function MessageList() {
 			geometryAnchorRef.current = key ? { key, owner: positions } : null;
 		},
 		() => intentRef.current.kind === "reading",
+		selectionRange ? `${selectionRange.start}:${selectionRange.end}` : undefined,
 	);
 
 	// 首次进入/切会话：窗口按「跟随=锁尾」计算；首帧后读真实视口
@@ -374,21 +491,26 @@ export function MessageList() {
 			(!retry && transcript.historyFetch?.error)
 		)
 			return;
+		if (retry && restoreDeferred.current) {
+			restorePosition();
+			return;
+		}
 		updateFollowing(false);
 		void loadOlderHistory(activeSessionId, captureAnchor);
 	};
 	const reloadHistory = (full = false) => {
 		if (!activeSessionId) return;
 		const sessionId = activeSessionId;
-		void reloadSessionHistory(
-			sessionId,
-			() => useSessionsStore.getState().sessions.some((session) => session.sessionId === sessionId),
-			full,
-		);
+		void reloadSessionHistory(sessionId, full);
 	};
 	// 前插的行在视口上方：浏览器原生锚定补偿；scrollTop===0 时 Chromium 不调整，这里按首个可见行补差
 	const captureAnchor = () => {
-		if (followingRef.current || intentRef.current.kind === "jump") return;
+		if (
+			followingRef.current ||
+			intentRef.current.kind === "jump" ||
+			useSessionsStore.getState().activeSessionId !== activeSessionId
+		)
+			return;
 		const el = scrollRef.current;
 		const content = contentRef.current;
 		if (!el || !content) return;
@@ -424,15 +546,31 @@ export function MessageList() {
 		// 跳转进行中（含按需加载历史的等待期）：不能因为「此刻还在底部」重新打开跟随，
 		// 否则 ResizeObserver 会把前插的历史里的跳转拉回底部（实测重型会话点未加载节点不动）
 		if (intentRef.current.kind !== "jump" && geometryAnchorRef.current?.owner !== positions) {
-			if (atBottom) updateFollowing(true);
-			else if (upward) updateFollowing(false);
-			intentRef.current = {
-				kind: atBottom ? "following" : followingRef.current ? "following" : "reading",
-				sequence: intentRef.current.sequence,
-			};
+			const previousExtent = lastScrollTopRef.current + lastRemainingRef.current;
+			if (
+				atBottom &&
+				scrollInput.current &&
+				el.scrollTop > lastScrollTopRef.current &&
+				Math.abs(el.scrollTop + remaining - previousExtent) <= 1
+			) {
+				followLatest();
+			} else if (upward && !restoreDeferred.current) {
+				updateFollowing(false);
+				intentRef.current = { kind: "reading", sequence: intentRef.current.sequence };
+			}
+		}
+		if (
+			scrollInput.current &&
+			el.scrollTop !== lastScrollTopRef.current &&
+			intentRef.current.kind === "reading"
+		) {
+			supersedeScheduledJump();
+			needsReadingSnapshot.current = true;
+			intentRef.current.sequence++;
 		}
 		lastScrollTopRef.current = el.scrollTop;
 		lastRemainingRef.current = remaining;
+		rememberReading(true);
 		scheduleLayout();
 		// 触顶 = 真实滚动位置离「已加载第 0 行」很近。第 0 行的位置 = 内容列顶 + 0，不受窗口影响；
 		// 不用「窗口 start===0」，它在下一帧才更新，连续滚轮时一直是旧值（实测停在 scrollTop 0 却不翻页）
@@ -444,27 +582,30 @@ export function MessageList() {
 
 	// —— Minimap ——
 	const [navigationEntries, setNavigationEntries] = useState<Parameters<typeof railNodes>[1]>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 会话/历史代次变化才重取全历史索引
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the lightweight turn index is scoped to the installed history
+	const readNavigation = useMemo(() => {
+		let read: ReturnType<typeof loadSessionNavigation> | undefined;
+		return () => {
+			if (!activeSessionId) return Promise.resolve(null);
+			read ??= loadSessionNavigation(activeSessionId);
+			return read;
+		};
+	}, [activeSessionId, opening, historyGeneration]);
 	useEffect(() => {
 		setNavigationEntries(null);
 		if (!activeSessionId || !transcript.history?.hasOlder) return;
 		let live = true;
-		void loadSessionNavigation(activeSessionId).then((result) => {
+		void readNavigation().then((result) => {
 			if (live) setNavigationEntries(result?.entries ?? null);
 		});
 		return () => {
 			live = false;
 		};
-	}, [activeSessionId, historyGeneration]);
+	}, [activeSessionId, readNavigation, transcript.history?.hasOlder]);
 	const nodes = useMemo(() => railNodes(rows, navigationEntries), [rows, navigationEntries]);
 	const [railTick, setRailTick] = useState(0);
 	void railTick;
-	const viewTop = Math.max(0, viewportRef.current.top);
-	// 视口内的轮次：由位置索引二分得到视口首末行，再映射到轮次（不依赖历史 DOM 是否挂载）。
-	// 顶部判定线略过跳转偏移：跳到某轮后它的顶边在 12px，应算作在视口内的第一轮
-	const firstVisible = positions.indexAt(viewTop + JUMP_OFFSET + 4);
-	const lastVisible = positions.indexAt(viewTop + viewportRef.current.height - 1);
-	const turns = turnsInView(nodes, firstVisible, lastVisible);
+	const turns = visibleTurns(positions, nodes, viewportRef.current);
 	const inViewFrom = turns?.from ?? -1;
 	const inViewTo = turns?.to ?? -1;
 	const inView = useMemo(
@@ -472,9 +613,20 @@ export function MessageList() {
 		[inViewFrom, inViewTo],
 	);
 
-	const jumpToNode = (node: RailNode, behavior: ScrollBehavior = "instant") => {
+	const positionContent = (
+		behavior: ScrollBehavior,
+		restore: boolean,
+		resolve: (request: {
+			start: (key: string, offset: number) => void;
+			finish: () => void;
+			isCurrent: () => boolean;
+		}) => void,
+		onAligned?: () => void,
+	) => {
 		if (!activeSessionId) return;
-		cancelIntent("reading");
+		scrollInput.current = false;
+		cancelIntent("reading", false);
+		if (restore) setRestoring(true);
 		const intent = {
 			kind: "jump" as const,
 			sequence: intentRef.current.sequence + 1,
@@ -499,6 +651,7 @@ export function MessageList() {
 			},
 		);
 		let frame = 0;
+		let offset = JUMP_OFFSET;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let listening: HTMLElement | null = null;
 		const cleanup = () => {
@@ -512,6 +665,7 @@ export function MessageList() {
 			cleanup();
 			jumpCleanupRef.current = null;
 			intentRef.current = { kind: "reading", sequence: intent.sequence };
+			setRestoring(false);
 			scheduleLayout();
 		};
 		const queue = () => {
@@ -532,7 +686,9 @@ export function MessageList() {
 				`:scope > [data-chat-row-key="${CSS.escape(intent.key)}"]`,
 			)?.firstElementChild;
 			if (target) {
-				const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top - JUMP_OFFSET;
+				const box = target.getBoundingClientRect();
+				const top = restore ? Math.min(el.clientHeight - 1, Math.max(offset, 1 - box.height)) : offset;
+				const delta = box.top - el.getBoundingClientRect().top - top;
 				if (intent.smooth && Math.abs(delta) > 1) {
 					intent.smooth = false;
 					el.scrollTo({ top: el.scrollTop + delta, behavior: "smooth" });
@@ -543,9 +699,15 @@ export function MessageList() {
 				}
 				if (Math.abs(delta) > 1) el.scrollTop += delta;
 				intent.tries++;
-				if (Math.abs(delta) <= 1 || intent.tries >= 4) return finish();
+				if (Math.abs(delta) <= 1 || intent.tries >= 4) {
+					needsReadingSnapshot.current = true;
+					finish();
+					onAligned?.();
+					rememberReadingRef.current();
+					return;
+				}
 			} else {
-				el.scrollTop = rowTop() + positions.offsetOf(index) - JUMP_OFFSET;
+				el.scrollTop = rowTop() + positions.offsetOf(index) - offset;
 				intent.smooth = false;
 				if (++intent.tries >= 8) return finish();
 			}
@@ -554,38 +716,262 @@ export function MessageList() {
 			queue();
 		};
 		jumpCleanupRef.current = cleanup;
-		const start = (key: string) => {
-			if (!isCurrent()) return;
-			intent.phase = "aligning";
-			intent.key = key;
-			queue();
+		resolve({
+			start: (key, top) => {
+				if (!isCurrent()) return;
+				intent.phase = "aligning";
+				intent.key = key;
+				offset = top;
+				queue();
+			},
+			finish,
+			isCurrent,
+		});
+	};
+
+	const committedReading = useRef({ projection, messages: transcript.messages });
+	const jumpToNode = (
+		node: RailNode,
+		behavior: ScrollBehavior = "instant",
+		scheduled?: { onMissing: () => void; onAligned: () => void },
+	) => {
+		const sid = activeSessionId;
+		if (!sid) return;
+		if (!scheduled) supersedeScheduledJump();
+		positionContent(
+			node.index >= 0 ? behavior : "instant",
+			false,
+			({ start, finish, isCurrent }) => {
+				if (node.index >= 0) {
+					const key = rows[node.index]?.key;
+					if (key) start(key, JUMP_OFFSET);
+					else finish();
+					return;
+				}
+				if (!node.entryId) return finish();
+				const entryId = node.entryId;
+				const missing = () => {
+					if (!isCurrent()) return;
+					finish();
+					scheduled?.onMissing();
+				};
+				void loadHistoryThrough(sid, entryId, undefined, isCurrent).then((ok) => {
+					if (!isCurrent()) return;
+					const messages = useTranscriptStore.getState().bySession[sid]?.messages;
+					const row =
+						ok && messages?.find((message) => message.kind === "user" && message.entryId === entryId);
+					if (!row) return missing();
+					const alignPagedRow = () => start(row.id, JUMP_OFFSET);
+					if (committedReading.current.messages === messages) alignPagedRow();
+					else afterPageCommit.current = alignPagedRow;
+				}, missing);
+			},
+			scheduled?.onAligned,
+		);
+	};
+
+	useLayoutEffect(() => {
+		committedReading.current = {
+			projection: { rows, positions, messagesById },
+			messages: transcript.messages,
 		};
-		if (node.index >= 0) {
-			const key = rows[node.index]?.key;
-			if (key) start(key);
-			else finish();
+		const pending = afterPageCommit.current;
+		afterPageCommit.current = null;
+		pending?.();
+	}, [rows, positions, messagesById, transcript.messages]);
+	const restorePosition = () => {
+		const sid = activeSessionId;
+		const position = sid ? sessionReadingPositions.get(sid) : undefined;
+		if (!sid || !position) {
+			followLatest(false);
+			pinToBottom();
 			return;
 		}
-		if (!node.entryId) return finish();
-		const entryId = node.entryId;
-		intent.smooth = false;
-		void loadHistoryThrough(sid, entryId, undefined, isCurrent).then((ok) => {
-			if (!isCurrent()) return;
-			const row =
-				ok &&
-				useTranscriptStore
-					.getState()
-					.bySession[sid]?.messages.find((message) => message.kind === "user" && message.entryId === entryId);
-			if (row) start(row.id);
-			else finish();
-		}, finish);
+		if (historyGeneration === undefined && !transcript.messages.length) {
+			cancelIntent("reading", false);
+			restoreDeferred.current = true;
+			return; // Reopening an unloaded session: the provisional empty view is not a baseline.
+		}
+		positionContent("instant", true, ({ start, finish, isCurrent }) => {
+			const resolve = (includeFallback: boolean) => {
+				for (const anchor of includeFallback ? position.anchors : position.anchors.slice(0, 1)) {
+					const key = resolveReadingAnchor(
+						anchor,
+						committedReading.current.projection,
+						position.generation === historyGeneration,
+					);
+					if (key) {
+						start(key, anchor.top);
+						return true;
+					}
+				}
+				return false;
+			};
+			if (resolve(false)) return;
+			const target = position.anchors.find((anchor) => anchor.turn || anchor.entryId);
+			const settle = (unavailable = false) => {
+				if (!isCurrent()) return;
+				const current = useTranscriptStore.getState().bySession[sid];
+				restoreDeferred.current =
+					unavailable || isSessionSynchronizing(sid) || Boolean(current?.historyLoadError);
+				if (resolve(true)) return;
+				finish();
+				if (!restoreDeferred.current) {
+					followLatest(false);
+					pinToBottom();
+				}
+			};
+			if (!target || !transcript.history?.hasOlder) return settle();
+			const readTarget = async () => {
+				const turn = target.turn;
+				if (!turn)
+					return Boolean(
+						target.entryId && (await loadHistoryThrough(sid, target.entryId, undefined, isCurrent)),
+					);
+				// A whole turn is the unit of paging. If the branch has lost that turn, do not scan the transcript.
+				const navigation = await readNavigation();
+				if (!isCurrent()) return false;
+				const matches = navigation?.entries.filter((entry) =>
+					turn.entryId ? entry.entryId === turn.entryId : entry.timestamp === turn.timestamp,
+				);
+				if (matches && matches.length !== 1) return false;
+				return loadHistoryThrough(
+					sid,
+					matches?.[0]?.entryId ??
+						turn.entryId ??
+						((message) => message.kind === "user" && message.timestamp === turn.timestamp),
+					undefined,
+					isCurrent,
+				);
+			};
+			void readTarget().then(
+				(found) => {
+					if (!isCurrent()) return;
+					const current = useTranscriptStore.getState().bySession[sid];
+					const complete = () => settle(!found && Boolean(current?.historyFetch?.error));
+					// A completed read can precede the React commit of its rows.
+					if (committedReading.current.messages === current?.messages) complete();
+					else afterPageCommit.current = complete;
+				},
+				() => settle(true),
+			);
+		});
 	};
+	const restorePositionRef = useRef(restorePosition);
+	restorePositionRef.current = restorePosition;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: restore only when the view identity changes, not on incremental output
+	useLayoutEffect(() => {
+		scrollInput.current = false;
+		needsReadingSnapshot.current = false;
+		restorePositionRef.current();
+		return () => {
+			afterPageCommit.current = null;
+			jumpCleanupRef.current?.();
+			jumpCleanupRef.current = null;
+			bottomCleanupRef.current?.();
+			intentRef.current = { kind: "reading", sequence: intentRef.current.sequence + 1 };
+		};
+	}, [activeSessionId, opening, historyGeneration]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a scroll can reach rows that were not yet mounted
+	useLayoutEffect(() => {
+		rememberReadingRef.current();
+	}, [start, end, rows]);
+
+	const jumpNow = useRef(jumpToNode);
+	jumpNow.current = jumpToNode;
+	const targetEntry = scheduledRun?.entryId;
+	const targetTime = scheduledRun?.messageTimestamp;
+	const targetRun = scheduledRun?.id;
+	const canPage = Boolean(transcript.history);
+	const targetRow = useMemo(() => {
+		if (!targetEntry && targetTime === undefined) return -1;
+		let byTime = -1;
+		for (const [index, row] of rows.entries()) {
+			if (row.kind !== "message" || row.message.kind !== "user") continue;
+			if (targetEntry && row.message.entryId === targetEntry) return index;
+			if (
+				targetTime !== undefined &&
+				row.message.timestamp === targetTime &&
+				(!targetEntry || !row.message.entryId)
+			) {
+				if (byTime >= 0) byTime = -2;
+				else if (byTime === -1) byTime = index;
+			}
+		}
+		return byTime;
+	}, [rows, targetEntry, targetTime]);
+	useEffect(() => {
+		if (!activeSessionId || !targetRun) {
+			requestedRun.current = null;
+			return;
+		}
+		if (targetRow < 0 && ((!targetEntry && targetTime === undefined) || !canPage)) return;
+		const previous = requestedRun.current;
+		if (
+			previous?.id === targetRun &&
+			previous.sessionId === activeSessionId &&
+			(previous.handled || (previous.opening === opening && previous.generation === historyGeneration))
+		)
+			return;
+		const intent = {
+			id: targetRun,
+			sessionId: activeSessionId,
+			opening,
+			generation: historyGeneration,
+			handled: false,
+		};
+		requestedRun.current = intent;
+		const handled = () => {
+			if (requestedRun.current === intent) intent.handled = true;
+		};
+		const missing = () => {
+			if (requestedRun.current !== intent || isSessionSynchronizing(activeSessionId)) return;
+			handled();
+			pushToast("warning", "scheduledTasks.noTurn");
+		};
+		// A replacement baseline cancels the old jump without consuming the user's scheduled target.
+		const jump = (index: number, entryId?: string) => {
+			jumpNow.current({ key: targetRun, excerpt: "", index, entryId }, "instant", {
+				onMissing: missing,
+				onAligned: handled,
+			});
+		};
+		if (targetRow >= 0 || targetEntry) {
+			jump(targetRow, targetEntry);
+			return;
+		}
+		let current = true;
+		const sequence = intentRef.current.sequence;
+		void readNavigation().then((navigation) => {
+			if (!current || requestedRun.current !== intent || intent.handled) return;
+			if (intentRef.current.sequence !== sequence) return;
+			const matches = navigation?.entries.filter((entry) => entry.timestamp === targetTime) ?? [];
+			const [match, duplicate] = matches;
+			if (match && !duplicate) jump(-1, match.entryId);
+			else missing();
+		});
+		return () => {
+			current = false;
+			if (requestedRun.current === intent && !intent.handled) requestedRun.current = null;
+		};
+	}, [
+		activeSessionId,
+		targetRun,
+		targetEntry,
+		targetTime,
+		targetRow,
+		canPage,
+		opening,
+		historyGeneration,
+		readNavigation,
+	]);
 
 	// Alt+↑/↓：跳到上一/下一条用户消息（参考 pi-gna 的 ⌥↑/⌥↓）。以视口内首轮为基准：
 	// 向下 = 下一轮；向上 = 当前轮开头（已在开头则上一轮）。输入框有内容时让给输入框。
 	useEffect(() => {
 		const onReadingKey = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+			if (scrollRef.current?.closest("[inert]")) return;
 			if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) return;
 			const target = event.target;
 			if (
@@ -593,12 +979,20 @@ export function MessageList() {
 				(target.isContentEditable || target.closest("input, textarea, select, button"))
 			)
 				return;
-			if (target === document.body || (target instanceof Node && scrollRef.current?.contains(target)))
-				cancelIntent("reading");
+			if (target === document.body || (target instanceof Node && scrollRef.current?.contains(target))) {
+				if (event.key === "End") {
+					event.preventDefault();
+					followLatest();
+					pinToBottom();
+				} else {
+					scrollInput.current = true;
+					cancelIntent("reading");
+				}
+			}
 		};
 		document.addEventListener("keydown", onReadingKey);
 		return () => document.removeEventListener("keydown", onReadingKey);
-	}, [cancelIntent]);
+	}, [cancelIntent, followLatest, pinToBottom]);
 
 	const railKeys = useRef({ nodes, inView, jump: jumpToNode });
 	railKeys.current = { nodes, inView, jump: jumpToNode };
@@ -606,6 +1000,7 @@ export function MessageList() {
 		const onKey = (event: KeyboardEvent) => {
 			if (event.defaultPrevented || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return;
 			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+			if (scrollRef.current?.closest("[inert]")) return;
 			const target = event.target;
 			if (target instanceof HTMLElement && target.isContentEditable && target.textContent) return;
 			if ((target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) && target.value)
@@ -662,13 +1057,14 @@ export function MessageList() {
 					working={row.working}
 					endImmediately={row.endImmediately}
 					subagentCount={row.subagentCount}
+					activeSubagent={row.activeSubagent}
 				/>
 			);
 		}
 		if (row.kind === "streamingSubagents") {
 			return <Slot name={UI_SLOTS.SubagentCard} props={{ runs: row.runs }} fallback={SubagentRunCard} />;
 		}
-		return (
+		const message = (
 			<MessageItem
 				message={row.message}
 				metaInGroup={row.metaInGroup}
@@ -677,22 +1073,48 @@ export function MessageList() {
 				sessionId={activeSessionId}
 			/>
 		);
+		const markers = row.message.kind === "user" ? runMarkers.forMessage(row.message) : [];
+		if (!markers.length) return message;
+		return (
+			<div>
+				{markers.map((run) => (
+					<ScheduledRunMarker key={run.id} run={run} zone={runMarkers.zones.get(run.planId)} />
+				))}
+				{message}
+			</div>
+		);
 	};
 
 	return (
 		<SessionViewContext.Provider value={activeSessionId}>
-			<div className="relative h-full">
-				{centerOrbEnabled && <CenterOrb visible={shownWorking} />}
+			<div className="relative flex h-full flex-col">
+				<SessionModelDiagnostic sessionId={activeSessionId} />
 				<div
 					ref={attachScroller}
 					onScroll={handleScroll}
+					onScrollEnd={() => {
+						scrollInput.current = false;
+					}}
 					onWheel={(event) => {
 						const el = scrollRef.current;
+						if (event.deltaY !== 0) scrollInput.current = true;
+						const nearBottom = el && el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD;
+						if (
+							event.deltaY > 0 &&
+							nearBottom &&
+							intentRef.current.kind === "reading" &&
+							!restoreDeferred.current
+						) {
+							followLatest();
+							pinToBottom();
+							return;
+						}
 						if (
 							event.deltaY !== 0 &&
 							(intentRef.current.kind === "jump" ||
 								event.deltaY < 0 ||
-								(el && el.scrollHeight - el.scrollTop - el.clientHeight > BOTTOM_THRESHOLD))
+								restoreDeferred.current ||
+								!nearBottom)
 						)
 							cancelIntent("reading");
 						if (event.deltaY >= 0) return;
@@ -702,16 +1124,18 @@ export function MessageList() {
 							requestOlderHistory();
 						}
 					}}
-					onTouchStart={() => {
-						if (intentRef.current.kind === "jump") cancelIntent("reading");
+					onTouchMove={() => {
+						scrollInput.current = true;
+						if (intentRef.current.kind === "jump" || restoreDeferred.current) cancelIntent("reading");
 					}}
 					onPointerDown={(event) => {
-						if (event.target === event.currentTarget && intentRef.current.kind === "jump")
-							cancelIntent("reading");
+						if (event.target !== event.currentTarget) return;
+						scrollInput.current = true;
+						if (intentRef.current.kind === "jump" || restoreDeferred.current) cancelIntent("reading");
 					}}
 					onClickCapture={handleSummaryToggle}
 					style={{ "--edge-fade-size": "28px" } as CSSProperties}
-					className="edge-fade chat-scrollbar relative z-10 h-full overflow-x-hidden overflow-y-auto [overflow-anchor:auto] [scrollbar-gutter:stable]"
+					className="edge-fade chat-scrollbar relative z-10 min-h-0 flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:auto] [scrollbar-gutter:stable]"
 				>
 					{(transcript.history?.hasOlder ||
 						transcript.historyFetch?.error ||
@@ -732,25 +1156,30 @@ export function MessageList() {
 										: t("message.historyLoadEarlier")}
 								</button>
 							)}
-							{(transcript.historyFetch?.error || transcript.historyLoadError) && (
-								<div role="status">
-									<p>
-										{(transcript.historyFetch?.error ?? transcript.historyLoadError)?.includes(
-											"HISTORY_PAGE_TOO_LARGE",
-										)
-											? t("message.historyTooLarge")
-											: t("message.historyLoadFailed")}
-									</p>
-									<button type="button" className="hover:text-ink" onClick={() => reloadHistory()}>
-										{t("message.historyReload")}
-									</button>
-									{(transcript.historyFetch?.error ?? transcript.historyLoadError)?.includes(
-										"HISTORY_PAGE_TOO_LARGE",
-									) && (
-										<button type="button" className="ml-3 hover:text-ink" onClick={() => reloadHistory(true)}>
-											{t("message.historyLoadFull")}
-										</button>
-									)}
+							{historyError && (
+								<div className="text-left">
+									<ErrorCard
+										title={t(historyTooLarge ? "message.historyTooLarge" : "message.historyLoadFailed")}
+										severity={historyTooLarge ? "warning" : "error"}
+										detail={truncateDetail(historyError)}
+										hint={historyTooLarge ? t("message.historyTooLargeHint") : undefined}
+										actions={
+											<>
+												<button type="button" className="error-note-act" onClick={() => reloadHistory()}>
+													{t("message.historyReload")}
+												</button>
+												{historyTooLarge && (
+													<button
+														type="button"
+														className="error-note-act"
+														onClick={() => reloadHistory(true)}
+													>
+														{t("message.historyLoadFull")}
+													</button>
+												)}
+											</>
+										}
+									/>
 								</div>
 							)}
 						</div>
@@ -759,23 +1188,26 @@ export function MessageList() {
 					<div
 						ref={contentRef}
 						data-chat-column
+						style={restoring ? { visibility: "hidden" } : undefined}
 						className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 pt-8 pb-16"
 					>
 						<HistoryImageRootProvider root={historyImageRoot}>
 							{/* 占位不参与原生滚动锚定选锚，锚点只会是真实行（否则窗口移动时锚定会钉在占位上失效） */}
-							{topSpacer > 0 && (
-								<div
-									aria-hidden="true"
-									data-chat-spacer
-									className="[overflow-anchor:none]"
-									style={{ height: topSpacer - ROW_GAP, flexShrink: 0 }}
-								/>
+							{rendered.map((row) =>
+								row.kind === "spacer" ? (
+									<div
+										key={row.key}
+										aria-hidden="true"
+										data-chat-spacer
+										className="[overflow-anchor:none]"
+										style={{ height: row.height, flexShrink: 0 }}
+									/>
+								) : (
+									<div key={`${activeSessionId}:${row.key}`} data-chat-row-key={row.key} className="contents">
+										{renderRow(row)}
+									</div>
+								),
 							)}
-							{rendered.map((row) => (
-								<div key={`${activeSessionId}:${row.key}`} data-chat-row-key={row.key} className="contents">
-									{renderRow(row)}
-								</div>
-							))}
 							{bottomSpacer > 0 && (
 								<div
 									aria-hidden="true"
@@ -786,7 +1218,6 @@ export function MessageList() {
 							)}
 							{transcript.retrying && <RetryNote info={transcript.retrying} />}
 							{transcript.summarizationRetry && <RetryNote info={transcript.summarizationRetry} summary />}
-							{transcript.compactionPause && <CompactionPauseNote pause={transcript.compactionPause} />}
 						</HistoryImageRootProvider>
 					</div>
 				</div>
@@ -804,7 +1235,7 @@ export function MessageList() {
 					<button
 						type="button"
 						onClick={() => {
-							cancelIntent("following");
+							followLatest();
 							pinToBottom(window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
 						}}
 						className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-surface/95 px-3 py-1.5 text-ui-12 leading-[calc(1_/_0.75)] text-ink-2 shadow-pop backdrop-blur transition-colors hover:bg-hover"

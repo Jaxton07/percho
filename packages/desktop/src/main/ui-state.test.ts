@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentEntityKey } from "@percho/shared";
@@ -25,6 +25,14 @@ beforeEach(() => {
 
 afterAll(() => {
 	rmSync(root, { recursive: true, force: true });
+});
+
+it("discards legacy session permissions when saving without losing other preferences", async () => {
+	writeFileSync(file(), JSON.stringify({ sessionPermissionModes: { old: "fullAccess" }, theme: "dark" }));
+	await saveUiState({ sidebarWidth: 260 });
+	const saved = JSON.parse(readFileSync(file(), "utf8"));
+	expect(saved.sessionPermissionModes).toBeUndefined();
+	expect(saved.theme).toBe("dark");
 });
 
 describe("lastCwd 白名单", () => {
@@ -208,36 +216,6 @@ describe("sessionWorkspace 白名单（临时会话工作区）", () => {
 	});
 });
 
-describe("sessionPermissionModes 白名单（D7：按会话记住权限模式）", () => {
-	it("只收 fullAccess，且丢掉 default 与非法值", async () => {
-		writeFileSync(
-			file(),
-			JSON.stringify({
-				sessionPermissionModes: { a: "fullAccess", b: "default", c: "root", d: 3, "": "fullAccess" },
-			}),
-		);
-		expect((await loadUiState())?.sessionPermissionModes).toEqual({ a: "fullAccess" });
-	});
-
-	it("非对象（数组/字符串/数字/null）一律落成 {}，不炸启动", async () => {
-		for (const raw of [
-			'{"sessionPermissionModes":[]}',
-			'{"sessionPermissionModes":"x"}',
-			'{"sessionPermissionModes":7}',
-			'{"sessionPermissionModes":null}',
-			"{}",
-		]) {
-			writeFileSync(file(), raw);
-			expect((await loadUiState())?.sessionPermissionModes).toEqual({});
-		}
-	});
-
-	it("写入后读回：非默认档位保留", async () => {
-		await saveUiState({ sessionPermissionModes: { s1: "fullAccess" } });
-		expect((await loadUiState())?.sessionPermissionModes).toEqual({ s1: "fullAccess" });
-	});
-});
-
 describe("sidebarWidth 白名单（用户意图宽度）", () => {
 	it("缺字段 → 默认 240（旧文件/没拖过的用户）", async () => {
 		writeFileSync(file(), "{}");
@@ -387,7 +365,6 @@ it("legacy local UI persistence excludes remote paths and IDs while retaining lo
 		pinnedProjects: [key("/p"), "/p"],
 		expandedGroups: [],
 		expandedGroupsTouched: true,
-		sessionPermissionModes: { [key("local")]: "fullAccess", local: "fullAccess" },
 		sessionWorkspace: { files: ["/a", key("/a"), "/b"], activeFile: key("/a") },
 	});
 	const state = await loadUiState();
@@ -395,6 +372,5 @@ it("legacy local UI persistence excludes remote paths and IDs while retaining lo
 	expect(state?.pinnedProjects).toEqual(["/p"]);
 	expect(state?.expandedGroups).toEqual([]);
 	expect(state?.expandedGroupsTouched).toBe(true);
-	expect(state?.sessionPermissionModes).toEqual({ local: "fullAccess" });
 	expect(state?.sessionWorkspace).toEqual({ files: ["/a", "/b"], activeFile: null });
 });

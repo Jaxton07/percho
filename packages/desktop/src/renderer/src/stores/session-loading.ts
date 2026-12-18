@@ -1,6 +1,7 @@
-import type { PermissionMode, SessionMeta } from "@percho/shared";
-import { environmentEntityRef } from "@percho/shared";
+import type { PermissionMode, SessionBaseline, SessionMeta } from "@percho/shared";
+import { environmentEntityKey, environmentEntityRef, REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
 import { measureRendererSwitch } from "../lib/session-switch-probe";
 import { installSessionBaseline } from "./session-baseline-install";
@@ -15,16 +16,16 @@ import {
 	finishSessionHistory,
 	historyOpenEpoch,
 	isHistoryReady,
+	reloadSessionHistory,
 } from "./session-history";
 import { pushToast } from "./toasts";
 import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
-import { useUiPreferencesStore } from "./ui-preferences";
 
 export interface SessionDataPorts {
+	getCachedMeta?(file: string): SessionMeta | undefined;
 	isOpen(sessionId: string): boolean;
 	isReadOnly(sessionId: string): boolean;
 	landMeta(meta: SessionMeta): void;
-	readPermissionMode(sessionId: string): PermissionMode | undefined;
 	writePermissionMode(sessionId: string, mode: PermissionMode): void;
 }
 
@@ -33,10 +34,14 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	/** 同会话在途的 bundle 装载（key = sessionId） */
 	const bundleInFlight = new Map<string, Promise<void>>();
 
+	function landBaseline(baseline: SessionBaseline): void {
+		ports.landMeta(baseline.meta);
+		ports.writePermissionMode(baseline.meta.sessionId, baseline.permissionMode);
+	}
+
 	/**
-	 * 打开会话时同步四件套：消息历史（可选跳过 live 态）、排队队列、todo 面板、权限模式。
-	 * 取数并行（各写 store 不同字段，无交叉读），应用顺序保持 history → queue → todos。
-	 * 权限模式对齐后端真值：关 tab 重开后端已归零 default，拉回防 stale（spec permission-mode D1）。
+	 * 打开会话时从同一基线恢复历史、活动态、元数据和权限，再接续缓冲事件。
+	 * 权限模式以后端基线为准，不从界面偏好恢复。
 	 *
 	 * 同会话同时在途时复用同一个 Promise（spec D3，见 `ensureOpenSession`）：open 完成时 meta 会先落进
 	 * `sessions`，用户这时再点那一行就走 `switchSession` 的懒加载，两条路会撞车重复拉四件套。
@@ -47,23 +52,9 @@ export function createSessionLoader(ports: SessionDataPorts) {
 	): Promise<void> {
 		const existing = bundleInFlight.get(sessionId);
 		if (existing) return existing;
-		const openingEpoch = historyOpenEpoch(sessionId);
-		const promise = loadSessionBundleInner(sessionId, opts)
-			.catch((error: unknown) => {
-				// 历史 IPC 失败也不能把「有一条实时消息」当作历史完成。保留可重试状态。
-				if (
-					historyOpenEpoch(sessionId) === openingEpoch &&
-					!isHistoryReady(sessionId) &&
-					environmentEntityRef(sessionId).environment.kind === "local" &&
-					ports.isOpen(sessionId)
-				) {
-					deferSessionHistory(sessionId, () => ports.isOpen(sessionId));
-				}
-				throw error;
-			})
-			.finally(() => {
-				if (bundleInFlight.get(sessionId) === promise) bundleInFlight.delete(sessionId);
-			});
+		const promise = loadSessionBundleInner(sessionId, opts).finally(() => {
+			if (bundleInFlight.get(sessionId) === promise) bundleInFlight.delete(sessionId);
+		});
 		bundleInFlight.set(sessionId, promise);
 		return promise;
 	}
@@ -97,84 +88,105 @@ export function createSessionLoader(ports: SessionDataPorts) {
 				!isCurrentSessionBaseline(sessionId, token)
 			)
 				return;
-			const installed = installSessionBaseline(sessionId, token, baseline, () => {
-				ports.landMeta(baseline.meta);
-				ports.writePermissionMode(sessionId, baseline.permissionMode);
-			});
+			const installed = installSessionBaseline(sessionId, token, baseline, () => landBaseline(baseline));
 			if (!installed) return;
 			finishSessionHistory(sessionId, baseline.hydrationToken);
-			// 本机持久偏好只在对应打开代次仍有效时恢复，不能盖到重开的同ID实例上。
-			const remembered =
-				environmentEntityRef(sessionId).environment.kind === "local"
-					? useUiPreferencesStore.getState().sessionPermissionModes[sessionId]
-					: undefined;
-			if (remembered && remembered !== baseline.permissionMode) {
-				try {
-					await getExecutionApi(sessionId).setPermissionMode({ sessionId, mode: remembered });
-					if (historyOpenEpoch(sessionId) === openingEpoch && ports.isOpen(sessionId))
-						ports.writePermissionMode(sessionId, remembered);
-				} catch (error) {
-					console.warn("恢复会话权限模式失败", error);
-				}
-			}
 		} catch (error) {
 			failSessionBaseline(sessionId, token);
 			if (
 				isCurrentSessionBaseline(sessionId, token) &&
 				historyOpenEpoch(sessionId) === openingEpoch &&
 				ports.isOpen(sessionId)
-			)
+			) {
 				setSessionHistoryLoadError(sessionId, error);
+				// 只有当前读取失败才能发起补拉；旧失败不能抢占较新的基线。
+				if (!isHistoryReady(sessionId) && environmentEntityRef(sessionId).environment.kind === "local")
+					deferSessionHistory(sessionId, () => ports.isOpen(sessionId), landBaseline);
+			}
 			throw error;
 		}
 	}
 
-	/** GC重建后恢复renderer档位；有效失败回落backend default并提示，持久偏好留待下次重试。 */
-	async function restorePermissionMode(sessionId: string): Promise<void> {
-		const openingEpoch = historyOpenEpoch(sessionId);
-		if (environmentEntityRef(sessionId).environment.kind !== "local") return;
-		const mode = ports.readPermissionMode(sessionId);
-		if (!mode || mode === "default") return;
-		try {
-			await getExecutionApi(sessionId).setPermissionMode({ sessionId, mode });
-		} catch (error) {
-			console.warn("恢复会话权限模式失败", error);
-			if (historyOpenEpoch(sessionId) !== openingEpoch || !ports.isOpen(sessionId)) return;
-			ports.writePermissionMode(sessionId, "default");
-			pushToast("warning", "toast.permissionModeFailed", errText(error));
-		}
-	}
-
 	/** 按trim后的file单飞，失败一次提示且可重试；GC loadBundle:false保留现有transcript。 */
-	function ensureOpenSession(filePath: string, opts?: { loadBundle?: boolean }): Promise<SessionMeta | null> {
+	type OpenFlight = { promise: Promise<SessionMeta | null>; onBackgroundFailure?: () => void };
+	const openInFlight = new Map<string, OpenFlight>();
+	function ensureOpenSession(
+		filePath: string,
+		opts?: { loadBundle?: boolean; onBackgroundFailure?: () => void },
+	): Promise<SessionMeta | null> {
 		const key = filePath.trim();
 		const existing = openInFlight.get(key);
-		if (existing) return existing;
-		const promise: Promise<SessionMeta | null> = ensureOpenSessionInner(
-			key,
-			opts?.loadBundle !== false,
-			() => openInFlight.get(key) === promise,
-		).finally(() => {
-			if (openInFlight.get(key) === promise) openInFlight.delete(key);
-		});
-		openInFlight.set(key, promise);
-		return promise;
+		if (existing) {
+			// An explicit open joining background recovery still owns the normal user feedback.
+			if (!opts?.onBackgroundFailure) existing.onBackgroundFailure = undefined;
+			return existing.promise;
+		}
+		const notifyFailure = (error?: unknown, phase: "open" | "history" = "open") => {
+			if (flight.onBackgroundFailure) {
+				flight.onBackgroundFailure();
+				return;
+			}
+			const detail = errText(error);
+			if (error && environmentEntityRef(key).environment.kind === "local")
+				console.error("打开或装载会话失败", error);
+			pushToast(
+				"warning",
+				phase === "open" && detail?.includes("CHANNEL_WAKE_PAUSED:")
+					? "toast.channelWakeOpenFailed"
+					: "toast.sessionOpenFailed",
+				detail,
+			);
+		};
+		const flight: OpenFlight = {
+			onBackgroundFailure: opts?.onBackgroundFailure,
+			promise: ensureOpenSessionInner(
+				key,
+				opts?.loadBundle !== false,
+				() => openInFlight.has(key) && openInFlight.get(key) === flight,
+				notifyFailure,
+			).finally(() => {
+				if (openInFlight.get(key) === flight) openInFlight.delete(key);
+			}),
+		};
+		openInFlight.set(key, flight);
+		return flight.promise;
 	}
-
-	const openInFlight = new Map<string, Promise<SessionMeta | null>>();
 
 	async function ensureOpenSessionInner(
 		filePath: string,
 		loadBundle: boolean,
 		isCurrent: () => boolean,
+		notifyFailure: (error?: unknown, phase?: "open" | "history") => void,
 	): Promise<SessionMeta | null> {
 		let meta: SessionMeta;
 		try {
+			const environment = environmentEntityRef(filePath).environment;
+			if (environment.kind === "ssh") {
+				// Let the caller register this flight before a cached rejection.
+				await Promise.resolve();
+				if (!isCurrent()) return null;
+				let known = ports.getCachedMeta?.(filePath);
+				if (!known) {
+					const results = await getExecutionApi(environment).verifySessionCatalog({
+						references: [{ sessionFile: filePath }],
+					});
+					if (!isCurrent()) return null;
+					const result = results[0];
+					if (result?.status !== "present" || !result.meta?.cwd) {
+						notifyFailure();
+						return null;
+					}
+					known = result.meta;
+				}
+				const cwd =
+					environmentEntityRef(known.cwd).environment.kind === "local"
+						? environmentEntityKey(environment, known.cwd)
+						: known.cwd;
+				if (isRetiredRemoteDailyCwd(cwd)) throw new Error(REMOTE_DAILY_UNAVAILABLE);
+			}
 			meta = await getExecutionApi(filePath).openSession({ filePath });
 		} catch (error) {
-			console.error("打开会话失败", error);
-			if (!isCurrent()) return null;
-			pushToast("warning", "toast.sessionOpenFailed", errText(error));
+			if (isCurrent()) notifyFailure(error);
 			return null;
 		}
 		// 数据先落：meta 进 tabs + LRU 打点 —— 这些与「谁抢到焦点」无关（由调用者的 token 决定）。
@@ -189,11 +201,13 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		} catch (error) {
 			// 会话已经打开了（后端在内存里、meta 在 tabs）：数据装载失败只能提示，
 			// 不能当成「打开失败」——否则用户点了行却什么都没发生。
-			console.error("装载会话数据失败", error);
-			if (!isCurrent()) return null;
-			pushToast("warning", "toast.sessionOpenFailed", errText(error));
+			if (isCurrent()) notifyFailure(error, "history");
 		}
 		return isCurrent() ? meta : null;
+	}
+
+	function reloadHistory(sessionId: string, full = false): Promise<void> {
+		return reloadSessionHistory(sessionId, () => ports.isOpen(sessionId), landBaseline, full);
 	}
 
 	function forget(sessionId: string, file?: string, options: { preserveHistoryAck?: boolean } = {}): void {
@@ -205,5 +219,5 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		clearSessionHistory(sessionId, { preserveHistoryAck: true });
 		bundleInFlight.delete(sessionId);
 	}
-	return { ensureOpenSession, loadSessionBundle, restorePermissionMode, forget, invalidateBundle };
+	return { ensureOpenSession, loadSessionBundle, reloadHistory, forget, invalidateBundle };
 }

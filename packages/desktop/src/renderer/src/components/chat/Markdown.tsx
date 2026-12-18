@@ -1,10 +1,12 @@
 import { environmentEntityRef } from "@percho/shared";
 import MarkdownRender, { type SmoothMarkdownStreamOptions } from "markstream-react";
+import { MediaMessage } from "./media/MediaMessage";
+import { mediaParseOptions } from "./media/media-lines";
 import "markstream-react/index.css";
 // KaTeX 只在公式出现时才会被 markstream 动态 import（mermaid 的依赖里也有 katex）；
 // 它的 CSS 必须显式引入：缺了它 katex-mathml 层不会被隐藏，公式会重影地多一份 MathML 文本。
 import "katex/dist/katex.min.css";
-import { type MouseEvent, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { errText } from "../../lib/error-text";
 import { monacoFontSizeFor, monacoLineHeightFor } from "../../lib/typography";
@@ -15,6 +17,7 @@ import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
 import { classifyMarkdownLink } from "./markdown-link";
 import { markdownParseOptions } from "./markdown-parse-options";
+import { plainParagraphNodes } from "./plain-paragraph";
 // 副作用 import：MermaidBlock 在模块加载时向 markstream 注册 mermaid 节点的自定义组件（见该文件末尾）
 import "./MermaidBlock";
 
@@ -25,6 +28,26 @@ import "./MermaidBlock";
  *   每次 commit ≤80 字、30fps）——大 trunk 变成连续滑出而非整块蹦现，且不会越积越多
  * - flushOnFinish 保持 false：final（turn_end 固化）后不跳变，继续平滑追完剩余 backlog
  */
+// Channel observation has no session or resource authority: render images as alt text and
+// diagrams as code, and never allow embedded HTML to create active DOM.
+const isolatedParseOptions: NonNullable<ComponentProps<typeof MarkdownRender>["parseOptions"]> = {
+	...markdownParseOptions,
+	postTransformTokens: (tokens) => {
+		const scrub = (items: typeof tokens): typeof tokens =>
+			items.map((token) => {
+				if (token.type === "image") return { ...token, type: "text", content: token.content };
+				return {
+					...token,
+					...(token.children ? { children: scrub(token.children) } : {}),
+					...(token.type === "fence" && /^(mermaid|d2|infographic|html|svg)(\s|$)/i.test(token.info ?? "")
+						? { info: "text" }
+						: {}),
+				};
+			});
+		return scrub(markdownParseOptions.postTransformTokens?.(tokens) ?? tokens);
+	},
+};
+
 const SMOOTH_OPTIONS: SmoothMarkdownStreamOptions = {
 	minCharsPerSecond: 80,
 	// 其余（targetLatencyMs 900 / catchUpLatencyMs 350 / catchUpThreshold 600 / max 1000cps）用默认
@@ -64,13 +87,23 @@ const CODE_BLOCK_PROPS_BASE = {
 const REDUCED_MOTION =
 	typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** 首次直出已有正文，让库先 reset 到当前内容；挂载后只对新增 delta 启用 pacing。
+ * 放在字号 key 之内，切会话、虚拟列表补挂及字号重建均不会重播已有内容。
+ */
+function MarkdownContent({ smoothStreaming, ...props }: ComponentProps<typeof MarkdownRender>) {
+	const [mounted, setMounted] = useState(false);
+	useEffect(() => setMounted(true), []);
+	return <MarkdownRender {...props} smoothStreaming={mounted && Boolean(smoothStreaming)} />;
+}
+
 /**
  * Markdown 渲染：markstream-react（增量解析，为流式 token 设计，避免 react-markdown 每帧全量 re-parse）。
  * final=false 时未闭合的构造（代码块/表格/链接）按 pending 渲染；提交后必须 true。
  *
  * 流式丝滑性（两层）：
  * 1. smoothStreaming：内容经自适应速率控制器逐字放出（大 trunk 平滑滑出）。只对「挂载时就在流式」
- *    的消息启用——历史/固化后打开的消息直出（mount 初值锁定，否则整篇会重播一遍）。
+ *    的消息启用；首次挂载的已有正文先直出，只平滑追赶之后新增的文字。
+ *    历史/固化后打开的消息永不启用（mount 初值锁定）。
  *    流式 → turn_end 固化依赖 MessageList 的 key 稳定（StreamingState.id）保持组件不 remount，
  *    controller 才能存活并平滑追平。
  * 2. fade 必须关闭：开启后 smooth controller 每次 commit 都会创建带 opacity/will-change 的临时
@@ -84,10 +117,14 @@ export function Markdown({
 	text,
 	streaming,
 	cwd = null,
+	sessionId = null,
+	isolated = false,
 }: {
 	text: string;
 	streaming?: boolean;
 	cwd?: string | null;
+	sessionId?: string | null;
+	isolated?: boolean;
 }) {
 	const isDark = useThemeStore((s) => s.resolved === "dark");
 	const [menu, setMenu] = useState<{ target: string; cwd: string; anchor: MenuAnchor } | null>(null);
@@ -96,6 +133,10 @@ export function Markdown({
 		if (!anchor || !event.currentTarget.contains(anchor)) return;
 		const href = anchor.getAttribute("href");
 		if (!href) return;
+		if (isolated) {
+			event.preventDefault();
+			return;
+		}
 		const link = classifyMarkdownLink(href);
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
@@ -133,32 +174,52 @@ export function Markdown({
 			},
 		};
 	}, [codeFontSize]);
+	const { plainNodes, singleSpaced } = useMemo(() => {
+		const plainNodes = plainParagraphNodes(text, { streaming, smoothStreaming: smoothableRef.current });
+		return { plainNodes, singleSpaced: plainNodes !== undefined && !text.includes("  ") };
+	}, [text, streaming]);
 	return (
 		<>
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates native anchor clicks */}
 			{/* biome-ignore lint/a11y/useKeyWithClickEvents: native anchors dispatch keyboard clicks */}
-			<div className="markdown-body text-ui-15 leading-[1.75] text-ink select-text" onClick={onLinkClick}>
+			<div
+				className="markdown-body text-ui-15 leading-[1.75] text-ink select-text"
+				data-single-spaced-prose={singleSpaced ? "" : undefined}
+				onClick={onLinkClick}
+			>
 				{/* key 里带 codeFontSize：monaco 的字号/行高**只在编辑器创建时**应用（库内没有 updateOptions
 			    调用，`monacoOptions` 换了也不会生效），所以换代码字号时必须让代码块重新挂载。
-			    代价：改档位会重建这一条消息的 markdown 子树（设置项，用户极少动；流式中改会重放当前
-			    消息的打字机动画）。key 只随 codeFontSize 变，流式期间稳定。 */}
+			    改档位会重建这一条消息的 markdown 子树，MarkdownContent 重新以已有正文为基线，
+			    不重播打字机动画。key 只随 codeFontSize 变，流式期间稳定。 */}
 				{/* deferNodesUntilVisible=false：markstream 0.0.55 的延迟节点 bug——块数 > initialRenderBatchSize(40)
 			    的节点先渲染为 node-placeholder 占位条，等 IntersectionObserver 标记可见后只写 ref 不触发
 			    re-render（非虚拟化路径）；流式期间靠内容更新顺带刷新，流一停占位条就永久残留。 */}
-				<MarkdownRender
-					key={`code-font-${codeFontSize}`}
-					content={text}
-					final={!streaming}
-					parseOptions={markdownParseOptions}
-					fade={false}
-					smoothStreaming={smoothableRef.current}
-					smoothStreamingOptions={SMOOTH_OPTIONS}
-					isDark={isDark}
-					codeBlockLightTheme="vitesse-light"
-					codeBlockDarkTheme="vitesse-dark"
-					codeBlockProps={codeBlockProps}
-					deferNodesUntilVisible={false}
-				/>
+				<MediaMessage
+					key={isolated ? "isolated" : sessionId}
+					cwd={cwd}
+					sessionId={isolated ? null : sessionId}
+					text={streaming ? "" : text}
+				>
+					<MarkdownContent
+						key={`code-font-${codeFontSize}`}
+						content={text}
+						nodes={plainNodes}
+						final={!streaming}
+						customId={isolated ? "channel-observation" : sessionId ? "percho-chat" : undefined}
+						htmlPolicy={isolated ? "escape" : undefined}
+						parseOptions={
+							isolated ? isolatedParseOptions : sessionId ? mediaParseOptions : markdownParseOptions
+						}
+						fade={false}
+						smoothStreaming={smoothableRef.current}
+						smoothStreamingOptions={SMOOTH_OPTIONS}
+						isDark={isDark}
+						codeBlockLightTheme="vitesse-light"
+						codeBlockDarkTheme="vitesse-dark"
+						codeBlockProps={codeBlockProps}
+						deferNodesUntilVisible={false}
+					/>
+				</MediaMessage>
 			</div>
 			{menu && (
 				<FilePathMenu

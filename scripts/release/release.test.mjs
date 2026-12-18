@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { createPackage } from "@electron/asar";
+import { createPackage, uncache } from "@electron/asar";
 import nodePolicy from "../../packages/shared/src/runtime-node-policy.json" with { type: "json" };
+import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { verifyBundle } from "./bundle.mjs";
 import { artifactNames, builderTargetArguments, releasePlan, root } from "./plan.mjs";
 import { run } from "./run.mjs";
@@ -39,7 +40,7 @@ async function runtimes(directory, plan = release) {
 			arch,
 			asset,
 			protocol: 3,
-			sdkVersion: "1.4.0",
+			sdkVersion: PI_SDK_VERSION,
 			minimumGlibc: "2.35",
 			node: nodePolicy.node,
 			bytes: bytes.length,
@@ -139,6 +140,11 @@ test("runtime manifest requires both architectures, exact version/source and int
 		releasePlan("0.6.6-beta.2", release.sourceCommit),
 	])
 		await assert.rejects(prepareRuntimeManifest(directory, output, wrong), /metadata/);
+	const runtimeMetadata = join(directory, "runtime-linux-x64.json");
+	const correct = JSON.parse(await readFile(runtimeMetadata, "utf8"));
+	await json(runtimeMetadata, { ...correct, sdkVersion: "0.0.0" });
+	await assert.rejects(prepareRuntimeManifest(directory, output, release), /SDK/);
+	await json(runtimeMetadata, correct);
 	await writeFile(join(directory, "percho-runtime-linux-arm64.tar.gz"), "damaged");
 	await assert.rejects(prepareRuntimeManifest(directory, output, release), /integrity/);
 	assert.deepEqual(
@@ -204,17 +210,63 @@ test("actual asar metadata and external resources are verified", async (t) => {
 		productName: "Percho Beta",
 		perchoBuildCommit: release.sourceCommit,
 	});
-	await createPackage(source, join(resources, "app.asar"));
+	for (const name of PI_SDK_PACKAGES) {
+		const sdk = join(source, "node_modules/@earendil-works", name);
+		await mkdir(sdk, { recursive: true });
+		await json(join(sdk, "package.json"), { version: PI_SDK_VERSION });
+	}
+	const archive = join(resources, "app.asar");
+	await createPackage(source, archive);
+	await cp(join(root, "packages/backend/skills"), join(resources, "skills"), { recursive: true });
+	await cp(join(root, "packages/backend/agent-docs"), join(resources, "agent-docs"), { recursive: true });
+	await json(join(resources, "pi-package/package.json"), { version: PI_SDK_VERSION });
 	await json(join(resources, "remote-runtime/manifest.json"), { fixture: true });
 	for (const file of ["template.html", "vendor/marked-cjk-friendly.min.js"])
 		await writeFile(join(resources, "pi-package/dist/core/export-html", file), "fixture");
 	await verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	let check;
 	await assert.rejects(
-		verifyApp(join(directory, "app"), "linux", { ...release, version: "0.6.6" }, { fixture: true }),
+		verifyApp(
+			join(directory, "app"),
+			"linux",
+			{ ...release, version: "0.6.6" },
+			{ fixture: true },
+			(label) => {
+				check = label;
+			},
+		),
 		/version/,
 	);
-	await rm(join(resources, "pi-package/dist/core/export-html/template.html"));
-	await assert.rejects(verifyApp(join(directory, "app"), "linux", release, { fixture: true }));
+	assert.equal(check, "Packaged application version matches the release");
+	const secret = "do-not-report-runtime-manifest-payload";
+	await assert.rejects(
+		verifyApp(join(directory, "app"), "linux", release, { secret }, (label) => {
+			check = label;
+		}),
+		/Packaged runtime manifest/,
+	);
+	assert.equal(check, "Packaged remote runtime manifest is readable and matches the frozen input");
+	assert.ok(!check.includes(secret));
+	const verify = () => verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	const script = join(resources, "skills/video-creation/scripts/render.mjs");
+	const sourceScript = await readFile(script);
+	await rm(script);
+	await assert.rejects(verify(), /render.mjs/);
+	await writeFile(script, sourceScript);
+	const guide = join(resources, "agent-docs/tools/subagent.md");
+	const original = await readFile(guide, "utf8");
+	await writeFile(guide, "stale reference from a different build");
+	await assert.rejects(verify(), /Percho agent docs/);
+	await writeFile(guide, original);
+	const template = join(resources, "pi-package/dist/core/export-html/template.html");
+	await rm(template);
+	await assert.rejects(verify(), { code: "ENOENT" });
+	await writeFile(template, "fixture");
+	// A correct resource override does not conceal a wrong bundled dependency.
+	await json(join(source, "node_modules/@earendil-works/pi-codemode/package.json"), { version: "0.0.0" });
+	await createPackage(source, archive);
+	uncache(archive);
+	await assert.rejects(verify(), /Packaged node_modules\/@earendil-works\/pi-codemode/);
 });
 test("a failed subprocess stops the pipeline", async () => {
 	await assert.rejects(run(process.execPath, ["-e", "process.exit(9)"]), /exited with 9/);

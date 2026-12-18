@@ -18,9 +18,28 @@ asarUnpack:
 # pi SDK 包资源镜像：docs/examples/README 不进 asar，agent 的 read/bash 工具都能直接访问。
 # main 进程经 PI_PACKAGE_DIR 指到这里（export-html/themes/package.json 同根解析，必须一起带）。
 extraResources:
+  # Tray bitmaps are runtime resources; buildResources are not included by files: out/**.
+  - from: "build"
+    to: "desktop-icons"
+    filter: ["icon.png", "icon-beta.png", "icon-dev.png"]
   - from: "resources/remote-runtime"
     to: "remote-runtime"
     filter: ["manifest.json"]
+  - from: "resources/package-catalog"
+    to: "package-catalog"
+    filter: ["catalog-v1.json"]
+  - from: "../backend/skills"
+    to: "skills"
+    filter:
+      - "video-creation/SKILL.md"
+      - "video-creation/references/production.md"
+      - "video-creation/scripts/render.mjs"
+      - "video-understanding/SKILL.md"
+      - "video-understanding/references/review.md"
+      - "video-understanding/scripts/frames.mjs"
+  - from: "../backend/agent-docs"
+    to: "agent-docs"
+    filter: ["overview.md", "app/*.md", "tools/*.md"]
   - from: "../../node_modules/@earendil-works/pi-coding-agent/docs"
     to: "pi-package/docs"
   - from: "../../node_modules/@earendil-works/pi-coding-agent/examples"
@@ -40,9 +59,6 @@ extraResources:
   # UI 插件 agent 规范三件套（SPEC/percho-ui.d.ts/skill/examples）：main 经 process.resourcesPath 读取
   - from: "resources/ui-plugins"
     to: "ui-plugins"
-  # 内置协作 skill（channel-pickup/design-handoff）：additionalSkillPaths 扫描，与 UI 插件目录分列
-  - from: "resources/skills"
-    to: "skills"
   # 显式导出更新诊断时的只读 Windows 快照脚本（无用户命令/凭证采集）
   - from: "resources/update-diagnostics"
     to: "update-diagnostics"

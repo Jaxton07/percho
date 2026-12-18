@@ -8,7 +8,7 @@ import { useSessionsStore } from "../../stores/sessions";
 const DRAG_THRESHOLD_PX = 3;
 
 /**
- * 思考深度横条（模型弹层底部，设计稿 .local/design/ux/model-thinking-picker）：
+ * 思考深度横条（模型弹层底部）：
  * - 26px 胶囊轨道 + 蓝紫渐变填充 + 每档一枚 5px 刻度 + 26px 白滑块（原生 range）；
  * - 刻度中心 x = 填充宽 = 滑块中心，三者共用 lib/thinking.ts 的 thinkingLevelPos；
  * - 换档位（点轨道 / 键盘 / 换模型后收敛）时滑块与填充一起走 280ms 位移/展开动画；

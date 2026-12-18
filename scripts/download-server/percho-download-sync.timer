@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily fallback check for the latest Percho stable release
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

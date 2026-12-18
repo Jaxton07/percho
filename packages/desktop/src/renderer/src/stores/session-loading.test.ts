@@ -1,9 +1,13 @@
 import { readFileSync } from "node:fs";
+import type { PendingMessage } from "@percho/shared";
 import {
+	type AgentSessionEvent,
 	emptyTranscript,
+	environmentEntityKey,
 	type LoadedSessionSummary,
 	messagesToUIMessages,
 	type PermissionMode,
+	reduceEvent,
 	type SessionBaseline,
 	type SessionMeta,
 } from "@percho/shared";
@@ -12,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const pi = vi.hoisted(() => ({
 	openSession: vi.fn(),
+	verifySessionCatalog: vi.fn(),
 	getSessionMessages: vi.fn(),
 	getSessionBaseline: vi.fn(),
 	setViewedSubagent: vi.fn(async () => {}),
@@ -25,13 +30,11 @@ const pi = vi.hoisted(() => ({
 vi.mock("../api", () => ({
 	getPi: () =>
 		Object.assign(pi, {
-			forEnvironment: (environment: { kind: string }) => {
-				if (environment.kind !== "local") throw new Error("Unexpected remote fixture");
-				return pi;
-			},
+			forEnvironment: () => pi,
 		}),
 }));
 
+import { setDailyDirForTest } from "../lib/daily";
 import { acceptSessionEvent } from "./session-event-boundary";
 import { clearSessionHistory, isHistoryReady } from "./session-history";
 import { createSessionLoader } from "./session-loading";
@@ -44,7 +47,9 @@ import {
 } from "./session-navigation";
 import { useToastsStore } from "./toasts";
 import { useTranscriptStore } from "./transcript";
-import { useUiPreferencesStore } from "./ui-preferences";
+
+/** 测试夹具：造一条待发送项（身份只要求在本用例内可区分）。 */
+const pending = (text: string): PendingMessage => ({ id: text, kind: "queue", text, images: [] });
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -83,7 +88,6 @@ function fixture(id: string) {
 		isOpen: (key) => sessions.has(key),
 		isReadOnly: (key) => sessions.get(key)?.readOnly === true,
 		landMeta,
-		readPermissionMode: (key) => modes.get(key),
 		writePermissionMode,
 	});
 	return { loader, sessions, modes, landMeta, writePermissionMode };
@@ -94,13 +98,13 @@ beforeEach(() => {
 	// 兼容原有持久历史夹具；产品只调用getSessionBaseline，不再分别调用这些旧读取方法。
 	pi.getSessionBaseline.mockImplementation(
 		async ({ sessionId }: { sessionId: string }): Promise<SessionBaseline> => {
-			const [history, queue, todos, mode, loaded] = await Promise.all([
+			const [history, todos, mode, loaded] = await Promise.all([
 				pi.getSessionMessages({ sessionId }),
-				pi.getFollowUpMessages({ sessionId }),
 				pi.getTodos({ sessionId }),
 				pi.getPermissionMode({ sessionId }),
 				pi.getLoadedSessions(),
 			]);
+			const summary = loaded.find((item: LoadedSessionSummary) => item.meta.sessionId === sessionId);
 			return {
 				hydrationToken: `open:${sessionId}`,
 				meta: fixtureSessions.get(sessionId) ?? meta(sessionId),
@@ -109,11 +113,9 @@ beforeEach(() => {
 				transcript: {
 					...emptyTranscript(),
 					messages: messagesToUIMessages(history),
-					followUpQueue: queue,
+					pendingMessages: summary?.pendingMessages ?? [],
 					todos,
-					compactionPause:
-						loaded.find((item: LoadedSessionSummary) => item.meta.sessionId === sessionId)?.compactionPause ??
-						null,
+					compactionPause: summary?.compactionPause ?? null,
 				},
 			};
 		},
@@ -125,7 +127,6 @@ beforeEach(() => {
 	pi.setViewedSubagent.mockResolvedValue(undefined);
 	pi.markSessionHistoryReady.mockResolvedValue(undefined);
 	useTranscriptStore.setState({ bySession: {} });
-	useUiPreferencesStore.setState({ sessionPermissionModes: {} });
 	useToastsStore.setState({ toasts: [] });
 });
 afterEach(() => {
@@ -133,7 +134,133 @@ afterEach(() => {
 	ids.clear();
 });
 
+describe("remote open preflight", () => {
+	const environment = { kind: "ssh" as const, connectionId: "loader", environmentId: "remote" };
+	const file = environmentEntityKey(environment, "/old.jsonl");
+	afterEach(() => setDailyDirForTest(null, environment));
+	it("verifies unknown files without opening retired daily history", async () => {
+		setDailyDirForTest(environmentEntityKey(environment, "/agent/daily"), environment);
+		pi.verifySessionCatalog.mockResolvedValue([
+			{
+				status: "present",
+				reference: { sessionFile: "/old.jsonl" },
+				meta: { ...meta("old"), cwd: "/agent/daily/sub" },
+			},
+		]);
+		const f = fixture("other");
+		expect(await f.loader.ensureOpenSession(file)).toBeNull();
+		expect(pi.verifySessionCatalog).toHaveBeenCalledOnce();
+		expect(pi.openSession).not.toHaveBeenCalled();
+	});
+	it("shows an explicit remote open error without persisting its details to the console", async () => {
+		const error = new Error("CHANNEL_WAKE_PAUSED: private remote path");
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		pi.verifySessionCatalog.mockResolvedValue([
+			{
+				status: "present",
+				reference: { sessionFile: "/old.jsonl" },
+				meta: { ...meta("normal"), cwd: "/project" },
+			},
+		]);
+		pi.openSession.mockRejectedValue(error);
+		try {
+			expect(await fixture("other").loader.ensureOpenSession(file)).toBeNull();
+			expect(useToastsStore.getState().toasts).toMatchObject([
+				{ titleKey: "toast.channelWakeOpenFailed", detail: error.message },
+			]);
+			expect(log).not.toHaveBeenCalled();
+		} finally {
+			log.mockRestore();
+		}
+	});
+	it("opens a verified ordinary remote project", async () => {
+		setDailyDirForTest(environmentEntityKey(environment, "/agent/daily"), environment);
+		pi.verifySessionCatalog.mockResolvedValue([
+			{
+				status: "present",
+				reference: { sessionFile: "/old.jsonl" },
+				meta: { ...meta("normal"), cwd: "/project" },
+			},
+		]);
+		pi.openSession.mockResolvedValue({ ...meta("normal"), cwd: "/project" });
+		const f = fixture("other");
+		expect(await f.loader.ensureOpenSession(file, { loadBundle: false })).not.toBeNull();
+		expect(pi.openSession).toHaveBeenCalledOnce();
+	});
+	it("does not open when read-only verification cannot determine cwd", async () => {
+		pi.verifySessionCatalog.mockResolvedValue([
+			{ status: "unknown", reference: { sessionFile: "/old.jsonl" } },
+		]);
+		const f = fixture("other");
+		expect(await f.loader.ensureOpenSession(file)).toBeNull();
+		expect(pi.openSession).not.toHaveBeenCalled();
+	});
+});
+
 describe("session loader owns flights and data, not navigation", () => {
+	it("installs the channel pause from the backend baseline", async () => {
+		const f = fixture("channel-pause");
+		const pause = { reason: "stopped" as const, timestamp: 123 };
+		pi.getSessionBaseline.mockResolvedValueOnce({
+			hydrationToken: "open:channel-pause",
+			meta: meta("channel-pause"),
+			sequence: 0,
+			permissionMode: "default",
+			transcript: emptyTranscript(),
+			channelWakePause: pause,
+		});
+		await f.loader.loadSessionBundle("channel-pause");
+		expect(useTranscriptStore.getState().bySession["channel-pause"]?.channelWakePause).toEqual(pause);
+	});
+	it("does not use server snapshot timestamps as client execution starts", async () => {
+		const id = "snapshot-clock";
+		const f = fixture(id);
+		const event = (type: string, extra: Record<string, unknown> = {}) =>
+			({ type, ...extra }) as AgentSessionEvent;
+		let transcript = reduceEvent(emptyTranscript(), event("agent_start"));
+		transcript = reduceEvent(
+			transcript,
+			event("message_update", {
+				assistantMessageEvent: {
+					type: "toolcall_start",
+					contentIndex: 0,
+					partial: { content: [{ type: "toolCall", name: "codemode" }] },
+				},
+			}),
+		);
+		transcript = reduceEvent(
+			transcript,
+			event("message_update", {
+				assistantMessageEvent: {
+					type: "toolcall_end",
+					contentIndex: 0,
+					toolCall: { id: "call", name: "codemode", arguments: {} },
+				},
+			}),
+		);
+		transcript = reduceEvent(
+			transcript,
+			event("tool_execution_start", { toolCallId: "call", toolName: "codemode", args: {} }),
+		);
+		expect(transcript.streaming?.tools[0]?.startedAt).toBeDefined();
+		const baseline: SessionBaseline = {
+			hydrationToken: `open:${id}`,
+			meta: meta(id),
+			sequence: 1,
+			permissionMode: "default",
+			transcript,
+		};
+		pi.getSessionBaseline.mockResolvedValueOnce(baseline);
+		await f.loader.loadSessionBundle(id);
+		const installed = useTranscriptStore.getState().bySession[id];
+		expect(installed?.agentActive).toBe(true);
+		expect(installed?.streaming?.tools[0]).toMatchObject({
+			id: "call",
+			state: "running",
+			startedAt: undefined,
+		});
+		expect(baseline.transcript.streaming?.tools[0]?.startedAt).toBeDefined();
+	});
 	it("暂停后重新观察不复用旧基线请求，旧请求结束也不会覆盖新结果", async () => {
 		const id = "reentered-child";
 		const f = fixture(id);
@@ -219,13 +346,13 @@ describe("session loader owns flights and data, not navigation", () => {
 		expect(useTranscriptStore.getState().bySession[id]?.agentActive).toBe(true);
 		expect(isHistoryReady(id)).toBe(true);
 	});
-	it("restores an existing instance pause on local history reload and clears it when that instance is gone", async () => {
+	it("reads an old snapshot pause and clears it when the new snapshot has no pause", async () => {
 		const f = fixture("paused");
 		pi.getLoadedSessions.mockResolvedValue([
 			{
 				meta: meta("paused"),
 				sequence: 2,
-				followUpQueue: ["pending"],
+				pendingMessages: [pending("pending")],
 				permissionMode: "default",
 				streaming: false,
 				compacting: false,
@@ -236,7 +363,7 @@ describe("session loader owns flights and data, not navigation", () => {
 		await f.loader.loadSessionBundle("paused");
 		expect(useTranscriptStore.getState().bySession.paused).toMatchObject({
 			compactionPause: { reason: "failed", errorMessage: "offline" },
-			followUpQueue: ["pending"],
+			pendingMessages: [pending("pending")],
 			agentActive: false,
 		});
 		useTranscriptStore.getState().loadHistory("paused", []);
@@ -245,9 +372,53 @@ describe("session loader owns flights and data, not navigation", () => {
 		pi.getFollowUpMessages.mockResolvedValue([]);
 		await f.loader.loadSessionBundle("paused");
 		expect(useTranscriptStore.getState().bySession.paused?.compactionPause).toBeNull();
-		expect(useTranscriptStore.getState().bySession.paused?.followUpQueue).toEqual([]);
+		expect(useTranscriptStore.getState().bySession.paused?.pendingMessages).toEqual([]);
 		expect(emptyTranscript().compactionPause).toBeNull();
 	});
+	it.each(["{}", '{"compactionPause":null}', '{"compactionPause":{}}'])(
+		"reads %s from an old snapshot as unpaused",
+		async (pauseFields) => {
+			const id = "legacy-snapshot";
+			const f = fixture(id);
+			const { compactionPause: _pause, ...transcript } = emptyTranscript();
+			pi.getSessionBaseline.mockResolvedValue({
+				hydrationToken: `open:${id}`,
+				meta: meta(id),
+				sequence: 0,
+				permissionMode: "default",
+				transcript: { ...transcript, ...JSON.parse(pauseFields) },
+			});
+			await f.loader.loadSessionBundle(id);
+			expect(useTranscriptStore.getState().bySession[id]?.compactionPause).toBeNull();
+		},
+	);
+	it("摘要里的引导项在装载后重建气泡（切走再切回、重载同一路径）", async () => {
+		const f = fixture("steer");
+		pi.getLoadedSessions.mockResolvedValue([
+			{
+				meta: meta("steer"),
+				sequence: 1,
+				pendingMessages: [{ id: "s1", kind: "steer", text: "引导中", images: [] }],
+				permissionMode: "default",
+				streaming: true,
+				compacting: false,
+				compactionPause: null,
+			},
+		]);
+		await f.loader.loadSessionBundle("steer");
+		const entry = useTranscriptStore.getState().bySession.steer;
+		const steering = entry?.messages.filter((message) => message.kind === "user" && message.steering);
+		expect(steering).toHaveLength(1);
+		expect(steering?.[0]).toMatchObject({ pending: true, steering: { itemId: "s1" } });
+		// 同一份摘要再装一次不会叠加
+		await f.loader.loadSessionBundle("steer");
+		expect(
+			useTranscriptStore
+				.getState()
+				.bySession.steer?.messages.filter((message) => message.kind === "user" && message.steering),
+		).toHaveLength(1);
+	});
+
 	it("forget invalidates old file landing; old finally cannot remove a new flight", async () => {
 		const f = fixture("file"),
 			old = deferred<SessionMeta>(),
@@ -392,49 +563,11 @@ describe("session loader owns flights and data, not navigation", () => {
 		expect(pi.getTodos).toHaveBeenCalledTimes(3);
 		expect(isHistoryReady("bundle-retry")).toBe(true);
 	});
-	it("late remembered permission success cannot project into a reopened incarnation", async () => {
-		const f = fixture("permission"),
-			permission = deferred<void>();
-		useUiPreferencesStore.setState({ sessionPermissionModes: { permission: "fullAccess" } });
-		pi.setPermissionMode.mockReturnValueOnce(permission.promise);
-		const loading = f.loader.loadSessionBundle("permission");
-		try {
-			await vi.waitFor(() => expect(pi.setPermissionMode).toHaveBeenCalledOnce());
-			f.loader.forget("permission");
-			f.sessions.set("permission", meta("permission", "new"));
-			f.modes.set("permission", "default");
-			permission.resolve();
-			await loading;
-			expect(f.modes.get("permission")).toBe("default");
-			expect(f.writePermissionMode).toHaveBeenCalledTimes(1);
-		} finally {
-			permission.resolve();
-			await loading;
-		}
-	});
-	it("late GC permission failure cannot reset a new incarnation or toast for it", async () => {
-		const f = fixture("gc-permission"),
-			permission = deferred<void>();
-		f.modes.set("gc-permission", "fullAccess");
-		pi.setPermissionMode.mockReturnValue(
-			permission.promise.then(() => {
-				throw Error("old IPC failure");
-			}),
-		);
-		const restoring = f.loader.restorePermissionMode("gc-permission");
-		try {
-			f.loader.forget("gc-permission");
-			f.sessions.set("gc-permission", meta("gc-permission", "new"));
-			f.modes.set("gc-permission", "fullAccess");
-			permission.resolve();
-			await restoring;
-			expect(f.modes.get("gc-permission")).toBe("fullAccess");
-			expect(f.writePermissionMode).not.toHaveBeenCalled();
-			expect(useToastsStore.getState().toasts).toEqual([]);
-		} finally {
-			permission.resolve();
-			await restoring;
-		}
+	it("uses the backend permission baseline without restoring a UI preference", async () => {
+		const f = fixture("permission");
+		await f.loader.loadSessionBundle("permission");
+		expect(f.modes.get("permission")).toBe("default");
+		expect(pi.setPermissionMode).not.toHaveBeenCalled();
 	});
 	it("data-only load does not claim either token; noteUserIntent leaves activation valid", async () => {
 		const activation = currentNavigationToken(),
@@ -459,13 +592,7 @@ describe("session loader owns flights and data, not navigation", () => {
 			.filter(ts.isImportDeclaration)
 			.map((item) => (item.moduleSpecifier as ts.StringLiteral).text);
 		expect(imports).toEqual(
-			expect.arrayContaining([
-				"../environment-api",
-				"./session-history",
-				"./transcript",
-				"./ui-preferences",
-				"./toasts",
-			]),
+			expect.arrayContaining(["../environment-api", "./session-history", "./transcript", "./toasts"]),
 		);
 		expect(
 			imports.filter((name) => /(?:sessions|projects|workspace|navigation|drafts)(?:$|\/)/.test(name)),
@@ -475,10 +602,10 @@ describe("session loader owns flights and data, not navigation", () => {
 				ts.isInterfaceDeclaration(item) && item.name.text === "SessionDataPorts",
 		);
 		expect(ports?.members.map((member) => member.name?.getText(source)).sort()).toEqual([
+			"getCachedMeta",
 			"isOpen",
 			"isReadOnly",
 			"landMeta",
-			"readPermissionMode",
 			"writePermissionMode",
 		]);
 		const leaf = ts.createSourceFile(

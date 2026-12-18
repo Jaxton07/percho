@@ -1,0 +1,10 @@
+name = "percho-usage"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+# 不使用 workers.dev 子域（国内访问不稳定），只绑定自有统计子域名。
+workers_dev = false
+routes = [{ pattern = "stats.percho.org", custom_domain = true }]
+
+[[analytics_engine_datasets]]
+binding = "USAGE"
+dataset = "percho_usage"

@@ -40,17 +40,14 @@ export function sessionLetter(session: SessionMeta): string {
 }
 
 /**
- * 会话头像底色（顶栏胶囊 / 左侧轨道 / 悬浮会话列表三处共用同一套语义，改这里三处一起变）：
- * 只读子代理 > 审批等待 > 工作中 > 日常空间（白底咖啡，余态） > 当前会话 > 其余。
- * 头像字形不在这里（JSX 在 components/session/SessionAvatar.tsx）。
+ * 头像文字色（顶栏胶囊 / 左侧轨道共用）：沿用原来的底色语义，只是把颜色从方块搬到字母上。
+ * 审批琥珀 > 当前/日常墨色 > 其余浅灰（只读子代理不进导航投影，不参与这里）。
+ * 工作中不在这里：SessionAvatar 直接换成 thinking-orbs 粒子。
+ * 头像字形不在这里（JSX 在 SessionAvatar.tsx / SessionRail.tsx）。
  */
-export function sessionAvatarClass(
-	status: SessionStatus,
-	{ isActive, daily, readOnly = false }: { isActive: boolean; daily: boolean; readOnly?: boolean },
-): string {
-	if (readOnly) return "bg-accent text-on-accent";
-	if (status === "attention") return "bg-amber-500 text-on-ink";
-	if (status === "working") return "bg-ink text-on-ink tab-avatar-working";
-	if (daily) return "border border-border-strong bg-canvas text-ink";
-	return isActive ? "bg-ink text-on-ink" : "bg-ink-faint text-on-ink";
+export function sessionAvatarTone(session: SessionMeta, status: SessionStatus, isActive: boolean): string {
+	if (status === "attention") return "text-amber-500";
+	if (isActive) return "text-ink";
+	if (isDailyCwd(session.cwd)) return "text-ink";
+	return "text-ink-faint";
 }

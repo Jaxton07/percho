@@ -586,7 +586,6 @@ function seedState() {
 		...current,
 		theme: "light",
 		background: { image: null, dim: 0.8 },
-		centerOrbEnabled: false,
 		pinnedSessions: [],
 		sessionPermissionModes: {},
 		barSessionsVisible: true,

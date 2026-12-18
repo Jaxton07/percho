@@ -1,24 +1,48 @@
 /** Native packaged-app smoke; all agent/profile writes stay in .local/tmp.
  * Usage: node scripts/check-local-storage-startup.mjs --app <absolute executable>
- * Requires the production build/package; never starts the user's installed application.
+ * For a local build: --app <Electron executable> --host <absolute desktop directory>.
+ * Requires a fresh production build/package; never starts the user's installed application.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs, promisify } from "node:util";
 import { build } from "esbuild";
-import { expectNativeExit } from "./release/native-exit.mjs";
+import { createWindowsTimeline } from "./ci/windows-timeline.mjs";
+import { expectNativeAppQuit, expectNativeExit } from "./release/native-exit.mjs";
+import { packagedSdkSmoke } from "./release/packaged-sdk-smoke.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const executable = process.argv[3];
-assert.equal(process.argv[2], "--app");
+const exec = promisify(execFile);
+const { values } = parseArgs({
+	options: {
+		app: { type: "string" },
+		host: { type: "string" },
+		"packaged-sdk": { type: "boolean" },
+	},
+});
+const executable = values.app;
+const host = values.host;
+const sdkCheck = values["packaged-sdk"];
+assert.ok(!sdkCheck || !host, "SDK acceptance requires a packaged app, not a built DEV host");
+if (host) {
+	assert.ok(isAbsolute(host), "Pass the built host's absolute directory");
+	assert.ok((await stat(join(host, "out/main/index.js"))).isFile());
+}
 assert.ok(executable && isAbsolute(executable), "Pass the packaged executable's absolute path");
 assert.ok((await stat(executable)).isFile());
 const evidence = join(root, ".local/tmp/local-storage-startup-check");
 await mkdir(evidence, { recursive: true });
+assert.equal(await realpath(evidence), evidence, "Evidence root cannot be a symlink");
 const run = await mkdtemp(join(evidence, "native-"));
+const timelinePath =
+	sdkCheck && process.platform === "win32"
+		? process.env.PERCHO_WINDOWS_TIMELINE || join(run, "windows-timeline.jsonl")
+		: null;
+if (timelinePath) assert.ok(isAbsolute(timelinePath), "Pass an absolute PERCHO_WINDOWS_TIMELINE path");
 const helper = join(run, "private-directory.mjs");
 await build({
 	entryPoints: [join(root, "packages/backend/src/storage/private-directory.ts")],
@@ -51,7 +75,10 @@ async function unusedPort() {
 async function connect(port, child) {
 	let page;
 	await wait(async () => {
-		assert.equal(child.exitCode, null, "Application exited before renderer connected");
+		assert.ok(
+			child.exitCode === null && child.signalCode === null,
+			"Application exited before renderer connected",
+		);
 		try {
 			const response = await fetch(`http://127.0.0.1:${port}/json`, {
 				signal: AbortSignal.timeout(1000),
@@ -62,10 +89,29 @@ async function connect(port, child) {
 			return false;
 		}
 	}, "native renderer");
+	assert.equal(new URL(page.webSocketDebuggerUrl).origin, `ws://127.0.0.1:${port}`);
 	const socket = new WebSocket(page.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
-		socket.addEventListener("open", resolve, { once: true });
-		socket.addEventListener("error", reject, { once: true });
+		const timer = setTimeout(() => {
+			socket.close();
+			reject(new Error("Renderer CDP connection timed out"));
+		}, 5000);
+		socket.addEventListener(
+			"open",
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			{ once: true },
+		);
+		socket.addEventListener(
+			"error",
+			(error) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+			{ once: true },
+		);
 	});
 	let id = 0;
 	const pending = new Map();
@@ -78,7 +124,7 @@ async function connect(port, child) {
 		if (message.error) call.reject(new Error(JSON.stringify(message.error)));
 		else call.resolve(message.result);
 	});
-	const send = (method, params = {}) =>
+	const send = (method, params = {}, sent) =>
 		new Promise((resolve, reject) => {
 			const key = ++id;
 			const timer = setTimeout(() => {
@@ -86,10 +132,22 @@ async function connect(port, child) {
 				reject(new Error(`CDP timeout: ${method}`));
 			}, 15000);
 			pending.set(key, { resolve, reject, timer });
-			socket.send(JSON.stringify({ id: key, method, params }));
+			try {
+				assert.equal(socket.readyState, WebSocket.OPEN, "Renderer CDP is not open");
+				socket.send(JSON.stringify({ id: key, method, params }));
+				sent?.();
+			} catch (error) {
+				pending.delete(key);
+				clearTimeout(timer);
+				reject(error);
+			}
 		});
-	const evaluate = async (expression) => {
-		const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+	const evaluate = async (expression, sent) => {
+		const result = await send(
+			"Runtime.evaluate",
+			{ expression, awaitPromise: true, returnByValue: true },
+			sent,
+		);
 		if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
 		return result.result.value;
 	};
@@ -111,20 +169,38 @@ async function connect(port, child) {
 		socket,
 		evaluate,
 		async click(selector, { exitsApp = false } = {}) {
-			const point = await evaluate(`(() => {
-				const button = document.querySelector(${JSON.stringify(selector)});
-				if (!button) throw Error('Missing startup action');
-				button.scrollIntoView({block:'nearest'});
-				const r = button.getBoundingClientRect(), x = r.x+r.width/2, y=r.y+r.height/2;
-				if (!button.contains(document.elementFromPoint(x,y))) throw Error('Button covered');
-				return {x,y};
-			})()`);
-			for (const type of ["mousePressed", "mouseReleased"]) {
-				const delivered = send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
-				// Quit can close CDP before release is acknowledged; the child-exit assertion verifies it.
-				if (exitsApp && type === "mouseReleased") void delivered.catch(() => undefined);
-				else await delivered;
-			}
+			let point;
+			await wait(async () => {
+				point = await evaluate(`(async () => {
+					if (document.readyState !== 'complete' || document.visibilityState !== 'visible') return null;
+					const button = document.querySelector(${JSON.stringify(selector)});
+					if (!button || button.disabled) return null;
+					button.scrollIntoView({block:'nearest'});
+					const before = button.getBoundingClientRect();
+					await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+					const r = button.getBoundingClientRect();
+					if (!button.isConnected || ['x','y','width','height'].some(k => before[k] !== r[k])) return null;
+					const x = r.x+r.width/2, y = r.y+r.height/2;
+					if (!r.width || !r.height || !button.contains(document.elementFromPoint(x,y))) return null;
+					return {x,y};
+				})()`);
+				return !!point;
+			}, "visible stable startup action");
+			const dispatch = async () => {
+				for (const type of ["mousePressed", "mouseReleased"]) {
+					const delivered = send("Input.dispatchMouseEvent", {
+						type,
+						...point,
+						button: "left",
+						clickCount: 1,
+					});
+					// Quit can close CDP before release is acknowledged; native exit is the receipt.
+					if (exitsApp && type === "mouseReleased") void delivered.catch(() => undefined);
+					else await delivered;
+				}
+			};
+			if (exitsApp) await expectNativeExit(child, dispatch);
+			else await dispatch();
 		},
 		async close() {
 			for (const call of pending.values()) {
@@ -136,10 +212,122 @@ async function connect(port, child) {
 		},
 	};
 }
+async function stopOwnedApp(child, exited, { profile, tmp }) {
+	let cleanupError;
+	try {
+		if (process.platform === "win32" && child.pid)
+			await exec(
+				join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+				[
+					"-NoLogo",
+					"-NoProfile",
+					"-NonInteractive",
+					"-ExecutionPolicy",
+					"Bypass",
+					"-File",
+					join(root, "scripts/fixtures/packaged-electron-cleanup.ps1"),
+					"-TargetPid",
+					String(child.pid),
+					"-Executable",
+					executable,
+					"-Profile",
+					profile,
+					...(child.exitCode !== null || child.signalCode !== null ? ["-RootExited"] : []),
+				],
+				{
+					windowsHide: true,
+					// Cold PowerShell/CIM initialization is outside the SDK close-time measurement.
+					timeout: 60000,
+					maxBuffer: 65536,
+					env: {
+						SystemRoot: process.env.SystemRoot,
+						PATH: process.env.PATH,
+						TEMP: tmp,
+						TMP: tmp,
+					},
+				},
+			);
+	} catch (error) {
+		cleanupError = error;
+	} finally {
+		if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+	}
+	if (cleanupError) {
+		child.unref();
+		throw cleanupError;
+	}
+	let timer;
+	try {
+		await Promise.race([
+			exited,
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error("Owned Electron child did not exit")), 5000);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 async function scenario(name, agent, action) {
+	const timeline = timelinePath && createWindowsTimeline(timelinePath, name);
+	return runScenario(name, agent, action, timeline);
+}
+async function runScenario(name, agent, action, timeline) {
+	timeline?.record("startup", "requested", "isolated-runner");
 	const port = await unusedPort();
-	const profile = join(run, `profile-${name}`);
+	const privateRoot = join(run, `instance-${name}`);
+	const profile = join(privateRoot, "profile");
+	const paths = {
+		agent,
+		profile,
+		home: join(privateRoot, "home"),
+		tmp: join(privateRoot, "tmp"),
+		project: join(privateRoot, "project"),
+	};
 	const env = { ...process.env, PERCHO_AGENT_DIR: agent, SHELL: "/usr/bin/false" };
+	if (process.platform === "win32") await mkdir(paths.tmp, { recursive: true });
+	if (sdkCheck) {
+		for (const key of Object.keys(env)) {
+			if (
+				!/^(path|systemroot|windir|comspec|pathext|systemdrive|display|wayland_display|xauthority|ci)$/i.test(
+					key,
+				)
+			)
+				delete env[key];
+		}
+		const config = join(privateRoot, "config");
+		const data = join(privateRoot, "data");
+		const cache = join(privateRoot, "cache");
+		for (const directory of [paths.home, paths.tmp, paths.project, profile, config, data, cache])
+			await mkdir(directory, { recursive: true, mode: 0o700 });
+		Object.assign(env, {
+			PERCHO_AGENT_DIR: agent,
+			PI_OFFLINE: "1",
+			SHELL: "/usr/bin/false",
+			HOME: paths.home,
+			USERPROFILE: paths.home,
+			TMPDIR: paths.tmp,
+			TEMP: paths.tmp,
+			TMP: paths.tmp,
+			APPDATA: config,
+			LOCALAPPDATA: data,
+			XDG_CONFIG_HOME: config,
+			XDG_DATA_HOME: data,
+			XDG_CACHE_HOME: cache,
+		});
+	}
+	const abnormal = name === "sdk-abnormal";
+	const bounded = name === "sdk-bounded";
+	const sdk =
+		sdkCheck && (name === "fresh" || abnormal || bounded)
+			? packagedSdkSmoke(
+					paths,
+					privateRoot,
+					abnormal ? "abnormal" : bounded ? "bounded" : "resources",
+					timeline,
+				)
+			: null;
 	delete env.PI_CODING_AGENT_DIR;
 	delete env.ELECTRON_RUN_AS_NODE;
 	delete env.ELECTRON_RENDERER_URL;
@@ -150,31 +338,92 @@ async function scenario(name, agent, action) {
 	const child = spawn(
 		executable,
 		[
+			...(host ? [host] : []),
+			"--inspect=0",
 			`--user-data-dir=${profile}`,
 			`--remote-debugging-port=${port}`,
 			...(process.platform === "linux" && process.env.CI ? ["--no-sandbox"] : []),
 		],
 		{
-			cwd: root,
+			cwd: sdkCheck ? paths.project : root,
 			env,
 			stdio: ["ignore", "pipe", "pipe"],
 		},
 	);
+	const expected = abnormal ? 79 : 0;
 	let log = "",
-		closed = false,
-		failure;
-	child.stdout.on("data", (data) => {
-		log += data;
-	});
+		stderr = "",
+		failure,
+		cleanupError,
+		beforeCleanupWritten = false,
+		hostCleanup = false,
+		stderrEvents = 0;
+	let phase = "startup";
+	let message = "Packaged application did not reach the expected startup view";
+	const appendLog = (data) => {
+		log = `${log}${data}`.slice(-1024 * 1024);
+	};
+	child.stdout.on("data", appendLog);
 	child.stderr.on("data", (data) => {
-		log += data;
+		appendLog(data);
+		if (timeline) {
+			stderr = `${stderr}${data}`.slice(-8192);
+			// Preserve early diagnostics even if the runner kills the process before finally.
+			if (stderrEvents++ < 20) timeline.stderr(stderr, "native-stderr");
+		}
 	});
-	child.once("error", (error) => {
-		failure = error;
+	const interrupt = (signal) => {
+		failure ??= new Error(`Interrupted by ${signal}`);
+		timeline?.fail(phase, "isolated-runner", `Acceptance interrupted by ${signal}`);
+		if (process.platform !== "win32" && child.pid && child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+	};
+	process.on("SIGINT", interrupt);
+	process.on("SIGTERM", interrupt);
+	const exited = new Promise((resolve) => {
+		child.once("spawn", () => timeline?.record("host-spawn", "observed", "native-child", { pid: child.pid }));
+		child.once("error", (error) => {
+			failure ??= error;
+			timeline?.fail(phase, "native-child", "Could not start or observe the owned application process");
+			resolve();
+		});
+		child.once("exit", (actual, signal) => {
+			timeline?.record(hostCleanup ? "host-exit-during-cleanup" : "host-exit", "observed", "native-child", {
+				expected,
+				actual,
+				signal,
+			});
+			resolve();
+		});
 	});
-	child.once("exit", () => {
-		closed = true;
-	});
+	async function beforeCleanup() {
+		if (!timeline || beforeCleanupWritten) return;
+		beforeCleanupWritten = true;
+		timeline.stderr(stderr, "native-stderr");
+		if (child.exitCode === null && child.signalCode === null)
+			timeline.record("host-exit", "unknown", "native-child", { expected });
+		const fixtureStates = await sdk?.beforeCleanup();
+		const host =
+			child.exitCode !== null || child.signalCode !== null ? "exited" : child.pid ? "not-exited" : "unknown";
+		timeline.record("before-cleanup", "observed", "native-child-and-identity-probe", {
+			host,
+			...fixtureStates,
+		});
+	}
+	async function cleanup(source, action) {
+		try {
+			await action();
+		} catch (error) {
+			cleanupError ??= error;
+			timeline?.cleanupFailure(source, `Could not complete or verify ${source} cleanup`);
+		}
+	}
+	let fixtureCleaned = false;
+	async function cleanupFixture() {
+		if (fixtureCleaned) return;
+		fixtureCleaned = true;
+		await cleanup("MCP fixture", () => sdk?.cleanup());
+	}
 	let ui;
 	try {
 		ui = await connect(port, child);
@@ -196,18 +445,22 @@ async function scenario(name, agent, action) {
 				),
 			expectsSetup ? "interactive storage setup" : "interactive workbench",
 		);
+		timeline?.record("startup-ready", "observed", "renderer-cdp");
+		phase = "startup-assertions";
+		message = "Packaged application did not meet the startup assertions";
 		if (name === "legacy-env") {
 			await wait(
 				() =>
 					ui.evaluate(
-						"window.pi.storageStartupGet().then(s => s.phase==='error' && s.error.includes('PERCHO_LEGACY_AGENT_ENV'))",
+						"window.pi.storageStartupGet().then(s => s.phase==='error' && s.error.includes('PERCHO_LEGACY_AGENT_ENV') && !!document.querySelector('main.startup-layout[data-phase=error]'))",
 					),
 				"legacy override rejection",
 			);
 			await assert.rejects(stat(agent), { code: "ENOENT" });
-			await expectNativeExit(child, () =>
-				ui.click(".startup-footer > div:first-child button", { exitsApp: true }),
-			);
+			phase = "host-exit";
+			message = "Native application exit after startup rejection was not confirmed";
+			timeline?.record("host-exit", "requested", "renderer-action", { expected });
+			await ui.click(".startup-footer > div:first-child button", { exitsApp: true });
 		} else {
 			if (action === "adopt") {
 				await wait(
@@ -255,8 +508,31 @@ async function scenario(name, agent, action) {
 				// Reproduce an old saved preference; restart must ignore it as well as the current open UI.
 				await ui.evaluate("window.pi.saveUiState({state:{sidebarCollapsed:false}}).then(()=>true)");
 			}
-			await expectNativeExit(child, () => ui.evaluate("void window.pi.confirmQuit(); true"));
+			timeline?.record("startup-assertions", "observed", "renderer-cdp");
+			phase = "sdk-smoke";
+			message = "Packaged SDK acceptance did not complete";
+			const sdkResult = sdk ? await sdk.run(child, log, ui) : undefined;
+			if (bounded) {
+				phase = "sdk-close-stderr";
+				message = "Application logged an MCP session shutdown failure";
+				assert.doesNotMatch(
+					log,
+					/session_shutdown (?:派发失败|failed)/,
+					"App must not swallow an MCP shutdown error",
+				);
+				await beforeCleanup();
+				await cleanupFixture();
+				if (cleanupError) throw cleanupError;
+			}
+			if (!abnormal) {
+				phase = "host-exit";
+				message = "Normal native application exit was not confirmed";
+				await ui.close();
+				ui = undefined;
+				await expectNativeAppQuit(child, log, timeline);
+			}
 			results.push({
+				sdk: sdkResult,
 				name,
 				recordId: record.id,
 				kind: record.kind,
@@ -266,17 +542,32 @@ async function scenario(name, agent, action) {
 		}
 		if (failure) throw failure;
 		if (name === "legacy-env") results.push({ name, rejectedBeforeMkdir: true });
+	} catch (error) {
+		failure ??= error;
+		if (error !== cleanupError) timeline?.fail(phase, "isolated-runner", message);
 	} finally {
-		await ui?.close();
-		if (!closed && child.pid) {
-			if (process.platform === "win32") {
-				await new Promise((resolve) =>
-					spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"]).once("exit", resolve),
-				);
-			} else child.kill("SIGTERM");
-		}
-		await writeFile(join(run, `${name}.log`), log);
+		await cleanup("pre-cleanup evidence", beforeCleanup);
+		await cleanup("renderer debugger", () => ui?.close());
+		hostCleanup = true;
+		timeline?.record("cleanup", "requested", "owned-electron-cleanup");
+		await cleanup("Electron process", async () => {
+			await stopOwnedApp(child, exited, paths);
+			timeline?.record("after-cleanup", "observed", "owned-electron-cleanup", {
+				host: child.pid ? "exited" : "unknown",
+			});
+		});
+		await cleanupFixture();
+		process.off("SIGINT", interrupt);
+		process.off("SIGTERM", interrupt);
+		child.stdout.destroy();
+		child.stderr.destroy();
+		await cleanup("private log", () => writeFile(join(run, `${name}.log`), log));
+		timeline?.stderr(stderr, "native-stderr");
+		if (!failure && !cleanupError) timeline?.record("scenario-complete", "observed", "isolated-runner");
+		await cleanup("Windows acceptance evidence", () => timeline?.assertWritten());
 	}
+	if (failure) throw failure;
+	if (cleanupError) throw cleanupError;
 }
 try {
 	const adopted = join(run, "agent-采用");
@@ -293,11 +584,23 @@ try {
 		results.find((r) => r.name === "restart").recordId,
 	);
 	await scenario("legacy-env", join(run, "must-not-be-created"));
+	if (sdkCheck && process.platform === "win32") {
+		await scenario("sdk-bounded", join(run, "agent-bounded"), "empty");
+		await scenario("sdk-abnormal", join(run, "agent-abnormal"), "empty");
+	}
 	await writeFile(
 		join(run, "result.json"),
-		`${JSON.stringify({ passed: true, platform: process.platform, results }, null, 2)}\n`,
+		`${JSON.stringify({ passed: true, platform: process.platform, mode: host ? "built-host" : "packaged", results }, null, 2)}\n`,
 	);
-	console.log(JSON.stringify({ passed: true, platform: process.platform, results, evidence: run }));
+	console.log(
+		JSON.stringify({
+			passed: true,
+			platform: process.platform,
+			mode: host ? "built-host" : "packaged",
+			results,
+			evidence: run,
+		}),
+	);
 } catch (error) {
 	await writeFile(join(run, "failure.txt"), String(error.stack ?? error));
 	throw error;

@@ -1,17 +1,28 @@
 import {
 	type EnvironmentRef,
 	environmentRef,
+	type RemoteEventBoundary,
 	SUBSCRIPTION_TABLE,
 	type SubscriptionChannel,
 	type SubscriptionPayload,
 } from "@percho/shared";
 import { BrowserWindow } from "electron";
 
+/** Window-owned sensitive events must never fall back to the first available window. */
+export function sendToWindow<C extends SubscriptionChannel>(
+	window: Electron.BrowserWindow,
+	channel: C,
+	payload: NoInfer<SubscriptionPayload<C>>,
+): void {
+	if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, payload);
+}
+
 /** 向 renderer 推事件（backend 事件转发 + 更新状态共用） */
 export function sendToRenderer<C extends SubscriptionChannel>(
 	channel: C,
 	payload: NoInfer<SubscriptionPayload<C>>,
 	environment?: EnvironmentRef,
+	boundary?: RemoteEventBoundary,
 ): void {
 	if (environment) {
 		const def = Object.values(SUBSCRIPTION_TABLE).find((entry) => entry.channel === channel);
@@ -20,7 +31,8 @@ export function sendToRenderer<C extends SubscriptionChannel>(
 	}
 	const window = BrowserWindow.getAllWindows()[0];
 	if (window && !window.isDestroyed()) {
-		if (environment) window.webContents.send(channel, payload, environment);
+		if (environment && boundary) window.webContents.send(channel, payload, environment, boundary);
+		else if (environment) window.webContents.send(channel, payload, environment);
 		else window.webContents.send(channel, payload);
 	}
 }

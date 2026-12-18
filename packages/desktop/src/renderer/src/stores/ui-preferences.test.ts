@@ -33,7 +33,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	fontVars.clear();
 	useUiPreferencesStore.setState({
-		centerOrbEnabled: false,
 		pinnedSessions: [],
 		barSessionsVisible: true,
 		sessionRailEnabled: false,
@@ -49,6 +48,20 @@ beforeEach(() => {
 });
 
 describe("useUiPreferencesStore", () => {
+	it("keeps idle sleep prevention opt-in and preserves the previous setting if saving fails", async () => {
+		piMock.loadUiState.mockResolvedValue({});
+		await useUiPreferencesStore.getState().init();
+		expect(useUiPreferencesStore.getState().preventIdleSleep).toBe(false);
+
+		await useUiPreferencesStore.getState().setPreventIdleSleep(true);
+		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { preventIdleSleep: true } });
+		expect(useUiPreferencesStore.getState().preventIdleSleep).toBe(true);
+
+		piMock.saveUiState.mockRejectedValueOnce(new Error("fixture save failure"));
+		await useUiPreferencesStore.getState().setPreventIdleSleep(false);
+		expect(useUiPreferencesStore.getState().preventIdleSleep).toBe(true);
+		expect(useToastsStore.getState().toasts.at(-1)?.titleKey).toBe("settings.preventIdleSleepSaveFailed");
+	});
 	it("keeps the user's in-memory disable choice and reports a failed save without private details", async () => {
 		piMock.saveUiState.mockRejectedValueOnce(new Error("private disk path"));
 		await useUiPreferencesStore.getState().setTaskNotificationsEnabled(false);
@@ -65,31 +78,18 @@ describe("useUiPreferencesStore", () => {
 		expect(useUiPreferencesStore.getState().taskNotificationsEnabled).toBe(true);
 		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { taskNotificationsEnabled: true } });
 	});
-	it("默认关闭（旧版本 ui-state 无该字段）", () => {
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(false);
-	});
-
-	it("init 从 ui-state 恢复开关", async () => {
-		piMock.loadUiState.mockResolvedValue({ centerOrbEnabled: true });
-		await useUiPreferencesStore.getState().init();
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(true);
-	});
-
-	it("init 加载失败或字段缺失时回落默认关闭", async () => {
-		piMock.loadUiState.mockRejectedValue(new Error("no file"));
-		await useUiPreferencesStore.getState().init();
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(false);
-
-		piMock.loadUiState.mockResolvedValue({});
-		await useUiPreferencesStore.getState().init();
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(false);
-	});
-
-	it("切换开关即持久化补丁", () => {
-		useUiPreferencesStore.getState().setCenterOrbEnabled(true);
-		expect(useUiPreferencesStore.getState().centerOrbEnabled).toBe(true);
-		expect(piMock.saveUiState).toHaveBeenCalledWith({ state: { centerOrbEnabled: true } });
-	});
+	it.each([true, false, undefined])(
+		"ignores the removed centered animation preference (%s) without losing other settings",
+		async (legacy) => {
+			piMock.loadUiState.mockResolvedValue({ centerOrbEnabled: legacy, barSessionsVisible: false });
+			await useUiPreferencesStore.getState().init();
+			expect(useUiPreferencesStore.getState()).not.toHaveProperty("centerOrbEnabled");
+			expect(useUiPreferencesStore.getState()).not.toHaveProperty("setCenterOrbEnabled");
+			expect(useUiPreferencesStore.getState().barSessionsVisible).toBe(false);
+			useUiPreferencesStore.getState().setBarSessionsVisible(true);
+			expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { barSessionsVisible: true } });
+		},
+	);
 
 	describe("左侧栏", () => {
 		it("默认收起 + 显示顶栏（旧版本 ui-state 无这些字段）", async () => {
@@ -270,38 +270,6 @@ describe("useUiPreferencesStore", () => {
 			useUiPreferencesStore.getState().unpin("ghost");
 			expect(piMock.saveUiState).toHaveBeenCalledTimes(1);
 		});
-	});
-});
-
-describe("sessionPermissionModes 持久化（D7）", () => {
-	beforeEach(() => {
-		useUiPreferencesStore.setState({ sessionPermissionModes: {} });
-	});
-
-	it("非 default 写入并落盘；同值短路不重复写盘", () => {
-		useUiPreferencesStore.getState().rememberPermissionMode("s1", "fullAccess");
-		expect(useUiPreferencesStore.getState().sessionPermissionModes).toEqual({ s1: "fullAccess" });
-		expect(piMock.saveUiState).toHaveBeenLastCalledWith({
-			state: { sessionPermissionModes: { s1: "fullAccess" } },
-		});
-		const calls = piMock.saveUiState.mock.calls.length;
-		useUiPreferencesStore.getState().rememberPermissionMode("s1", "fullAccess");
-		expect(piMock.saveUiState.mock.calls.length).toBe(calls);
-	});
-
-	it("切回 default = 删键（且不动其他会话）", () => {
-		useUiPreferencesStore.setState({ sessionPermissionModes: { s1: "fullAccess", s2: "fullAccess" } });
-		useUiPreferencesStore.getState().rememberPermissionMode("s1", "default");
-		expect(useUiPreferencesStore.getState().sessionPermissionModes).toEqual({ s2: "fullAccess" });
-	});
-
-	it("删除会话时 forget 清键；不存在的 id 无副作用（不写盘）", () => {
-		useUiPreferencesStore.setState({ sessionPermissionModes: { s1: "fullAccess" } });
-		useUiPreferencesStore.getState().forgetPermissionMode("s1");
-		expect(useUiPreferencesStore.getState().sessionPermissionModes).toEqual({});
-		const calls = piMock.saveUiState.mock.calls.length;
-		useUiPreferencesStore.getState().forgetPermissionMode("ghost");
-		expect(piMock.saveUiState.mock.calls.length).toBe(calls);
 	});
 });
 

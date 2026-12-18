@@ -1,8 +1,15 @@
-import { APP_CHANNELS, environmentInvocation, LOCAL_ENVIRONMENT } from "@percho/shared";
+import {
+	APP_CHANNELS,
+	environmentInvocation,
+	LOCAL_ENVIRONMENT,
+	REMOTE_CHANNELS,
+	SESSION_CHANNELS,
+} from "@percho/shared";
 import { describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
 	handlers: new Map<string, (_event: unknown, args?: unknown) => unknown>(),
+	warn: vi.fn(),
 }));
 vi.mock("electron", () => ({
 	ipcMain: {
@@ -11,10 +18,86 @@ vi.mock("electron", () => ({
 	},
 }));
 
+import { createEnvironmentApi } from "../../preload/environment-api";
 import { environmentRouter } from "../environment-router";
+import { logRendererRemoteDiagnostic } from "../remote-diagnostics";
 import { registerInvokeHandlers } from "./invoke";
 
+vi.mock("@percho/backend", () => ({ createLogger: () => ({ warn: fixture.warn }) }));
+
 describe("public IPC target boundary", () => {
+	it("persists renderer diagnostic categories without raw connection details", () => {
+		const { remoteReportDiagnostic } = REMOTE_CHANNELS;
+		registerInvokeHandlers(
+			{ remoteReportDiagnostic },
+			{ remoteReportDiagnostic: logRendererRemoteDiagnostic },
+		);
+		const report = fixture.handlers.get(remoteReportDiagnostic.channel);
+		if (!report) throw new Error("IPC not registered");
+		const payload = { kind: "sync-failed", connectionId: "private-host" };
+		expect(() => report({}, { ...payload, detail: "raw error" })).toThrow();
+		expect(() => report({}, { ...payload, kind: "raw error" })).toThrow();
+		expect(fixture.warn).not.toHaveBeenCalled();
+		report({}, payload);
+		expect(fixture.warn).toHaveBeenCalledExactlyOnceWith("Session availability", {
+			category: "sync-failed",
+			connection: expect.stringMatching(/^[0-9a-f]{16}$/),
+		});
+	});
+	it("never queues an automatic close behind preload readiness or delivers it to a later attachment", async () => {
+		const remote = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
+		const channel = SESSION_CHANNELS.closeSession.channel;
+		registerInvokeHandlers(
+			{ closeSession: SESSION_CHANNELS.closeSession },
+			{
+				closeSession: () => ({ closed: true }),
+			},
+		);
+		const deliveries: Array<() => void> = [];
+		const api = createEnvironmentApi(
+			{
+				invoke: (name, args) =>
+					new Promise((resolve, reject) => {
+						// Baseline never replies; a GC must not wait for it.
+						if (name !== channel) return;
+						deliveries.push(() => {
+							try {
+								resolve(fixture.handlers.get(name)?.({}, args));
+							} catch (error) {
+								reject(error);
+							}
+						});
+					}),
+				on: () => {},
+				removeListener: () => {},
+			},
+			remote,
+		);
+		const first = vi.fn(() => ({ closed: true }));
+		const next = vi.fn(() => ({ closed: true }));
+		const boundary = { epoch: "main", generation: 1 };
+		const close = { sessionId: "idle", intent: "gc" as const, boundary };
+		const detachFirst = environmentRouter.attach(remote, { invoke: first }, boundary);
+		let detachNext: (() => void) | undefined;
+		try {
+			const delayed = api.closeSession(close);
+			expect(deliveries).toHaveLength(1);
+			detachFirst();
+			detachNext = environmentRouter.attach(remote, { invoke: next }, { ...boundary, generation: 2 });
+			deliveries.shift()?.();
+			await expect(delayed).resolves.toEqual({ closed: false });
+			expect(first).not.toHaveBeenCalled();
+			expect(next).not.toHaveBeenCalled();
+
+			const fresh = api.closeSession({ ...close, boundary: { ...boundary, generation: 2 } });
+			deliveries.shift()?.();
+			await expect(fresh).resolves.toEqual({ closed: true });
+			expect(next).toHaveBeenCalledExactlyOnceWith("closeSession", { sessionId: "idle", intent: "gc" });
+		} finally {
+			detachFirst();
+			detachNext?.();
+		}
+	});
 	it("preserves Electron provenance for native handlers without adding it to the payload", () => {
 		const handler = vi.fn();
 		registerInvokeHandlers({ menu: APP_CHANNELS.showComposerEditMenu }, { menu: handler });
@@ -39,7 +122,7 @@ describe("public IPC target boundary", () => {
 		expect(await execute({}, environmentInvocation(LOCAL_ENVIRONMENT, { cwd: "/same" }))).toBe("local-main");
 		const remote = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
 		const invoke = vi.fn(async () => "remote-main");
-		const detach = environmentRouter.attach(remote, { invoke });
+		const detach = environmentRouter.attach(remote, { invoke }, { epoch: "main", generation: 1 });
 		try {
 			expect(await execute({}, environmentInvocation(remote, { cwd: "/same" }))).toBe("remote-main");
 			expect(invoke).toHaveBeenCalledWith("getGitBranch", { cwd: "/same" });

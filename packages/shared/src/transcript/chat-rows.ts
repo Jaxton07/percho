@@ -1,3 +1,4 @@
+import { splitStreamingResults } from "./helpers";
 import type { TurnChanges } from "./turn-files";
 import type { TurnTiming } from "./turn-timings";
 import type { ActivityEntry, StreamingState, SubagentRunUi, UIMessage, UIToolCall } from "./types";
@@ -6,7 +7,7 @@ import type { ActivityEntry, StreamingState, SubagentRunUi, UIMessage, UIToolCal
  * 聊天行构建（transcript → 渲染行序列）：桌面 MessageList 与 lan-web ChatView 共享的
  * 「分组大脑」。纯函数、零 React/DOM——两端各自把行模型映射成自己的渲染壳。
  *
- * 合并规则：assistant 消息的思考/工具并入折叠组，正文（text）是边界——正文出现时组关闭、
+ * 合并规则：assistant 消息的思考/工具并入折叠组，非纯空白正文是边界——正文出现时组关闭、
  * 正文作为独立行；子代理结果先落所属折叠状态行再紧跟卡片。
  */
 
@@ -18,6 +19,28 @@ export interface MetaItem {
 	tools: UIToolCall[];
 	/** 流式项的活动序列（到达顺序），预览行数据源；仅流式（未提交）项携带 */
 	activity?: ActivityEntry[];
+	nestedActivities?: StreamingState["nestedActivities"];
+}
+
+const EMPTY_ACTIVITY: ActivityEntry[] = [];
+const trailingActivityCache = new WeakMap<ActivityEntry[], { boundary: number; activity: ActivityEntry[] }>();
+
+/** A body closes the preceding group; its activity cannot label the group after it. */
+function latestGroupActivity(streaming: StreamingState, boundary: number | null): ActivityEntry[] {
+	if (boundary == null) return streaming.activity;
+	const cached = trailingActivityCache.get(streaming.activity);
+	if (cached?.boundary === boundary) return cached.activity;
+	const filtered = streaming.activity.filter((entry) => Number(entry.id.slice(1)) > boundary);
+	const activity = filtered.length ? filtered : EMPTY_ACTIVITY;
+	trailingActivityCache.set(streaming.activity, { boundary, activity });
+	return activity;
+}
+
+export interface ActiveSubagent {
+	id: string;
+	/** blockIndex is local to this assistant message. */
+	sourceId: string;
+	blockIndex?: number;
 }
 
 export type ChatRow =
@@ -30,6 +53,8 @@ export type ChatRow =
 			/** 正文在输出或 run 已终结 → working 消失时立即结束，不做滞后缓冲 */
 			endImmediately: boolean;
 			subagentCount: number;
+			/** 当前组仍在排队或运行的独立子代理调用。 */
+			activeSubagent?: ActiveSubagent;
 	  }
 	| {
 			kind: "message";
@@ -79,9 +104,9 @@ export function isAgentWorking(
 	const { streaming } = input;
 	const hasRunningWork = Boolean(
 		streaming?.tools.some((t) => t.state === "running") ||
-			streaming?.subagentRuns.some((r) => r.status === "running"),
+			streaming?.subagentRuns.some((r) => r.status === "running" || r.status === "queued"),
 	);
-	return input.agentActive && (!streaming?.text || hasRunningWork);
+	return input.agentActive && (!streaming?.text.trim() || hasRunningWork);
 }
 
 /**
@@ -117,6 +142,9 @@ export function buildChatRows(
 	opts?: TurnDiffRowsOptions,
 ): ChatRow[] {
 	const { streaming } = transcript;
+	const hasStreamingText = Boolean(streaming?.text.trim());
+	// 空白块保留在原始消息中，但不能成为显示分组的正文边界。
+	const streamingTextIdx = hasStreamingText ? (streaming?.textBlockIndex ?? null) : null;
 	const agentWorking = isAgentWorking(transcript);
 	const rows: ChatRow[] = [];
 	let metaItems: MetaItem[] = [];
@@ -130,13 +158,14 @@ export function buildChatRows(
 	const turnIds: string[] = [];
 	let lastTextId: string | null = null;
 	for (const message of transcript.messages) {
+		if (message.kind === "user" && message.pending === true && message.steering) continue;
 		if (message.kind === "user") {
 			turnIds.push(message.id);
 			if (lastTextId) turnFinalTextIds.add(lastTextId);
 			lastTextId = null;
 			continue;
 		}
-		if (message.kind === "assistant" && message.text) lastTextId = message.id;
+		if (message.kind === "assistant" && message.text.trim()) lastTextId = message.id;
 	}
 	if (!transcript.agentActive && lastTextId) turnFinalTextIds.add(lastTextId);
 
@@ -145,7 +174,20 @@ export function buildChatRows(
 	let groupTurnId = `prefix:${transcript.messages[0]?.id ?? "empty"}`;
 	const flushMeta = (isLatest = false, forceEmpty = false, subagentCount = 0): void => {
 		if (metaItems.length === 0 && !forceEmpty && subagentCount === 0) return;
-		const endImmediately = transcript.compacting || Boolean(streaming?.text) || !transcript.agentActive;
+		const endImmediately = transcript.compacting || hasStreamingText || !transcript.agentActive;
+		const activeSubagent =
+			isLatest && agentWorking && streaming
+				? Object.entries(streaming.subagentByToolCallId)
+						.filter(
+							([, placement]) =>
+								(streamingTextIdx == null ||
+									(placement.blockIndex != null && placement.blockIndex > streamingTextIdx)) &&
+								streaming.subagentRuns
+									.slice(placement.start, placement.start + placement.count)
+									.some((run) => run.status === "queued" || run.status === "running"),
+						)
+						.sort((a, b) => (b[1].blockIndex ?? -1) - (a[1].blockIndex ?? -1))[0]
+				: undefined;
 		rows.push({
 			kind: "metaGroup",
 			key: `meta-${sessionId}-${groupTurnId}-g${groupIndex++}`,
@@ -153,6 +195,15 @@ export function buildChatRows(
 			working: isLatest && agentWorking,
 			endImmediately,
 			subagentCount,
+			...(activeSubagent && streaming
+				? {
+						activeSubagent: {
+							id: activeSubagent[0],
+							sourceId: streaming.id,
+							blockIndex: activeSubagent[1].blockIndex,
+						},
+					}
+				: {}),
 		});
 		metaItems = [];
 	};
@@ -211,7 +262,15 @@ export function buildChatRows(
 	};
 	const hasFooterRow = (turnIndex: number): boolean => Boolean(changesFor(turnIndex) || timingFor(turnIndex));
 
+	// 引导中的气泡是“已经说出去、还没被模型看到”的最后一条：不参与轮次边界（不算一条 user 轮），
+	// 渲染时放到流式正文和轮末行之后，否则会插到正在输出的回复上方。
+	const steeringPending: UIMessage[] = [];
+
 	for (const message of transcript.messages) {
+		if (message.kind === "user" && message.pending === true && message.steering) {
+			steeringPending.push(message);
+			continue;
+		}
 		if (message.kind === "subagent") {
 			// 子代理结果发生在调用工具之后：无论该轮是否还有普通工具/思考，都先落一条所属的
 			// 折叠状态行，再紧接卡片。不能回补“上一个”组，否则纯子代理轮会跳到前一轮顶部。
@@ -251,7 +310,7 @@ export function buildChatRows(
 			metaItems.push(committedMetaItem(message));
 		}
 		// 正文是边界：组关闭，正文独立成行（meta 已并入组）
-		if (message.text) {
+		if (message.text.trim()) {
 			flushMeta();
 			rows.push({
 				kind: "message",
@@ -264,24 +323,33 @@ export function buildChatRows(
 		}
 	}
 
-	if (streaming) {
+	const currentActivity = streaming ? latestGroupActivity(streaming, streamingTextIdx) : EMPTY_ACTIVITY;
+	const resultGroups = streaming ? splitStreamingResults(streaming, streamingTextIdx) : null;
+	if (streaming && resultGroups) {
 		// 正文起点锚：同 turn 的工具按 blockIndex 分「正文前/正文后」两组，保住 text→toolCall 交错时序
 		//（与 finalizeStreaming 的拆分一致）；正文出现后 pre 组立即结束，post 组成为最新组接收 working 信号
-		const textIdx = streaming.textBlockIndex;
+		const textIdx = streamingTextIdx;
+		const { beforeRuns, beforeImages } = resultGroups;
 		const preTools =
 			textIdx == null ? streaming.tools : streaming.tools.filter((t) => (t.blockIndex ?? 0) < textIdx);
 		const postTools = textIdx == null ? [] : streaming.tools.filter((t) => (t.blockIndex ?? 0) > textIdx);
 		if (streaming.thinking || preTools.length > 0) {
 			metaItems.push({
-				sourceId: streaming.id,
+				sourceId:
+					hasStreamingText && (beforeRuns.length || beforeImages.length)
+						? `${streaming.id}:meta`
+						: streaming.id,
 				thinking: streaming.thinking,
 				tools: preTools,
+				nestedActivities: textIdx == null ? streaming.nestedActivities : undefined,
 				// 正文已出现时 pre 组被强制结束（endImmediately），不再携带活动序列；未出正文时维持现状
 				activity: textIdx == null ? streaming.activity : undefined,
 			});
 		}
-		if (streaming.text) {
-			flushMeta();
+		if (hasStreamingText) {
+			flushMeta(false, false, beforeRuns.length);
+			if (beforeRuns.length)
+				rows.push({ kind: "streamingSubagents", key: `${streaming.id}:subagents:before`, runs: beforeRuns });
 			rows.push({
 				kind: "message",
 				key: streaming.id,
@@ -300,15 +368,21 @@ export function buildChatRows(
 		}
 		// 正文后的工具进新组（成为最新组）：working 预览行继续显示最新活动
 		if (postTools.length > 0) {
-			metaItems.push({ thinking: "", tools: postTools, activity: streaming.activity });
+			metaItems.push({
+				sourceId: streaming.id,
+				thinking: "",
+				tools: postTools,
+				nestedActivities: streaming.nestedActivities,
+				activity: currentActivity,
+			});
 		}
 	}
 	// 最新组无内容但仍在工作（正文已出、工具/子代理执行中）：挂上流式活动序列，预览行继续显示最新活动
-	if (metaItems.length === 0 && agentWorking && streaming && streaming.activity.length > 0) {
-		metaItems.push({ thinking: "", tools: [], activity: streaming.activity });
+	if (metaItems.length === 0 && agentWorking && streaming && currentActivity.length > 0) {
+		metaItems.push({ sourceId: streaming.id, thinking: "", tools: [], activity: currentActivity });
 	}
 	// 流式子代理也属于当前最后一条状态行：先 flush 状态行、后挂卡片行，避免卡片倒挂在折叠行上方。
-	const streamingSubagentRuns = streaming?.subagentRuns ?? [];
+	const streamingSubagentRuns = (hasStreamingText ? resultGroups?.afterRuns : resultGroups?.beforeRuns) ?? [];
 	flushMeta(true, agentWorking, streamingSubagentRuns.length);
 	if (streamingSubagentRuns.length > 0) {
 		rows.push({ kind: "streamingSubagents", key: "streaming-subagents", runs: streamingSubagentRuns });
@@ -317,5 +391,14 @@ export function buildChatRows(
 	if (changeByTurn || timingByTurn) {
 		if (hasFooterRow(userRowCount - 1)) pushTurnDiffRow(userRowCount - 1, transcript.agentActive);
 	}
+	for (const message of steeringPending)
+		rows.push({
+			kind: "message",
+			key: message.id,
+			message,
+			metaInGroup: false,
+			showActions: false,
+			streaming: false,
+		});
 	return rows;
 }

@@ -27,7 +27,7 @@ npm run typecheck
 npm run test
 ```
 
-4. Open a PR against `main`. CI runs the same checks and must be green before merge.
+4. Open a PR against `main`. CI selects docs, standard, or full validation based on the complete diff; consult the run summary and ensure the workflow is green before merge. Docs-only PRs use lightweight checks, standard PRs run the source and native checks (and a desktop build when needed), and full PRs also verify installable Beta packages. A maintainer can request full validation by adding the `ci:full` label; maintainers must first create this label in the repository if it does not exist. Keeping the label applies full validation to later commits too.
 5. PRs are merged with squash merge, so don't worry about a messy local history — but do write a clear PR title, since it becomes the commit message.
 
 ## Commit messages

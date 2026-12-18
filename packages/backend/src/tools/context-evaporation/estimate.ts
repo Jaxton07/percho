@@ -1,9 +1,7 @@
 /**
  * token 估算器（纯函数，零 SDK/零仓库 import）。
  *
- * CJK×1.7 + 非 CJK/4，逐字符区段判断——移植自 scripts/replay-evaporation.mts:65-85
- * （replay 实测误差 2.6%，见 .local/agent-work/handoff/evap-replay-results.md §7.4）。
- * 无 API 场景的排序/水位兜底口径；触发判断优先用 getContextUsage() 的真实 usage。
+ * 历史离线回放的 CJK×1.7 + 非 CJK/4 估算口径，不代表提供商实测 token 或账单。
  */
 
 /** 图片 token 估算常量（与 replay 一致；SDK 内部按 4800 字符≈1200，差异不影响排序） */

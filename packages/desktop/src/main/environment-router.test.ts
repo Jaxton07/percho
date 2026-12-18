@@ -6,28 +6,45 @@ import {
 	environmentEntityKey,
 	environmentInvocation,
 	LOCAL_ENVIRONMENT,
+	SUBSCRIPTION_TABLE,
 } from "@percho/shared";
 import { describe, expect, it, vi } from "vitest";
 import { createEnvironmentApi } from "../preload/environment-api";
 import { EnvironmentRouter } from "./environment-router";
 
 const remote: EnvironmentRef = { kind: "ssh", connectionId: "company", environmentId: "remote-data" };
+const status = {
+	state: "connected",
+	revision: 1,
+	epoch: "run",
+	generation: 1,
+	connectionId: remote.connectionId,
+	environment: remote,
+};
 
 describe("bound environment execution through the public API", () => {
 	it("keeps local and remote calls fixed, including a completion after another call", async () => {
 		const router = new EnvironmentRouter();
 		let finish: (value: string) => void = () => {};
+		let invoked!: () => void;
+		const started = new Promise<void>((resolve) => {
+			invoked = resolve;
+		});
 		const local = vi.fn(() => "local-result");
 		const remoteInvoke = vi.fn(
 			() =>
 				new Promise<string>((resolve) => {
 					finish = resolve;
+					invoked();
 				}),
 		);
 		router.registerLocal(CHANNEL_TABLE.exportSession.channel, local);
-		router.attach(remote, { invoke: remoteInvoke });
+		router.attach(remote, { invoke: remoteInvoke }, { epoch: status.epoch, generation: status.generation });
 		const ipc = {
-			invoke: async (channel: string, args: unknown) => router.invoke(channel, args as EnvironmentInvocation),
+			invoke: async (channel: string, args: unknown) =>
+				channel === CHANNEL_TABLE.remoteGetStatus.channel
+					? status
+					: router.invoke(channel, args as EnvironmentInvocation),
 			on: vi.fn(),
 			removeListener: vi.fn(),
 		};
@@ -35,6 +52,7 @@ describe("bound environment execution through the public API", () => {
 		const localApi = createEnvironmentApi(ipc, LOCAL_ENVIRONMENT);
 		const pending = remoteApi.exportSession({ sessionId: "same-id", format: "jsonl" });
 		expect(await localApi.exportSession({ sessionId: "same-id", format: "jsonl" })).toBe("local-result");
+		await started;
 		finish("remote-result");
 		expect(await pending).toBe("remote-result");
 		expect(local).toHaveBeenCalledExactlyOnceWith({ sessionId: "same-id", format: "jsonl" });
@@ -55,7 +73,7 @@ describe("bound environment execution through the public API", () => {
 				environmentInvocation(remote, { sessionId: "same", text: "write" }),
 			),
 		).toThrow("not attached");
-		const detach = router.attach(remote, { invoke: execute });
+		const detach = router.attach(remote, { invoke: execute }, { epoch: "main", generation: 1 });
 		const changed = { ...remote, environmentId: "replacement" } as EnvironmentRef;
 		expect(() =>
 			router.invoke(
@@ -83,13 +101,14 @@ describe("bound environment execution through the public API", () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 
-	it("binds an immutable copy and does not allow replacing local or attaching a second remote", async () => {
+	it("binds an immutable copy and rejects replacing local or duplicating the exact remote", async () => {
 		const router = new EnvironmentRouter();
-		const mutable = { kind: "ssh" as const, connectionId: "company", environmentId: "original" };
+		const mutable = { ...remote };
 		const calls: unknown[] = [];
 		const api = createEnvironmentApi(
 			{
-				invoke: async (_channel, request) => {
+				invoke: async (channel, request) => {
+					if (channel === CHANNEL_TABLE.remoteGetStatus.channel) return status;
 					calls.push(request);
 				},
 				on: vi.fn(),
@@ -99,12 +118,67 @@ describe("bound environment execution through the public API", () => {
 		);
 		mutable.environmentId = "replacement";
 		await api.listAllSessions();
-		expect(calls).toEqual([environmentInvocation({ ...mutable, environmentId: "original" }, undefined)]);
+		expect(calls).toEqual([
+			{
+				...environmentInvocation(remote, undefined),
+				remoteBoundary: { epoch: status.epoch, generation: status.generation },
+			},
+		]);
 		expect("openPath" in api).toBe(false);
 		expect("saveUiState" in api).toBe(false);
-		expect(() => router.attach(LOCAL_ENVIRONMENT, { invoke: vi.fn() })).toThrow("cannot be replaced");
-		router.attach(remote, { invoke: vi.fn() });
-		expect(() => router.attach(remote, { invoke: vi.fn() })).toThrow("already attached");
+		const boundary = { epoch: "main", generation: 1 };
+		expect(() => router.attach(LOCAL_ENVIRONMENT, { invoke: vi.fn() }, boundary)).toThrow(
+			"cannot be replaced",
+		);
+		router.attach(remote, { invoke: vi.fn() }, boundary);
+		expect(() => router.attach(remote, { invoke: vi.fn() }, boundary)).toThrow("already attached");
+	});
+
+	it("keeps independent routes and rejects an old attachment boundary without detaching its replacement", () => {
+		const router = new EnvironmentRouter();
+		const other = { ...remote, connectionId: "personal" };
+		const initial = { epoch: "main", generation: 1 };
+		const replacement = { epoch: "main", generation: 2 };
+		const detach = router.attach(remote, { invoke: vi.fn() }, initial);
+		const invokeOther = vi.fn(() => "B");
+		router.attach(other, { invoke: invokeOther }, initial);
+		detach();
+		const invokeReplacement = vi.fn(() => "A");
+		router.attach(remote, { invoke: invokeReplacement }, replacement);
+		detach();
+		const request = { sessionId: "same", format: "jsonl" };
+		const channel = CHANNEL_TABLE.exportSession.channel;
+		expect(() => router.invoke(channel, environmentInvocation(remote, request, initial))).toThrow("changed");
+		expect(
+			router.invoke(
+				CHANNEL_TABLE.closeSession.channel,
+				environmentInvocation(
+					remote,
+					{
+						sessionId: "same",
+						intent: "gc",
+						boundary: replacement,
+					},
+					initial,
+				),
+			),
+		).toEqual({ closed: false });
+		expect(invokeReplacement).not.toHaveBeenCalled();
+		expect(router.invoke(channel, environmentInvocation(remote, request, replacement))).toBe("A");
+		expect(router.invoke(channel, environmentInvocation(other, request, initial))).toBe("B");
+	});
+
+	it("requires an observed attachment for SSH mutations", () => {
+		const router = new EnvironmentRouter();
+		const mutation = vi.fn();
+		const boundary = { epoch: "main", generation: 2 };
+		router.attach(remote, { invoke: mutation }, boundary);
+		const channel = CHANNEL_TABLE.respondPermission.channel;
+		const args = { requestId: "same", answer: "allow" };
+		expect(() => router.invoke(channel, environmentInvocation(remote, args))).toThrow("changed");
+		expect(mutation).not.toHaveBeenCalled();
+		router.invoke(channel, environmentInvocation(remote, args, boundary));
+		expect(mutation).toHaveBeenCalledExactlyOnceWith("respondPermission", args);
 	});
 
 	it("isolates entity keys even for identical IDs, paths and delimiter-like characters", () => {
@@ -118,10 +192,15 @@ describe("bound environment execution through the public API", () => {
 	});
 
 	it("only delivers matching events and removes the exact bound listener", () => {
-		const listeners: Array<(event: unknown, payload: unknown, source?: unknown) => void> = [];
+		const listeners: Array<(event: unknown, payload: unknown, source?: unknown, metadata?: unknown) => void> =
+			[];
+		let statusListener: (event: unknown, payload: unknown) => void = () => {};
 		const ipc = {
-			invoke: vi.fn(),
-			on: vi.fn((_channel: string, listener: (typeof listeners)[number]) => listeners.push(listener)),
+			invoke: vi.fn(async () => undefined),
+			on: vi.fn((channel: string, listener: (typeof listeners)[number]) => {
+				if (channel === SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel) statusListener = listener;
+				else listeners.push(listener);
+			}),
 			removeListener: vi.fn(),
 		};
 		const local = vi.fn(),
@@ -129,9 +208,20 @@ describe("bound environment execution through the public API", () => {
 		const offLocal = createEnvironmentApi(ipc, LOCAL_ENVIRONMENT).onEvent(local);
 		const offRemote = createEnvironmentApi(ipc, remote).onEvent(foreign);
 		const payload = { sessionId: "same-id", event: { type: "agent_end", messages: [] } };
+		const boundary = { epoch: "run", generation: 1 };
+		statusListener(
+			{},
+			{
+				revision: 1,
+				state: "connected",
+				...boundary,
+				connectionId: remote.connectionId,
+				environment: remote,
+			},
+		);
 		for (const listener of listeners) {
 			listener({}, payload);
-			listener({}, payload, remote);
+			listener({}, payload, remote, boundary);
 			listener({}, payload, { ...remote, environmentId: "replacement" });
 			listener({}, payload, { kind: "invalid" });
 		}

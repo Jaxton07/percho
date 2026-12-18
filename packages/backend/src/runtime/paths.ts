@@ -14,8 +14,8 @@ export interface RuntimePaths {
 	lock: string;
 }
 
-async function privateDirectory(path: string): Promise<void> {
-	await mkdir(path, { recursive: true, mode: 0o700 });
+async function privateDirectory(path: string): Promise<boolean> {
+	const created = await mkdir(path, { recursive: true, mode: 0o700 });
 	const stat = await lstat(path);
 	if (
 		!stat.isDirectory() ||
@@ -24,13 +24,16 @@ async function privateDirectory(path: string): Promise<void> {
 		(stat.mode & 0o077) !== 0
 	)
 		throw new Error(`Runtime directory must be owned by the current user with mode 0700: ${path}`);
+	return created !== undefined;
 }
 
 export async function runtimePaths(input = join(homedir(), ".percho")): Promise<RuntimePaths> {
 	await privateDirectory(resolve(input));
 	const root = await realpath(resolve(input));
-	for (const name of ["agent", "releases", "staging", "run", "logs"])
-		await privateDirectory(join(root, name));
+	for (const name of ["agent", "releases", "staging", "run", "logs"]) {
+		const created = await privateDirectory(join(root, name));
+		if (name === "agent" && created) await mkdir(join(root, name, "sessions"), { mode: 0o700 });
+	}
 	const run = join(root, "run");
 	const suffix = createHash("sha256").update(`${process.getuid?.()}:${root}`).digest("hex").slice(0, 12);
 	const socket = join(run, `${suffix}.sock`);

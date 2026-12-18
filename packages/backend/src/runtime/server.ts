@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { VERSION as SDK_VERSION } from "@earendil-works/pi-coding-agent";
 import {
 	CHANNEL_TABLE,
@@ -20,6 +21,22 @@ import { RuntimeWriter, readRuntimeFrames } from "./frames";
 import { MutationBook, MutationProtocolError } from "./mutations";
 import { acquireOwner, ownerIsCurrent, type RuntimePaths } from "./paths";
 import { readRuntimeRelease } from "./release";
+
+export function createRuntimeExecution(paths: RuntimePaths) {
+	const resources = dirname(fileURLToPath(import.meta.url));
+	const backend = new PiBackend({
+		defaultCwd: paths.root,
+		validateWorkspace: true,
+		maintenanceSessionRoot: paths.agent,
+		disabledDailyAgentDir: paths.agent,
+		agentDocsDir: join(resources, "agent-docs"),
+		builtinSkillsDir: join(resources, "skills"),
+	});
+	return {
+		backend,
+		handlers: createExecutionHandlers(backend),
+	};
+}
 
 export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () => never) {
 	const owner = await acquireOwner(paths);
@@ -42,14 +59,11 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 		if (!identity || typeof identity.environmentId !== "string" || !identity.environmentId)
 			throw new Error("Invalid runtime environment identity");
 		await assertRemoteStorage(paths.agent);
-		backend = new PiBackend({
-			defaultCwd: paths.root,
-			validateWorkspace: true,
-			maintenanceSessionRoot: paths.agent,
-		});
+		const execution = createRuntimeExecution(paths);
+		backend = execution.backend;
 		await backend.init();
 		const runtimeBackend = backend;
-		const handlers = createExecutionHandlers(runtimeBackend, { allowInteractiveAuth: false });
+		const handlers = execution.handlers;
 		const info: RuntimeInfo = {
 			...executionContract(),
 			sdkVersion: SDK_VERSION,

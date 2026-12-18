@@ -11,12 +11,26 @@ import {
 	extractSubagentRuns,
 	isReferenceImage,
 	type PiApi,
+	REMOTE_ROUTE_CHANGED,
+	REMOTE_ROUTE_OFFLINE,
 	type SessionMeta,
 	SUBSCRIPTION_TABLE,
+	type SubagentRunData,
 } from "@percho/shared";
 import { getPi } from "./api";
-import { getEnvironments, onEnvironmentsChanged } from "./environment-registry";
-import { isEnvironmentSynchronizing, isSessionSynchronizing } from "./stores/session-event-boundary";
+import { getAttachedEnvironments, onAttachedEnvironmentsChanged } from "./environment-registry";
+import { assertSessionCanSend, RemoteOperationBlocked } from "./lib/remote-operation-feedback";
+import { environmentPauseReason } from "./stores/session-event-boundary";
+
+function remoteRouteFailure(error: unknown): "offline" | "changed" | undefined {
+	if (!(error instanceof Error)) return undefined;
+	const message = error.message
+		.replace(/^Error invoking remote method '[^']+':\s*/i, "")
+		.replace(/^Error:\s*/i, "");
+	if (message.startsWith(REMOTE_ROUTE_CHANGED)) return "changed";
+	if (message.startsWith(REMOTE_ROUTE_OFFLINE)) return "offline";
+	return undefined;
+}
 
 function record(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
@@ -73,11 +87,10 @@ function imageMessage<T>(value: T, environment: EnvironmentRef): T {
 			: {}),
 	} as T;
 }
-function subagentRun(value: import("@percho/shared").SubagentRunUi, environment: EnvironmentRef) {
-	return {
-		...value,
-		...(value.sessionFile ? { sessionFile: environmentEntityKey(environment, value.sessionFile) } : {}),
-	};
+function subagentRun<T extends { sessionFile?: string }>(value: T, environment: EnvironmentRef): T {
+	return value.sessionFile
+		? { ...value, sessionFile: environmentEntityKey(environment, value.sessionFile) }
+		: value;
 }
 function historyMessage(value: import("@percho/shared").UIMessage, environment: EnvironmentRef) {
 	return imageMessage(
@@ -124,6 +137,72 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 		case "listSessions":
 		case "listAllSessions":
 			return (value as SessionMeta[]).map((meta) => scopeSessionMeta(meta, environment));
+		case "querySessionCatalog": {
+			const page = value as import("@percho/shared").SessionCatalogPage;
+			return { ...page, sessions: page.sessions.map((meta) => scopeSessionMeta(meta, environment)) };
+		}
+		case "querySessionProjects": {
+			const result = value as import("@percho/shared").SessionCatalogProjects;
+			return {
+				...result,
+				projects: result.projects.map((project) => ({
+					...project,
+					cwd: environmentEntityKey(environment, project.cwd),
+				})),
+			};
+		}
+		case "verifySessionCatalog":
+			return (value as import("@percho/shared").SessionCatalogVerification[]).map((item) => ({
+				...item,
+				reference: {
+					...item.reference,
+					...(item.reference.sessionId
+						? { sessionId: environmentEntityKey(environment, item.reference.sessionId) }
+						: {}),
+					...(item.reference.sessionFile
+						? { sessionFile: environmentEntityKey(environment, item.reference.sessionFile) }
+						: {}),
+				},
+				...(item.meta ? { meta: scopeSessionMeta(item.meta, environment) } : {}),
+			}));
+		case "archiveSession":
+		case "unarchiveSession": {
+			const result = value as import("@percho/shared").SessionArchiveResult;
+			return {
+				...result,
+				sessionId: environmentEntityKey(environment, result.sessionId),
+				sessionFile: environmentEntityKey(environment, result.sessionFile),
+			};
+		}
+		case "previewSessionProjectDeletion": {
+			const result = value as import("@percho/shared").SessionProjectDeletionPreview;
+			return { ...result, cwd: environmentEntityKey(environment, result.cwd) };
+		}
+		case "deleteSessionProject": {
+			const result = value as import("@percho/shared").SessionProjectDeletionResult;
+			return {
+				...result,
+				deleted: result.deleted.map((id) => environmentEntityKey(environment, id)),
+				failed: result.failed.map((item) => ({
+					...item,
+					sessionId: environmentEntityKey(environment, item.sessionId),
+				})),
+			};
+		}
+		case "getPackageInventory": {
+			const inventory = value as import("@percho/shared").PackageInventory;
+			return {
+				...inventory,
+				...(inventory.project
+					? {
+							project: {
+								...inventory.project,
+								path: environmentEntityKey(environment, inventory.project.path),
+							},
+						}
+					: {}),
+			};
+		}
 		case "getDailyDir":
 			return environmentEntityKey(environment, value as string);
 		case "getChannelSubscriptionSessionIds":
@@ -142,9 +221,10 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 			};
 		}
 		case "getLoadedSessions":
-			return (value as Array<{ meta: SessionMeta }>).map((item) => ({
+			return (value as import("@percho/shared").LoadedSessionSummary[]).map((item) => ({
 				...item,
 				meta: scopeSessionMeta(item.meta, environment),
+				...(item.subagents ? { subagents: item.subagents.map((run) => subagentRun(run, environment)) } : {}),
 			}));
 		case "getSessionBaseline": {
 			const baseline = value as import("@percho/shared").SessionBaseline;
@@ -153,6 +233,9 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 				meta: scopeSessionMeta(baseline.meta, environment),
 				transcript: {
 					...baseline.transcript,
+					...(baseline.transcript.subagents
+						? { subagents: baseline.transcript.subagents.map((run) => subagentRun(run, environment)) }
+						: {}),
 					messages: baseline.transcript.messages.map((message) => historyMessage(message, environment)),
 					streaming: baseline.transcript.streaming
 						? {
@@ -214,6 +297,11 @@ function eventFor(method: string, value: unknown, environment: EnvironmentRef): 
 			next.event = { ...event, partialResult: toolResult(event.partialResult, environment) };
 		else if (event.type === "tool_execution_end")
 			next.event = { ...event, result: toolResult(event.result, environment) };
+		else if (event.type === "subagent_update" && Array.isArray(event.runs))
+			next.event = {
+				...event,
+				runs: event.runs.map((run: SubagentRunData) => subagentRun(run, environment)),
+			};
 	}
 	return next;
 }
@@ -233,7 +321,23 @@ function argumentsFor(method: string, value: unknown, environment: EnvironmentRe
 	// Explicitly bound directory input may be literal (e.g. the add-project field).
 	const directory = (cwd: string) =>
 		cwd.startsWith("percho-env-v1:") ? environmentEntityId(environment, cwd) : cwd;
+	if (method === "querySessionCatalog" && record(next.query) && typeof next.query.cwd === "string")
+		next.query = { ...next.query, cwd: directory(next.query.cwd) };
+	if (method === "verifySessionCatalog" && Array.isArray(next.references))
+		next.references = next.references.map((reference) => {
+			if (!record(reference)) return reference;
+			return {
+				...reference,
+				...(typeof reference.sessionId === "string"
+					? { sessionId: environmentEntityId(environment, reference.sessionId) }
+					: {}),
+				...(typeof reference.sessionFile === "string"
+					? { sessionFile: environmentEntityId(environment, reference.sessionFile) }
+					: {}),
+			};
+		});
 	if (typeof next.cwd === "string") next.cwd = directory(next.cwd);
+	if (typeof next.projectPath === "string") next.projectPath = directory(next.projectPath);
 	if (record(next.options) && typeof next.options.cwd === "string")
 		next.options = { ...next.options, cwd: directory(next.options.cwd) };
 	return next;
@@ -242,6 +346,17 @@ function argumentsFor(method: string, value: unknown, environment: EnvironmentRe
 const cached = new WeakMap<PiApi, Map<string, EnvironmentApi>>();
 
 /** Explicit target/ref only; selection and async completion never redirect this object. */
+/**
+ * 执行环境是否提供某个通道。旧版远端运行时没有新通道：调用会抛「does not support」，
+ * 所以在给按钮之前先问一句，别把会报错的入口摆出来。
+ */
+export function environmentSupports(reference: EnvironmentRef | string, method: EnvironmentMethod): boolean {
+	const environment =
+		typeof reference === "string" ? environmentEntityRef(reference).environment : environmentRef(reference);
+	const raw = getPi().forEnvironment(environment) as Record<string, unknown>;
+	return typeof raw[method] === "function";
+}
+
 export function getExecutionApi(reference: EnvironmentRef | string): EnvironmentApi {
 	const environment =
 		typeof reference === "string" ? environmentEntityRef(reference).environment : environmentRef(reference);
@@ -252,6 +367,8 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 	const existing = pool.get(key);
 	if (existing) return existing;
 	const raw = pi.forEnvironment(environment);
+	const eventListeners = new Set<(payload: unknown) => void>();
+	let offEvents: (() => void) | undefined;
 	const entries: Array<[string, unknown]> = Object.entries(CHANNEL_TABLE)
 		.filter(([, def]) => def.scope === "environment")
 		.map(([method]) => [
@@ -264,25 +381,31 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 						"respondPermission",
 						"respondTrust",
 						"respondExtensionDialog",
+						"respondProviderLogin",
+						"cancelProviderLogin",
 						"markSessionHistoryReady",
 						"setViewedSubagent",
 					];
-					if (
-						definition.operation === "mutation" &&
-						isEnvironmentSynchronizing(environment) &&
-						!controls.includes(method)
-					)
-						throw new Error("Remote environment is synchronizing; wait before submitting new work");
+					const blocked = environmentPauseReason(environment);
+					if (definition.operation === "mutation" && blocked && !controls.includes(method))
+						throw new RemoteOperationBlocked(blocked);
 					if (
 						["prompt", "retryLastFailedTurn"].includes(method) &&
 						record(args) &&
-						typeof args.sessionId === "string" &&
-						isSessionSynchronizing(args.sessionId)
+						typeof args.sessionId === "string"
 					)
-						throw new Error("Remote session is synchronizing; wait before submitting new work");
+						assertSessionCanSend(args.sessionId);
 				}
 				const call = raw[method as EnvironmentMethod] as (input?: unknown) => Promise<unknown>;
-				const value = args === undefined ? await call() : await call(argumentsFor(method, args, environment));
+				if (typeof call !== "function") throw new Error(`Execution environment does not support ${method}`);
+				let value: unknown;
+				try {
+					value = args === undefined ? await call() : await call(argumentsFor(method, args, environment));
+				} catch (error) {
+					const reason = environment.kind === "ssh" ? remoteRouteFailure(error) : undefined;
+					if (reason) throw new RemoteOperationBlocked(reason);
+					throw error;
+				}
 				return resultFor(method, value, environment);
 			},
 		]);
@@ -294,6 +417,24 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 				const subscribe = raw[method as keyof EnvironmentApi] as (
 					callback: (payload: unknown) => void,
 				) => () => void;
+				if (typeof subscribe !== "function")
+					throw new Error(`Execution environment does not support ${method}`);
+				if (method === "onEvent") {
+					// Cross contextBridge and scope the full progress snapshot once per environment.
+					const listener = (payload: unknown) => cb(payload);
+					eventListeners.add(listener);
+					offEvents ??= subscribe((payload) => {
+						const scoped = eventFor(method, payload, environment);
+						for (const notify of [...eventListeners]) notify(scoped);
+					});
+					return () => {
+						eventListeners.delete(listener);
+						if (!eventListeners.size) {
+							offEvents?.();
+							offEvents = undefined;
+						}
+					};
+				}
 				return subscribe((payload) => cb(eventFor(method, payload, environment)));
 			},
 		]);
@@ -303,25 +444,26 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 	return api;
 }
 
-/** Add/remove subscriptions by identity, retaining both sources without a global selected API. */
+/** Own subscriptions only for attached environments; offline identities may still supply cached UI. */
 export function subscribeExecutionEnvironments(
 	install: (api: EnvironmentApi, environment: EnvironmentRef) => () => void,
 ): () => void {
 	const subscriptions = new Map<string, () => void>();
 	const sync = () => {
-		const wanted = new Set(getEnvironments().map(environmentKey));
+		const attached = getAttachedEnvironments();
+		const wanted = new Set(attached.map(environmentKey));
 		for (const [key, off] of subscriptions)
 			if (!wanted.has(key)) {
 				off();
 				subscriptions.delete(key);
 			}
-		for (const environment of getEnvironments()) {
+		for (const environment of attached) {
 			const key = environmentKey(environment);
 			if (!subscriptions.has(key)) subscriptions.set(key, install(getExecutionApi(environment), environment));
 		}
 	};
 	sync();
-	const off = onEnvironmentsChanged(sync);
+	const off = onAttachedEnvironmentsChanged(sync);
 	return () => {
 		off();
 		for (const dispose of subscriptions.values()) dispose();

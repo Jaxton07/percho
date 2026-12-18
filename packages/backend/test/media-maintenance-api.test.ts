@@ -43,6 +43,25 @@ beforeEach(async () => {
 				isError: false,
 			},
 		},
+		{
+			type: "custom",
+			id: "nested",
+			parentId: "image",
+			customType: "percho-ui-result",
+			data: {
+				version: 1,
+				sourceEntryId: "call",
+				rootToolCallId: "root",
+				toolCallId: "root/show",
+				order: 0,
+				timestamp: 1,
+				payload: {
+					kind: "image",
+					images: [{ data: Buffer.alloc(128 * 1024, 8).toString("base64"), mimeType: "image/png" }],
+					paths: [],
+				},
+			},
+		},
 	]
 		.map((row) => JSON.stringify(row))
 		.join("\n");
@@ -95,6 +114,13 @@ describe("生产后台维护短接口及持久查询", () => {
 		const done = await finished(b, accepted);
 		expect(done.status, done.error).toBe("completed");
 		expect(done.transaction?.phase).toBe("complete");
+		const compacted = (await readFile(file, "utf8")).split("\n").map((line) => JSON.parse(line));
+		const nested = compacted.find((row) => row.id === "nested");
+		const image = nested.data.payload.images[0];
+		expect(image.kind).toBe("reference");
+		expect(
+			(await new SessionMediaStore(join(root, "media")).read("source", image.id, image.revision)).data,
+		).toBe(Buffer.alloc(128 * 1024, 8).toString("base64"));
 		const fresh = backend(),
 			persistent = await fresh.getSessionMediaJob(done.jobId);
 		expect(persistent.status).toBe("completed");

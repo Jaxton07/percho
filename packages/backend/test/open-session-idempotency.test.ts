@@ -103,7 +103,7 @@ describe("PiBackend.openSession 幂等（spec D4）", () => {
 		const meta = await backend.openSession(file);
 
 		expect(meta.sessionId).toBe("sess-open");
-		expect(meta).toEqual(registry.toMeta(entry));
+		expect(meta).toEqual({ ...registry.toMeta(entry), modelDiagnostic: null });
 		expect(registry.list()).toHaveLength(1);
 		expect(registry.get("sess-open")).toBe(entry);
 		expect(load).not.toHaveBeenCalled();
@@ -150,6 +150,7 @@ describe("PiBackend.wireSession 注册冲突（D4 最后防线）", () => {
 		const dialogsDispose = vi.spyOn(ExtensionDialogHost.prototype, "dispose");
 		const session = {
 			sessionId: "sess-dup",
+			agent: {},
 			setCompactionPolicy: vi.fn(),
 			sessionFile: file,
 			sessionName: undefined,

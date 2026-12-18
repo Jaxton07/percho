@@ -3,10 +3,10 @@
  *
  * 约束（arch §1）：本文件零 SDK、零仓库 import（除同目录 estimate/evaporate 彼此）——
  * 单测无需 mock SDK，replay 脚本（scripts/replay-evaporation.mts --core）可直接 import
- * 同一份决策逻辑做离线/在线同构验证。wire 消息用结构投影类型，与 SDK AgentMessage
+ * 同一份历史决策逻辑做离线对照。wire 消息用结构投影类型，与 SDK AgentMessage
  * 兼容、经 unknown 收窄。
  *
- * 行为规则唯一权威：.local/agent-work/spec/context-evaporation.md（spec v2 §3-§7）。
+ * 历史算法类型，仅供离线回放对照，不是产品配置。
  */
 
 // ---------- 配置 ----------
@@ -42,7 +42,7 @@ export interface EvapConfig {
 
 /**
  * 默认配置 = 2026-08-26 方案 B 定稿（发起人裁决）：256K 基准，绝对触发点 154K/218K/243K。
- * 依据：.local/agent-work/plan/context-evaporation.md §2（160K/256K budget 补跑）。
+ * 保留旧基线参数以复现历史离线比较，不用于产品请求或压缩阈值。
  */
 export const DEFAULT_EVAP_CONFIG: EvapConfig = {
 	tiers: { snip: 60, prune: 85, summarize: 95 },

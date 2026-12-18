@@ -1,10 +1,15 @@
 import type { SessionMeta } from "@percho/shared";
-import { describe, expect, it } from "vitest";
-import { sessionAvatarClass, sessionLetter, sessionProjectDir, sessionTitle } from "./session-status";
+import { beforeAll, describe, expect, it } from "vitest";
+import { sessionAvatarTone, sessionLetter, sessionProjectDir, sessionTitle } from "./session-status";
 
 function meta(overrides: Partial<SessionMeta>): SessionMeta {
 	return { sessionId: "s1", cwd: "/proj/demo", active: true, messageCount: 0, createdAt: 1, ...overrides };
 }
+
+beforeAll(async () => {
+	const daily = await import("../../lib/daily");
+	daily.rememberDailyDirectory("/x/daily");
+});
 
 it.each(["C:\\Users\\test\\percho", "D:\\代码\\percho\\", "C:/Users/test/percho/"])(
 	"Windows 路径的默认标题、项目名和头像均取目录末级：%s",
@@ -44,34 +49,22 @@ describe("sessionLetter", () => {
 	});
 });
 
-// 顶栏胶囊 / 左侧轨道 / 悬浮列表三处共用这一份色板：优先级写错就是三处视觉不一致
-describe("sessionAvatarClass", () => {
-	const opts = { isActive: false, daily: false };
-
-	it("只读子代理优先于一切状态", () => {
-		expect(sessionAvatarClass("working", { isActive: true, daily: true, readOnly: true })).toBe(
-			"bg-accent text-on-accent",
-		);
+// 顶栏胶囊 / 左侧轨道共用这一份文字色：沿用原底色语义，只是搬到字母上
+describe("sessionAvatarTone", () => {
+	it("审批琥珀优先于当前与日常", () => {
+		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "attention", true)).toBe("text-amber-500");
 	});
 
-	it("状态色（审批 / 工作中）优先于日常与当前会话", () => {
-		expect(sessionAvatarClass("attention", { isActive: true, daily: true })).toBe("bg-amber-500 text-on-ink");
-		expect(sessionAvatarClass("working", { isActive: true, daily: true })).toBe(
-			"bg-ink text-on-ink tab-avatar-working",
-		);
+	it("当前会话墨色", () => {
+		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "idle", true)).toBe("text-ink");
 	});
 
-	it("日常空间余态 = 画布底 + 细边框（白底黑字，与项目条目的黑底白字反相）", () => {
-		expect(sessionAvatarClass("idle", { isActive: false, daily: true })).toBe(
-			"border border-border-strong bg-canvas text-ink",
-		);
-		expect(sessionAvatarClass("done", { isActive: true, daily: true })).toBe(
-			"border border-border-strong bg-canvas text-ink",
-		);
+	it("日常空间非当前也是墨色（原白底黑字）", () => {
+		expect(sessionAvatarTone(meta({ cwd: "/x/daily" }), "idle", false)).toBe("text-ink");
 	});
 
-	it("项目余态：当前会话墨底 / 其余浅灰底", () => {
-		expect(sessionAvatarClass("idle", { isActive: true, daily: false })).toBe("bg-ink text-on-ink");
-		expect(sessionAvatarClass("idle", opts)).toBe("bg-ink-faint text-on-ink");
+	it("其余状态浅灰（与原浅灰底一致）", () => {
+		expect(sessionAvatarTone(meta({ cwd: "/work/percho" }), "idle", false)).toBe("text-ink-faint");
+		expect(sessionAvatarTone(meta({ cwd: "/work/percho" }), "done", false)).toBe("text-ink-faint");
 	});
 });

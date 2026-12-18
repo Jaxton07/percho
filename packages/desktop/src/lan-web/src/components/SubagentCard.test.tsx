@@ -15,7 +15,7 @@ describe("LAN 子代理状态", () => {
 			createElement(SubagentCard, {
 				runs: [
 					{ key: "a", agent: "worker", status: "aborted" },
-					{ key: "q", agent: "worker", status: "queued" },
+					{ key: "q", agent: "worker", title: "<b>Accepted title</b>", status: "queued" },
 				],
 			}),
 		);
@@ -26,5 +26,7 @@ describe("LAN 子代理状态", () => {
 		expect(visibleText).not.toContain(language.startsWith("zh") ? "排队中" : "Queued");
 		expect(html).not.toContain("agent-state ok");
 		expect(html).toContain("Worker");
+		expect(html).toContain("&lt;b&gt;Accepted title&lt;/b&gt;");
+		expect(html).not.toContain("<b>Accepted title</b>");
 	});
 });

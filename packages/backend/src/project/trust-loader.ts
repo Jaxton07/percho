@@ -1,6 +1,8 @@
-import type { InlineExtension, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension, McpRuntimeSnapshot, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { DefaultResourceLoader, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { agentDocsPrompt } from "../agent-docs";
 import { createLogger } from "../log";
+import { MEDIA_PRESENTATION_PROMPT } from "../media-prompt";
 import type { PermissionConfirm, PermissionModeRef } from "../permissions/extension";
 import { bindComposerInputBridge, createComposerInputBridge } from "../session/composer-input";
 import { builtinExtensions } from "./builtin-extensions";
@@ -18,7 +20,10 @@ const log = createLogger("backend");
  */
 export function composeExtensionFactories(
 	ours: InlineExtension[],
-	deps: { openUrl?: (url: string) => void | Promise<void> },
+	deps: {
+		openUrl?: (url: string) => void | Promise<void>;
+		mcpObserver?: () => (snapshot: McpRuntimeSnapshot) => void;
+	},
 ): InlineExtension[] {
 	return [...ours, ...builtinExtensions(deps)];
 }
@@ -47,6 +52,8 @@ export class ProjectResourceLoader {
 			buildExtensions: ExtensionFactoryBuilder;
 			/** false 时所有项目自动信任（无人值守场景） */
 			projectTrust?: boolean;
+			agentDocsDir?: string;
+			builtinSkillsDir?: string;
 			/** 桌面端集成：提示段落与 SDK 发现的 APPEND_SYSTEM.md 合并，额外技能目录透传。 */
 			desktopIntegration?: {
 				appendSystemPrompt: string[];
@@ -63,7 +70,12 @@ export class ProjectResourceLoader {
 	 */
 	async load(
 		cwd: string,
-		options?: { askTrust?: boolean; confirm?: PermissionConfirm; modeRef?: PermissionModeRef },
+		options?: {
+			askTrust?: boolean;
+			confirm?: PermissionConfirm;
+			modeRef?: PermissionModeRef;
+			mcpObserver?: () => (snapshot: McpRuntimeSnapshot) => void;
+		},
 	): Promise<{
 		settingsManager: SettingsManager;
 		resourceLoader: DefaultResourceLoader;
@@ -78,13 +90,19 @@ export class ProjectResourceLoader {
 			extensionFactories: [
 				...composeExtensionFactories(this.deps.buildExtensions(cwd, options?.confirm, options?.modeRef), {
 					openUrl: this.deps.openUrl,
+					mcpObserver: options?.mcpObserver,
 				}),
 				composer.extension,
 			],
-			additionalSkillPaths: this.deps.desktopIntegration?.additionalSkillPaths,
+			additionalSkillPaths: [
+				...(this.deps.desktopIntegration?.additionalSkillPaths ?? []),
+				...(this.deps.builtinSkillsDir ? [this.deps.builtinSkillsDir] : []),
+			],
 			// appendSystemPrompt 会替换文件发现；override 在发现后合并，保留 SDK 信任/优先级规则。
 			appendSystemPromptOverride: (base) => [
 				...(this.deps.desktopIntegration?.appendSystemPrompt ?? []),
+				...agentDocsPrompt(this.deps.agentDocsDir),
+				MEDIA_PRESENTATION_PROMPT,
 				...base,
 			],
 		});

@@ -1,14 +1,16 @@
 import type { Language } from "../../i18n";
 import { useI18nStore, useT } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
+import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { Select } from "../ui/Select";
 import { CacheWarmingSettings } from "./CacheWarmingSettings";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 import { TaskNotificationSettings } from "./TaskNotificationSettings";
+import { UsageStatsSettings } from "./UsageStatsSettings";
 
 const LANGUAGES: Language[] = ["zh", "en"];
 
-/** 通用设置面板（上下文蒸发为内置常开策略，不提供开关） */
+/** 通用设置面板 */
 export function GeneralPanel() {
 	const t = useT();
 	const codemodeEnabled = useSettingsStore((s) => s.codemodeEnabled);
@@ -20,10 +22,20 @@ export function GeneralPanel() {
 	const setLanguage = useI18nStore((s) => s.setLanguage);
 	const channelWatchEnabled = useSettingsStore((s) => s.channelWatchEnabled);
 	const setChannelWatchEnabled = useSettingsStore((s) => s.setChannelWatchEnabled);
+	const preventIdleSleep = useUiPreferencesStore((s) => s.preventIdleSleep);
+	const preventIdleSleepSaving = useUiPreferencesStore((s) => s.preventIdleSleepSaving);
+	const setPreventIdleSleep = useUiPreferencesStore((s) => s.setPreventIdleSleep);
 
 	return (
 		<div className="flex flex-col gap-6">
 			<TaskNotificationSettings />
+			<SettingsSwitchRow
+				title={t("settings.preventIdleSleep")}
+				hint={t("settings.preventIdleSleepHint")}
+				checked={preventIdleSleep}
+				disabled={preventIdleSleepSaving}
+				onCheckedChange={(enabled) => void setPreventIdleSleep(enabled)}
+			/>
 			<CacheWarmingSettings />
 			<SettingsSwitchRow
 				title={t("settings.codemode")}
@@ -65,6 +77,7 @@ export function GeneralPanel() {
 				disabled={channelWatchEnabled === null}
 				onCheckedChange={(enabled) => void setChannelWatchEnabled(enabled)}
 			/>
+			<UsageStatsSettings />
 		</div>
 	);
 }

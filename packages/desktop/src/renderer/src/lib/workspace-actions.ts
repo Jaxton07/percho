@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { useChannelNavigation } from "../stores/channel-navigation";
 import { useProjectsStore } from "../stores/projects";
 import {
 	resolveWorkspaceSessions,
@@ -22,7 +23,7 @@ export function useWorkspaceRemoval(): (member: WorkspaceMember) => void {
 		(member: WorkspaceMember) => {
 			const result = removeFromWorkspace(member.file);
 			// 移出的不是当前成员：只从工作区消失，不动当前聊天（也不导航）
-			if (!result?.wasActive) return;
+			if (!result?.wasActive || useChannelNavigation.getState().content === "channel") return;
 			const next = result.next;
 			if (!next) {
 				// 移除最后一条 → 回新会话页（store 侧不导航，导航是 UI 的决定）

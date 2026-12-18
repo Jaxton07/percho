@@ -68,7 +68,7 @@ describe("whole task outcome boundaries", () => {
 				start,
 				success,
 				end,
-				{ type: "compaction_pause", pause: {} },
+				{ type: "compaction_pause", pause: { reason: "failed" } },
 				settled,
 				start,
 				success,
@@ -76,5 +76,10 @@ describe("whole task outcome boundaries", () => {
 				settled,
 			]),
 		).toEqual(["completed"]);
+	});
+	it("does not carry a legacy pause into a new run or interpret an empty pause as active", () => {
+		const pause = { type: "compaction_pause", pause: { reason: "failed" } };
+		expect(outcomes([start, pause, start, success, end, settled])).toEqual(["completed"]);
+		expect(outcomes([start, pause, { ...pause, pause: {} }, success, end, settled])).toEqual(["completed"]);
 	});
 });

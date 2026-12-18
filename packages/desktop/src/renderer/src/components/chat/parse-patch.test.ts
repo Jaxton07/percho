@@ -89,6 +89,31 @@ describe("parsePatch", () => {
 		expect(parsePatch("--- a\n+++ b\n")).toEqual([]);
 		expect(parsePatch("@@ 不是数字 @@\n+x\n")).toEqual([]);
 	});
+
+	it("hunk 内增删以 -- / ++ / --- 开头的代码行不当文件头跳过，行号保持连续", () => {
+		const patch = [
+			"--- query.sql",
+			"+++ query.sql",
+			"@@ -1,4 +1,4 @@",
+			" SELECT 1;",
+			"--- old comment",
+			"+++ new comment",
+			"----",
+			"+-- kept",
+			" SELECT 2;",
+			"",
+		].join("\n");
+		const hunks = parsePatch(patch);
+		expect(hunks).toHaveLength(1);
+		expect(at(hunks, 0).lines).toEqual([
+			{ kind: "ctx", oldNo: 1, newNo: 1, text: "SELECT 1;" },
+			{ kind: "del", oldNo: 2, newNo: null, text: "-- old comment" },
+			{ kind: "add", oldNo: null, newNo: 2, text: "++ new comment" },
+			{ kind: "del", oldNo: 3, newNo: null, text: "---" },
+			{ kind: "add", oldNo: null, newNo: 3, text: "-- kept" },
+			{ kind: "ctx", oldNo: 4, newNo: 4, text: "SELECT 2;" },
+		]);
+	});
 });
 
 describe("patchStat", () => {
@@ -97,6 +122,16 @@ describe("patchStat", () => {
 	});
 	it("多 hunk 合计", () => {
 		expect(patchStat(MULTI_HUNK)).toEqual({ added: 3, removed: 2 });
+	});
+	it("hunk 内删除 --- 分割线或修改 -- 注释仍正常计数", () => {
+		expect(patchStat("--- a.md\n+++ a.md\n@@ -1,3 +1,2 @@\n title\n----\n body\n")).toEqual({
+			added: 0,
+			removed: 1,
+		});
+		expect(patchStat("--- a.sql\n+++ a.sql\n@@ -1 +1 @@\n--- old\n+++ new\n")).toEqual({
+			added: 1,
+			removed: 1,
+		});
 	});
 	it("空串/垃圾 → 0/0", () => {
 		expect(patchStat("")).toEqual({ added: 0, removed: 0 });

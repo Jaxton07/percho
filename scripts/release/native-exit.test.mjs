@@ -40,6 +40,15 @@ test("closed CDP cannot mask a nonzero native exit", { timeout: 5000 }, async ()
 	}
 });
 
+test("an explicit abnormal-exit expectation still requires the exact native exit code", async () => {
+	const child = childFixture();
+	await expectNativeExit(child, () => child.emit("exit", 79, null), { exitCode: 79 });
+	await assert.rejects(
+		expectNativeExit(child, () => child.emit("exit", 0, null), { exitCode: 79 }),
+		/exited with 0/,
+	);
+});
+
 test("acknowledged quit without native exit still times out", async () => {
 	const child = childFixture();
 	await assert.rejects(

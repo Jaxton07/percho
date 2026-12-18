@@ -34,7 +34,6 @@ export function parsePatch(patch: string): PatchHunk[] {
 	let oldNo = 0;
 	let newNo = 0;
 	for (const line of raw) {
-		if (line.startsWith("--- ") || line.startsWith("+++ ")) continue;
 		const m = HUNK_RE.exec(line);
 		if (m) {
 			oldNo = Number(m[1]);
@@ -43,7 +42,7 @@ export function parsePatch(patch: string): PatchHunk[] {
 			hunks.push(current);
 			continue;
 		}
-		// hunk 头之前的垃圾行 / "\ No newline at end of file" 标记：忽略
+		// hunk 头之前的文件头（---/+++）/垃圾行，以及 "\ No newline at end of file" 标记：忽略
 		if (!current || line.startsWith("\\")) continue;
 		const tag = line[0];
 		if (tag === "+") {
@@ -63,16 +62,14 @@ export function parsePatch(patch: string): PatchHunk[] {
 	return hunks;
 }
 
-/** +/− 行计数（排除 ---/+++ 文件头）。解析失败/无变更返回 {0,0}。 */
+/** +/− 行计数（与 parsePatch 同源：只统计 @@ hunk 内的增删行）。解析失败/无变更返回 {0,0}。 */
 export function patchStat(patch: string): { added: number; removed: number } {
-	if (typeof patch !== "string" || patch.length === 0) return { added: 0, removed: 0 };
 	let added = 0;
 	let removed = 0;
-	for (const line of patch.split("\n")) {
-		if (line.startsWith("+")) {
-			if (!line.startsWith("+++")) added++;
-		} else if (line.startsWith("-")) {
-			if (!line.startsWith("---")) removed++;
+	for (const hunk of parsePatch(patch)) {
+		for (const line of hunk.lines) {
+			if (line.kind === "add") added++;
+			else if (line.kind === "del") removed++;
 		}
 	}
 	return { added, removed };

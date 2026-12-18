@@ -1,0 +1,428 @@
+diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
+index cf5c420..885c908 100644
+--- a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
++++ b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
+@@ -46,7 +46,7 @@ export function agentLoopContinue(context, config, signal, streamFn) {
+     return stream;
+ }
+ export async function runAgentLoop(prompts, context, config, emit, signal, streamFn) {
+-    const initialMessages = declareToolChanges(context, prompts);
++    const initialMessages = config.preparePendingRequest ? [] : declareToolChanges(context, prompts);
+     const newMessages = [...initialMessages];
+     const currentContext = {
+         ...context,
+@@ -58,7 +58,7 @@ export async function runAgentLoop(prompts, context, config, emit, signal, strea
+         await emit({ type: "message_start", message });
+         await emit({ type: "message_end", message });
+     }
+-    await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
++    await runLoop(currentContext, newMessages, config.preparePendingRequest ? { ...config, initialPendingMessages: prompts } : config, signal, emit, streamFn ?? getDefaultStreamFn());
+     return newMessages;
+ }
+ export async function runAgentLoopContinue(context, config, emit, signal, streamFn) {
+@@ -85,16 +85,18 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+     let currentContext = initialContext;
+     let config = initialConfig;
+     let lastCompletedTurn;
++    let initialPending = config.initialPendingMessages ?? [];
+     let explicitContinuation = false;
+     // Check for steering messages at start (user may have typed while waiting)
+     let pendingMessages = (await config.getSteeringMessages?.()) || [];
+     // Outer loop: continues when queued follow-up messages arrive after agent would stop
+     while (true) {
+         let hasMoreToolCalls = true;
++        let retryLease;
+         // Inner loop: process tool calls and steering messages
+-        while (hasMoreToolCalls || pendingMessages.length > 0) {
++        while (hasMoreToolCalls || pendingMessages.length > 0 || retryLease) {
+             let preparedMessages = [];
+-            if (lastCompletedTurn) {
++            if (lastCompletedTurn && !retryLease) {
+                 const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+                 if (nextTurnSnapshot) {
+                     currentContext = nextTurnSnapshot.context ?? currentContext;
+@@ -117,33 +119,112 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+                 }
+                 await emit({ type: "turn_start" });
+             }
++            // Percho: lease inputs before publishing or consuming them. Normal SDK users keep the old path.
++            let leased = retryLease ?? [...initialPending, ...preparedMessages, ...pendingMessages];
++            let readyMessages = leased;
++            let publishedCandidates = leased;
++            retryLease = undefined;
++            initialPending = [];
++            pendingMessages = [];
++            if (config.preparePendingRequest) {
++                const update = await config.preparePendingRequest({ context: currentContext, pendingMessages: leased,
++                    model: config.model, thinkingLevel: config.reasoning ?? "off" }, signal);
++                leased = update?.pendingMessages ?? leased;
++                if (update?.action === "end" || signal?.aborted) {
++                    config.retainPendingMessages?.(leased);
++                    await emit({ type: "agent_end", messages: newMessages });
++                    return;
++                }
++                if (update?.action === "retry") {
++                    retryLease = leased;
++                    continue;
++                }
++                currentContext = update?.context ?? currentContext;
++                config = { ...config, model: update?.model ?? config.model,
++                    reasoning: update?.thinkingLevel === undefined ? config.reasoning
++                        : update.thinkingLevel === "off" ? undefined : update.thinkingLevel };
++                publishedCandidates = update?.messages ?? leased;
++                readyMessages = publishedCandidates.filter((_m, i) => !config.getPublishedPendingMessage?.(leased[i]));
++            }
+             // Process prepared and queued messages before the next assistant response.
+-            for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
++            const publishedByCandidate = new Map();
++            for (const message of declareToolChanges(currentContext, readyMessages)) {
+                 await emit({ type: "message_start", message });
+-                await emit({ type: "message_end", message });
++                const ended = { type: "message_end", message };
++                await emit(ended);
++                const candidate = readyMessages.includes(message) ? message
++                    : message.role === "system" ? readyMessages.findLast((m) => m.role === "system") : undefined;
++                if (candidate) publishedByCandidate.set(candidate, ended.message);
+                 currentContext.messages.push(message);
+                 newMessages.push(message);
+             }
+-            pendingMessages = [];
+-            const requestUpdate = await config.prepareRequest?.({
+-                context: currentContext,
+-                model: config.model,
+-                thinkingLevel: config.reasoning ?? "off",
+-            }, signal);
+-            if (requestUpdate) {
+-                currentContext = requestUpdate.context ?? currentContext;
+-                config = {
+-                    ...config,
+-                    model: requestUpdate.model ?? config.model,
+-                    reasoning: requestUpdate.thinkingLevel === undefined
+-                        ? config.reasoning
+-                        : requestUpdate.thinkingLevel === "off"
+-                            ? undefined
+-                            : requestUpdate.thinkingLevel,
+-                };
++            if (config.preparePendingRequest) {
++                for (const raw of leased) {
++                    if (!config.getPublishedPendingMessage?.(raw)) {
++                        const index = leased.indexOf(raw);
++                        const candidate = publishedCandidates[index];
++                        config.recordPublishedPendingMessage?.(raw, publishedByCandidate.get(candidate) ?? candidate);
++                    }
++                }
++            }
++            const usesLease = !!config.preparePendingRequest;
++            let reprepare = false;
++            const canDispatch = () => {
++                if (signal?.aborted) return false;
++                const status = config.validatePendingMessages?.(leased);
++                reprepare = status === "retry";
++                return status !== false && !reprepare;
++            };
++            let dispatchStarted = false;
++            let message;
++            try {
++                const requestUpdate = await config.prepareRequest?.({
++                    context: currentContext,
++                    model: config.model,
++                    thinkingLevel: config.reasoning ?? "off",
++                }, signal);
++                if (requestUpdate?.action !== "end" && (!usesLease || canDispatch())) {
++                    if (requestUpdate) {
++                        currentContext = requestUpdate.context ?? currentContext;
++                        config = {
++                            ...config,
++                            model: requestUpdate.model ?? config.model,
++                            reasoning: requestUpdate.thinkingLevel === undefined
++                                ? config.reasoning
++                                : requestUpdate.thinkingLevel === "off"
++                                    ? undefined
++                                    : requestUpdate.thinkingLevel,
++                        };
++                    }
++                    message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction, usesLease ? () => {
++                        if (!canDispatch()) return false;
++                        dispatchStarted = true;
++                        config.commitPendingMessages?.(leased);
++                        return true;
++                    } : undefined);
++                }
++            }
++            catch (error) {
++                if (!usesLease || dispatchStarted) throw error;
++                if (canDispatch()) {
++                    // A normal preparation failure is retried from the published history,
++                    // so do not also replay the inputs from the queue. Deferred inputs can be
++                    // rejected by their owner instead of being silently retried with other input.
++                    config.commitPendingMessages?.(leased, { error });
++                    throw error;
++                }
++            }
++            if (message === undefined) {
++                if (reprepare && !signal?.aborted) {
++                    // Re-enter preparation for this same request. Published inputs retain their
++                    // identities and do not emit a second message or turn boundary.
++                    retryLease = leased;
++                    continue;
++                }
++                config.retainPendingMessages?.(leased);
++                await emit({ type: "agent_end", messages: newMessages });
++                return;
+             }
+-            // Stream assistant response
+-            const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+             newMessages.push(message);
+             if (message.stopReason === "error" || message.stopReason === "aborted") {
+                 lastCompletedTurn = {
+@@ -262,7 +343,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
+  * Stream an assistant response from the LLM.
+  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
+  */
+-async function streamAssistantResponse(context, config, signal, emit, streamFunction) {
++async function streamAssistantResponse(context, config, signal, emit, streamFunction, beforeDispatch) {
+     // Apply context transform if configured (AgentMessage[] → AgentMessage[])
+     let messages = context.messages;
+     if (config.transformContext) {
+@@ -273,12 +354,15 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+     const llmContext = normalizeContext({ messages: llmMessages });
+     // Resolve API key (important for expiring tokens)
+     const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+-    const response = await streamFunction(config.model, llmContext, {
++    const options = {
+         ...config,
+         apiKey: resolvedApiKey,
+         identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
+         signal,
+-    });
++    };
++    // Check and commit the lease without yielding before handing it to the provider.
++    if (beforeDispatch?.() === false) return;
++    const response = await streamFunction(config.model, llmContext, options);
+     // Record the requested level, whichever stream function answered.
+     const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+     let partialMessage = null;
+diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts b/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts
+index 0147d05..e545e30 100644
+--- a/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts
++++ b/node_modules/@earendil-works/pi-agent-core/dist/agent.d.ts
+@@ -1,5 +1,5 @@
+ import { type ClientIdentity, type ImageContent, type Message, type SimpleStreamOptions, type ThinkingBudgets, type Transport } from "@earendil-works/pi-ai";
+-import type { AfterToolCallContext, AfterToolCallResult, AgentEvent, AgentLoopTurnUpdate, AgentMessage, AgentState, BeforeToolCallContext, BeforeToolCallResult, FinishTurn, PrepareNextTurnContext, PrepareRequest, QueueMode, StreamFn, ToolExecutionMode } from "./types.ts";
++import type { AfterToolCallContext, AfterToolCallResult, AgentEvent, AgentLoopTurnUpdate, AgentMessage, AgentState, BeforeToolCallContext, BeforeToolCallResult, FinishTurn, PreparePendingRequest, PrepareNextTurnContext, PrepareRequest, QueueMode, StreamFn, ToolExecutionMode } from "./types.ts";
+ export type { QueueMode } from "./types.ts";
+ /** Initial state for {@link Agent}. `systemPrompt` and `tools` become the leading system message unless `messages` already starts with one. */
+ export type AgentInitialState = Partial<Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">>;
+@@ -17,6 +17,7 @@ export interface AgentOptions {
+     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     finishTurn?: FinishTurn;
+     prepareRequest?: PrepareRequest;
++    preparePendingRequest?: PreparePendingRequest;
+     prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     steeringMode?: QueueMode;
+@@ -54,9 +55,11 @@ export declare class Agent {
+     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+     finishTurn?: FinishTurn;
+     prepareRequest?: PrepareRequest;
++    preparePendingRequest?: PreparePendingRequest;
+     prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+     private activeRun?;
++    validatePendingMessages?: (messages: AgentMessage[]) => boolean | "retry";
+     /** Session identifier forwarded to providers for cache-aware backends. */
+     sessionId?: string;
+     /** Optional per-level thinking token budgets forwarded to the stream function. */
+@@ -107,6 +110,14 @@ export declare class Agent {
+     hasQueuedMessages(): boolean;
+     /** Preview the messages selected for the next turn without consuming them. */
+     peekQueuedMessages(): AgentMessage[];
++    getQueuedMessages(kind?: "steer" | "followUp"): AgentMessage[];
++    orderPendingMessages(messages: AgentMessage[]): AgentMessage[];
++    retainPendingMessages(messages: AgentMessage[]): void;
++    commitPendingMessages(messages: AgentMessage[]): void;
++    cancelPendingMessages(messages: AgentMessage[]): void;
++    getPublishedPendingMessage(message: AgentMessage): AgentMessage | undefined;
++    forgetPublishedPendingMessage(message: AgentMessage): void;
++    isPendingMessageCancelled(message: AgentMessage): boolean;
+     /** Active abort signal for the current run, if any. */
+     get signal(): AbortSignal | undefined;
+     /** Abort the current run, if one is active. */
+diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent.js b/node_modules/@earendil-works/pi-agent-core/dist/agent.js
+index e34d91a..857b052 100644
+--- a/node_modules/@earendil-works/pi-agent-core/dist/agent.js
++++ b/node_modules/@earendil-works/pi-agent-core/dist/agent.js
+@@ -106,6 +106,14 @@ export class Agent {
+     afterToolCall;
+     finishTurn;
+     prepareRequest;
++    preparePendingRequest;
++    onPendingCommitted;
++    onPendingRetained;
++    pendingOrder = new WeakMap();
++    publishedPending = new WeakMap();
++    cancelledPending = new WeakSet();
++    validatePendingMessages;
++    nextPendingOrder = 0;
+     prepareNextTurn;
+     prepareNextTurnWithContext;
+     activeRun;
+@@ -136,6 +144,7 @@ export class Agent {
+         this.afterToolCall = runtimeOptions.afterToolCall;
+         this.finishTurn = runtimeOptions.finishTurn;
+         this.prepareRequest = runtimeOptions.prepareRequest;
++        this.preparePendingRequest = runtimeOptions.preparePendingRequest;
+         this.prepareNextTurn = runtimeOptions.prepareNextTurn;
+         this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
+         this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
+@@ -185,18 +194,22 @@ export class Agent {
+     }
+     /** Queue a message to be injected after the current assistant turn finishes. */
+     steer(message) {
++        if (this.preparePendingRequest) this.orderPendingMessages([message]);
+         this.steeringQueue.enqueue(message);
+     }
+     /** Queue a message to run only after the agent would otherwise stop. */
+     followUp(message) {
++        if (this.preparePendingRequest) this.orderPendingMessages([message]);
+         this.followUpQueue.enqueue(message);
+     }
+     /** Remove all queued steering messages. */
+     clearSteeringQueue() {
++        for (const message of this.steeringQueue.messages) if (message && typeof message === "object") this.cancelledPending.add(message);
+         this.steeringQueue.clear();
+     }
+     /** Remove all queued follow-up messages. */
+     clearFollowUpQueue() {
++        for (const message of this.followUpQueue.messages) if (message && typeof message === "object") this.cancelledPending.add(message);
+         this.followUpQueue.clear();
+     }
+     /** Remove all queued steering and follow-up messages. */
+@@ -213,6 +226,39 @@ export class Agent {
+         const steering = this.steeringQueue.peek();
+         return steering.length > 0 ? steering : this.followUpQueue.peek();
+     }
++    /** Percho: identity-preserving queue leases, used only with preparePendingRequest. */
++    getQueuedMessages(kind) {
++        const messages = kind === "steer" ? this.steeringQueue.messages
++            : kind === "followUp" ? this.followUpQueue.messages
++            : [...this.steeringQueue.messages, ...this.followUpQueue.messages];
++        return this.orderPendingMessages(messages);
++    }
++    orderPendingMessages(messages) {
++        const unique = [...new Set(messages)].filter((message) => !this.cancelledPending.has(message));
++        for (const message of unique) {
++            if (!this.pendingOrder.has(message)) this.pendingOrder.set(message, this.nextPendingOrder++);
++        }
++        return unique.sort((a, b) => this.pendingOrder.get(a) - this.pendingOrder.get(b));
++    }
++    retainPendingMessages(messages) {
++        const queued = new Set(this.getQueuedMessages());
++        for (const message of this.orderPendingMessages(messages)) {
++            if (!queued.has(message)) this.followUpQueue.enqueue(message);
++        }
++        this.followUpQueue.messages = this.orderPendingMessages(this.followUpQueue.messages);
++    }
++    commitPendingMessages(messages) {
++        const selected = new Set(messages);
++        this.steeringQueue.messages = this.steeringQueue.messages.filter((m) => !selected.has(m));
++        this.followUpQueue.messages = this.followUpQueue.messages.filter((m) => !selected.has(m));
++    }
++    cancelPendingMessages(messages) {
++        for (const message of messages) this.cancelledPending.add(message);
++        this.commitPendingMessages(messages);
++    }
++    getPublishedPendingMessage(message) { return this.publishedPending.get(message); }
++    forgetPublishedPendingMessage(message) { this.publishedPending.delete(message); }
++    isPendingMessageCancelled(message) { return this.cancelledPending.has(message); }
+     /** Active abort signal for the current run, if any. */
+     get signal() {
+         return this.activeRun?.abortController.signal;
+@@ -257,15 +303,22 @@ export class Agent {
+         }
+         const lastMessage = this._state.messages[this._state.messages.length - 1];
+         if (!lastMessage || this._state.messages.every((message) => message.role === "system")) {
++            // A deferred first input may be rejected without leaving a transcript, while
++            // other inputs arrived in its lease. Open that request with the remaining queue.
++            const queued = this.preparePendingRequest ? this.peekQueuedMessages() : [];
++            if (queued.length > 0) {
++                await this.runPromptMessages(queued);
++                return;
++            }
+             throw new Error("No messages to continue from");
+         }
+         if (lastMessage.role === "assistant") {
+-            const queuedSteering = this.steeringQueue.drain();
++            const queuedSteering = this.preparePendingRequest ? this.steeringQueue.peek() : this.steeringQueue.drain();
+             if (queuedSteering.length > 0) {
+                 await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+                 return;
+             }
+-            const queuedFollowUps = this.followUpQueue.drain();
++            const queuedFollowUps = this.preparePendingRequest ? this.followUpQueue.peek() : this.followUpQueue.drain();
+             if (queuedFollowUps.length > 0) {
+                 await this.runPromptMessages(queuedFollowUps);
+                 return;
+@@ -288,6 +341,7 @@ export class Agent {
+         return [{ role: "user", content, timestamp: Date.now() }];
+     }
+     async runPromptMessages(messages, options = {}) {
++        if (this.preparePendingRequest) this.orderPendingMessages(messages);
+         await this.runWithLifecycle(async (signal) => {
+             await runAgentLoop(messages, this.createContextSnapshot(), this.createLoopConfig(options), (event) => this.processEvents(event), signal, this.streamFunction);
+         });
+@@ -321,6 +375,12 @@ export class Agent {
+             afterToolCall: this.afterToolCall,
+             finishTurn: this.finishTurn,
+             prepareRequest: this.prepareRequest,
++            preparePendingRequest: this.preparePendingRequest,
++            validatePendingMessages: (messages) => this.validatePendingMessages?.(messages) ?? true,
++            retainPendingMessages: (messages) => { this.retainPendingMessages(messages); this.onPendingRetained?.(); },
++            commitPendingMessages: (messages, failure) => { this.commitPendingMessages(messages); this.onPendingCommitted?.(messages, failure); },
++            getPublishedPendingMessage: (message) => this.publishedPending.get(message),
++            recordPublishedPendingMessage: (raw, published) => this.publishedPending.set(raw, published),
+             prepareNextTurn: this.prepareNextTurnWithContext || this.prepareNextTurn
+                 ? async (context) => {
+                     if (this.prepareNextTurnWithContext) {
+@@ -337,9 +397,9 @@ export class Agent {
+                     skipInitialSteeringPoll = false;
+                     return [];
+                 }
+-                return this.steeringQueue.drain();
++                return this.preparePendingRequest ? this.steeringQueue.peek() : this.steeringQueue.drain();
+             },
+-            getFollowUpMessages: async () => this.followUpQueue.drain(),
++            getFollowUpMessages: async () => this.preparePendingRequest ? this.followUpQueue.peek() : this.followUpQueue.drain(),
+         };
+     }
+     async runWithLifecycle(executor) {
+diff --git a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts b/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
+index 7555969..50c5e6c 100644
+--- a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
++++ b/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
+@@ -147,7 +147,11 @@ export interface PrepareRequestContext {
+     thinkingLevel: ThinkingLevel;
+ }
+ /** Replacement runtime state for the provider request being prepared. */
+-export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages">;
++export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages"> & { action?: "end" };
++/** Percho: candidate inputs have not been consumed or published. */
++export type PreparePendingRequest = (request: PrepareRequestContext & { pendingMessages: AgentMessage[] }, signal?: AbortSignal) =>
++    Promise<(AgentLoopTurnUpdate & { pendingMessages?: AgentMessage[]; action?: "end" | "retry" }) | void>;
++
+ /**
+  * Called immediately before every conversational provider request, including the first.
+  * Pending messages have already been appended and emitted when this callback runs.
+@@ -229,6 +233,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+      * replace the runtime values for this and later requests in the run. This hook does not poll queues.
+      */
+     prepareRequest?: PrepareRequest;
++    preparePendingRequest?: PreparePendingRequest;
++    retainPendingMessages?: (messages: AgentMessage[]) => void;
++    commitPendingMessages?: (messages: AgentMessage[], failure?: { error: unknown }) => void;
++    validatePendingMessages?: (messages: AgentMessage[]) => boolean | "retry";
++    getPublishedPendingMessage?: (message: AgentMessage) => AgentMessage | undefined;
++    recordPublishedPendingMessage?: (raw: AgentMessage, published: AgentMessage) => void;
+     /**
+      * Called after `turn_end` when the loop will continue, immediately before the next turn starts.
+      * Return replacement context/model/thinking state or messages to append to affect that turn.

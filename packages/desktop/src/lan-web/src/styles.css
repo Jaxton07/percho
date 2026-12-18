@@ -1,4 +1,4 @@
-/* lan-web 样式（UX v2）：视觉唯一准绳 = .local/design/ux/lan_observer/index.html。
+/* lan-web 样式（UX v2）。
    token 两套主题：浅色 :root / 深色 [data-theme="dark"]（main.tsx 按 prefers-color-scheme 写
    documentElement.dataset.theme 并跟随系统变化）。分割线一律 0.5px hairline，不用实色边框。 */
 
@@ -985,6 +985,11 @@ body {
 	font-size: 13px;
 	font-weight: 600;
 	flex: none;
+}
+.agent-name.has-title {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
 }
 .agent-task {
 	font-size: 11.5px;

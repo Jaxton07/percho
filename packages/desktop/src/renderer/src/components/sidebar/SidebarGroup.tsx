@@ -1,13 +1,29 @@
-import { environmentEntityRef } from "@percho/shared";
+import { environmentEntityRef, environmentKey, type SessionMeta } from "@percho/shared";
+import { useEffect } from "react";
 import { useT } from "../../i18n";
-import type { SidebarGroup as Group } from "../../lib/sidebar-groups";
+import { catalogEnvironmentSource } from "../../lib/catalog-environment-links";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
+import {
+	type SidebarGroup as Group,
+	hideSidebarCatalogGroup,
+	projectSidebarCatalogSessions,
+	sidebarCatalogQuery,
+} from "../../lib/sidebar-groups";
 import { hasMoreSessions, visibleSessions } from "../../lib/sidebar-visible-count";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { useProjectsStore } from "../../stores/projects";
+import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import {
+	catalogConnectionKey,
+	catalogQueryFacts,
+	EMPTY_CATALOG_ENVIRONMENT,
+	useSessionCatalogStore,
+} from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { ProjectRow } from "./ProjectRow";
 import { useSessionMenu } from "./SessionMenu";
-import { SidebarSessionList } from "./SidebarSessionList";
+import { SidebarSessionList, type SidebarSessionPaging } from "./SidebarSessionList";
 import type { SidebarBatching } from "./useSidebarBatching";
 
 /**
@@ -31,6 +47,7 @@ export function SidebarGroup({
 	totalSessions = 0,
 	onTogglePin,
 	onRemove,
+	paging,
 }: {
 	group: Group;
 	activeSessionId: string | null;
@@ -40,23 +57,103 @@ export function SidebarGroup({
 	totalSessions?: number;
 	onTogglePin?: (cwd: string) => void;
 	onRemove?: () => void;
+	paging?: {
+		search: string;
+		verified: SessionMeta[];
+		pinnedSessions: readonly string[];
+		excludedSessions?: ReadonlySet<string>;
+	};
 }) {
 	const t = useT();
 	const environment = environmentEntityRef(group.cwd).environment;
+	const status = useRemoteConnectionStore((state) => statusForEnvironment(state.status, environment));
+	const online = environment.kind === "local" || status.state === "connected";
+	const connection = environment.kind === "ssh" ? catalogConnectionKey(status) : undefined;
 	const openSession = useProjectsStore((s) => s.openSession);
 	const activateNewSessionDraftForCwd = useSessionsStore((s) => s.activateNewSessionDraftForCwd);
 	const sessionMenu = useSessionMenu();
 	const expanded = batching.isExpanded(group.key, group.expanded);
 	const moreClicks = batching.moreClicks(group.key);
+	const search = paging?.search.trim() ?? "";
+	const query = sidebarCatalogQuery(group.cwd, search);
+	const catalog = useSessionCatalogStore(
+		(s) => s.byEnvironment[environmentKey(environment)] ?? EMPTY_CATALOG_ENVIRONMENT,
+	);
+	const facts = catalogQueryFacts(catalog, query, online, connection);
+	const { page } = facts;
+	const memory = useSessionsStore((s) => s.sessions);
+	const pagingEnabled = paging !== undefined;
+	useEffect(() => {
+		if (pagingEnabled && expanded && online)
+			void useSessionCatalogStore
+				.getState()
+				.loadPage(
+					environmentEntityRef(group.cwd).environment,
+					sidebarCatalogQuery(group.cwd, search),
+					false,
+					true,
+					catalogEnvironmentSource(environmentEntityRef(group.cwd).environment, connection),
+				);
+	}, [pagingEnabled, expanded, online, group.cwd, search, connection]);
+	const selected = paging
+		? projectSidebarCatalogSessions(
+				page?.sessions ?? [],
+				paging.verified,
+				memory,
+				group.cwd,
+				search,
+				paging.excludedSessions,
+			)
+		: [];
+	if (paging && hideSidebarCatalogGroup(search, facts.exhausted, () => selected.length > 0)) return null;
+	const pins = new Set(paging?.pinnedSessions ?? []);
+	const pagedSessions = selected
+		.map((session) => ({ session, pinned: pins.has(session.sessionId) }))
+		.sort(
+			(a, b) =>
+				Number(b.pinned) - Number(a.pinned) ||
+				(b.session.modifiedAt ?? b.session.createdAt) - (a.session.modifiedAt ?? a.session.createdAt),
+		)
+		.slice(0, 6 + 16 * moreClicks);
 	const openNewSession = () => {
 		activateNewSessionDraftForCwd(group.cwd);
 		requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(COMPOSER_FOCUS_EVENT)));
 	};
+	const directoryPaging: SidebarSessionPaging | undefined = paging
+		? {
+				offline: !online,
+				onConnect: () => useLocalSettingsStore.getState().openRemoteManagement(environment),
+				loading: environment.kind === "local" || expanded ? facts.loading : !!page?.loading,
+				loadingStartedAt: page?.loadingStartedAt,
+				scan: environment.kind === "local" ? facts.scan : facts.current ? page?.scan : undefined,
+				diagnostics: facts.current ? facts.diagnostics : undefined,
+				error: facts.current ? page?.error : undefined,
+				hasContent: pagedSessions.length > 0,
+				hasSnapshot: facts.current && !!page?.revision,
+				partial:
+					facts.current &&
+					!!page &&
+					(environment.kind === "local" ? facts.incomplete : !page.complete || !!page.scan),
+				stale: environment.kind === "local" && facts.stale,
+				onRetry: () =>
+					void useSessionCatalogStore
+						.getState()
+						.loadPage(
+							environment,
+							{ ...query, ...(page?.scan !== undefined ? { refresh: true } : {}) },
+							false,
+							true,
+							catalogEnvironmentSource(environment, connection),
+						),
+			}
+		: undefined;
 	return (
 		<div data-sidebar-group-key={group.key}>
 			<ProjectRow
 				label={group.label ?? t("sidebar.daily")}
+				cwd={group.cwd}
 				environment={environment}
+				directoryStatus={environment.kind === "ssh" ? directoryPaging : undefined}
 				kind={group.kind}
 				expanded={expanded}
 				pinned={pinned}
@@ -74,12 +171,31 @@ export function SidebarGroup({
 			>
 				<div className="sidebar-group-content-inner">
 					<SidebarSessionList
-						sessions={visibleSessions(group.sessions, moreClicks)}
+						expanded={expanded}
+						sessions={paging ? pagedSessions : visibleSessions(group.sessions, moreClicks)}
 						activeSessionId={activeSessionId}
 						emptyLabel={t("sidebar.noSessions")}
 						showMoreLabel={t("sidebar.showMore")}
-						hasMore={hasMoreSessions(group.sessions.length, moreClicks)}
-						onShowMore={() => batching.showMore(group.key)}
+						hasMore={
+							paging
+								? facts.hasMore || selected.length > pagedSessions.length
+								: hasMoreSessions(group.sessions.length, moreClicks)
+						}
+						onShowMore={() => {
+							batching.showMore(group.key);
+							if (paging && facts.hasMore)
+								void useSessionCatalogStore
+									.getState()
+									.loadPage(
+										environment,
+										query,
+										true,
+										false,
+										catalogEnvironmentSource(environment, connection),
+									);
+						}}
+						paging={directoryPaging}
+						hideStatus={environment.kind === "ssh"}
 						onSelect={(session) => void openSession(session)}
 						onContextMenu={(session, anchor) => sessionMenu.open(session, anchor)}
 					/>

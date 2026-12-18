@@ -1,6 +1,7 @@
 import type { SessionMeta, SessionWorkspaceSnapshot } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
+import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { isPrimaryNavigationSession } from "../lib/session-visibility";
 import { useUiPreferencesStore } from "./ui-preferences";
 
@@ -161,7 +162,7 @@ export function resolveWorkspaceSessions(
 		if (seen.has(member.sessionId)) continue;
 		seen.add(member.sessionId);
 		const meta = byId.get(member.sessionId) ?? history.find((s) => s.sessionFile === member.file);
-		if (meta && isPrimaryNavigationSession(meta)) out.push(meta);
+		if (meta && isPrimaryNavigationSession(meta) && !isRetiredRemoteDailyCwd(meta.cwd)) out.push(meta);
 	}
 	return out;
 }

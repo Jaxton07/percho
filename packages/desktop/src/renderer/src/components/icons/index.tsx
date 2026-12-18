@@ -11,6 +11,59 @@ const strokeProps = {
 	strokeWidth: 2,
 } as const;
 
+export function FilterIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M4 6h16M7 12h10M10 18h4" />
+		</svg>
+	);
+}
+
+export function ArchiveIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<rect x="3" y="4" width="18" height="5" rx="1" />
+			<path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4" />
+		</svg>
+	);
+}
+
+export function ImageIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<rect x="3" y="3" width="18" height="18" rx="2" />
+			<circle cx="8.5" cy="8.5" r="1.5" />
+			<path d="m21 16-5-5L5 21" />
+		</svg>
+	);
+}
+
 /** 远端运行环境：服务器机架，不与本机目录或终端操作混淆。 */
 export function ServerIcon({ size = 14, className }: IconProps) {
 	return (
@@ -418,7 +471,7 @@ export function SubagentIcon({ size = 12, className }: IconProps) {
 	);
 }
 
-/** 项目总览（顶栏切换项目管理页）：田字格（右上格为斜置方块）；设计稿 .local/design/icons/menu.svg */
+/** 项目总览（顶栏切换项目管理页）：田字格（右上格为斜置方块）。 */
 export function ProjectsIcon({ size = 15, className }: IconProps) {
 	return (
 		<svg
@@ -570,6 +623,24 @@ export function HelpIcon({ size = 14, className }: IconProps) {
 			<circle cx="12" cy="12" r="10" />
 			<path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
 			<path d="M12 17h.01" />
+		</svg>
+	);
+}
+
+/** 会话入口：横向椭圆气泡，不携带项目身份或运行状态。 */
+export function ChatBubbleIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M21 11c0 4.3-4 7.8-9 7.8-1.4 0-2.7-.3-3.9-.8L3 21l1.6-5.5A9 7.8 0 0 1 3 11C3 6.7 7 3.2 12 3.2S21 6.7 21 11Z" />
 		</svg>
 	);
 }
@@ -834,6 +905,38 @@ export function RefreshIcon({ size = 13, className }: IconProps) {
 	);
 }
 
+/** 眼睛（显示明文）：设计提供的手绘字形，viewBox 1024 填充式 */
+export function EyeIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 1024 1024"
+			fill="currentColor"
+			aria-hidden="true"
+		>
+			<path d="M512 298.666667c-162.133333 0-285.866667 68.266667-375.466667 213.333333 89.6 145.066667 213.333333 213.333333 375.466667 213.333333s285.866667-68.266667 375.466667-213.333333c-89.6-145.066667-213.333333-213.333333-375.466667-213.333333z m0 469.333333c-183.466667 0-328.533333-85.333333-426.666667-256 98.133333-170.666667 243.2-256 426.666667-256s328.533333 85.333333 426.666667 256c-98.133333 170.666667-243.2 256-426.666667 256z m0-170.666667c46.933333 0 85.333333-38.4 85.333333-85.333333s-38.4-85.333333-85.333333-85.333333-85.333333 38.4-85.333333 85.333333 38.4 85.333333 85.333333 85.333333z m0 42.666667c-72.533333 0-128-55.466667-128-128s55.466667-128 128-128 128 55.466667 128 128-55.466667 128-128 128z" />
+		</svg>
+	);
+}
+
+/** 眼睛（隐藏明文）：同上，带斜线 */
+export function EyeOffIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 1024 1024"
+			fill="currentColor"
+			aria-hidden="true"
+		>
+			<path d="M332.8 729.6l34.133333-34.133333c42.666667 12.8 93.866667 21.333333 145.066667 21.333333 162.133333 0 285.866667-68.266667 375.466667-213.333333-46.933333-72.533333-102.4-128-166.4-162.133334l29.866666-29.866666c72.533333 42.666667 132.266667 106.666667 183.466667 192-98.133333 170.666667-243.2 256-426.666667 256-59.733333 4.266667-119.466667-8.533333-174.933333-29.866667z m-115.2-64c-51.2-38.4-93.866667-93.866667-132.266667-157.866667 98.133333-170.666667 243.2-256 426.666667-256 38.4 0 76.8 4.266667 110.933333 12.8l-34.133333 34.133334c-25.6-4.266667-46.933333-4.266667-76.8-4.266667-162.133333 0-285.866667 68.266667-375.466667 213.333333 34.133333 51.2 72.533333 93.866667 115.2 128l-34.133333 29.866667z m230.4-46.933333l29.866667-29.866667c8.533333 4.266667 21.333333 4.266667 29.866666 4.266667 46.933333 0 85.333333-38.4 85.333334-85.333334 0-12.8 0-21.333333-4.266667-29.866666l29.866667-29.866667c12.8 17.066667 17.066667 38.4 17.066666 64 0 72.533333-55.466667 128-128 128-17.066667-4.266667-38.4-12.8-59.733333-21.333333zM384 499.2c4.266667-68.266667 55.466667-119.466667 123.733333-123.733333 0 4.266667-123.733333 123.733333-123.733333 123.733333zM733.866667 213.333333l29.866666 29.866667-512 512-34.133333-29.866667L733.866667 213.333333z" />
+		</svg>
+	);
+}
+
 /** 垃圾桶（删除/移除凭证） */
 export function TrashIcon({ size = 13, className }: IconProps) {
 	return (
@@ -914,7 +1017,7 @@ export function DownloadIcon({ size = 14, className }: IconProps) {
 	);
 }
 
-/** 分叉（assistant 消息操作行，外部下载 fork.svg，1024 实心填充；path 与 .local/design/icons/fork.svg 原件逐字符一致，strokeWidth 20 为加粗调整） */
+/** 分叉（assistant 消息操作行，外部下载 fork.svg，1024 实心填充；path 与设计原件逐字符一致，strokeWidth 20 为加粗调整） */
 export function ForkIcon({ size = 16, className }: IconProps) {
 	return (
 		<svg
@@ -951,6 +1054,23 @@ export function LoginIcon({ size = 13, className }: IconProps) {
 			<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
 			<path d="M10 17l5-5-5-5" />
 			<path d="M15 12H3" />
+		</svg>
+	);
+}
+
+export function HistoryIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M3 4v5h5M3.5 9a9 9 0 1 1 .5 7M12 7.5V12l3 2" />
 		</svg>
 	);
 }
@@ -1028,6 +1148,43 @@ export function ChannelIcon({ size = 13, className }: IconProps) {
 			aria-hidden="true"
 		>
 			<path d="M7 3 5 17M15 3l-2 14M3 7h14M2 13h14" />
+		</svg>
+	);
+}
+
+export function VolumeIcon({ muted, size = 17 }: IconProps & { muted: boolean }) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 9h4l5-4v14l-5-4H3z" />
+			{muted ? <path d="m16 10 5 5m0-5-5 5" /> : <path d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />}
+		</svg>
+	);
+}
+
+export function FullscreenIcon({ active, size = 17 }: IconProps & { active: boolean }) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			{active ? (
+				<path d="M3 8h5V3m8 0v5h5M3 16h5v5m8 0v-5h5" />
+			) : (
+				<path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5" />
+			)}
 		</svg>
 	);
 }

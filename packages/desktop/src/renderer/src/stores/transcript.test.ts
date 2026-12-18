@@ -6,8 +6,9 @@ import {
 	REDUCED_EVENT_TYPES,
 	reduceEvent,
 	removeOptimisticUserMessage,
+	syncSteeringUserMessages,
 } from "@percho/shared";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useTranscriptStore } from "./transcript";
 
 function ev(type: string, extra: Record<string, unknown> = {}): AgentSessionEvent {
@@ -18,6 +19,76 @@ const canonicalSkill = (args?: string) =>
 	`<skill name="mindmap" location="/tmp/skills/mindmap/SKILL.md">\nReferences are relative to /tmp/skills/mindmap.\n\n# Mind map\n\nBody\n</skill>${args ? `\n\n${args}` : ""}`;
 
 describe("transcript reducer", () => {
+	it("records a channel wake as a system note, not a user turn or compaction", () => {
+		const state = reduceEvent(
+			emptyTranscript(),
+			ev("message_start", {
+				message: {
+					role: "custom",
+					customType: "channel-wakeup",
+					content: "中文后台内容",
+					details: { topics: ["work", "team"] },
+					timestamp: 42,
+				},
+			}),
+		);
+		expect(state.messages).toEqual([
+			expect.objectContaining({ kind: "system", channelWake: { topics: ["work", "team"] }, timestamp: 42 }),
+		]);
+		expect(state.compacting).toBe(false);
+		expect(state.messages[0]).not.toHaveProperty("compact");
+	});
+	it("records the first live execution receipt, not parameter generation or later updates", () => {
+		const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+		try {
+			let state = reduceEvent(emptyTranscript(), ev("agent_start"));
+			state = reduceEvent(
+				state,
+				ev("message_update", {
+					assistantMessageEvent: {
+						type: "toolcall_start",
+						contentIndex: 0,
+						partial: { content: [{ type: "toolCall", name: "bash" }] },
+					},
+				}),
+			);
+			expect(state.streaming?.tools[0]?.startedAt).toBeUndefined();
+			state = reduceEvent(
+				state,
+				ev("message_update", {
+					assistantMessageEvent: {
+						type: "toolcall_end",
+						contentIndex: 0,
+						toolCall: { id: "call", name: "bash", arguments: {} },
+					},
+				}),
+			);
+			clock.mockReturnValue(200);
+			state = reduceEvent(
+				state,
+				ev("tool_execution_start", { toolCallId: "call", toolName: "bash", args: {} }),
+			);
+			clock.mockReturnValue(300);
+			state = reduceEvent(
+				state,
+				ev("tool_execution_start", { toolCallId: "call", toolName: "bash", args: {} }),
+			);
+			state = reduceEvent(
+				state,
+				ev("tool_execution_update", {
+					toolCallId: "call",
+					partialResult: { content: [{ type: "text", text: "output" }] },
+				}),
+			);
+			state = reduceEvent(
+				state,
+				ev("tool_execution_end", { toolCallId: "call", toolName: "bash", isError: false, result: {} }),
+			);
+			expect(state.streaming?.tools[0]).toMatchObject({ startedAt: 200, endedAt: 300, state: "done" });
+		} finally {
+			clock.mockRestore();
+		}
+	});
 	it("六任务逐行排队、运行、完成和中止；最终结果覆盖部分结果", () => {
 		let state = reduceEvent(emptyTranscript(), ev("agent_start"));
 		state = reduceEvent(
@@ -195,6 +266,55 @@ describe("transcript reducer", () => {
 			const state = reduceEvent(emptyTranscript(), userStart("普通发送"));
 			expect(state.messages).toHaveLength(1);
 			expect((state.messages[0] as { pending?: boolean }).pending).toBeUndefined();
+		});
+
+		it.each(["恢复时的新消息", "暂停前的消息"])(
+			"暂停恢复按受理顺序认领多个气泡，恢复正文为 %s",
+			(resumeText) => {
+				let state = appendOptimisticUserMessage(emptyTranscript(), {
+					text: "暂停前的消息",
+					images: [],
+				}).state;
+				state = reduceEvent(state, ev("agent_start"));
+				state = reduceEvent(state, {
+					type: "compaction_pause",
+					pause: { reason: "nothing-to-compact" },
+				});
+				state = reduceEvent(state, { type: "queue_update", steering: [], followUp: ["暂停前的消息"] });
+				state = reduceEvent(state, { type: "agent_settled", aborted: false });
+				state = appendOptimisticUserMessage(state, { text: resumeText, images: [] }).state;
+				state = reduceEvent(state, ev("agent_start"));
+				state = reduceEvent(state, { type: "compaction_pause", pause: null });
+
+				state = reduceEvent(state, userStart("暂停前的消息"));
+				expect(state.messages).toHaveLength(2);
+				expect(state.messages[0]).toMatchObject({ kind: "user", text: "暂停前的消息" });
+				expect(state.messages[0]).not.toHaveProperty("pending");
+				expect(state.messages[1]).toMatchObject({ kind: "user", text: resumeText, pending: true });
+
+				state = reduceEvent(state, userStart(resumeText));
+				state = reduceEvent(state, { type: "queue_update", steering: [], followUp: [] });
+				expect(
+					state.messages.map((message) => (message.kind === "user" ? message.text : message.kind)),
+				).toEqual(["暂停前的消息", resumeText]);
+				expect(state.messages.every((message) => message.kind !== "user" || !message.pending)).toBe(true);
+			},
+		);
+
+		it("多个待认领气泡之间夹系统通知时仍按顺序认领", () => {
+			let state = appendOptimisticUserMessage(emptyTranscript(), { text: "旧消息", images: [] }).state;
+			state = reduceEvent(state, { type: "subagent_mutex", extensionPath: "/tmp/x.ts", tools: ["subagent"] });
+			state = appendOptimisticUserMessage(state, { text: "新消息", images: [] }).state;
+			state = reduceEvent(state, userStart("旧消息", 1));
+			state = reduceEvent(state, userStart("新消息"));
+			expect(
+				state.messages.map((message) => (message.kind === "user" ? message.text : message.kind)),
+			).toEqual(["旧消息", "system", "新消息"]);
+			expect(state.messages[0]).toMatchObject({
+				kind: "user",
+				images: [{ data: "AAAA", mimeType: "image/png" }],
+			});
+			expect(state.messages.every((message) => message.kind !== "user" || !message.pending)).toBe(true);
 		});
 
 		it("撤回只删未认领的那条", () => {
@@ -774,19 +894,50 @@ describe("transcript reducer", () => {
 		});
 	});
 
-	it("queue_update 整组替换 followUpQueue（排队/投递/清空同一通道）", () => {
+	it("pending_messages 整组替换待发送列表（排队/投递/清空同一通道）", () => {
+		const item = (text: string) => ({ id: text, kind: "queue" as const, text, images: [] });
 		let state = emptyTranscript();
-		expect(state.followUpQueue).toEqual([]);
-		state = reduceEvent(state, ev("queue_update", { steering: [], followUp: ["第一条"] }));
-		expect(state.followUpQueue).toEqual(["第一条"]);
-		state = reduceEvent(state, ev("queue_update", { steering: [], followUp: ["第二条", "第三条"] }));
-		expect(state.followUpQueue).toEqual(["第二条", "第三条"]);
-		// 投递完成 SDK 推空数组
-		state = reduceEvent(state, ev("queue_update", { steering: [], followUp: [] }));
-		expect(state.followUpQueue).toEqual([]);
+		expect(state.pendingMessages).toEqual([]);
+		state = reduceEvent(state, ev("pending_messages", { pendingMessages: [item("第一条")] }));
+		expect(state.pendingMessages).toEqual([item("第一条")]);
+		state = reduceEvent(state, ev("pending_messages", { pendingMessages: [item("第二条"), item("第三条")] }));
+		expect(state.pendingMessages).toEqual([item("第二条"), item("第三条")]);
+		// 投递完成推空数组
+		state = reduceEvent(state, ev("pending_messages", { pendingMessages: [] }));
+		expect(state.pendingMessages).toEqual([]);
+		// SDK 自己的 queue_update 不再驱动 UI 状态
+		state = reduceEvent(state, ev("queue_update", { steering: [], followUp: ["旧通道"] }));
+		expect(state.pendingMessages).toEqual([]);
 	});
 
-	it("show_image：tool_execution_end 缓冲图片，turn_end 排在 assistant 之后", () => {
+	it("引导气泡跟着列表走：有这条就补气泡，投递后收掉，message_start 原位转正", () => {
+		const steer = (id: string) => ({ id, kind: "steer" as const, text: id, images: [] });
+		let state = reduceEvent(emptyTranscript(), ev("pending_messages", { pendingMessages: [steer("s1")] }));
+		expect(state.messages).toHaveLength(1);
+		expect(state.messages[0]).toMatchObject({ pending: true, steering: { itemId: "s1" } });
+		// 重复事件不重复插气泡
+		state = syncSteeringUserMessages(state);
+		expect(state.messages).toHaveLength(1);
+		// 列表里没有这条了 = 已投递或被清空
+		state = reduceEvent(state, ev("pending_messages", { pendingMessages: [] }));
+		expect(state.messages).toHaveLength(0);
+
+		// 投递：message_start 认领位置，气泡转成真实用户消息
+		state = reduceEvent(emptyTranscript(), ev("pending_messages", { pendingMessages: [steer("s2")] }));
+		state = reduceEvent(state, {
+			type: "message_start",
+			message: {
+				role: "user",
+				content: [{ type: "text", text: "s2" }],
+				timestamp: 10,
+			},
+		} as never);
+		expect(state.messages).toHaveLength(1);
+		expect(state.messages[0]).toMatchObject({ kind: "user", text: "s2" });
+		expect((state.messages[0] as { pending?: boolean }).pending).toBeUndefined();
+	});
+
+	it("show_image：结束时按原工具位置把图片放在后续正文之前", () => {
 		let state = emptyTranscript();
 		state = reduceEvent(state, ev("agent_start"));
 		state = reduceEvent(state, {
@@ -826,13 +977,14 @@ describe("transcript reducer", () => {
 		expect(state.streaming?.pendingImages).toHaveLength(1);
 		expect(state.streaming?.tools[0]?.state).toBe("done");
 
-		// turn_end 固化：assistant 在前、图片在后（与历史回放顺序一致）
+		// 工具在正文前：结束后保留元数据 → 图片 → 正文，与历史回放一致。
 		state = reduceEvent(state, {
 			type: "message_update",
 			assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "这是两张图" },
 		} as unknown as AgentSessionEvent);
 		state = reduceEvent(state, ev("turn_end"));
-		expect(state.messages.map((m) => m.kind)).toEqual(["assistant", "image"]);
+		expect(state.messages.map((m) => m.kind)).toEqual(["assistant", "image", "assistant"]);
+		expect(state.messages[2]).toMatchObject({ text: "这是两张图", tools: [], generation: null });
 		expect(state.messages[1]).toMatchObject({
 			kind: "image",
 			images: [
@@ -1453,6 +1605,27 @@ describe("transcript reducer", () => {
 });
 
 describe("messagesToUIMessages 历史回放", () => {
+	it("replays channel sources as a system note without retaining the live copy", () => {
+		const messages = messagesToUIMessages([
+			{ role: "channel-wakeup", text: "", topics: ["work"], timestamp: 2 },
+		]);
+		expect(messages).toEqual([
+			expect.objectContaining({ kind: "system", channelWake: { topics: ["work"] }, timestamp: 2 }),
+		]);
+		useTranscriptStore.getState().applyEvent(
+			"channel-history",
+			ev("message_start", {
+				message: {
+					role: "custom",
+					customType: "channel-wakeup",
+					details: { topics: ["work"] },
+					timestamp: 2,
+				},
+			}),
+		);
+		useTranscriptStore.getState().loadHistory("channel-history", messages);
+		expect(useTranscriptStore.getState().bySession["channel-history"]?.messages).toEqual(messages);
+	});
 	it("user 消息透传 entryId（撤回精确定位用）", () => {
 		const ui = messagesToUIMessages([
 			{ role: "user", text: "撤我", thinking: "", tools: [], images: [], timestamp: 1, entryId: "e1" },

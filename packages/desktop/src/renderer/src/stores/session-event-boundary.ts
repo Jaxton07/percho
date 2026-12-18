@@ -9,10 +9,18 @@ interface Boundary {
 	bytes: number;
 	pending: Array<{ sequence: number; apply: () => void }>;
 }
+export type EnvironmentPauseReason = "offline" | "syncing" | "syncFailed";
+
 export function createEventBoundary() {
-	const pausedEnvironments = new Set<string>();
-	function pauseEnvironmentEvents(environment: EnvironmentRef): void {
-		pausedEnvironments.add(environmentKey(environment));
+	const pausedEnvironments = new Map<string, EnvironmentPauseReason>();
+	function pauseEnvironmentEvents(
+		environment: EnvironmentRef,
+		reason: EnvironmentPauseReason = "syncing",
+	): void {
+		pausedEnvironments.set(environmentKey(environment), reason);
+	}
+	function environmentPauseReason(environment: EnvironmentRef) {
+		return pausedEnvironments.get(environmentKey(environment));
 	}
 	function resumeEnvironmentEvents(environment: EnvironmentRef): void {
 		pausedEnvironments.delete(environmentKey(environment));
@@ -29,6 +37,9 @@ export function createEventBoundary() {
 	function pendingSessionBaselineToken(sessionId: string): number | undefined {
 		const state = boundaries.get(sessionId);
 		return state?.waiting ? state.generation : undefined;
+	}
+	function sessionBaselineToken(sessionId: string): number | undefined {
+		return boundaries.get(sessionId)?.generation;
 	}
 	let generation = 0;
 	function onSessionBoundaryReset(listener: (sessionId: string) => void): () => void {
@@ -132,9 +143,11 @@ export function createEventBoundary() {
 	return {
 		pauseEnvironmentEvents,
 		resumeEnvironmentEvents,
+		environmentPauseReason,
 		isEnvironmentSynchronizing,
 		forgetSessionBoundary,
 		pendingSessionBaselineToken,
+		sessionBaselineToken,
 		onSessionBoundaryReset,
 		beginSessionBaseline,
 		isCurrentSessionBaseline,
@@ -147,9 +160,11 @@ export function createEventBoundary() {
 export const {
 	pauseEnvironmentEvents,
 	resumeEnvironmentEvents,
+	environmentPauseReason,
 	isEnvironmentSynchronizing,
 	forgetSessionBoundary,
 	pendingSessionBaselineToken,
+	sessionBaselineToken,
 	onSessionBoundaryReset,
 	beginSessionBaseline,
 	isCurrentSessionBaseline,

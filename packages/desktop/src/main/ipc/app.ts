@@ -1,13 +1,16 @@
 import { writeFile } from "node:fs/promises";
-import { type PiBackend, validateProjectDirectory } from "@percho/backend";
+import { listProjectDirectories, type PiBackend, validateProjectDirectory } from "@percho/backend";
 import { APP_CHANNELS, environmentEntityRef } from "@percho/shared";
 import { app, BrowserWindow, dialog, nativeTheme, shell } from "electron";
 import { releaseChannel } from "../app-identity";
 import { pickBackgroundImage } from "../background";
+import { mediaHandlers } from "../chat-media";
 import { cancelComposerEditMenu, showComposerEditMenu } from "../composer-edit-menu";
 import { ensureDailyDir } from "../daily";
 import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-ui-state";
 import { checkoutBranch, getGitBranch, listGitBranches } from "../git";
+import { setIdleSleepPrevention } from "../idle-sleep-prevention";
+import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
 import { resolveExistingPath } from "../path-target";
 import {
@@ -24,7 +27,8 @@ import {
 	getUpdateDiagnostics,
 	installUpdate,
 } from "../updater";
-import { ackQuitDialog, setQuitGuard } from "../window";
+import { getUsageStatsEnabled, setUsageStatsEnabled } from "../usage-stats";
+import { windowLifecycle } from "../window-lifecycle";
 import { registerInvokeHandlers } from "./invoke";
 
 /** 项目仓库地址（帮助跳转 + 关于页） */
@@ -44,6 +48,15 @@ function localDirectory(cwd: string | null): string | null {
  */
 export function registerAppIpc(backend: PiBackend): void {
 	registerInvokeHandlers(APP_CHANNELS, {
+		...mediaHandlers(backend),
+		getMemoryModel: () => backend.getMemoryModel(),
+		previewMemory: ({ range }) => backend.previewMemory(range),
+		memorySource: ({ id }) => backend.memorySource(id),
+		memoryLog: ({ id }) => backend.memoryLog(id),
+		getMemory: () => backend.getMemory(),
+		memoryCommand: ({ command }) => backend.memoryCommand(command),
+		startLoginCallback,
+		cancelLoginCallback,
 		getSessionSwitchFixtures,
 		beginSessionSwitchProbe: beginIsolatedSessionSwitchProbe,
 		finishSessionSwitchProbe: async () => ({
@@ -51,13 +64,18 @@ export function registerAppIpc(backend: PiBackend): void {
 			source: backend.getSessionSourceStats(),
 		}),
 		setTaskNotificationNavigationReady,
-		setNotificationLanguage: ({ language }) => nativeNotifications.setLanguage(language),
+		setNotificationLanguage: ({ language }) => {
+			nativeNotifications.setLanguage(language);
+			windowLifecycle.setLanguage(language);
+			setLoginCallbackLanguage(language);
+		},
 		testTaskNotification: () => nativeNotifications.send("test"),
 		showComposerEditMenu,
 		cancelComposerEditMenu,
 		loadEnvironmentUiState,
 		saveEnvironmentUiState: ({ state }) => saveEnvironmentUiState(state),
 		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
+		listProjectDirectories: ({ path }) => listProjectDirectories(path),
 		saveFileDialog: async ({ defaultName, content }) => {
 			const window = BrowserWindow.getAllWindows()[0];
 			const options: Electron.SaveDialogOptions = {
@@ -109,18 +127,21 @@ export function registerAppIpc(backend: PiBackend): void {
 		// 日常空间目录下发（懒创建；会话创建由 renderer 走新会话页 → promotion 流程）
 		getDailyDir: () => ensureDailyDir(),
 		loadUiState: () => loadUiState(),
-		saveUiState: ({ state }) => {
+		saveUiState: async ({ state }) => {
 			if (typeof state.taskNotificationsEnabled === "boolean")
 				nativeNotifications.setEnabled(state.taskNotificationsEnabled);
 			// 主题变更 → 对齐 main 原生主题（themeSource 赋值触发 updated 事件，窗口底色/Windows 按钮覆盖层随之刷新）
 			if (state.theme) nativeTheme.themeSource = state.theme;
-			return saveUiState(state);
+			await saveUiState(state);
+			if (typeof state.preventIdleSleep === "boolean") setIdleSleepPrevention(state.preventIdleSleep);
 		},
 		pickBackgroundImage: () => pickBackgroundImage(BrowserWindow.getAllWindows()[0]),
 		checkForUpdates: () => checkForUpdates(),
 		downloadUpdate: () => downloadUpdate(),
 		installUpdate: () => installUpdate(),
 		getUpdateDiagnostics: () => getUpdateDiagnostics(),
+		getUsageStatsEnabled,
+		setUsageStatsEnabled,
 		exportUpdateDiagnostics: async () => {
 			const window = BrowserWindow.getAllWindows()[0];
 			const options: Electron.SaveDialogOptions = {
@@ -134,12 +155,22 @@ export function registerAppIpc(backend: PiBackend): void {
 			await writeFile(result.filePath, JSON.stringify(await buildUpdateDiagnosticReport(), null, 2), "utf8");
 			return result.filePath;
 		},
-		// 退出确认（Windows）：渲染端挂载后接管 guard，点 ✕ 才会被拦下弹窗
-		setQuitGuard: ({ enabled }) => setQuitGuard(enabled),
-		quitDialogShown: () => ackQuitDialog(),
-		confirmQuit: () => {
-			// 与 ⌘Q 同一条路：app.quit() 触发 before-quit → markQuitting() → close 不再被拦
-			app.quit();
+		// 退出确认的回执与操作只作用于对应请求。
+		setQuitGuard: (args) => {
+			APP_CHANNELS.setQuitGuard.validate(args);
+			windowLifecycle.setQuitGuard(args.enabled);
+		},
+		quitDialogShown: (args) => {
+			APP_CHANNELS.quitDialogShown.validate(args);
+			windowLifecycle.ackQuitDialog(args.requestId);
+		},
+		confirmQuit: (args) => {
+			APP_CHANNELS.confirmQuit.validate(args);
+			windowLifecycle.confirmQuit(args.requestId);
+		},
+		cancelQuit: (args) => {
+			APP_CHANNELS.cancelQuit.validate(args);
+			windowLifecycle.cancelQuit(args.requestId);
 		},
 	});
 }

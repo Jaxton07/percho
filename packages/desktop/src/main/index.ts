@@ -2,42 +2,74 @@ import "./pi-package-dir";
 import "./dev-agent-dir";
 import "./fix-path";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
-import { app, BrowserWindow, Menu, nativeTheme, net, protocol, screen, shell } from "electron";
+import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } from "electron";
 import { releaseChannel } from "./app-identity";
+import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
+import { registerMediaProtocol } from "./chat-media";
+import { initializeIdleSleepPrevention } from "./idle-sleep-prevention";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
+import { shutdownLoginCallbacks } from "./login-callback-desktop";
 import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
+import { captureScheduledRunNotification } from "./task-notifications";
+import { desktopPrompt } from "./ui-plugins/desktop-prompt";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
+import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
-import { applyChromeTheme, createWindow, markQuitting, resolveTheme } from "./window";
+import { startUsageStats } from "./usage-stats";
+import { applyChromeTheme, createWindow, resolveTheme } from "./window";
 import { sanitizeWindowBounds } from "./window-bounds";
+import { windowLifecycle } from "./window-lifecycle";
 
 const log = createLogger("main");
 let backend: PiBackend;
 let uiPluginsManager: UiPluginManager;
 let lanObserver: LanObserverHandle | undefined;
 
-/**
- * 追加进每次会话系统提示词的桌面端段落（每次调用都付费，保持精简）。
- * 让 agent 知道自己跑在 Percho 桌面端、界面可被 UI 插件定制、以及定制流程与信任门。
- */
-const UI_PLUGIN_PROMPT: string[] = [
-	"你运行在 Percho 桌面端（Electron 图形界面），用户通过图形聊天界面与你交互，不是 CLI 终端。",
-	"Percho 的界面可以用 UI 插件定制：当前可替换「工具调用卡 / 子代理卡 / 任务列表面板」三处组件。",
-	"用户想改界面、或问「界面能改什么」时：读 ~/.percho/ui-plugins/SPEC.md（示例在 _examples/ 目录），按规范写一个插件，保存即自动热重载。",
-	"写完引导用户去「设置 → UI 插件」打开总开关并启用（信任门：agent 不能代劳）。",
-];
+// 过滤正常取消操作产生的 AbortError，避免弹出诊断对话框
+process.on("uncaughtException", (error) => {
+	if (
+		error instanceof Error &&
+		(error.name === "AbortError" ||
+			error.message.includes("aborted") ||
+			error.message.includes("Operation aborted"))
+	) {
+		log.debug("忽略取消操作产生的 AbortError", { message: error.message });
+		return;
+	}
+	// 其他未捕获异常记录日志，不阻止 Electron 默认处理（弹窗 + 崩溃报告）
+	log.error("未捕获异常", error);
+	// 注意：不要在这里 throw，会导致无限循环；让 Electron 默认处理器接管
+});
+
+process.on("unhandledRejection", (reason) => {
+	if (
+		reason instanceof Error &&
+		(reason.name === "AbortError" ||
+			reason.message.includes("aborted") ||
+			reason.message.includes("Operation aborted"))
+	) {
+		log.debug("忽略取消操作产生的未处理 Promise rejection", { message: reason.message });
+		return;
+	}
+	// 其他未处理 rejection 记录日志；Node.js 默认只打印警告，不终止进程
+	log.error("未处理的 Promise rejection", reason);
+});
 
 /** renderer 加载自定义背景图的协议（pi-bg://background/<文件名>，只读 userData/backgrounds/） */
 const BG_PROTOCOL = "pi-bg";
 
 protocol.registerSchemesAsPrivileged([
+	{
+		scheme: "percho-media",
+		privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+	},
 	{ scheme: BG_PROTOCOL, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 
@@ -47,6 +79,15 @@ if (process.platform !== "darwin") Menu.setApplicationMenu(null);
 nativeTheme.on("updated", () => applyChromeTheme(nativeTheme.themeSource));
 
 app.whenReady().then(async () => {
+	// 必须早于 prepareLocalStorage：它会创建并加载首个文档，后补 handler 对该文档不生效。
+	// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
+	registerMediaProtocol(() => backend);
+	protocol.handle(BG_PROTOCOL, (request) => {
+		const name = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
+		if (!/^[\w.-]+$/.test(name)) return new Response("invalid background name", { status: 400 });
+		return net.fetch(pathToFileURL(join(backgroundsDir(), name)).toString());
+	});
+
 	if (releaseChannel === "dev") app.dock?.setIcon(join(__dirname, "../../build/icon-dev.png"));
 	const uiState = await loadUiState();
 	nativeTheme.themeSource = uiState?.theme ?? "system";
@@ -59,33 +100,33 @@ app.whenReady().then(async () => {
 		initLogging(join(app.getPath("userData"), "logs"));
 		log.info("app ready", { version: app.getVersion(), userData: app.getPath("userData") });
 
-		// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
-		protocol.handle(BG_PROTOCOL, (request) => {
-			const name = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
-			if (!/^[\w.-]+$/.test(name)) return new Response("invalid background name", { status: 400 });
-			return net.fetch(pathToFileURL(join(backgroundsDir(), name)).toString());
-		});
-
+		// 隔离验收的主进程位置不同。开发态从 workspace 包定位，安装后使用 ASAR 外的文件。
+		const resources = app.isPackaged
+			? process.resourcesPath
+			: fileURLToPath(new URL("../", import.meta.resolve("@percho/backend")));
 		backend = new PiBackend({
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
-			// 桌面端集成：UI 插件技能目录 + 内置协作 skill 目录（均随包分发）+ 系统提示词段落
+			agentDocsDir: join(resources, "agent-docs"),
+			builtinSkillsDir: join(resources, "skills"),
+			// Windows 同时启用 Bash 与 PowerShell；只做增量选择，保留其他默认工具与扩展工具。
+			tools: process.platform === "win32" ? ["+bash", "+powershell"] : undefined,
+			// 桌面端集成：UI 插件技能目录和系统提示词段落
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),
 			desktopIntegration: {
-				appendSystemPrompt:
-					process.env.PERCHO_AGENT_DIR || releaseChannel === "beta"
-						? UI_PLUGIN_PROMPT.map((line) =>
-								line.replace("~/.percho/ui-plugins", join(app.getPath("userData"), "ui-plugins")),
-							)
-						: UI_PLUGIN_PROMPT,
-				additionalSkillPaths: [
-					join(uiPluginsResourcesDir(), "skills"),
-					// 内置协作 skill（channel-pickup/design-handoff）：语义上与 UI 插件无关，独立目录分发
-					app.isPackaged ? join(process.resourcesPath, "skills") : join(__dirname, "../../resources/skills"),
-				],
+				appendSystemPrompt: desktopPrompt(pluginsDir()),
+				additionalSkillPaths: [join(uiPluginsResourcesDir(), "skills")],
 			},
 		});
 		await backend.init();
+		const { selection } = storage;
+		await backend
+			.startMemory(
+				!selection.custom && selection.target === join(selection.home, ".percho", "agent")
+					? join(selection.home, ".percho", "memory")
+					: join(selection.target, "memory"),
+			)
+			.catch((error) => log.error("Memory unavailable", error));
 		attachRendererWatchdog(backend);
 
 		lanObserver = await initLanObserver(
@@ -95,20 +136,24 @@ app.whenReady().then(async () => {
 		);
 		uiPluginsManager = new UiPluginManager();
 		await uiPluginsManager.init();
+		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
+		// A locked or damaged scheduler must not prevent access to ordinary chats.
+		await backend
+			.startSchedules(captureScheduledRunNotification)
+			.catch((error) => log.error("Scheduled tasks unavailable", error));
+		powerMonitor.on("suspend", () => backend?.suspendSchedules());
+		powerMonitor.on("resume", () => {
+			void backend?.resumeSchedules().catch((error) => log.error("Scheduled task recovery failed", error));
+		});
 		await initUpdater();
 		scheduleAutoUpdateCheck();
+		startUsageStats();
 		storage.launchWorkbench();
+		windowLifecycle.start();
 
 		app.on("activate", () => {
-			const [win] = BrowserWindow.getAllWindows();
-			// macOS 关窗只是隐藏窗口：点 Dock 图标要把原窗口（含会话与草稿）原样带回来
-			if (win) {
-				if (win.isMinimized()) win.restore();
-				win.show();
-				win.focus();
-				return;
-			}
+			if (windowLifecycle.isQuitting || windowLifecycle.showMainWindow()) return;
 			createWindow(resolveTheme(uiState?.theme), initialBounds);
 		});
 	} catch (error) {
@@ -120,11 +165,15 @@ app.on("window-all-closed", () => {
 	if (process.platform !== "darwin") app.quit();
 });
 
-app.on("before-quit", () => {
-	// 先放行 close 拦截：否则 macOS 下 ⌘Q 会被当成「关窗 → 隐藏」而退不掉
-	markQuitting();
-	void lanObserver?.stop();
-	remoteConnectionManager.disconnect();
-	backend?.dispose();
+installAppShutdown(app, async () => {
+	windowLifecycle.markQuitting();
 	uiPluginsManager?.disposeWatcher();
+	const results = await Promise.allSettled([
+		shutdownLoginCallbacks(),
+		backend?.shutdown(),
+		lanObserver?.stop(),
+		remoteConnectionManager.shutdown(),
+	]);
+	for (const result of results)
+		if (result.status === "rejected") log.warn("quit cleanup failed", result.reason);
 });

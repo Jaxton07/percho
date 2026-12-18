@@ -1,5 +1,15 @@
 import { CACHE_WARMING_MODES, type CacheWarmingInfo, type CacheWarmingMode } from "./cache-warming";
 import type { ChannelSubscriptionsSnapshot } from "./channel-subscriptions";
+import type {
+	ChannelDirectoryPage,
+	ChannelDirectoryQuery,
+	ChannelHistoryPage,
+	ChannelHistoryRequest,
+	ChannelHumanPostConfirmation,
+	ChannelHumanPostLookup,
+	ChannelHumanPostOutcome,
+	ChannelHumanPostRequest,
+} from "./collaboration-channels";
 import type { ComposerDocument } from "./composer-document";
 import type { EnvironmentRef } from "./environment";
 import type { EnvironmentUiState } from "./environment-ui-state";
@@ -11,21 +21,38 @@ import type {
 	ExtensionNotifyEvent,
 } from "./extension-dialog";
 import type { LanStatus } from "./lan";
-import type { McpConfigListResult, McpMutationResult, McpServersChangedPayload, McpUpsertInput } from "./mcp";
+import {
+	MCP_EXPOSURES,
+	type McpConfigListResult,
+	type McpMutationResult,
+	type McpServersChangedPayload,
+	type McpUpsertInput,
+} from "./mcp";
 import type {
+	BuiltinCapabilityInfo,
 	CatalogPackageType,
-	CatalogSearchResult,
-	ConfiguredPackageInfo,
+	CatalogSnapshot,
+	LegacyCatalogSearchResult,
+	PackageInventory,
 	PackageUpdateInfo,
+	PackageUpdateResult,
 } from "./packages";
+import { RENDERER_REMOTE_DIAGNOSTICS, type RendererRemoteDiagnosticReport } from "./remote-diagnostics";
 import type {
 	MutationReceipt,
+	RemoteAddCommand,
 	RemoteAuthGuide,
+	RemoteCatalogSnapshot,
+	RemoteConnectionBoundary,
 	RemoteConnectionStatus,
+	RemoteRecordCommand,
+	RemoteRemoveCommand,
+	RemoteStartupAutoConnectCommand,
+	RemoteTokenCommand,
 	SshAliasDiscovery,
 	SshPreflight,
 } from "./remote-runtime";
-import { type ArgumentRules, input, validateArguments } from "./request-validation";
+import { type ArgumentRules, type InputRule, input, validateArguments } from "./request-validation";
 import type {
 	AppInfo,
 	AvailableModel,
@@ -37,6 +64,8 @@ import type {
 	LoadedResources,
 	LoadedSessionSummary,
 	PendingInteractions,
+	PendingMessageAction,
+	PendingMessageActionResult,
 	PermissionAnswer,
 	PermissionConfigInfo,
 	PermissionMode,
@@ -65,13 +94,14 @@ import type {
 	CustomProviderUpdateInput,
 	ListProvidersOptions,
 	LoginEventPayload,
-	LoginResult,
 	ModelPrefs,
 	ProviderInfo,
 	ProviderTestResult,
 	SubagentInfo,
 	UpstreamModelsInput,
 	UpstreamModelsResult,
+	WebSearchSettings,
+	WebSearchSettingsInput,
 } from "./settings";
 import type { StorageStartupAction, StorageStartupState } from "./storage-startup";
 import type { TodoItem } from "./todo";
@@ -134,6 +164,26 @@ export type AnyChannelDef = ChannelDef<string, any, any>;
 
 /** 会话域：生命周期/提示/导出/fork/撤回 + 模型列表 */
 export const SESSION_CHANNELS = {
+	getSchedule: ch("schedule:get", "environment", "read")<
+		void,
+		import("./scheduled-tasks").ScheduleSnapshot
+	>(),
+	scheduleCommand: ch(
+		"schedule:command",
+		"environment",
+		"mutation",
+	)<{ command: import("./scheduled-tasks").ScheduleCommand }, import("./scheduled-tasks").ScheduleSnapshot>({
+		command: input.union<import("./scheduled-tasks").ScheduleCommand>(
+			input.object({
+				action: input.oneOf("save"),
+				planId: input.optional(input.id),
+				proposalId: input.optional(input.id),
+				draft: input.jsonObject<import("./scheduled-tasks").ScheduleDraft>(),
+			}),
+			input.object({ action: input.oneOf("reject"), proposalId: input.id }),
+			input.object({ action: input.oneOf("run", "pause", "resume", "end", "delete"), planId: input.id }),
+		),
+	}),
 	/** 建会话（cwd 必选；模型/思考级别可选，缺省用全局默认） */
 	createSession: ch(
 		"session:create",
@@ -155,18 +205,83 @@ export const SESSION_CHANNELS = {
 	)<{ cwd?: string }, SessionMeta[]>({ cwd: input.optional(input.id) }),
 	/** opencode-go 套餐额度（全局；无 key/无订阅 null） */
 	getQuota: ch("session:getQuota", "environment", "read")<void, QuotaInfo | null>(),
-	/** 设置当前会话模型（同步 SDK；失败 renderer 回滚） */
+	/** 切换模型并返回实际档位；旧 SSH 运行时没有返回值。 */
 	setModel: ch(
 		"session:setModel",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; provider: string; modelId: string }, void>({
+	)<{ sessionId: string; provider: string; modelId: string }, { thinkingLevel: string } | undefined>({
 		sessionId: input.id,
 		provider: input.id,
 		modelId: input.id,
 	}),
 	/** 跨全部项目目录枚举历史会话（项目管理页用，含活跃） */
 	listAllSessions: ch("session:listAll", "environment", "read")<void, SessionMeta[]>(),
+	previewSessionProjectDeletion: ch(
+		"session:projectDeletePreview",
+		"environment",
+		"read",
+	)<{ cwd: string }, import("./session-catalog").SessionProjectDeletionPreview>({ cwd: input.id }),
+	deleteSessionProject: ch(
+		"session:projectDelete",
+		"environment",
+		"mutation",
+	)<{ cwd: string; token: string }, import("./session-catalog").SessionProjectDeletionResult>({
+		cwd: input.id,
+		token: input.id,
+	}),
+	querySessionProjects: ch("session:catalogProjects", "environment", "read")<
+		void,
+		import("./session-catalog").SessionCatalogProjects
+	>(),
+	querySessionCatalog: ch(
+		"session:catalogQuery",
+		"environment",
+		"read",
+	)<
+		{ query: import("./session-catalog").SessionCatalogQuery },
+		import("./session-catalog").SessionCatalogPage
+	>({
+		query: input.object({
+			cwd: input.optional(input.id),
+			search: input.optional(input.text),
+			archived: input.optional(input.boolean),
+			sort: input.optional(input.oneOf("archived", "modified", "created", "name")),
+			limit: input.optional(input.number),
+			cursor: input.optional(input.id),
+			refresh: input.optional(input.boolean),
+		}),
+	}),
+	verifySessionCatalog: ch(
+		"session:catalogVerify",
+		"environment",
+		"read",
+	)<
+		{ references: import("./session-catalog").SessionCatalogReference[] },
+		import("./session-catalog").SessionCatalogVerification[]
+	>({
+		references: input.array(
+			input.object({ sessionId: input.optional(input.id), sessionFile: input.optional(input.id) }),
+		),
+	}),
+	archiveSession: ch(
+		"session:archive",
+		"environment",
+		"mutation",
+	)<import("./session-catalog").SessionArchiveInput, import("./session-catalog").SessionArchiveResult>({
+		sessionId: input.id,
+		sessionFile: input.id,
+		expectedRevision: input.nonNegativeInt,
+	}),
+	unarchiveSession: ch(
+		"session:unarchive",
+		"environment",
+		"mutation",
+	)<import("./session-catalog").SessionArchiveInput, import("./session-catalog").SessionArchiveResult>({
+		sessionId: input.id,
+		sessionFile: input.id,
+		expectedRevision: input.nonNegativeInt,
+	}),
 	openSession: ch(
 		"session:open",
 		"environment",
@@ -179,9 +294,13 @@ export const SESSION_CHANNELS = {
 		"session:close",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; intent?: SessionCloseIntent }, { closed: boolean }>({
+	)<
+		{ sessionId: string; intent?: SessionCloseIntent; boundary?: RemoteConnectionBoundary },
+		{ closed: boolean }
+	>({
 		sessionId: input.id,
 		intent: input.optional(input.oneOf("user", "gc")),
+		boundary: input.optional(input.object({ epoch: input.id, generation: input.nonNegativeInt })),
 	}),
 	/** 删除会话（含磁盘 jsonl 文件，不可恢复） */
 	deleteSession: ch(
@@ -217,7 +336,10 @@ export const SESSION_CHANNELS = {
 		"session:setThinkingLevel",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; level: string }, void>({ sessionId: input.id, level: input.text }),
+	)<{ sessionId: string; level: string }, { thinkingLevel: string } | undefined>({
+		sessionId: input.id,
+		level: input.text,
+	}),
 	/** 读取会话历史消息（打开历史会话时回放） */
 	getPendingInteractions: ch("session:getPendingInteractions", "environment", "read")<
 		void,
@@ -318,6 +440,18 @@ export const SESSION_CHANNELS = {
 		"environment",
 		"mutation",
 	)<{ jobId: string }, SessionMediaJob>({ jobId: input.id }),
+	readSessionMedia: ch(
+		"session:readMedia",
+		"environment",
+		"read",
+	)<{ sessionId: string } & import("./chat-media").MediaRequest, import("./chat-media").MediaChunk>({
+		sessionId: input.id,
+		target: input.id,
+		asset: input.optional(input.id),
+		thumbnail: input.optional(input.boolean),
+		version: input.optional(input.id),
+		offset: input.optional(input.nonNegativeInt),
+	}),
 	getSessionImage: ch(
 		"session:getImage",
 		"environment",
@@ -358,6 +492,16 @@ export const SESSION_CHANNELS = {
 		"environment",
 		"read",
 	)<{ sessionId: string }, ContextUsageInfo | null>({ sessionId: input.id }),
+	/** 对一条待发送消息做动作：引导 / 撤回 / 取回 / 删除，返回最新列表与被取回的内容 */
+	queueAction: ch(
+		"session:queueAction",
+		"environment",
+		"mutation",
+	)<{ sessionId: string; itemId: string; action: PendingMessageAction }, PendingMessageActionResult>({
+		sessionId: input.id,
+		itemId: input.id,
+		action: input.oneOf("steer", "unsteer", "restore", "delete"),
+	}),
 	/** 清空运行中排队的消息，返回被清内容（还原草稿用） */
 	clearQueue: ch(
 		"session:clearQueue",
@@ -462,14 +606,21 @@ export const SESSION_CHANNELS = {
 	)<{ cwd: string }, boolean>({ cwd: input.id }),
 } as const;
 
-/** 社区包域：pi.dev 目录搜索 + 安装/卸载 + 已配置清单 */
+/** 社区发现目录是桌面数据，不依赖安装目标的 SSH 连接。 */
+export const PACKAGE_CATALOG_CHANNELS = {
+	getPackageCatalog: ch("packages:getCatalog", "desktop", "read")<void, CatalogSnapshot | null>(),
+	/** 仅返回成功保存的新快照；无更新则返回 null，刷新失败则保留旧快照。 */
+	refreshPackageCatalog: ch("packages:refreshCatalog", "desktop")<void, CatalogSnapshot | null>(),
+} as const;
+
+/** 所选安装环境中的包管理。 */
 export const PACKAGES_CHANNELS = {
-	/** 搜索 pi.dev 社区包目录（服务端模糊匹配，50 条/页） */
+	/** 仅为旧版桌面端保留环境目录搜索（服务端模糊匹配，50 条/页）。 */
 	searchCatalog: ch(
 		"packages:searchCatalog",
 		"environment",
 		"read",
-	)<{ query: string; type?: CatalogPackageType | ""; page?: number }, CatalogSearchResult>({
+	)<{ query: string; type?: CatalogPackageType | ""; page?: number }, LegacyCatalogSearchResult>({
 		query: input.text,
 		type: input.optional(input.oneOf("extension", "skill", "prompt", "theme", "")),
 		page: input.optional(input.number),
@@ -485,17 +636,34 @@ export const PACKAGES_CHANNELS = {
 		"packages:remove",
 		"environment",
 		"mutation",
-	)<{ source: string; scope: "user" | "project"; sessionId?: string }, void>({
+	)<{ source: string; scope: "user" | "project"; projectPath?: string }, void>({
 		source: input.text,
 		scope: input.oneOf("user", "project"),
-		sessionId: input.optional(input.id),
+		projectPath: input.optional(input.text),
 	}),
-	/** 列出 settings.json 已配置的包（「已安装」态匹配用） */
-	listConfiguredPackages: ch(
-		"packages:listConfigured",
+	updatePackage: ch(
+		"packages:update",
+		"environment",
+		"mutation",
+	)<
+		{ source: string; scope: "user" | "project"; targetVersion: string; projectPath?: string },
+		PackageUpdateResult
+	>({
+		source: input.text,
+		scope: input.oneOf("user", "project"),
+		targetVersion: input.text,
+		projectPath: input.optional(input.text),
+	}),
+	getPackageInventory: ch(
+		"packages:getInventory",
 		"environment",
 		"read",
-	)<{ sessionId?: string }, ConfiguredPackageInfo[]>({ sessionId: input.optional(input.id) }),
+	)<{ projectPath?: string }, PackageInventory>({ projectPath: input.optional(input.text) }),
+	getBuiltinCapabilities: ch(
+		"packages:getBuiltinCapabilities",
+		"environment",
+		"read",
+	)<Record<string, never>, BuiltinCapabilityInfo[]>({}),
 	/** 只查 npm 最新版本，不重复读取本地安装清单。 */
 	checkPackageUpdates: ch(
 		"packages:checkUpdates",
@@ -504,14 +672,25 @@ export const PACKAGES_CHANNELS = {
 	)<{ names: string[] }, PackageUpdateInfo[]>({ names: input.array(input.text) }),
 } as const;
 
-/** MCP 域：官方内置扩展的 mcp.json 读写（连接/展开交给官方；工具运行态走 mcp.tools:changed 事件） */
+/** MCP 域：配置只落盘，重启后生效；重连委托官方命令，状态走 mcp.servers:changed。 */
 export const MCP_CHANNELS = {
+	mcpLogin: ch(
+		"mcp:login",
+		"environment",
+		"mutation",
+	)<{ instanceId: string; name: string }, void>({
+		instanceId: input.id,
+		name: input.id,
+	}),
 	/** 读全局 + 项目级 mcp.json（项目级只在受信项目读，与官方 trust-manager 同款） */
 	mcpConfigList: ch(
 		"mcp:configList",
 		"environment",
 		"read",
-	)<{ cwd?: string }, McpConfigListResult>({ cwd: input.optional(input.id) }),
+	)<{ cwd?: string; instanceId?: string }, McpConfigListResult>({
+		cwd: input.optional(input.id),
+		instanceId: input.optional(input.id),
+	}),
 	/** 新增/编辑一个 server（新建默认写 exposure: "deferred"；新建文件时顶层写 autoEnableCodemode: false） */
 	mcpConfigUpsert: ch(
 		"mcp:configUpsert",
@@ -526,14 +705,25 @@ export const MCP_CHANNELS = {
 		url: input.optional(input.text),
 		description: input.optional(input.text),
 		enabled: input.optional(input.boolean),
-		exposure: input.optional(input.oneOf("direct", "deferred", "codemode")),
+		exposure: input.optional(input.oneOf(...MCP_EXPOSURES)),
 	}),
-	/** 重连：reload 会话让官方 mcp 扩展重读配置并重连（面板「重连」入口） */
-	mcpConfigReload: ch(
-		"mcp:configReload",
+	mcpConfigImport: ch(
+		"mcp:configImport",
 		"environment",
 		"mutation",
-	)<{ cwd?: string }, McpMutationResult>({ cwd: input.optional(input.id) }),
+	)<{ json: string; cwd?: string }, McpMutationResult>({
+		json: input.text,
+		cwd: input.optional(input.id),
+	}),
+	/** 只重连所选运行实例中的服务器，不重读配置或重载会话。 */
+	mcpReconnect: ch(
+		"mcp:reconnect",
+		"environment",
+		"mutation",
+	)<{ instanceId: string; name: string }, void>({
+		instanceId: input.id,
+		name: input.id,
+	}),
 	/** 删除一个 server（按 name + scope）；运行中的会话跳过重连并回报 */
 	mcpConfigRemove: ch(
 		"mcp:configRemove",
@@ -568,6 +758,11 @@ export const EXTENSION_DIALOG_CHANNELS = {
 		answer: input.union<ExtensionDialogRespond>(
 			input.object({ value: input.text }),
 			input.object({ confirmed: input.boolean }),
+			input.object({
+				answers: input.array(
+					input.object({ selected: input.array(input.text), custom: input.optional(input.text) }),
+				),
+			}),
 			input.object({ cancelled: input.oneOf(true) }),
 		),
 	}),
@@ -575,6 +770,7 @@ export const EXTENSION_DIALOG_CHANNELS = {
 
 /** 设置域：provider 设置 + 模型偏好 + 登录流程 + 权限/上下文/频道开关 + 信任应答 */
 export const SETTINGS_CHANNELS = {
+	getModelDiagnostics: ch("settings:modelDiagnostics", "environment", "read")<void, string | null>(),
 	/** 列出 provider（默认只走内置目录+本地缓存；forceNetwork 时联网拉最新模型目录，触发点 = 手动刷新 / 进入模型分类自动刷新） */
 	listProviders: ch(
 		"settings:listProviders",
@@ -582,6 +778,16 @@ export const SETTINGS_CHANNELS = {
 		"read",
 	)<{ options?: ListProvidersOptions }, ProviderInfo[]>({
 		options: input.optional(input.object({ forceNetwork: input.optional(input.boolean) })),
+	}),
+	/** 内置 web_search 的独立端点/凭据覆盖 */
+	getWebSearch: ch("settings:webSearch", "environment", "read")<void, WebSearchSettings>(),
+	setWebSearch: ch(
+		"settings:setWebSearch",
+		"environment",
+		"mutation",
+	)<WebSearchSettingsInput, void>({
+		baseUrl: input.text,
+		apiKey: input.optional(input.text),
 	}),
 	saveApiKey: ch(
 		"settings:saveApiKey",
@@ -692,12 +898,12 @@ export const SETTINGS_CHANNELS = {
 	)<{ enabled: boolean }, ModelPrefs>({ enabled: input.boolean }),
 	/** 只列内置与用户级 subagent（设置是全局配置，不绑定项目） */
 	listSubagents: ch("settings:listSubagents", "environment", "read")<void, SubagentInfo[]>(),
-	/** 启动 provider 交互登录（事件经 onProviderLoginEvent 推送，流程结束 resolve，取消不算错误） */
+	/** 启动 provider 交互登录（预检通过即返回；终态由 onProviderLoginEvent 的 result 事件推送） */
 	startProviderLogin: ch(
 		"settings:loginStart",
 		"environment",
 		"mutation",
-	)<{ loginId: string; providerId: string }, LoginResult>({ loginId: input.id, providerId: input.id }),
+	)<{ loginId: string; providerId: string }, void>({ loginId: input.id, providerId: input.id }),
 	/** 取消进行中的登录流程（未知 loginId 静默忽略） */
 	cancelProviderLogin: ch(
 		"settings:loginCancel",
@@ -779,6 +985,33 @@ export const SETTINGS_CHANNELS = {
 
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
+	getMemoryModel: ch("memory:model", "desktop", "read")<void, import("./session").SessionModelRef>(),
+	previewMemory: ch("memory:preview", "desktop", "read")<
+		{ range: import("./memory").MemoryRange },
+		import("./memory").MemoryPreview
+	>(),
+	memorySource: ch("memory:source", "desktop", "read")<{ id: string }, string | null>(),
+	memoryLog: ch("memory:log", "desktop", "read")<{ id: string }, import("./memory").MemoryLogEntry[]>(),
+	getMemory: ch("memory:get", "desktop", "read")<void, import("./memory").MemorySnapshot>(),
+	memoryCommand: ch("memory:command", "desktop")<
+		{ command: import("./memory").MemoryCommand },
+		import("./memory").MemorySnapshot
+	>(),
+	/** Resolve only after the verified loopback callback listeners are ready. */
+	startLoginCallback: ch(
+		"loginCallback:start",
+		"desktop",
+	)<{ loginId: string; providerId: string; url: string }, { ready: boolean }>({
+		loginId: input.id,
+		providerId: input.id,
+		url: input.text,
+	}),
+	cancelLoginCallback: ch(
+		"loginCallback:cancel",
+		"desktop",
+	)<{ loginId: string }, void>({
+		loginId: input.id,
+	}),
 	getSessionSwitchFixtures: ch("app:sessionSwitchFixtures", "desktop", "read")<
 		void,
 		SessionSwitchFixture[]
@@ -796,6 +1029,13 @@ export const APP_CHANNELS = {
 	>(),
 	showComposerEditMenu: ch("composer:editMenu", "desktop")<{ token: string; x: number; y: number }, void>(),
 	cancelComposerEditMenu: ch("composer:cancelEditMenu", "desktop")<{ token: string }, void>(),
+	listProjectDirectories: ch(
+		"project:listDirectories",
+		"environment",
+		"read",
+	)<{ path?: string }, { path: string; directories: { name: string; path: string }[]; truncated: boolean }>({
+		path: input.optional(input.text),
+	}),
 	validateProjectDirectory: ch(
 		"project:validateDirectory",
 		"environment",
@@ -821,6 +1061,15 @@ export const APP_CHANNELS = {
 		"environment",
 		"mutation",
 	)<{ cwd: string; branch: string }, string>({ cwd: input.id, branch: input.text }),
+
+	prepareMedia: ch("app:prepareMedia", "desktop")<
+		{ sessionId: string; target: string; asset?: string; choose?: boolean },
+		import("./chat-media").MediaTicket | { problem: import("./chat-media").MediaProblem } | null
+	>(),
+	mediaAction: ch("app:mediaAction", "desktop")<
+		{ url: string; action: "release" | "save" | "reveal" | "open" },
+		import("./chat-media").MediaTicket | null
+	>(),
 	/** 用系统浏览器打开链接（仅 http(s)，防 file:// 协议滥用） */
 	openExternal: ch("app:openExternal", "desktop")<{ url: string }, void>(),
 	/** 解析文件路径为绝对路径（相对/`~`/`file://`/带 `:行:列` 锚点均可；不存在抛错） */
@@ -835,8 +1084,8 @@ export const APP_CHANNELS = {
 	revealPath: ch("app:revealPath", "desktop")<{ target: string; cwd: string | null }, void>(),
 	/** 应用信息（版本/运行时版本/仓库地址，设置关于页用） */
 	getAppInfo: ch("app:getInfo", "desktop")<void, AppInfo>(),
-	/** 日常空间工作台目录（懒创建后返回；日常会话的固定 cwd） */
-	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string>(),
+	/** 本机日常聊天工作台目录（懒创建）；独立远端宿主返回 null，不创建目录。 */
+	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string | null>(),
 	/** 读取持久化 UI 状态（上次使用的模型/思考级别/主题/背景；无数据返回 null） */
 	loadEnvironmentUiState: ch("environmentUi:load", "desktop")<void, EnvironmentUiState | null>(),
 	saveEnvironmentUiState: ch("environmentUi:save", "desktop")<{ state: EnvironmentUiState }, void>(),
@@ -855,12 +1104,20 @@ export const APP_CHANNELS = {
 	getUpdateDiagnostics: ch("update:diagnostics", "desktop")<void, UpdateDiagnosticsInfo>(),
 	/** 用户选择路径后导出专用更新诊断；取消返回 null，不含会话/认证文件 */
 	exportUpdateDiagnostics: ch("update:exportDiagnostics", "desktop")<void, string | null>(),
-	/** 渲染端声明「退出确认由我接管」（App 挂载时置位）——未接管时 main 关窗直接放行 */
-	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>(),
-	/** 渲染端回执「退出确认窗已上屏」→ main 撤掉兑底计时（超时 = 渲染进程卡死，直接放行退出） */
-	quitDialogShown: ch("app:quitDialogShown", "desktop")<void, void>(),
-	/** 用户在退出确认弹窗点了「退出」→ main 置 quitting 后真退 */
-	confirmQuit: ch("app:confirmQuit", "desktop")<void, void>(),
+	/** 匿名使用统计开关（缺省打开）；只影响每日心跳是否发送 */
+	getUsageStatsEnabled: ch("usageStats:getEnabled", "desktop", "read")<void, boolean>(),
+	setUsageStatsEnabled: ch(
+		"usageStats:setEnabled",
+		"desktop",
+	)<{ enabled: boolean }, void>({
+		enabled: input.boolean,
+	}),
+	/** 渲染端声明退出确认已就绪 */
+	setQuitGuard: ch("app:setQuitGuard", "desktop")<{ enabled: boolean }, void>({ enabled: input.boolean }),
+	/** 当前退出确认窗已上屏 */
+	quitDialogShown: ch("app:quitDialogShown", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
+	confirmQuit: ch("app:confirmQuit", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
+	cancelQuit: ch("app:cancelQuit", "desktop")<{ requestId: string }, void>({ requestId: input.id }),
 } as const;
 
 /** UI 插件域：配置读写 / 列表 / 构建 / 代码读取 / 目录打开（参数校验在 handler 内） */
@@ -902,20 +1159,95 @@ export const UI_PLUGINS_CHANNELS = {
 	>(),
 } as const;
 
+/** Each control action is bound to the observed desktop epoch, slot and saved target. */
+const remoteRecordRules = {
+	epoch: input.id,
+	generation: input.nonNegativeInt,
+	connectionId: input.id,
+};
+
 /** Desktop-owned connection control; never forwarded to a remote business handler. */
 export const REMOTE_CHANNELS = {
+	remoteReportDiagnostic: ch(
+		"remote:reportDiagnostic",
+		"desktop",
+	)<RendererRemoteDiagnosticReport, void>({
+		kind: input.oneOf(...RENDERER_REMOTE_DIAGNOSTICS),
+		connectionId: input.nullable(input.id),
+	}),
 	remoteListSshAliases: ch("remote:listSshAliases", "desktop")<void, SshAliasDiscovery>(),
 	remoteAuthGuide: ch("remote:authGuide", "desktop")<{ environment: EnvironmentRef }, RemoteAuthGuide>(),
-	remoteStopService: ch("remote:stopService", "desktop")<void, RemoteConnectionStatus>(),
-	remotePreflight: ch("remote:preflight", "desktop")<{ alias: string }, SshPreflight>(),
-	remoteForget: ch("remote:forget", "desktop")<void, RemoteConnectionStatus>(),
+	remoteGetCatalog: ch("remote:catalog", "desktop")<void, RemoteCatalogSnapshot>(),
+	remoteSetStartupAutoConnect: ch(
+		"remote:setStartupAutoConnect",
+		"desktop",
+	)<RemoteStartupAutoConnectCommand, RemoteCatalogSnapshot>({
+		epoch: input.id,
+		connectionId: input.id,
+		recordRevision: input.nonNegativeInt,
+		startupAutoConnect: input.boolean,
+	}),
+	remoteAdd: ch(
+		"remote:add",
+		"desktop",
+	)<RemoteAddCommand, { connectionId: string; catalog: RemoteCatalogSnapshot }>({
+		epoch: input.id,
+		generation: input.nonNegativeInt,
+		catalogRevision: input.nonNegativeInt,
+		alias: input.id,
+	}),
+	remoteResetCatalog: ch(
+		"remote:resetCatalog",
+		"desktop",
+	)<{ epoch: string; token: string }, RemoteCatalogSnapshot>({ epoch: input.id, token: input.id }),
+	remoteStopService: ch(
+		"remote:stopService",
+		"desktop",
+	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
+	remotePreflight: ch(
+		"remote:preflight",
+		"desktop",
+	)<RemoteRecordCommand, SshPreflight | null>(remoteRecordRules),
+	remoteForget: ch(
+		"remote:forget",
+		"desktop",
+	)<RemoteRemoveCommand, RemoteCatalogSnapshot>({
+		...remoteRecordRules,
+		recordRevision: input.nonNegativeInt,
+	}),
 	remoteCheckOperation: ch("remote:checkOperation", "desktop")<{ operationId: string }, MutationReceipt>(),
 	remoteDismissOperation: ch("remote:dismissOperation", "desktop")<{ operationId: string }, void>(),
 	remoteGetStatus: ch("remote:status", "desktop")<void, RemoteConnectionStatus>(),
-	remotePrepareInstall: ch("remote:prepareInstall", "desktop")<{ alias: string }, RemoteConnectionStatus>(),
-	remoteInstall: ch("remote:install", "desktop")<{ token: string }, RemoteConnectionStatus>(),
-	remoteConnect: ch("remote:connect", "desktop")<{ alias: string }, RemoteConnectionStatus>(),
-	remoteDisconnect: ch("remote:disconnect", "desktop")<void, RemoteConnectionStatus>(),
+	remotePrepareInstall: ch(
+		"remote:prepareInstall",
+		"desktop",
+	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
+	remoteInstall: ch(
+		"remote:install",
+		"desktop",
+	)<RemoteTokenCommand, RemoteConnectionStatus>({
+		...remoteRecordRules,
+		token: input.id,
+	}),
+	remoteConfirmTarget: ch(
+		"remote:confirmTarget",
+		"desktop",
+	)<RemoteTokenCommand, RemoteConnectionStatus>({
+		...remoteRecordRules,
+		token: input.id,
+	}),
+	remoteConnect: ch(
+		"remote:connect",
+		"desktop",
+	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
+	remoteReconnect: ch(
+		"remote:reconnect",
+		"desktop",
+	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
+	remoteDisconnect: ch(
+		"remote:disconnect",
+		"desktop",
+	)<RemoteRecordCommand, RemoteConnectionStatus>(remoteRecordRules),
 } as const;
 
 /** 已表化通道全集（分批迁移，终态 = 全部 invoke 通道） */
@@ -925,15 +1257,69 @@ export const STORAGE_STARTUP_CHANNELS = {
 		"storageStartup:act",
 		"desktop",
 	)<{ action: StorageStartupAction }, void>({
-		action: input.oneOf("copy", "empty", "adopt", "retry", "cancel", "exit"),
+		action: input.oneOf("scan", "back", "copy", "empty", "adopt", "retry", "cancel", "exit"),
+	}),
+} as const;
+
+const channelPageLimit: InputRule<number> = {
+	validate(value) {
+		if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 100)
+			throw new Error("Invalid execution request arguments");
+	},
+};
+
+export const COLLABORATION_CHANNELS = {
+	postChannelMessage: ch(
+		"collaboration:postChannelMessage",
+		"environment",
+		"mutation",
+	)<ChannelHumanPostRequest, ChannelHumanPostOutcome>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		requestId: input.id,
+		body: input.text,
+	}),
+	confirmChannelPost: ch(
+		"collaboration:confirmChannelPost",
+		"environment",
+		"read",
+	)<ChannelHumanPostLookup, ChannelHumanPostConfirmation>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		requestId: input.id,
+	}),
+	getChannelDirectory: ch(
+		"collaboration:getChannelDirectory",
+		"environment",
+		"read",
+	)<ChannelDirectoryQuery, ChannelDirectoryPage>({
+		filter: input.optional(input.oneOf("active", "archived", "all")),
+		cursor: input.optional(input.id),
+		limit: input.optional(channelPageLimit),
+	}),
+	getChannelHistory: ch(
+		"collaboration:getChannelHistory",
+		"environment",
+		"read",
+	)<ChannelHistoryRequest, ChannelHistoryPage>({
+		databaseId: input.id,
+		projectRoot: input.id,
+		topic: input.id,
+		cursor: input.optional(input.id),
+		limit: input.optional(channelPageLimit),
+		after: input.optional(input.id),
 	}),
 } as const;
 
 export const CHANNEL_TABLE = {
+	...COLLABORATION_CHANNELS,
 	...STORAGE_STARTUP_CHANNELS,
 	...REMOTE_CHANNELS,
 	...SESSION_CHANNELS,
 	...SETTINGS_CHANNELS,
+	...PACKAGE_CATALOG_CHANNELS,
 	...PACKAGES_CHANNELS,
 	...MCP_CHANNELS,
 	...APP_CHANNELS,
@@ -985,12 +1371,30 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
+	onMemoryChanged: subscription<null, "desktop">("desktop")("MemoryChanged", "memory:changed"),
+	onScheduleChanged: subscription<null>()("ScheduleChanged", "schedule:changed"),
+	onLoginCallback: subscription<{ loginId: string; url: string }, "desktop">("desktop")(
+		"LoginCallback",
+		"loginCallback:received",
+	),
+	onChannelDataChanged: subscription<import("./collaboration-channels").ChannelDataChange>()(
+		"ChannelDataChanged",
+		"channel:dataChanged",
+	),
+	onSessionCatalogChanged: subscription<import("./session-catalog").SessionCatalogChange>()(
+		"SessionCatalogChanged",
+		"session:catalogChanged",
+	),
 	onTaskNotificationClick: subscription<import("./task-notifications").TaskNotificationClick, "desktop">(
 		"desktop",
 	)("TaskNotificationClick", "notifications:clicked"),
 	onStorageStartup: subscription<StorageStartupState, "desktop">("desktop")(
 		"StorageStartup",
 		"storageStartup:changed",
+	),
+	onRemoteCatalog: subscription<RemoteCatalogSnapshot, "desktop">("desktop")(
+		"RemoteCatalog",
+		"remote:catalogChanged",
 	),
 	onRemoteConnectionStatus: subscription<RemoteConnectionStatus, "desktop">("desktop")(
 		"RemoteConnectionStatus",
@@ -1006,7 +1410,10 @@ export const SUBSCRIPTION_TABLE = {
 		"UiPluginsEvent",
 		"uiPlugins:event",
 	),
-	onQuitRequested: subscription<void, "desktop">("desktop")("QuitRequested", "app:quit-requested", true),
+	onQuitRequested: subscription<{ requestId: string | null }, "desktop">("desktop")(
+		"QuitRequested",
+		"app:quit-requested",
+	),
 	onUpdateEvent: subscription<UpdateState, "desktop">("desktop")("UpdateEvent", "update:event"),
 	onEvent: subscription<SessionEventEnvelope>()("Event", "pi:event"),
 	onPermissionRequest: subscription<PermissionRequest>()("PermissionRequest", "pi:permission-request"),

@@ -1,7 +1,7 @@
-import type { SessionMeta } from "@percho/shared";
-import { deriveProjects, type ProjectEntry } from "../stores/projects";
+import { environmentEntityRef, type SessionMeta } from "@percho/shared";
 import { partitionSessionsByPin } from "../stores/sessions";
 import { getDailyDirCached, getDailyDirsCached } from "./daily";
+import { deriveProjects, type ProjectEntry } from "./project-list";
 import { isPrimaryNavigationSession } from "./session-visibility";
 
 export { isPrimaryNavigationSession };
@@ -61,6 +61,10 @@ function mergeSessionMeta(history: SessionMeta, memory: SessionMeta): SessionMet
 		...memory,
 		createdAt: history.createdAt,
 		modifiedAt: memory.modifiedAt ?? history.modifiedAt,
+		messageCount: Math.max(history.messageCount, memory.messageCount),
+		archiveRevision: history.archiveRevision,
+		archivedAt: history.archivedAt,
+		archiveCleanupPending: history.archiveCleanupPending,
 	};
 }
 
@@ -90,10 +94,48 @@ export function mergeSidebarSessions(
 	return [...byId.values()];
 }
 
+export function sidebarCatalogQuery(cwd: string, search: string) {
+	return { cwd, ...(search ? { search } : {}), archived: false, limit: 6 };
+}
+
+/** Only an exhausted current search can rule out a group with no visible candidates. */
+export function hideSidebarCatalogGroup(search: string, exhausted: boolean, hasCandidate: () => boolean) {
+	return !!search && exhausted && !hasCandidate();
+}
+
+export function projectSidebarCatalogSessions(
+	page: readonly SessionMeta[],
+	candidates: readonly SessionMeta[],
+	memory: readonly SessionMeta[],
+	cwd: string,
+	search: string,
+	excludedSessions?: ReadonlySet<string>,
+) {
+	const query = search.toLowerCase();
+	const history = [
+		...candidates.filter(
+			(session) =>
+				session.cwd === cwd &&
+				(!query ||
+					(session.name ?? "").toLowerCase().includes(query) ||
+					environmentEntityRef(session.sessionId).id.toLowerCase().includes(query)),
+		),
+		...page,
+	];
+	const ids = new Set(history.map((session) => session.sessionId));
+	return mergeSidebarSessions(
+		history,
+		memory.filter((session) => session.cwd === cwd && ids.has(session.sessionId)),
+	).filter(
+		(session) =>
+			!session.archivedAt && !excludedSessions?.has(session.sessionId) && isPrimaryNavigationSession(session),
+	);
+}
+
 export type SidebarGroupsInput = {
 	/** 会话目录（`projects.allSessions`：磁盘历史 ∪ 本进程经手过的会话）；**调用方应先过 `isPrimaryNavigationSession`**（见 `deriveSidebarNavigation`） */
 	sessions: readonly SessionMeta[];
-	/** 项目表：**复用 `deriveProjects(projectsStore)` 的输出**（已排除日常目录、已含「只有会话」与「手动添加」两类） */
+	/** 已按基础顺序排列的项目表（排除日常，包含历史会话发现及手动添加的项目）。 */
 	projects: readonly ProjectEntry[];
 	/** 搜索词（命中名称或 sessionId，空串不过滤） */
 	search: string;
@@ -144,9 +186,7 @@ function groupSessions(list: readonly SessionMeta[], pinned: ReadonlySet<string>
 /**
  * 左侧栏分组派生。
  *
- * 排序：项目区 = 置顶项目在前（按 `pinnedProjects` 顺序），**其余保持 `deriveProjects` 的既有顺序**
- * （手动添加的按添加时间倒排 → 刚添加的项目仍排最上面，不会因 0 会话沉底；spec §5.2 写的是
- * 「其余按 lastActive 倒序」，与同段「直接用 deriveProjects 的输出」互斥，取后者）。
+ * 项目区先按 `pinnedProjects` 置顶，其余保持调用方提供的基础顺序。
  * 组内 = 置顶会话在前，其余按最后活动倒序。
  *
  * 展开推断：`expandedGroupsTouched === false`（用户从没手动开合过）→ 只展开当前会话所在组；

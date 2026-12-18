@@ -108,8 +108,6 @@ function AppearanceBasics() {
 	const setBarSessionsVisible = useUiPreferencesStore((s) => s.setBarSessionsVisible);
 	const sessionRailEnabled = useUiPreferencesStore((s) => s.sessionRailEnabled);
 	const setSessionRailEnabled = useUiPreferencesStore((s) => s.setSessionRailEnabled);
-	const centerOrbEnabled = useUiPreferencesStore((s) => s.centerOrbEnabled);
-	const setCenterOrbEnabled = useUiPreferencesStore((s) => s.setCenterOrbEnabled);
 	const uiFontSize = useUiPreferencesStore((s) => s.uiFontSize);
 	const setUiFontSize = useUiPreferencesStore((s) => s.setUiFontSize);
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
@@ -230,18 +228,12 @@ function AppearanceBasics() {
 					onCheckedChange={setSessionRailEnabled}
 				/>
 			)}
-			<SettingsSwitchRow
-				title={t("settings.centerOrb")}
-				hint={t("settings.centerOrbHint")}
-				checked={centerOrbEnabled}
-				onCheckedChange={setCenterOrbEnabled}
-			/>
 		</div>
 	);
 }
 
 /**
- * 外观面板：顶部 Tab 分栏（设计稿 .local/design/ux/appearance-ui-plugins）
+ * 外观面板：顶部 Tab 分栏
  * 「基础」= 内置外观设置；「UI 插件」= 替换内置组件的插件管理（原独立设置分类并入）。
  * Tab 是面板内临时视图（内存态），每次打开设置默认落在「基础」。
  */

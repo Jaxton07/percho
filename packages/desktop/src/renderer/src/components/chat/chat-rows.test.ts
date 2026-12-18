@@ -1,8 +1,10 @@
 import {
+	type AgentSessionEvent,
 	buildChatRows,
 	type ChatRow,
 	emptyTranscript,
 	isAgentWorking,
+	reduceEvent,
 	type StreamingState,
 	type TurnChanges,
 	type UIMessage,
@@ -50,6 +52,221 @@ function kinds(rows: ChatRow[]): string[] {
 }
 
 describe("buildChatRows", () => {
+	it("ignores whitespace-only history without splitting tools or stealing reply actions", () => {
+		const reply = assistant("  正文\n");
+		const read = tool("read");
+		const edit = tool("edit");
+		const transcript = {
+			...emptyTranscript(),
+			messages: [reply, assistant(" ", { tools: [read] }), assistant("\n\t", { tools: [edit] })],
+		};
+		expect(buildChatRows(transcript, "s1")).toEqual([
+			expect.objectContaining({ kind: "message", message: reply, showActions: true }),
+			expect.objectContaining({
+				kind: "metaGroup",
+				items: [expect.objectContaining({ tools: [read] }), expect.objectContaining({ tools: [edit] })],
+			}),
+		]);
+	});
+
+	it("keeps tools and activity together until streaming text becomes visible", () => {
+		const previous = tool("edit");
+		const tools = [tool("read", "done", 0), tool("bash", "done", 3)];
+		const activity = [
+			{ id: "c0", kind: "tool" as const, name: "read", args: "" },
+			{ id: "c3", kind: "tool" as const, name: "bash", args: "" },
+		];
+		const transcript = {
+			...emptyTranscript(),
+			agentActive: true,
+			messages: [assistant("", { tools: [previous] })],
+			streaming: streaming({ text: " \n\t", textBlockIndex: 2, tools, activity }),
+		};
+		expect(buildChatRows(transcript, "s1")).toEqual([
+			expect.objectContaining({
+				kind: "metaGroup",
+				working: true,
+				endImmediately: false,
+				items: [expect.objectContaining({ tools: [previous] }), expect.objectContaining({ tools, activity })],
+			}),
+		]);
+		const rows = buildChatRows(
+			{ ...transcript, streaming: { ...transcript.streaming, text: " \n\t正文" } },
+			"s1",
+		);
+		expect(kinds(rows)).toEqual(["metaGroup", "message", "metaGroup"]);
+		expect(rows[1]).toMatchObject({ message: { text: " \n\t正文" } });
+	});
+
+	it.each([0, 2])("keeps subagent cards at block %s on the same group across whitespace", (blockIndex) => {
+		const run = { key: "r1", task: "scout", status: "running" as const, details: [] };
+		const transcript = {
+			...emptyTranscript(),
+			agentActive: true,
+			streaming: streaming({
+				text: "  ",
+				textBlockIndex: 1,
+				subagentRuns: [run as never],
+				subagentByToolCallId: { tc1: { start: 0, count: 1, blockIndex } },
+			}),
+		};
+		expect(buildChatRows(transcript, "s1")).toEqual([
+			expect.objectContaining({
+				kind: "metaGroup",
+				working: true,
+				endImmediately: false,
+				subagentCount: 1,
+				activeSubagent: { id: "tc1", sourceId: "stream-1", blockIndex },
+			}),
+			expect.objectContaining({ kind: "streamingSubagents", runs: [run] }),
+		]);
+	});
+
+	it("keeps real tool events grouped through finalization without changing the original whitespace", () => {
+		const event = (type: string, data: Record<string, unknown> = {}) =>
+			({ type, ...data }) as AgentSessionEvent;
+		let state = reduceEvent(emptyTranscript(), event("agent_start"));
+		state = reduceEvent(
+			state,
+			event("message_end", {
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "read", name: "read", arguments: {} },
+						{ type: "text", text: " \n\t" },
+						{ type: "toolCall", id: "edit", name: "edit", arguments: {} },
+					],
+				},
+			}),
+		);
+		for (const name of ["read", "edit"]) {
+			state = reduceEvent(
+				state,
+				event("tool_execution_start", { toolCallId: name, toolName: name, args: {} }),
+			);
+			state = reduceEvent(
+				state,
+				event("tool_execution_end", {
+					toolCallId: name,
+					toolName: name,
+					isError: false,
+					result: { content: [] },
+				}),
+			);
+			expect(buildChatRows(state, "s1")).toEqual([
+				expect.objectContaining({ kind: "metaGroup", working: true, endImmediately: false }),
+			]);
+		}
+		state = reduceEvent(state, event("agent_end"));
+		const rows = buildChatRows(state, "s1");
+		expect(rows).toEqual([expect.objectContaining({ kind: "metaGroup", working: false })]);
+		const group = rows.find((row) => row.kind === "metaGroup");
+		expect(group?.items.flatMap((item) => item.tools.map((tool) => tool.name))).toEqual(["read", "edit"]);
+		expect(state.messages.find((message) => message.kind === "assistant")?.text).toBe(" \n\t");
+	});
+
+	it.each(["delta", "snapshot"])("anchors the first visible text after whitespace (%s)", (source) => {
+		const event = (type: string, data: Record<string, unknown> = {}) =>
+			({ type, ...data }) as AgentSessionEvent;
+		let state = reduceEvent(emptyTranscript(), event("agent_start"));
+		const content = [
+			{ type: "text", text: " \n" },
+			{ type: "toolCall", id: "read", name: "read", arguments: {} },
+			{ type: "text", text: "正文" },
+		];
+		if (source === "snapshot") {
+			state = reduceEvent(state, event("message_end", { message: { role: "assistant", content } }));
+		} else {
+			for (const assistantMessageEvent of [
+				{ type: "text_delta", contentIndex: 0, delta: " \n" },
+				{ type: "toolcall_start", contentIndex: 1, partial: { content } },
+				{ type: "toolcall_end", contentIndex: 1, toolCall: content[1] },
+				{ type: "text_delta", contentIndex: 2, delta: "正文" },
+			]) {
+				state = reduceEvent(state, event("message_update", { assistantMessageEvent }));
+			}
+		}
+		state = reduceEvent(
+			state,
+			event("tool_execution_end", {
+				toolCallId: "read",
+				toolName: "read",
+				isError: false,
+				result: { content: [] },
+			}),
+		);
+		expect(state.streaming?.textBlockIndex).toBe(2);
+		const rows = buildChatRows(state, "s1");
+		expect(kinds(rows)).toEqual(["metaGroup", "message"]);
+		expect(rows[0]).toMatchObject({
+			items: [expect.objectContaining({ tools: [expect.objectContaining({ name: "read" })] })],
+		});
+		expect(rows[1]).toMatchObject({ message: { text: " \n正文" } });
+		state = reduceEvent(state, event("agent_end"));
+		expect(kinds(buildChatRows(state, "s1"))).toEqual(["metaGroup", "message"]);
+	});
+
+	it("keeps one tool group around subagent results when whitespace-only streaming is committed", () => {
+		const run = { key: "r1", task: "scout", status: "done" as const, details: [] };
+		const state = {
+			...emptyTranscript(),
+			agentActive: true,
+			streaming: streaming({
+				text: " \n",
+				textBlockIndex: 2,
+				tools: [tool("read", "done", 0), tool("edit", "done", 3)],
+				subagentRuns: [run as never],
+				subagentByToolCallId: { sub: { start: 0, count: 1, blockIndex: 1 } },
+			}),
+		};
+		expect(kinds(buildChatRows(state, "s1"))).toEqual(["metaGroup", "streamingSubagents"]);
+		const committed = reduceEvent(state, { type: "agent_end" } as AgentSessionEvent);
+		const rows = buildChatRows(committed, "s1");
+		expect(kinds(rows)).toEqual(["metaGroup", "message"]);
+		const group = rows.find((row) => row.kind === "metaGroup");
+		expect(group?.items.flatMap((item) => item.tools.map((tool) => tool.name))).toEqual(["read", "edit"]);
+	});
+
+	it("derives the active subagent from real independent-card events and clears it at end", () => {
+		const event = (type: string, data: Record<string, unknown> = {}) =>
+			({ type, ...data }) as AgentSessionEvent;
+		let state = reduceEvent(emptyTranscript(), event("agent_start"));
+		state = reduceEvent(
+			state,
+			event("message_update", {
+				assistantMessageEvent: { type: "toolcall_start", contentIndex: 2, partial: { content: [] } },
+			}),
+		);
+		state = reduceEvent(
+			state,
+			event("message_update", {
+				assistantMessageEvent: {
+					type: "toolcall_end",
+					contentIndex: 2,
+					toolCall: { id: "sub", name: "subagent", arguments: {} },
+				},
+			}),
+		);
+		state = reduceEvent(
+			state,
+			event("tool_execution_start", {
+				toolCallId: "sub",
+				toolName: "subagent",
+				args: { tasks: [{ task: "one" }, { task: "two" }] },
+			}),
+		);
+		let rows = buildChatRows(state, "session");
+		expect(kinds(rows)).toEqual(["metaGroup", "streamingSubagents"]);
+		expect(rows[0]).toMatchObject({ activeSubagent: { id: "sub", blockIndex: 2 }, subagentCount: 2 });
+		expect(state.streaming?.tools).toEqual([]);
+		expect(state.streaming?.activity).toEqual([]);
+		state = reduceEvent(
+			state,
+			event("tool_execution_end", { toolCallId: "sub", toolName: "subagent", isError: false, result: {} }),
+		);
+		rows = buildChatRows(state, "session");
+		expect(rows[0]).not.toHaveProperty("activeSubagent");
+	});
 	it("suppresses working during compaction and resumes after compaction ends", () => {
 		const base = { ...emptyTranscript(), agentActive: true };
 		const compacting = { ...base, compacting: true };
@@ -139,7 +356,10 @@ describe("buildChatRows", () => {
 				text: "正文流",
 				textBlockIndex: 2,
 				tools: [tool("read", "done", 0), tool("bash", "running", 3)],
-				activity: [{ id: "ac1", kind: "tool", name: "bash", args: "" }],
+				activity: [
+					{ id: "c0", kind: "tool", name: "read", args: "" },
+					{ id: "c3", kind: "tool", name: "bash", args: "" },
+				],
 			}),
 		};
 		const rows = buildChatRows(t, "s1");
@@ -150,7 +370,10 @@ describe("buildChatRows", () => {
 		expect(rows[1]).toMatchObject({ kind: "message", streaming: true, key: "stream-1", metaInGroup: true });
 		// post 组是最新组：接 working 信号 + 活动序列
 		expect(rows[2]).toMatchObject({ kind: "metaGroup", working: true });
-		expect((rows[2] as { items: { activity?: unknown[] }[] }).items[0]?.activity).toHaveLength(1);
+		const activity = (rows[2] as { items: { activity?: unknown[] }[] }).items[0]?.activity;
+		expect(activity).toEqual([t.streaming.activity[1]]);
+		const next = buildChatRows({ ...t, streaming: { ...t.streaming, text: "正文继续增长" } }, "s1");
+		expect((next[2] as { items: { activity?: unknown[] }[] }).items[0]?.activity).toBe(activity);
 	});
 
 	it("working empty group placeholder when agent active without content", () => {
@@ -196,6 +419,15 @@ describe("buildChatRows", () => {
 describe("isAgentWorking", () => {
 	it("idle when not agentActive", () => {
 		expect(isAgentWorking(emptyTranscript())).toBe(false);
+	});
+	it("keeps working between tool calls when streaming text is only whitespace", () => {
+		expect(
+			isAgentWorking({
+				...emptyTranscript(),
+				agentActive: true,
+				streaming: streaming({ text: " \n\t", tools: [tool("read")] }),
+			}),
+		).toBe(true);
 	});
 	it("working when active without text", () => {
 		expect(isAgentWorking({ ...emptyTranscript(), agentActive: true, streaming: streaming({}) })).toBe(true);
@@ -307,5 +539,30 @@ describe("turnDiff chip 行（桌面路径）", () => {
 		};
 		const rows = buildChatRows(t, "s1");
 		expect(rows.some((r) => r.kind === "turnDiff")).toBe(false);
+	});
+});
+
+describe("引导中气泡的位置", () => {
+	it("排在流式正文之后，且不算一条新的用户轮（不摘掉上一轮的末段操作行）", () => {
+		const steering: UIMessage = {
+			kind: "user",
+			id: "steer:s1",
+			text: "引导一句",
+			images: [],
+			timestamp: 3,
+			pending: true,
+			steering: { itemId: "s1" },
+		};
+		const transcript = {
+			...emptyTranscript(),
+			agentActive: true,
+			phase: "streaming" as const,
+			messages: [{ kind: "user" as const, id: "u1", text: "第一句", images: [], timestamp: 1 }, steering],
+			streaming: streaming({ text: "正在输出", textBlockIndex: 0 }),
+		};
+		const rows = buildChatRows(transcript, "s1");
+		const ids = rows.flatMap((row) => (row.kind === "message" ? [row.message.id] : []));
+		expect(ids.at(-1)).toBe("steer:s1");
+		expect(ids.indexOf("steer:s1")).toBeGreaterThan(ids.indexOf("stream-1"));
 	});
 });

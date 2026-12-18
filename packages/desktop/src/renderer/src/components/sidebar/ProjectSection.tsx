@@ -1,7 +1,9 @@
-import { useState } from "react";
+import type { SessionMeta } from "@percho/shared";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { SidebarProjectEntry } from "../../lib/sidebar-groups";
 import { PlusIcon } from "../icons";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { SidebarGroup } from "./SidebarGroup";
 import type { SidebarBatching } from "./useSidebarBatching";
@@ -17,21 +19,90 @@ export function ProjectSection({
 	batching,
 	onTogglePin,
 	onRemoveProject,
+	activeCwd,
+	visible = true,
+	discoveryFallback,
+	paging,
 }: {
 	projects: SidebarProjectEntry[];
 	activeSessionId: string | null;
 	batching: SidebarBatching;
 	onTogglePin: (cwd: string) => void;
-	onRemoveProject: (cwd: string) => void;
+	onRemoveProject: (cwd: string) => Promise<void>;
+	activeCwd?: string | null;
+	visible?: boolean;
+	discoveryFallback?: ReactNode;
+	paging?: {
+		search: string;
+		verified: SessionMeta[];
+		pinnedSessions: readonly string[];
+	};
 }) {
 	const t = useT();
 	const [adding, setAdding] = useState(false);
+	const addButton = useRef<HTMLButtonElement>(null);
+	const [preview, setPreview] = useState<{ cwd: string; label: string } | null>(null);
+	const [error, setError] = useState<{ cwd: string; label: string } | null>(null);
+	const generation = useRef(0);
+	const context = useRef({ activeSessionId, activeCwd, visible });
+	if (
+		context.current.activeSessionId !== activeSessionId ||
+		context.current.activeCwd !== activeCwd ||
+		context.current.visible !== visible
+	) {
+		generation.current++;
+		context.current = { activeSessionId, activeCwd, visible };
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset dialogs on navigation or visibility changes
+	useEffect(() => {
+		setAdding(false);
+		setPreview(null);
+		setError(null);
+	}, [activeSessionId, activeCwd, visible]);
+	useEffect(
+		() => () => {
+			generation.current++;
+		},
+		[],
+	);
+	const startPreview = (cwd: string, label: string) => {
+		generation.current++;
+		setError(null);
+		setPreview({ cwd, label });
+	};
 	return (
 		<div>
-			{adding && <AddProjectDialog onClose={() => setAdding(false)} />}
+			{visible && adding && <AddProjectDialog onClose={() => setAdding(false)} returnFocusRef={addButton} />}
+			{visible && preview && (
+				<ConfirmDialog
+					danger
+					title={t("sidebar.removeProjectTitle", { name: preview.label })}
+					description={t("sidebar.removeProjectDesc")}
+					confirmLabel={t("sidebar.removeProject")}
+					cancelLabel={t("common.cancel")}
+					onCancel={() => setPreview(null)}
+					onConfirm={() => {
+						const current = ++generation.current;
+						setPreview(null);
+						void onRemoveProject(preview.cwd).catch(() => {
+							if (generation.current === current) setError({ cwd: preview.cwd, label: preview.label });
+						});
+					}}
+				/>
+			)}
+			{visible && error && (
+				<button
+					type="button"
+					className="px-1.5 text-ui-12 text-ink-faint hover:text-ink-2"
+					onClick={() => startPreview(error.cwd, error.label)}
+				>
+					{t("sidebar.removeProjectRetry", { name: error.label })}
+				</button>
+			)}
 			<div className="group/sect mt-2 flex h-8 items-center gap-[5px] rounded-[7px] px-[6px] text-ui-15 font-medium text-ink-dim">
 				<span className="min-w-0 flex-1 truncate">{t("sidebar.projectsSection")}</span>
 				<button
+					ref={addButton}
 					type="button"
 					aria-label={t("sidebar.addProject")}
 					className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-dim transition-colors hover:bg-hover hover:text-ink"
@@ -40,6 +111,7 @@ export function ProjectSection({
 					<PlusIcon size={15} />
 				</button>
 			</div>
+			{visible && discoveryFallback}
 			{projects.map((project) => (
 				<SidebarGroup
 					key={project.cwd}
@@ -48,8 +120,9 @@ export function ProjectSection({
 					pinned={project.pinned}
 					totalSessions={project.totalSessions}
 					batching={batching}
+					paging={paging}
 					onTogglePin={onTogglePin}
-					onRemove={() => onRemoveProject(project.cwd)}
+					onRemove={() => startPreview(project.cwd, project.label ?? project.cwd)}
 				/>
 			))}
 		</div>

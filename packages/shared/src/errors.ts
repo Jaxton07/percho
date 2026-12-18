@@ -57,7 +57,7 @@ export interface LlmErrorClass {
 }
 
 /** 截断 detail：超长时在末尾保留截断标记（多字节安全：按 code point 切） */
-function truncateDetail(detail: string): string {
+export function truncateDetail(detail: string): string {
 	if (detail.length <= DETAIL_MAX_LENGTH) return detail;
 	return `${[...detail].slice(0, DETAIL_MAX_LENGTH).join("")}\n…[已截断]`;
 }

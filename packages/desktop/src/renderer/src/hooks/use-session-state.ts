@@ -1,22 +1,14 @@
 import type { AvailableModel } from "@percho/shared";
 import { useMemo } from "react";
 import { clampThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "../lib/thinking";
-import { useSessionsStore } from "../stores/sessions";
+import { selectTargetModel, selectTargetThinkingLevel, useSessionsStore } from "../stores/sessions";
 import { useTranscriptStore } from "../stores/transcript";
 
 /**
- * 当前生效模型的完整信息（D4 收拢点）：
- * 真实会话 = 会话覆写 ?? 全局默认；draft 页（`activeSessionId === null`）= draft 配置里的起步模型。
- * Composer（图片门控）/ ModelPicker / ThinkingSlider 三处共用，替代各自手写解析。
+ * 按当前会话或草稿所属环境解析模型能力（图片、模型选择器、思考档位共用）。
  */
 export function useActiveModelInfo(): AvailableModel | undefined {
-	return useSessionsStore((s) => {
-		const sessionModel = s.sessions.find((x) => x.sessionId === s.activeSessionId)?.model;
-		const effective =
-			s.activeSessionId === null ? s.newSessionDraft?.model : (sessionModel ?? s.lastUsedModel);
-		if (!effective) return undefined;
-		return s.models.find((m) => m.provider === effective.provider && m.id === effective.modelId);
-	});
+	return useSessionsStore(selectTargetModel);
 }
 
 /** 活跃会话是否只读（subagent 产物检视）；无会话 = false */
@@ -46,11 +38,7 @@ export function useThinkingLevelState(): {
 	supported: ThinkingLevel[];
 	display: string;
 } {
-	const effective = useSessionsStore((s) => {
-		const draft = s.activeSessionId === null ? s.newSessionDraft?.thinkingLevel : undefined;
-		const session = s.sessions.find((x) => x.sessionId === s.activeSessionId);
-		return draft ?? session?.thinkingLevel ?? s.lastUsedThinkingLevel;
-	});
+	const effective = useSessionsStore(selectTargetThinkingLevel);
 	// 直接取 store 里那个数组引用（稳定），过滤放到 useMemo：selector 返回新数组会触发死循环
 	const declared = useActiveModelInfo()?.thinkingLevels;
 	const supported = useMemo<ThinkingLevel[]>(() => {

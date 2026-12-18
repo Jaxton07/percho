@@ -1,13 +1,22 @@
+import { truncateDetail } from "@percho/shared";
 import { type ReactNode, useState } from "react";
 import { useT } from "../../i18n";
 import type { UIMessage } from "../../stores/transcript";
+import { ErrorCard } from "./ErrorCard";
 
-/** 上下文压缩分割线：──── 状态文字 ────（codex/opencode 式）；done 态摘要可点击展开 */
+/** 系统提示：频道唤醒用轻量文本行；上下文压缩保留分割线，完成后可展开摘要。 */
 export function SystemMessage({ message }: { message: Extract<UIMessage, { kind: "system" }> }) {
 	const t = useT();
 	const [expanded, setExpanded] = useState(false);
 	const compact = message.compact;
 	if (!compact) {
+		if (message.channelWake) {
+			return (
+				<div className="py-0.5 text-left font-mono text-ui-13 font-semibold break-words text-ink-dim">
+					{t("channelWake.continued", { topics: message.channelWake.topics.join(", ") })}
+				</div>
+			);
+		}
 		const mutex = message.mutex;
 		if (mutex) {
 			const fileName = mutex.extensionPath.split(/[\\/]/).pop() ?? mutex.extensionPath;
@@ -41,11 +50,12 @@ export function SystemMessage({ message }: { message: Extract<UIMessage, { kind:
 		);
 	}
 	if (compact.status === "error") {
-		// 提醒级信息（多为无可压缩内容等非致命原因），琥珀色而非错误红
 		return (
-			<CompactionDivider className="text-amber-500">
-				{t("compaction.failed", { error: compact.errorMessage ?? "" })}
-			</CompactionDivider>
+			<ErrorCard
+				title={t("compaction.errorTitle")}
+				severity={/^nothing to compact\b/i.test(compact.errorMessage ?? "") ? "warning" : "error"}
+				detail={compact.errorMessage ? truncateDetail(compact.errorMessage) : undefined}
+			/>
 		);
 	}
 	// 实时事件带压缩前/后两个数；历史回放只有压缩前（压缩后估值不落盘）

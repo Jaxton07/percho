@@ -4,19 +4,30 @@ import {
 	environmentKey,
 	LOCAL_ENVIRONMENT,
 	type SessionMeta,
-	sameEnvironment,
 } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
 import { invalidateImageOwner } from "../components/chat/history-image/image-lifetime";
 import { getExecutionApi } from "../environment-api";
-import { initDailyDir, isDailyCwd } from "../lib/daily";
-import { pathLastSegment } from "../lib/path-display";
+import { initDailyDir, isExcludedDailyCwd as isDailyCwd } from "../lib/daily";
+import { deriveProjects } from "../lib/project-list";
 import { isPrimaryNavigationSession } from "../lib/session-visibility";
 import { useChannelSubscriptionsStore } from "./channel-subscriptions";
+import { useLocalSessionsStore } from "./local-sessions";
+import {
+	beginProjectAddition,
+	canRestoreProject,
+	hideProject,
+	restoreProject,
+	useProjectVisibilityStore,
+} from "./project-visibility";
+import { useSessionCatalogStore } from "./session-catalog";
+import { claimActivation, isLatestActivation, noteUserIntent } from "./session-navigation";
+import { sessionReadingPositions } from "./session-reading-position";
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSessionsStore } from "./sessions";
 import { useSubagentReturnStore } from "./subagent-return";
+import { pushToast } from "./toasts";
 import { useUiPreferencesStore } from "./ui-preferences";
 
 const ADDED_KEY = "pi-desktop.projects";
@@ -39,16 +50,7 @@ function loadAddedProjects(): string[] {
 	}
 }
 
-export interface ProjectEntry {
-	cwd: string;
-	/** 目录名（展示用） */
-	name: string;
-	sessionCount: number;
-	/** 该项目下会话的最后活动时间 */
-	lastActive: number;
-	/** 手动添加过的项目在 addedProjects 中的下标（添加时间序；未手动添加为 -1），排序用 */
-	addedIndex: number;
-}
+export { deriveProjects, type ProjectEntry } from "../lib/project-list";
 
 interface ProjectsStore {
 	/**
@@ -74,6 +76,7 @@ interface ProjectsStore {
 	 * 推进一步 —— 在飞的旧 load 不得用更旧的快照盖回去（latest-wins 不破）。
 	 */
 	adoptCatalog: (sessions: SessionMeta[], environment?: EnvironmentRef) => void;
+	mergeKnownSessions: (sessions: SessionMeta[]) => void;
 	/** 重命名成功后同步历史列表（见实现处注释） */
 	applySessionName: (sessionId: string, name: string | undefined) => void;
 	select: (cwd: string | null) => void;
@@ -82,8 +85,8 @@ interface ProjectsStore {
 	addKnownProject: (cwd: string) => void;
 	/** 删除历史会话（含磁盘文件）；若该会话在顶栏打开中则一并关闭 */
 	deleteSession: (session: SessionMeta) => Promise<void>;
-	/** 删除整个项目：删除该项目下全部会话（含磁盘文件），并从已添加列表移除 */
-	deleteProject: (cwd: string) => Promise<void>;
+	/** Only hide navigation. History, archives, workspace, and running sessions are retained. */
+	removeProject: (cwd: string) => Promise<boolean>;
 	/** 从历史会话打开并切回聊天视图；若已在内存里则直接切换。**用户入口**：真正打开成功后才记入工作区 */
 	openSession: (session: SessionMeta) => Promise<void>;
 }
@@ -121,18 +124,20 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 	const applyCatalog = (sessions: SessionMeta[], environment: EnvironmentRef): void => {
 		set((state) => ({
 			allSessions: [
-				...state.allSessions.filter(
-					(session) => !sameEnvironment(environmentEntityRef(session.sessionId).environment, environment),
-				),
-				...sessions,
+				...new Map(
+					[...state.allSessions, ...sessions].map((session) => [session.sessionId, session]),
+				).values(),
 			],
 		}));
 		status(environment, { loading: false, loaded: true, failed: false });
 		absorbOpenSessions(useSessionsStore.getState().sessions);
 		if (!get().selectedCwd && environment.kind === "local") {
-			const first = deriveProjects(get()).find(
-				(project) => environmentEntityRef(project.cwd).environment.kind === "local",
-			);
+			const first = deriveProjects(
+				{ ...get(), hiddenProjects: useProjectVisibilityStore.getState().hiddenProjects },
+				Object.values(useSessionCatalogStore.getState().byEnvironment).flatMap(
+					(entry) => entry.projects?.projects ?? [],
+				),
+			).find((project) => environmentEntityRef(project.cwd).environment.kind === "local");
 			if (first) set({ selectedCwd: first.cwd });
 		}
 	};
@@ -151,18 +156,27 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 			const key = environmentKey(environment);
 			status(environment, { loading: true, loaded: get().catalogs[key]?.loaded ?? false, failed: false });
 			try {
-				const [sessions] = await Promise.all([
-					getExecutionApi(environment).listAllSessions(),
+				await Promise.all([
+					useSessionCatalogStore.getState().loadProjects(environment),
 					initDailyDir(environment),
 				]);
 				if (seq !== loadSeq.get(key)) return;
-				applyCatalog(sessions, environment);
+				const catalog = useSessionCatalogStore.getState().byEnvironment[key];
+				if (catalog?.error) throw new Error(catalog.error);
+				status(environment, { loading: false, loaded: true, failed: false });
+				absorbOpenSessions(useSessionsStore.getState().sessions);
 			} catch {
 				if (seq !== loadSeq.get(key)) return;
 				// Retain the last trusted catalog. Failure is not an empty snapshot.
-				status(environment, { loading: false, loaded: true, failed: true });
+				status(environment, { loading: false, loaded: get().catalogs[key]?.loaded ?? false, failed: true });
 			}
 		},
+		mergeKnownSessions: (sessions) =>
+			set((state) => {
+				const known = new Map(state.allSessions.map((session) => [session.sessionId, session]));
+				for (const session of sessions) known.set(session.sessionId, session);
+				return { allSessions: [...known.values()] };
+			}),
 		adoptCatalog: (sessions, environment = LOCAL_ENVIRONMENT) => {
 			nextLoad(environment);
 			applyCatalog(sessions, environment);
@@ -179,8 +193,11 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 			set({ addedProjects: next });
 		},
 		addProject: async () => {
+			noteUserIntent();
+			const navigation = claimActivation();
+			const intent = beginProjectAddition();
 			const cwd = await getPi().pickDirectory();
-			if (!cwd) return;
+			if (!cwd || !isLatestActivation(navigation) || !canRestoreProject(cwd, intent)) return;
 			// 信任前置：添加项目即决策（未决弹窗，结果落 trust.json），之后在新会话页/建会话都不再弹
 			void getExecutionApi(LOCAL_ENVIRONMENT)
 				.ensureProjectTrust({ cwd })
@@ -191,7 +208,12 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 				localStorage.setItem(ADDED_KEY, JSON.stringify(localProjects(next)));
 				set({ addedProjects: next });
 			}
-			set({ selectedCwd: cwd });
+			try {
+				const restored = await restoreProject(cwd, intent);
+				if (restored && isLatestActivation(navigation)) set({ selectedCwd: cwd });
+			} catch (error) {
+				pushToast("warning", "navigationPersistence.saveError", String(error));
+			}
 		},
 
 		/** 重命名成功后同步历史列表：左栏会话行标题取自 `allSessions`，不同步就会「胶囊新名 / 左栏旧名」并存 */
@@ -206,11 +228,12 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 				sessionId: session.sessionId,
 				sessionFile: session.sessionFile,
 			});
+			sessionReadingPositions.delete(session.sessionId);
+			useLocalSessionsStore.getState().forget(session.sessionId);
 			invalidateImageOwner(session.sessionId);
 			// 置顶列表清理：会话没了就没人能取消置顶，留着会变成永久残留 id
 			useUiPreferencesStore.getState().unpin(session.sessionId);
 			// D7：权限模式记录同理（与置顶并列；卸载/关会话**不**清，那是「记住」的意义）
-			useUiPreferencesStore.getState().forgetPermissionMode(session.sessionId);
 			// 工作区成员同理清理（**只有删除**会顺带移出；关会话/卸载不自动移出，见 spec）
 			useSessionWorkspaceStore.getState().removeMember(session.sessionId);
 			// spec D4：会话被删则与它相关的关系失效 —— 作为父（子会话的返回箭头）与作为子（自己的箭头）都清。
@@ -228,21 +251,9 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 			}));
 		},
 
-		deleteProject: async (cwd) => {
-			// 内置日常空间不可删（侧栏本就不渲染删除钮，这里兜底防 IPC 重放等旁路）
-			if (isDailyCwd(cwd)) return;
-			const { allSessions } = get();
-			for (const session of allSessions.filter((s) => s.cwd === cwd)) {
-				await get().deleteSession(session);
-			}
-			const added = get().addedProjects.filter((p) => p !== cwd);
-			localStorage.setItem(ADDED_KEY, JSON.stringify(localProjects(added)));
-			set({ addedProjects: added });
-			const { selectedCwd } = get();
-			if (selectedCwd === cwd) {
-				const projects = deriveProjects(get());
-				set({ selectedCwd: projects[0]?.cwd ?? null, search: "" });
-			}
+		removeProject: async (cwd) => {
+			if (isDailyCwd(cwd)) return false;
+			return hideProject(cwd);
 		},
 
 		openSession: async (session) => {
@@ -293,48 +304,53 @@ function absorbOpenSessions(open: readonly SessionMeta[]): void {
 	useProjectsStore.setState({ allSessions: [...state.allSessions, ...missing] });
 }
 
+export async function loadReferencedSessionMetadata(
+	references: readonly { sessionId: string; sessionFile?: string }[],
+): Promise<void> {
+	const known = useProjectsStore.getState().allSessions;
+	const groups = new Map<
+		string,
+		{ environment: EnvironmentRef; references: { sessionId: string; sessionFile?: string }[] }
+	>();
+	for (const reference of references) {
+		if (
+			known.some(
+				(meta) =>
+					meta.sessionId === reference.sessionId ||
+					(reference.sessionFile && meta.sessionFile === reference.sessionFile),
+			)
+		)
+			continue;
+		const environment = environmentEntityRef(reference.sessionId).environment;
+		const key = environmentKey(environment);
+		const group = groups.get(key) ?? { environment, references: [] };
+		group.references.push(
+			reference.sessionFile === reference.sessionId
+				? { sessionFile: reference.sessionFile, sessionId: "" }
+				: reference,
+		);
+		groups.set(key, group);
+	}
+	for (const { environment, references: refs } of groups.values()) {
+		for (let i = 0; i < refs.length; i += 100) {
+			try {
+				const results = await getExecutionApi(environment).verifySessionCatalog({
+					references: refs.slice(i, i + 100).map(({ sessionId, sessionFile }) => ({
+						...(sessionId ? { sessionId } : {}),
+						...(sessionFile ? { sessionFile } : {}),
+					})),
+				});
+				const found = results.flatMap((item) => (item.status === "present" && item.meta ? [item.meta] : []));
+				if (found.length) useProjectsStore.getState().mergeKnownSessions(found);
+			} catch {
+				/* Offline is not evidence of deletion. */
+			}
+		}
+	}
+}
+
 // 写穿接线：**只此一处** —— 任何「会话进入内存」的路径（新建/打开/fork/从历史打开）都经它落目录，
 // 将来新增路径也不会漏（不依赖各调用点自觉）。放在这里是因为依赖方向就是 projects → sessions。
 useSessionsStore.subscribe((state, prev) => {
 	if (state.sessions !== prev.sessions) absorbOpenSessions(state.sessions);
 });
-
-/** 项目列表 = 有历史会话的目录 ∪ 手动添加的目录（日常空间 cwd 除外，它在侧栏单独钉顶）；手动添加的按添加时间倒排（最新在前），未添加过的按最后活动排后 */
-export function deriveProjects(state: Pick<ProjectsStore, "allSessions" | "addedProjects">): ProjectEntry[] {
-	const byCwd = new Map<string, ProjectEntry>();
-	for (const session of state.allSessions) {
-		if (!session.cwd || isDailyCwd(session.cwd)) continue;
-		const name = pathLastSegment(session.cwd) ?? session.cwd;
-		const modified = session.modifiedAt ?? session.createdAt;
-		const existing = byCwd.get(session.cwd);
-		if (existing) {
-			existing.sessionCount += 1;
-			existing.lastActive = Math.max(existing.lastActive, modified);
-		} else {
-			byCwd.set(session.cwd, {
-				cwd: session.cwd,
-				name,
-				sessionCount: 1,
-				lastActive: modified,
-				addedIndex: -1,
-			});
-		}
-	}
-	for (const [idx, cwd] of state.addedProjects.entries()) {
-		// 手动添加列表若混入日常目录（老版本/手改 localStorage）按未添加处理，不生成项目条目
-		if (isDailyCwd(cwd)) continue;
-		const existing = byCwd.get(cwd);
-		if (existing) {
-			existing.addedIndex = idx;
-		} else {
-			byCwd.set(cwd, {
-				cwd,
-				name: pathLastSegment(cwd) ?? cwd,
-				sessionCount: 0,
-				lastActive: 0,
-				addedIndex: idx,
-			});
-		}
-	}
-	return [...byCwd.values()].sort((a, b) => b.addedIndex - a.addedIndex || b.lastActive - a.lastActive);
-}

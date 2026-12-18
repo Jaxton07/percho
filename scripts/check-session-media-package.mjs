@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CURRENT_SESSION_VERSION } from "@earendil-works/pi-coding-agent";
 import { build } from "esbuild";
-import { expectNativeExit } from "./release/native-exit.mjs";
+import { expectNativeAppQuit } from "./release/native-exit.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let executable = process.argv[3];
@@ -161,6 +161,7 @@ for (const key of [
 const child = spawn(
 	executable,
 	[
+		"--inspect=0",
 		`--user-data-dir=${join(root, "profile")}`,
 		`--remote-debugging-port=${port}`,
 		...(process.platform === "linux" && process.env.CI ? ["--no-sandbox"] : []),
@@ -351,7 +352,7 @@ try {
 	};
 	await writeFile(join(root, "report.json"), JSON.stringify(report, null, 2));
 	console.log(JSON.stringify(report));
-	await expectNativeExit(child, () => evaluate("void window.pi.confirmQuit();true"));
+	await expectNativeAppQuit(child, log);
 } finally {
 	if (lock && lock.exitCode === null) lock.kill();
 	if (child.exitCode === null) child.kill();

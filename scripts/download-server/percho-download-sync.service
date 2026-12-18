@@ -1,0 +1,17 @@
+[Unit]
+Description=Mirror latest stable Percho installers from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=caddy
+Group=caddy
+ExecStart=/usr/bin/python3 /usr/local/lib/percho-download/sync_releases.py
+TimeoutStartSec=1h
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/percho-downloads
+UMask=0022

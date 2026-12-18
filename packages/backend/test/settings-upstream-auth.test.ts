@@ -48,6 +48,13 @@ async function setup(auth: object, configKey?: string, providerModels: object[] 
 }
 
 describe("自定义 provider 回填", () => {
+	it("目录拉取失败作为刷新失败报告，不误报模型配置损坏且保留本地目录", async () => {
+		const { settings, fetchMock } = await setup({ openai: { type: "api_key", key: "synthetic-key" } });
+		fetchMock.mockRejectedValue(new Error("synthetic catalog outage"));
+		await expect(settings.listProviders({ forceNetwork: true })).rejects.toThrow("刷新模型目录失败");
+		expect(await settings.getModelDiagnostics()).toBeNull();
+		expect((await settings.listProviders()).some((provider) => provider.id === "proxy")).toBe(true);
+	});
 	it("编辑表单能拿到落盘的思考档位映射，非法档位被丢弃", async () => {
 		const thinkingLevelMap = { off: "none", minimal: null, high: " high ", bogus: "x" };
 		const { settings } = await setup({}, undefined, [

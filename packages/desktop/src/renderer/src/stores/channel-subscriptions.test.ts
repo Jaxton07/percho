@@ -71,6 +71,13 @@ beforeEach(() => {
 });
 
 describe("apply 的新旧守卫", () => {
+	it("同一订阅的未读数以新快照替换，迟到与重复事件不累加", () => {
+		const { apply } = useChannelSubscriptionsStore.getState();
+		apply({ ...snapshot("s1", ["alpha"], 1, 1), unreadCounts: { alpha: 2 } });
+		apply({ ...snapshot("s1", ["alpha"], 2, 1), unreadCounts: { alpha: 5 } });
+		apply({ ...snapshot("s1", ["alpha"], 1, 1), unreadCounts: { alpha: 2 } });
+		expect(useChannelSubscriptionsStore.getState().bySession.s1?.unreadCounts).toEqual({ alpha: 5 });
+	});
 	it("同代：revision 更大的快照覆盖，更小的被丢弃", () => {
 		const apply = useChannelSubscriptionsStore.getState().apply;
 		expect(apply(snapshot("s1", ["alpha"], 5, 1))).toBe(true);
@@ -124,6 +131,23 @@ describe("apply 的新旧守卫", () => {
 });
 
 describe("事件路径（先订阅再取快照）", () => {
+	it("观察期间定期恢复活动会话，停止观察后不再查询", async () => {
+		vi.useFakeTimers();
+		const dispose = initChannelSubscriptions();
+		piMock.getChannelSubscriptions.mockResolvedValue(snapshot("s1", ["alpha"], 1, 1));
+		await syncActiveSession("s1");
+		piMock.getChannelSubscriptions.mockResolvedValue({
+			...snapshot("s1", ["alpha"], 2, 1),
+			unreadCounts: { alpha: 4 },
+		});
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(useChannelSubscriptionsStore.getState().bySession.s1?.unreadCounts).toEqual({ alpha: 4 });
+		dispose();
+		piMock.getChannelSubscriptions.mockClear();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(piMock.getChannelSubscriptions).not.toHaveBeenCalled();
+		vi.useRealTimers();
+	});
 	it("init 之后的 events 会落到 store；cleanup 之后不再接收", () => {
 		const dispose = initChannelSubscriptions();
 		emit(snapshot("s1", ["alpha"], 1, 1));
@@ -146,6 +170,32 @@ describe("查询路径（启动 / reload 恢复）与生命周期守卫", () => 
 		await syncActiveSession("s1");
 		expect(piMock.getChannelSubscriptions).toHaveBeenCalledWith({ sessionId: "s1" });
 		expect(topicsOf("s1")).toEqual(["alpha"]);
+	});
+
+	it("退订全部的事件不会被在途旧查询复活，查询失败也不伪造空集", async () => {
+		const dispose = initChannelSubscriptions();
+		try {
+			emit(snapshot("s1", ["alpha", "beta"], 1, 1));
+			const gate = deferred<ChannelSubscriptionsSnapshot>();
+			piMock.getChannelSubscriptions.mockReturnValueOnce(gate.promise);
+			const pending = syncActiveSession("s1");
+			emit(snapshot("s1", [], 3, 1));
+			gate.resolve(snapshot("s1", ["beta"], 2, 1));
+			await pending;
+			expect(topicsOf("s1")).toEqual([]);
+			emit(snapshot("s1", ["gamma"], 4, 1));
+			const log = vi.spyOn(console, "error").mockImplementation(() => {});
+			try {
+				piMock.getChannelSubscriptions.mockRejectedValueOnce(new Error("offline"));
+				await syncActiveSession("s1");
+				expect(topicsOf("s1")).toEqual(["gamma"]);
+				expect(log).toHaveBeenCalled();
+			} finally {
+				log.mockRestore();
+			}
+		} finally {
+			dispose();
+		}
 	});
 
 	it("查询晚于事件回来：事件的新状态胜出", async () => {

@@ -1,6 +1,40 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+function assistantMessage(content, timestamp) {
+	return {
+		role: "assistant",
+		content,
+		api: "openai-completions",
+		provider: "synthetic",
+		model: "synthetic",
+		stopReason: "stop",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		timestamp,
+	};
+}
+
+export function streamFixture() {
+	const delta = "Synthetic streamed text. ";
+	const increments = 150;
+	const intervalMs = 20;
+	const user = {
+		role: "user",
+		content: [{ type: "text", text: "Synthetic probe" }],
+		timestamp: 1700010000000,
+	};
+	const start = assistantMessage([], user.timestamp + 1);
+	const final = assistantMessage([{ type: "text", text: delta.repeat(increments) }], start.timestamp);
+	return { delta, increments, intervalMs, user, start, final };
+}
+
 /** Deterministic SDK session JSONL; cwd must be an isolated, extension-free project. */
 export function sessionJsonl(turns, cwd) {
 	if (!Number.isSafeInteger(turns) || turns < 1 || turns > 10000 || !cwd)
@@ -38,23 +72,7 @@ export function sessionJsonl(turns, cwd) {
 			).join("\n\n");
 		if (i % 10 === 0)
 			text += `\n\n\`\`\`typescript\n${Array.from({ length: 18 }, (_, j) => `export const value${j} = ${i + j};`).join("\n")}\n\`\`\`\n`;
-		add({
-			role: "assistant",
-			content: [{ type: "text", text }],
-			api: "openai-completions",
-			provider: "synthetic",
-			model: "synthetic",
-			stopReason: "stop",
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			timestamp: 1700000000500 + i * 1000,
-		});
+		add(assistantMessage([{ type: "text", text }], 1700000000500 + i * 1000));
 	}
 	return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
 }
@@ -62,5 +80,5 @@ export function sessionJsonl(turns, cwd) {
 export async function writeFixtures(directory, cwd, turns) {
 	await mkdir(directory, { recursive: true, mode: 0o700 });
 	for (const n of turns)
-		await writeFile(join(directory, `${n}.jsonl`), sessionJsonl(n, cwd), { mode: 0o600 });
+		await writeFile(join(directory, `${n}.jsonl`), sessionJsonl(n, cwd), { mode: 0o600, flag: "wx" });
 }

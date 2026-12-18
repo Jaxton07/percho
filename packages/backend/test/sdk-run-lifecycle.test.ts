@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import {
@@ -29,9 +30,10 @@ import {
 	projectComposerMessage,
 	skillResourceId,
 } from "../src/session/composer-input";
+import { markdownImages } from "../src/session/markdown-images";
 import { prepareMediaFork } from "../src/session/media-fork";
 import { SessionMediaStore } from "../src/session/media-store";
-import { toBranchSessionMessages } from "../src/session/messages";
+import { readSessionMessagesFromContent, toBranchSessionMessages } from "../src/session/messages";
 import type { RegisteredSession, SessionRegistry } from "../src/session/registry";
 import { emitSessionShutdown } from "../src/session/shutdown";
 import { beginSessionSwitchProbe, finishSessionSwitchProbe } from "../src/session/switch-diagnostics";
@@ -64,8 +66,9 @@ async function fixture(
 	extension: InlineExtension | ((paths: { agentDir: string; cwd: string }) => InlineExtension[]),
 	noTools: "all" | "builtin" = "all",
 	providedManager?: SessionManager,
+	answer = "done",
 ) {
-	const fixtureRoot = resolve("../../.local/tmp/sdk-lifecycle");
+	const fixtureRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../.local/tmp/sdk-lifecycle");
 	mkdirSync(fixtureRoot, { recursive: true });
 	const root = mkdtempSync(join(fixtureRoot, "run-"));
 	roots.push(root);
@@ -105,7 +108,7 @@ async function fixture(
 		settingsManager,
 		resourceLoader,
 		noTools,
-		sessionManager: providedManager ?? SessionManager.create(cwd, join(root, "sessions")),
+		sessionManager: providedManager ?? SessionManager.create(cwd),
 		modelRuntime: {
 			getModel: () => model,
 			hasConfiguredAuth: () => true,
@@ -143,7 +146,7 @@ async function fixture(
 			...(failure ? { errorMessage: failure } : {}),
 			content: tool
 				? [{ type: "toolCall", id: `call-${requests.length}`, ...tool }]
-				: [{ type: "text", text: "done" }],
+				: [{ type: "text", text: answer }],
 			usage: {
 				input: 1,
 				output: 1,
@@ -165,6 +168,7 @@ async function fixture(
 		},
 		composer,
 		resourceLoader,
+		agentDir,
 		cwd,
 		session,
 		requests,
@@ -178,7 +182,172 @@ async function fixture(
 	};
 }
 
-describe("SDK 1.4 real offline run lifecycle", () => {
+function productionChartExtension(): InlineExtension {
+	const backend = new PiBackend({ projectTrust: false, permissionGates: false, webFetch: false });
+	backends.push(backend);
+	const mode = { current: "default" as const };
+	const tools = (
+		backend as unknown as {
+			buildCustomTools(
+				gate: unknown,
+				builtin: boolean,
+				getMode: () => string,
+				mode: typeof mode,
+			): ToolDefinition[];
+		}
+	).buildCustomTools({}, false, () => "default", mode);
+	const tool = tools.find((item) => item.name === "show_chart");
+	if (!tool) throw new Error("Missing production show_chart");
+	return { name: "production-chart", factory: (pi) => pi.registerTool(tool) };
+}
+
+const historyChartOption = (name: string) => ({
+	xAxis: { type: "category", data: ["a"] },
+	yAxis: { type: "value" },
+	series: [{ type: "line", name, data: [1] }],
+});
+
+describe("SDK real offline run lifecycle", () => {
+	it("真实权限门控默认放行图表，显式 deny 阻止实际执行", async () => {
+		let confirmations = 0;
+		const f = await fixture(
+			({ agentDir, cwd }) => [
+				productionChartExtension(),
+				makePermissionGateExtension(agentDir, {
+					projectRoot: cwd,
+					confirm: async () => {
+						confirmations++;
+						return false;
+					},
+				}),
+			],
+			"builtin",
+		);
+		const allowed = await f.callTool("show_chart", { option: historyChartOption("allowed") });
+		expect(allowed).toMatchObject({ isError: false, details: { chart: { palette: "sky" } } });
+		expect(confirmations).toBe(0);
+		writeFileSync(join(f.agentDir, "permissions.json"), JSON.stringify({ rules: { show_chart: "deny" } }));
+		const denied = await f.callTool("show_chart", { option: historyChartOption("denied") });
+		expect(denied).toMatchObject({
+			isError: true,
+			content: [expect.objectContaining({ text: expect.stringContaining("permission rule") })],
+		});
+		expect(denied).not.toHaveProperty("details.chart");
+		expect(confirmations).toBe(0);
+	});
+
+	it("真实文件乱序结果经完整分支投影，压缩及分叉后恢复", async () => {
+		const f = await fixture(() => [productionChartExtension()], "builtin");
+		await f.callTool("show_chart", { option: historyChartOption("first"), palette: "berry" });
+		await f.callTool("show_chart", { option: historyChartOption("second"), palette: "lagoon" });
+		const calls = f.session.messages.filter(
+			(m) => m.role === "assistant" && m.content.some((c) => c.type === "toolCall"),
+		);
+		const results = f.session.messages.filter((m) => m.role === "toolResult");
+		const [firstCall, secondCall] = calls;
+		const [firstResult, secondResult] = results;
+		if (
+			calls.length !== 2 ||
+			results.length !== 2 ||
+			!firstCall ||
+			!secondCall ||
+			!firstResult ||
+			!secondResult
+		)
+			throw new Error("missing real SDK tool calls/results");
+		const manager = SessionManager.create(f.cwd, join(f.agentDir, "history"));
+		const user = manager.appendMessage({ role: "user", content: "history", timestamp: Date.now() });
+		manager.appendMessage(firstCall);
+		manager.appendMessage(secondCall);
+		manager.appendMessage(secondResult);
+		manager.appendMessage(firstResult);
+		const kept = manager.appendMessage({ role: "user", content: "after charts", timestamp: Date.now() });
+		manager.appendCompaction("summary", kept, 100);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("missing history file");
+		const requests = f.requests.length;
+		const saved = readFileSync(file, "utf8");
+		f.session.dispose();
+		sessions.splice(sessions.indexOf(f.session), 1);
+		const reopened = SessionManager.open(file);
+		expect(JSON.stringify(reopened.buildSessionContext().messages)).not.toContain('"berry"');
+		const projected = toBranchSessionMessages(reopened.getBranch());
+		expect(readSessionMessagesFromContent(saved)).toEqual(projected);
+		const charts = projected
+			.flatMap((m) => (m.role === "assistant" ? m.tools : []))
+			.filter((t) => t.name === "show_chart");
+		expect(charts.map((t) => [t.id, t.chart?.palette])).toEqual([
+			[firstResult.toolCallId, "berry"],
+			[secondResult.toolCallId, "lagoon"],
+		]);
+		// 模拟原始条目的页边界：先投影完整分支再切分，不等同于产品分页集成。
+		const branch = reopened.getBranch();
+		expect(branch.filter((e) => e.type === "message").map((e) => e.message.role)).toEqual([
+			"user",
+			"assistant",
+			"assistant",
+			"toolResult",
+			"toolResult",
+			"user",
+		]);
+		const pages = [projected.slice(0, 2), projected.slice(2)];
+		expect(
+			pages
+				.flat()
+				.flatMap((m) => (m.role === "assistant" ? m.tools : []))
+				.filter((t) => t.chart),
+		).toHaveLength(2);
+		const fork = reopened.createBranchedSession(user);
+		if (!fork) throw new Error("missing fork file");
+		expect(
+			toBranchSessionMessages(SessionManager.open(fork).getBranch()).flatMap((m) =>
+				m.role === "assistant" ? m.tools : [],
+			),
+		).toHaveLength(0);
+		expect(f.requests).toHaveLength(requests);
+		expect(readFileSync(file, "utf8")).toBe(saved);
+	});
+	it("生产工具注册可执行图表并从真实会话分支恢复", async () => {
+		const modeRef = { current: "default" as const };
+		const f = await fixture(() => {
+			const backend = new PiBackend({ projectTrust: false, permissionGates: false, webFetch: false });
+			backends.push(backend);
+			const tools = (
+				backend as unknown as {
+					buildCustomTools(
+						gate: unknown,
+						builtin: boolean,
+						getMode: () => string,
+						mode: typeof modeRef,
+					): ToolDefinition[];
+				}
+			).buildCustomTools({}, false, () => "default", modeRef);
+			const tool = tools.find((item) => item.name === "show_chart");
+			if (!tool) throw new Error("Missing production show_chart");
+			expect(tool.annotations).toMatchObject({
+				readOnlyHint: true,
+				destructiveHint: false,
+				openWorldHint: false,
+			});
+			return [{ name: "show-chart-fixture", factory: (pi) => pi.registerTool(tool) }];
+		}, "builtin");
+		const option = {
+			xAxis: { type: "category", data: ["a", "b"] },
+			yAxis: { type: "value" },
+			series: [{ type: "line", name: "sales", data: [0, -2] }],
+		};
+		const result = await f.callTool("show_chart", { option });
+		expect(result).toMatchObject({
+			isError: false,
+			details: { chart: { version: 1, palette: "sky", option } },
+		});
+		expect(readFileSync(f.session.sessionFile as string, "utf8")).toContain('"palette":"sky"');
+		const reopened = SessionManager.open(f.session.sessionFile as string);
+		const history = toBranchSessionMessages(reopened.getBranch());
+		expect(
+			history.some((m) => m.role === "assistant" && m.tools.some((t) => t.chart?.palette === "sky")),
+		).toBe(true);
+	});
 	it("诊断开关不改变真实SDK模型消息或扩展触发次数", async () => {
 		const run = async (enabled: boolean) => {
 			let starts = 0;
@@ -209,96 +378,69 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 		expect(enabled.starts).toBe(1);
 		expect(enabled.requests).toHaveLength(1);
 	});
-	it("原字节show_image新写入只持久化私有asset引用；真实provider编码仍只发送轻量文本", async () => {
-		let media!: SessionMediaStore, backend!: PiBackend;
-		const modeRef = { current: "default" as const };
-		const bytes = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
-			"base64",
-		);
-		const f = await fixture(({ agentDir }) => {
-			media = new SessionMediaStore(join(agentDir, "session-media"));
-			backend = new PiBackend({
-				projectTrust: false,
-				permissionGates: false,
-				webFetch: false,
-				sessionMediaStore: media,
-			});
-			backends.push(backend);
-			const tools = (
-				backend as unknown as {
-					buildCustomTools(
-						gate: unknown,
-						builtin: boolean,
-						getMode: () => string,
-						mode: typeof modeRef,
-					): ToolDefinition[];
-				}
-			).buildCustomTools({}, false, () => "default", modeRef);
-			const tool = tools.find((tool) => tool.name === "show_image");
-			if (!tool) throw new Error("Missing production show_image");
-			return [{ name: "show-assets", factory: (pi) => pi.registerTool(tool) }];
-		}, "builtin");
-		(backend as unknown as { registry: SessionRegistry }).registry.add({
-			session: f.session,
-			cwd: f.cwd,
-			unsubscribe: () => {},
-			gate: { dispose: () => {} } as never,
-			dialogs: { dispose: () => {} } as never,
-			modeRef,
-		});
-		writeFileSync(join(f.cwd, "actual.png"), bytes);
-		const originalStream = f.session.agent.streamFunction,
-			bodies: unknown[] = [];
-		const forbiddenNetwork = vi.fn(async () => {
-			throw new Error("Network is forbidden in this offline test");
-		});
-		f.session.agent.streamFunction = async (requested, context, options) => {
-			if (
-				!context.messages.some(
-					(message) => message.role === "toolResult" && message.toolName === "show_image",
-				)
-			)
-				return originalStream(requested, context, options);
-			return streamSimple(requested, context, {
-				...options,
-				apiKey: "synthetic-test-only",
-				transport: "sse",
-				fetch: forbiddenNetwork,
-				onPayload: (payload) => {
-					bodies.push(structuredClone(payload));
-					throw new Error("CAPTURE_ONLY");
+	it.each(["![Example](./actual.png)", "[Example](./actual.png)"])(
+		"Markdown 图片按会话留存，provider 编码只包含原始 Markdown %s",
+		async (answer) => {
+			let media!: SessionMediaStore;
+			const bytes = Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
+				"base64",
+			);
+			const f = await fixture(
+				({ agentDir, cwd }) => {
+					media = new SessionMediaStore(join(agentDir, "session-media"));
+					return [
+						markdownImages(
+							media,
+							() => cwd,
+							() => true,
+						),
+					];
 				},
+				"builtin",
+				undefined,
+				answer,
+			);
+			writeFileSync(join(f.cwd, "actual.png"), bytes);
+			await f.session.prompt("Show image");
+			const entry = f.session.sessionManager
+				.getBranch()
+				.find((e) => e.type === "custom" && e.customType === "percho-markdown-images");
+			if (entry?.type !== "custom") throw Error("Missing snapshot");
+			const reference = (
+				entry.data as { payload: { images: { id: string; revision: string; ownerSessionId: string }[] } }
+			).payload.images[0];
+			if (!reference) throw Error("Missing asset");
+			const bodies: unknown[] = [];
+			const forbiddenNetwork = vi.fn(async () => {
+				throw new Error("Network is forbidden in this offline test");
 			});
-		};
-		const result = await f.callTool("show_image", { paths: ["actual.png"] });
-		expect(result?.isError).toBe(false);
-		if (!result) throw new Error("Missing tool result");
-		const reference = (
-			result.details as { images: { id: string; revision: string; ownerSessionId: string }[] }
-		).images[0];
-		if (!reference) throw new Error("Missing asset reference");
-		expect(reference.id).toMatch(/^asset:[a-f0-9]{64}$/);
-		expect(reference.ownerSessionId).toBe(f.session.sessionId);
-		expect((await media.read(f.session.sessionId, reference.id, reference.revision)).data).toBe(
-			bytes.toString("base64"),
-		);
-		expect(readFileSync(f.session.sessionFile as string, "utf8")).not.toContain(bytes.toString("base64"));
-		expect(bodies, JSON.stringify(f.session.messages.at(-1))).toHaveLength(1);
-		expect(JSON.stringify(bodies)).not.toContain("asset:");
-		expect(JSON.stringify(bodies)).not.toContain(bytes.toString("base64"));
-		expect(forbiddenNetwork).not.toHaveBeenCalled();
-		expect(result?.content.every((block) => block.type === "text")).toBe(true);
-		const registeredOwner = (backend as unknown as { registry: SessionRegistry }).registry.get(
-			f.session.sessionId,
-		);
-		if (!registeredOwner) throw new Error("Missing production owner");
-		registeredOwner.modeRef = { current: "default" };
-		f.session.agent.streamFunction = originalStream;
-		const denied = await f.callTool("show_image", { paths: ["actual.png"] });
-		expect(denied?.isError).toBe(true);
-		expect(JSON.stringify(denied?.content)).toContain("current writable SDK session");
-	});
+			f.session.agent.streamFunction = async (requested, context, options) => {
+				return streamSimple(requested, context, {
+					...options,
+					apiKey: "synthetic-test-only",
+					transport: "sse",
+					fetch: forbiddenNetwork,
+					onPayload: (payload) => {
+						bodies.push(structuredClone(payload));
+						throw new Error("CAPTURE_ONLY");
+					},
+				});
+			};
+			await f.session.prompt("Continue");
+			expect(JSON.stringify(bodies)).toContain(answer);
+			expect(reference.id).toMatch(/^asset:[a-f0-9]{64}$/);
+			expect(reference.ownerSessionId).toBe(f.session.sessionId);
+			expect((await media.read(f.session.sessionId, reference.id, reference.revision)).data).toBe(
+				bytes.toString("base64"),
+			);
+			expect(readFileSync(f.session.sessionFile as string, "utf8")).not.toContain(bytes.toString("base64"));
+			expect(bodies, JSON.stringify(f.session.messages.at(-1))).toHaveLength(1);
+			expect(JSON.stringify(bodies)).not.toContain("asset:");
+			expect(JSON.stringify(bodies)).not.toContain(bytes.toString("base64"));
+			expect(forbiddenNetwork).not.toHaveBeenCalled();
+		},
+	);
 	it("媒体分叉不改变源manager；删源后以分叉owner导出自包含JSONL/HTML，超过4MiB的只读传输可往返", async () => {
 		let media!: SessionMediaStore;
 		const original = Buffer.alloc(4 * 1024 * 1024, 17);
@@ -353,6 +495,8 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 		expect(fork.getSessionId()).not.toBe(sourceId);
 		expect(fork.getHeader()?.parentSession).toBe(file);
 		expect(fork.getEntries().map((entry) => entry.id)).toEqual(manager.getBranch().map((entry) => entry.id));
+		// Both registered sources belong to the first backend environment, not the fork runtime's settings.
+		vi.stubEnv("PI_CODING_AGENT_DIR", f.agentDir);
 		const backend = new PiBackend({ projectTrust: false, permissionGates: false, sessionMediaStore: media });
 		const registry = (backend as unknown as { registry: SessionRegistry }).registry;
 		for (const item of [f, other])
@@ -377,7 +521,11 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			expect(Buffer.byteLength(jsonl)).toBeGreaterThan(4 * 1024 * 1024);
 			expect(jsonl).not.toContain("asset:");
 			expect(jsonl).toContain(original.toString("base64"));
+			// A reopened fork can live outside the SDK's inferred project directory.
+			const missing = join(f.agentDir, "sessions", "missing-project-directory");
+			vi.spyOn(fork, "getSessionDir").mockReturnValue(missing);
 			const html = await backend.exportSession(fork.getSessionId(), "html");
+			expect(existsSync(missing)).toBe(false);
 			const payload = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
 			if (!payload) throw new Error("Missing HTML data");
 			const decoded = Buffer.from(payload, "base64").toString("utf8");
@@ -518,6 +666,7 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			unsubscribe: () => {},
 			gate: { dispose: () => {} },
 			dialogs: { dispose: () => {} },
+			modeRef: { current: "default" },
 		} as RegisteredSession);
 		const document: ComposerDocument = {
 			version: 1,
@@ -619,6 +768,38 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 		}
 	});
 
+	it("recall updates the next real request while retaining the old branch on disk", async () => {
+		const f = await fixture(() => []);
+		const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+		(backend as unknown as { registry: SessionRegistry }).registry.add({
+			session: f.session,
+			cwd: f.cwd,
+			modeRef: { current: "default" },
+			unsubscribe: () => {},
+			gate: { dispose: () => {} },
+			dialogs: { dispose: () => {} },
+		} as RegisteredSession);
+		try {
+			await f.session.prompt("earlier request");
+			await f.session.prompt("withdrawn unique request");
+			const user = f.session.sessionManager
+				.getBranch()
+				.findLast((entry) => entry.type === "message" && entry.message.role === "user");
+			if (!user) throw new Error("Missing user entry");
+			await backend.recallMessage(f.session.sessionId, { entryId: user.id });
+			await f.session.prompt("replacement request");
+			const request = JSON.stringify(f.requests.at(-1));
+			expect(request).toContain("earlier request");
+			expect(request).toContain("replacement request");
+			expect(request).not.toContain("withdrawn unique request");
+			expect(JSON.stringify(SessionManager.open(f.session.sessionFile as string).getEntries())).toContain(
+				"withdrawn unique request",
+			);
+		} finally {
+			await backend.dispose();
+		}
+	});
+
 	it("manual retry reuses the accepted skill snapshot without adding a user message or reading the deleted resource", async () => {
 		let file = "";
 		const f = await fixture(({ cwd }) => {
@@ -635,6 +816,7 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			unsubscribe: () => {},
 			gate: { dispose: () => {} },
 			dialogs: { dispose: () => {} },
+			modeRef: { current: "default" },
 		} as RegisteredSession);
 		const document: ComposerDocument = {
 			version: 1,
@@ -865,6 +1047,7 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			unsubscribe: () => {},
 			gate: { dispose: () => {} },
 			dialogs: { dispose: () => {} },
+			modeRef: { current: "default" },
 		} as RegisteredSession);
 		const document: ComposerDocument = {
 			version: 1,
@@ -902,6 +1085,8 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			const reopened = SessionManager.open(file);
 			const messages = toBranchSessionMessages(reopened.getBranch());
 			expect(messages[0]).toMatchObject({ role: "user", text: "?quick before test after test", document });
+			expect(JSON.stringify(messages)).not.toContain("<!--percho-input-");
+			expect(JSON.stringify(starts)).not.toContain("<!--percho-input-");
 			expect(JSON.stringify(starts)).not.toContain("UNIQUE_SKILL_DEFINITION");
 			expect(JSON.stringify(sanitizeSessionMessage(messages[0]))).not.toContain(skillResourceId(skillFile));
 			const start = starts[0] as never;
@@ -911,8 +1096,12 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			const html = await backend.exportSession(f.session.sessionId, "html");
 			const payload = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
 			if (!payload) throw new Error("missing HTML session data");
-			expect(Buffer.from(payload, "base64").toString()).not.toContain("UNIQUE_SKILL_DEFINITION");
-			expect(await backend.exportSession(f.session.sessionId, "jsonl")).toContain("UNIQUE_SKILL_DEFINITION");
+			const htmlData = Buffer.from(payload, "base64").toString();
+			expect(htmlData).not.toContain("UNIQUE_SKILL_DEFINITION");
+			expect(htmlData).not.toContain("<!--percho-input-");
+			const jsonl = await backend.exportSession(f.session.sessionId, "jsonl");
+			expect(jsonl).toContain("UNIQUE_SKILL_DEFINITION");
+			expect(jsonl).not.toContain("<!--percho-input-");
 		} finally {
 			await backend.dispose();
 		}
@@ -928,6 +1117,7 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 			unsubscribe: () => {},
 			gate: { dispose: () => {} },
 			dialogs: { dispose: () => {} },
+			modeRef: { current: "default" },
 		} as RegisteredSession);
 		const settled = new Promise<void>((resolve) => {
 			const unsubscribe = f.session.subscribe((event) => {
@@ -1098,6 +1288,142 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 		expect(f.session.isIdle).toBe(true);
 	});
 
+	it.each([false, true])(
+		"rechecks a concurrent auth preflight before starting a second run (host policy: %s)",
+		async (host) => {
+			const bothChecking = Promise.withResolvers<void>();
+			const allowAuth = Promise.withResolvers<void>();
+			const allowStartup = Promise.withResolvers<void>();
+			const starts: string[] = [];
+			const f = await fixture({
+				name: "hold-startup",
+				factory: (pi) => {
+					pi.on("before_agent_start", async (event) => {
+						if (event.messageType !== "user") return;
+						starts.push(event.prompt);
+						if (event.prompt === "first message") await allowStartup.promise;
+					});
+				},
+			});
+			if (host) f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+			let checks = 0;
+			f.session.modelRuntime.hasConfiguredAuth = () => false;
+			f.session.modelRuntime.checkAuth = async () => {
+				if (++checks === 2) bothChecking.resolve();
+				await allowAuth.promise;
+				return { type: "api_key", key: "test-key" };
+			};
+			const first = f.session.prompt("first message");
+			const second = f.session.prompt("second message", { streamingBehavior: "followUp" });
+			const drained = Promise.allSettled([first, second]);
+			try {
+				await vi.waitFor(() => bothChecking.promise);
+				allowAuth.resolve();
+				await vi.waitFor(() => second);
+				expect(starts).toEqual(["first message"]);
+				expect(f.requests).toHaveLength(0);
+			} finally {
+				allowAuth.resolve();
+				allowStartup.resolve();
+				await vi.waitFor(() => drained);
+			}
+			await first;
+			const sessionFile = f.session.sessionManager.getSessionFile();
+			if (!sessionFile) throw new Error("Expected a persisted session");
+			const users = SessionManager.open(sessionFile)
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : [],
+				);
+			expect(users).toEqual([
+				[{ type: "text", text: "first message" }],
+				[{ type: "text", text: "second message" }],
+			]);
+			expect(f.requests).toHaveLength(2);
+		},
+	);
+
+	it("rejects a stopped preflight and holds background reports even with automatic compaction disabled", async () => {
+		const inputEntered = Promise.withResolvers<void>();
+		const releaseInput = Promise.withResolvers<void>();
+		const f = await fixture({
+			name: "hold-input",
+			factory: (pi) => {
+				pi.on("input", async (event) => {
+					if (event.text !== "cancel this input") return { action: "continue" };
+					inputEntered.resolve();
+					await releaseInput.promise;
+					return { action: "continue" };
+				});
+			},
+		});
+		f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+		await f.session.prompt("completed task");
+		const pending = f.session.prompt("cancel this input");
+		await inputEntered.promise;
+		try {
+			await f.session.abort();
+			await f.session.sendCustomMessage(
+				{ customType: "background", content: "late report", display: false },
+				{ triggerTurn: true },
+			);
+			const rejected = expect(pending).rejects.toThrow(/cancelled while preparing/i);
+			releaseInput.resolve();
+			await rejected;
+			expect(f.requests).toHaveLength(1);
+		} finally {
+			releaseInput.resolve();
+			await Promise.allSettled([pending]);
+		}
+		await f.session.prompt("explicit restart");
+		expect(f.requests).toHaveLength(2);
+		const context = JSON.stringify(f.requests[1]);
+		expect(context.match(/completed task/g)).toHaveLength(1);
+		expect(context.match(/late report/g)).toHaveLength(1);
+		expect(context).not.toContain("cancel this input");
+	});
+
+	it("counts newly accepted input and starts only one compaction before dispatch", async () => {
+		const f = await fixture({ name: "request-budget", factory: () => {} });
+		f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+		f.session.settingsManager.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 50 } });
+		await f.session.prompt("history ".repeat(100));
+		await f.session.prompt("another topic ".repeat(100));
+		const order: string[] = [];
+		f.session.subscribe((event) => {
+			if (event.type === "compaction_start" || event.type === "compaction_end") order.push(event.type);
+		});
+		const stream = f.session.agent.streamFunction;
+		f.session.agent.streamFunction = (selected, context, options) => {
+			const summary = JSON.stringify(context.messages[0]).includes("context summarization assistant");
+			if (!summary) order.push("request");
+			return stream(selected, context, options);
+		};
+		const input = `accepted input ${"x".repeat(420_000)}`;
+		await f.session.prompt(input);
+		expect(order).toEqual(["compaction_start", "compaction_end", "request"]);
+		expect(JSON.stringify(f.requests.at(-1)).split(input)).toHaveLength(2);
+	});
+
+	it("exposes the selected model to manual compaction extensions with auto compaction off", async () => {
+		const models: Array<Model<string> | undefined> = [];
+		const f = await fixture({
+			name: "observe-compaction-model",
+			factory: (pi) => {
+				pi.on("session_before_compact", (event) => {
+					models.push(event.model);
+				});
+			},
+		});
+		f.session.settingsManager.applyOverrides({ compaction: { enabled: false, keepRecentTokens: 50 } });
+		await f.session.prompt("first topic ".repeat(100));
+		await f.session.prompt("second topic ".repeat(100));
+		expect(models).toEqual([]);
+		await f.session.compact();
+		expect(models).toEqual([expect.objectContaining({ provider: model.provider, id: model.id })]);
+		expect(f.session.sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+	});
+
 	it("delivers shutdown while the extension context is still valid", async () => {
 		const shutdown: boolean[] = [];
 		const f = await fixture({
@@ -1114,7 +1440,7 @@ describe("SDK 1.4 real offline run lifecycle", () => {
 	});
 });
 
-describe("SDK 1.4 real offline tools", () => {
+describe("SDK real offline tools", () => {
 	it.each([false, true])(
 		"MCP read-only calls bypass confirmation; unannotated calls require it: allow=%s",
 		async (allow) => {
@@ -1241,5 +1567,63 @@ describe("SDK 1.4 real offline tools", () => {
 		expect(confirm).toHaveBeenCalledTimes(3);
 		expect(confirm.mock.calls[2]?.[0]).toContain("write");
 		expect(existsSync(join(f.cwd, "permissions.json"))).toBe(false);
+	});
+});
+
+describe("同批投递", () => {
+	it("同一批排队消息在同一个边界一起进入同一次模型请求", async () => {
+		const f = await fixture(() => []);
+		const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+		backends.push(backend);
+		(backend as unknown as { registry: SessionRegistry }).registry.add({
+			session: f.session,
+			cwd: f.cwd,
+			unsubscribe: () => {},
+			gate: { dispose: () => {} },
+			dialogs: { dispose: () => {} },
+			modeRef: { current: "default" },
+		} as RegisteredSession);
+		// wireSession 在真实会话上做的是同一件事：两条队列都按“一次取全部”排水
+		f.session.agent.followUpMode = "all";
+		f.session.agent.steeringMode = "all";
+		const stream = f.session.agent.streamFunction;
+		let enter!: () => void, release!: () => void;
+		const entering = new Promise<void>((resolve) => {
+			enter = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let first = true;
+		f.session.agent.streamFunction = async (...args) => {
+			if (first) {
+				first = false;
+				enter();
+				await gate;
+			}
+			return stream(...args);
+		};
+		const settled = new Promise<void>((resolve) => {
+			const off = f.session.subscribe((event) => {
+				if (event.type === "agent_settled") {
+					off();
+					resolve();
+				}
+			});
+		});
+		await backend.prompt(f.session.sessionId, "first");
+		await entering;
+		await backend.prompt(f.session.sessionId, "second");
+		await backend.prompt(f.session.sessionId, "third");
+		await backend.prompt(f.session.sessionId, "fourth");
+		release();
+		await settled;
+		const texts = (request: unknown) =>
+			(request as { role: string; content: { type: string; text?: string }[] }[])
+				.filter((message) => message.role === "user")
+				.flatMap((message) => message.content.filter((block) => block.type === "text").map((b) => b.text));
+		// 首轮一次 + 三条排队合批一次，而不是每条各起一轮
+		expect(f.requests).toHaveLength(2);
+		expect(texts(f.requests[1]).slice(-3)).toEqual(["second", "third", "fourth"]);
 	});
 });

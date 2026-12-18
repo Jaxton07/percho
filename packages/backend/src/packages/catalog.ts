@@ -1,4 +1,4 @@
-import type { CatalogPackage, CatalogSearchResult } from "@percho/shared";
+import type { LegacyCatalogPackage, LegacyCatalogSearchResult } from "@percho/shared";
 import { createLogger } from "../log";
 
 const log = createLogger("package-catalog");
@@ -29,7 +29,7 @@ function pick(html: string, pattern: RegExp): string {
 }
 
 /** 解析单张卡片 <article data-package-card="true">…</article> */
-function parseCard(card: string): CatalogPackage | null {
+function parseCard(card: string): LegacyCatalogPackage | null {
 	const name = pick(card, /data-package-name="([^"]+)"/);
 	if (!name) return null;
 	const typesRaw = pick(card, /data-package-types="([^"]*)"/);
@@ -50,8 +50,8 @@ function parseCard(card: string): CatalogPackage | null {
 }
 
 /** 解析目录页 HTML：卡片列表 + 总数（"1-50 / 5472" 分页文案） */
-export function parseCatalogHtml(html: string): { packages: CatalogPackage[]; total: number } {
-	const packages: CatalogPackage[] = [];
+export function parseCatalogHtml(html: string): { packages: LegacyCatalogPackage[]; total: number } {
+	const packages: LegacyCatalogPackage[] = [];
 	const cardPattern = /<article[^>]*data-package-card="true"[\s\S]*?<\/article>/g;
 	for (const m of html.matchAll(cardPattern)) {
 		const pkg = parseCard(m[0]);
@@ -68,8 +68,8 @@ export interface CatalogQuery {
 	page?: number;
 }
 
-/** 抓取 pi.dev 社区包目录（服务端搜索/过滤/分页） */
-export async function fetchPackageCatalog(q: CatalogQuery): Promise<CatalogSearchResult> {
+/** 仅供旧版桌面端的环境 RPC：抓取 pi.dev 社区包目录（服务端搜索/过滤/分页）。 */
+export async function fetchPackageCatalog(q: CatalogQuery): Promise<LegacyCatalogSearchResult> {
 	const url = new URL(CATALOG_BASE);
 	const query = q.query?.trim();
 	if (query) url.searchParams.set("name", query);

@@ -1,7 +1,25 @@
-import type { SessionMeta } from "@percho/shared";
+import type { SessionCatalogPage, SessionMeta } from "@percho/shared";
+import { useT } from "../../i18n";
 import type { SidebarSession } from "../../lib/sidebar-groups";
+import { useDelayedCatalogActivity } from "../../lib/use-delayed-catalog-activity";
+import { useListShift } from "../../lib/use-list-shift";
 import type { MenuAnchor } from "../ui/place-menu";
 import { SessionRow } from "./SessionRow";
+
+export interface SidebarSessionPaging {
+	loading: boolean;
+	loadingStartedAt?: number;
+	scan?: SessionCatalogPage["scan"];
+	diagnostics?: SessionCatalogPage["diagnostics"];
+	error?: string;
+	hasContent?: boolean;
+	hasSnapshot?: boolean;
+	partial: boolean;
+	stale?: boolean;
+	offline?: boolean;
+	onConnect?: () => void;
+	onRetry: () => void;
+}
 
 /**
  * 分组的会话列表（日常与每个项目共用）：**只画调用方裁好的那一段**（`sessions` 已经是前 N 条）。
@@ -22,7 +40,11 @@ export function SidebarSessionList({
 	onShowMore,
 	onSelect,
 	onContextMenu,
+	paging,
+	expanded = true,
+	hideStatus = false,
 }: {
+	expanded?: boolean;
 	/** 当前应显示的会话（已由调用方按 `6 + 16 × 点击数` 裁剪，顺序不变） */
 	sessions: readonly SidebarSession[];
 	activeSessionId: string | null;
@@ -33,14 +55,42 @@ export function SidebarSessionList({
 	onShowMore: () => void;
 	onSelect: (session: SessionMeta) => void;
 	onContextMenu: (session: SessionMeta, anchor: MenuAnchor) => void;
+	paging?: SidebarSessionPaging;
+	/** 远端项目由项目行末尾的云承载状态，列表不再重复一行文字。 */
+	hideStatus?: boolean;
 }) {
-	if (sessions.length === 0) {
+	const t = useT();
+	const listRef = useListShift({ collapse: true, skip: sessions.length === 0 });
+	const status = !expanded
+		? undefined
+		: paging?.offline
+			? "offline"
+			: paging?.error
+				? "error"
+				: (paging?.diagnostics?.errors ?? 0) > 0
+					? "issues"
+					: paging?.partial
+						? "partial"
+						: paging?.loading
+							? "loading"
+							: paging?.scan
+								? "updating"
+								: undefined;
+	const progressStart = hideStatus
+		? undefined
+		: status === "updating"
+			? paging?.scan?.startedAt
+			: status === "loading"
+				? paging?.loadingStartedAt
+				: undefined;
+	const showProgress = useDelayedCatalogActivity(progressStart);
+	if (expanded && sessions.length === 0 && !hasMore && !status && !paging?.stale) {
 		return <p className="py-1 pl-[30px] text-ui-12 text-ink-faint">{emptyLabel}</p>;
 	}
 	return (
-		<div>
+		<div ref={listRef} className="relative">
 			{/* 可测试性只读属性（验收脚本按它定位列表并断言「这里没有自己的滚动」；纯属性，不影响视觉） */}
-			<div data-sidebar-session-list="">
+			<div data-sidebar-session-list="" aria-busy={expanded && (paging?.loading || status === "updating")}>
 				{sessions.map(({ session, pinned }) => (
 					<SessionRow
 						key={session.sessionId}
@@ -52,12 +102,51 @@ export function SidebarSessionList({
 					/>
 				))}
 			</div>
+			{/* 状态互斥，放在已有会话之后，连接/刷新状态变化不挤动缓存行。 */}
+			{!hideStatus && status === "offline" && (
+				<div role="status" className="flex items-center gap-2 py-1 pl-[30px] text-ui-12 text-ink-faint">
+					<span>{t("sidebar.catalogOffline")}</span>
+					{paging?.onConnect && (
+						<button type="button" className="hover:text-ink-2" onClick={paging.onConnect}>
+							{t("sidebar.catalogConnect")}
+						</button>
+					)}
+				</div>
+			)}
+			{!hideStatus && status === "error" && (
+				<button
+					type="button"
+					disabled={paging?.loading}
+					className="py-1 pl-[30px] text-ui-12 text-ink-faint enabled:hover:text-ink-2"
+					onClick={paging?.onRetry}
+				>
+					{t("sidebar.catalogRetry")}
+				</button>
+			)}
+			{!hideStatus && (status === "loading" || status === "updating") && showProgress && (
+				<p role="status" className="py-1 pl-[30px] text-ui-12 text-ink-faint">
+					{status === "updating" ? t("sidebar.catalogUpdating") : t("sidebar.catalogLoading")}
+				</p>
+			)}
+			{!hideStatus && (status === "partial" || status === "issues") && (
+				<button
+					type="button"
+					disabled={paging?.loading}
+					className="py-1 pl-[30px] text-ui-12 text-ink-faint enabled:hover:text-ink-2"
+					onClick={paging?.onRetry}
+				>
+					{status === "issues" ? t("sidebar.catalogIssues") : t("sidebar.catalogPartial")}
+				</button>
+			)}
 			{/* 幽灵文字按钮（左侧缩进与会话标题同为 30px），行高沿用 31px 保持纵向节奏；
 			    点击只增行、不动视口位置。放在列表容器**外面**：列表容器里只有会话行 */}
 			{hasMore && (
 				<button
 					type="button"
 					data-sidebar-show-more=""
+					data-shift-key="footer:more"
+					data-shift-layout-only=""
+					disabled={paging?.offline || paging?.loading}
 					className="flex h-[31px] w-full items-center rounded-[7px] pl-[30px] text-left text-ui-12 text-ink-faint transition-colors hover:bg-hover hover:text-ink-2 focus-visible:bg-hover focus-visible:text-ink-2"
 					onClick={onShowMore}
 				>

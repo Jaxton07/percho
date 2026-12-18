@@ -1,17 +1,76 @@
+import type { EnvironmentRef } from "@percho/shared";
+import { type RefObject, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
-import { useRemoteConnectionStore } from "../../stores/remote-connection";
+import {
+	isRemoteProjectReady,
+	type RemoteProjectEntry,
+	readyRemoteProjectStatuses,
+	useRemoteConnectionStore,
+} from "../../stores/remote-connection";
+import { useLocalSettingsStore } from "../../stores/settings";
+import { RemoteModal } from "../remote/RemoteModal";
+import { RemoteProjectPicker } from "../remote/RemoteProjectPicker";
 import { Button } from "../ui/Button";
 
 export function AddProjectDialog({
 	onClose,
 	onLocalProject,
+	returnFocusRef,
 }: {
 	onClose: () => void;
 	onLocalProject?: () => Promise<void>;
+	returnFocusRef: RefObject<HTMLElement | null>;
 }) {
 	const t = useT();
+	const store = useRemoteConnectionStore();
+	const [remoteEntry, setRemoteEntry] = useState<RemoteProjectEntry>();
+	const [choosingHost, setChoosingHost] = useState(false);
+	const [hostUnavailable, setHostUnavailable] = useState(false);
+	useEffect(() => () => remoteEntry?.cancelValidation(), [remoteEntry]);
+
+	const openHost = (environment: Extract<EnvironmentRef, { kind: "ssh" }>) => {
+		const latest = useRemoteConnectionStore.getState();
+		if (isRemoteProjectReady(latest, environment)) {
+			try {
+				setRemoteEntry(latest.beginProjectEntry(environment.connectionId));
+				return;
+			} catch {
+				// The chosen attachment may have disappeared before the entry was captured.
+			}
+		}
+		setHostUnavailable(true);
+		setChoosingHost(true);
+	};
+
+	if (remoteEntry)
+		return <RemoteProjectPicker entry={remoteEntry} onClose={onClose} returnFocusRef={returnFocusRef} />;
+	if (choosingHost) {
+		const hosts = readyRemoteProjectStatuses(store);
+		return (
+			<RemoteModal
+				title={t("remote.directory.chooseHost")}
+				onClose={onClose}
+				returnFocusRef={returnFocusRef}
+				footer={<Button onClick={onClose}>{t("common.cancel")}</Button>}
+			>
+				<div className="mt-3 flex flex-col gap-2">
+					{hosts.map(({ environment, alias }) => (
+						<Button key={environment.connectionId} onClick={() => openHost(environment)}>
+							{alias ??
+								store.catalog.records.find((record) => record.connectionId === environment.connectionId)
+									?.alias ??
+								environment.connectionId}
+						</Button>
+					))}
+					{(hostUnavailable || hosts.length === 0) && (
+						<p role="alert">{t("remote.unavailableEnvironment")}</p>
+					)}
+				</div>
+			</RemoteModal>
+		);
+	}
 	return createPortal(
 		<div
 			role="dialog"
@@ -34,8 +93,13 @@ export function AddProjectDialog({
 					</Button>
 					<Button
 						onClick={() => {
-							onClose();
-							useRemoteConnectionStore.getState().setOpen(true);
+							const hosts = readyRemoteProjectStatuses(useRemoteConnectionStore.getState());
+							if (hosts.length > 1) setChoosingHost(true);
+							else if (hosts[0]) openHost(hosts[0].environment);
+							else {
+								onClose();
+								useLocalSettingsStore.getState().openRemoteManagement();
+							}
 						}}
 					>
 						{t("remote.remoteProject")}

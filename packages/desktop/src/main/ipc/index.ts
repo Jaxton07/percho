@@ -5,6 +5,7 @@ import { setEnvironmentUiAuthorization } from "../environment-ui-state";
 import type { LanObserverHandle } from "../lan";
 import { initializeNativeNotifications, nativeNotifications } from "../native-notifications";
 import { remoteConnectionManager } from "../remote-connection";
+import { logRendererRemoteDiagnostic } from "../remote-diagnostics";
 import { discoverSshAliases } from "../ssh-config";
 import { initializeTaskNotifications, observeTaskNotification } from "../task-notifications";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
@@ -54,30 +55,38 @@ export function registerIpc(
 	);
 	const authorizeRemote = () => trust.authorizeRemote();
 	setEnvironmentUiAuthorization(authorizeRemote);
-	remoteConnectionManager.startAutoConnect(authorizeRemote);
+	void remoteConnectionManager.startAutoConnect(authorizeRemote);
 	registerInvokeHandlers(REMOTE_CHANNELS, {
+		remoteReportDiagnostic: logRendererRemoteDiagnostic,
 		remoteListSshAliases: () => discoverSshAliases(),
 		remoteAuthGuide: ({ environment }) => remoteConnectionManager.authGuide(environment),
-		remoteStopService: () => remoteConnectionManager.stopService(),
-		remotePreflight: async ({ alias }) => {
+		remoteGetCatalog: () => remoteConnectionManager.getCatalog(),
+		remoteSetStartupAutoConnect: (command) => remoteConnectionManager.setStartupAutoConnect(command),
+		remoteAdd: (command) => remoteConnectionManager.add(command),
+		remoteResetCatalog: (command) => remoteConnectionManager.resetCatalog(command),
+		remoteStopService: (command) => remoteConnectionManager.stopService(command),
+		remotePreflight: (command) => {
 			trust.resetDecline();
-			await authorizeRemote();
-			return remoteConnectionManager.preflight(alias);
+			return remoteConnectionManager.preflight(command);
 		},
-		remoteForget: () => remoteConnectionManager.forget(),
+		remoteForget: (command) => remoteConnectionManager.forget(command),
 		remoteCheckOperation: ({ operationId }) => remoteConnectionManager.checkOperation(operationId),
 		remoteDismissOperation: ({ operationId }) => remoteConnectionManager.dismissOperation(operationId),
 		remoteGetStatus: () => remoteConnectionManager.getStatus(),
-		remoteDisconnect: () => remoteConnectionManager.disconnect(),
-		remoteInstall: ({ token }) => remoteConnectionManager.installAndConnect(token),
-		remotePrepareInstall: async ({ alias }) => {
+		remoteDisconnect: (command) => remoteConnectionManager.disconnect(command),
+		remoteInstall: (command) => remoteConnectionManager.installAndConnect(command),
+		remoteConfirmTarget: (command) => remoteConnectionManager.confirmTarget(command),
+		remotePrepareInstall: (command) => {
 			trust.resetDecline();
-			await authorizeRemote();
-			return remoteConnectionManager.prepareInstall(alias);
+			return remoteConnectionManager.prepareInstall(command);
 		},
-		remoteConnect: ({ alias }) => {
+		remoteConnect: (command) => {
 			trust.resetDecline();
-			return remoteConnectionManager.connect(alias);
+			return remoteConnectionManager.connect(command);
+		},
+		remoteReconnect: (command) => {
+			trust.resetDecline();
+			return remoteConnectionManager.reconnect(command);
 		},
 	});
 	registerSessionsIpc(backend);
@@ -98,6 +107,7 @@ export function registerIpc(
 			LOCAL_ENVIRONMENT,
 			{ sessionId, event, sequence: sequence ?? backend.getSessionEventSequence(sessionId) },
 			() => backend.getLoadedSessions().find((summary) => summary.meta.sessionId === sessionId)?.meta,
+			backend.isScheduledSessionRunning(sessionId),
 		);
 		sendToRenderer(IpcChannels.Event, {
 			sessionId,
@@ -119,5 +129,9 @@ export function registerIpc(
 	forward(backend.onMcpServersChanged.bind(backend), IpcChannels.McpServersChanged);
 	// 频道订阅快照变化（spec D1）：payload 自带 generation+revision，renderer 自行判新旧
 	forward(backend.onChannelSubscriptionsChanged.bind(backend), IpcChannels.ChannelSubscriptionsChanged);
+	forward(backend.onMemoryChanged.bind(backend), IpcChannels.MemoryChanged);
+	forward(backend.onScheduleChanged.bind(backend), IpcChannels.ScheduleChanged);
+	forward(backend.onChannelDataChanged.bind(backend), IpcChannels.ChannelDataChanged);
+	forward(backend.onSessionCatalogChanged.bind(backend), IpcChannels.SessionCatalogChanged);
 	forward(onUpdateState, IpcChannels.UpdateEvent);
 }

@@ -10,11 +10,13 @@ export default defineConfig({
 			rollupOptions: {
 				input: {
 					index: resolve(__dirname, "src/main/index.ts"),
+					"session-open-worker": resolve(__dirname, "../backend/src/session/session-open-worker.ts"),
 					"session-media-worker": resolve(__dirname, "../backend/src/session/media-maintenance-worker.ts"),
+					"session-catalog-worker": resolve(__dirname, "../backend/src/session/catalog-worker.ts"),
+					"channels-worker": resolve(__dirname, "../backend/src/tools/channels/worker.ts"),
 				},
 				output: {
-					entryFileNames: (chunk) =>
-						chunk.name === "session-media-worker" ? "session-media-worker.mjs" : "[name].js",
+					entryFileNames: (chunk) => (chunk.name.endsWith("-worker") ? "[name].mjs" : "[name].js"),
 				},
 				external: ["@earendil-works/pi-coding-agent"],
 			},

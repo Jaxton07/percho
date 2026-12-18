@@ -277,6 +277,24 @@ describe("Tier 2 stub 格式（三类模板逐字符锁定）", () => {
 		);
 	});
 
+	it("web_search 与 webfetch 同为 external：淘汰后保留首行并提示重新调用", () => {
+		const fetched = ["Sources:", ...Array.from({ length: 50 }, (_, i) => `- result ${i} qqqqq`)].join("\n");
+		const wire = [
+			ballast(20000),
+			userText("搜一下"),
+			assistantToolCall("c1", "web_search", { queries: ["x"] }),
+			toolResult("c1", "web_search", fetched),
+			userText("好的"),
+			assistantToolCall("c2", "read", { path: "/tmp/b.ts" }),
+			toolResult("c2", "read", readLines(40)),
+		];
+		const state = createEvapState();
+		const { messages } = evap(wire, state, windowFor(wire, 90));
+		expect(resultText(messages, 3)).toBe(
+			`[输出已淘汰：${(fetched.length / 1024).toFixed(1)}KB。首行：“Sources:”。可用相同参数重新调用获取]`,
+		);
+	});
+
 	it("edit/write：Tier 1 不动，Tier 2 大 diff 换尾 5 行 stub", () => {
 		const bigDiff = Array.from({ length: 100 }, (_, i) => `+ changed line ${i} ${"z".repeat(40)}`).join("\n");
 		const wire = [

@@ -7,13 +7,29 @@ export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
 	return (
 		<div className="agent-box">
 			{runs.map((run) => {
-				const state = ({ running: "run", queued: "", aborted: "", error: "bad", done: "ok" } as const)[
-					run.status
-				];
+				const state = (
+					{
+						running: "run",
+						waiting: "",
+						retrying: "run",
+						starting: "run",
+						cancelling: "run",
+						interrupted: "bad",
+						queued: "",
+						aborted: "",
+						error: "bad",
+						done: "ok",
+					} as const
+				)[run.status];
 				const statusLabel = t(
 					(
 						{
 							running: "subagent.running",
+							waiting: "subagent.waiting",
+							retrying: "subagent.retrying",
+							starting: "subagent.starting",
+							cancelling: "subagent.cancelling",
+							interrupted: "subagent.interrupted",
 							queued: "subagent.queued",
 							aborted: "subagent.aborted",
 							error: "subagent.failed",
@@ -28,9 +44,9 @@ export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
 							aria-label={statusLabel}
 							className={`pulse-dot sm ${state === "run" ? "violet" : state === "bad" ? "bad" : ""}`}
 						/>
-						<span className="agent-name">
-							{run.agent.charAt(0).toUpperCase() + run.agent.slice(1)}
-							{run.index != null ? ` #${run.index}` : ""}
+						<span className={`agent-name${run.title ? " has-title" : ""}`}>
+							{run.title ||
+								`${run.agent.charAt(0).toUpperCase() + run.agent.slice(1)}${run.index != null ? ` #${run.index}` : ""}`}
 						</span>
 						{run.task && <span className="agent-task">{run.task}</span>}
 					</div>

@@ -1,9 +1,12 @@
+import type { RemoteEventBoundary } from "./remote-runtime";
+
 /** Stable execution identity. Connection/instance epochs are transport state, never UI identity. */
 export type EnvironmentRef =
 	| { readonly kind: "local" }
 	| { readonly kind: "ssh"; readonly connectionId: string; readonly environmentId: string };
 
 export const LOCAL_ENVIRONMENT: EnvironmentRef = Object.freeze({ kind: "local" });
+export const REMOTE_DAILY_UNAVAILABLE = "REMOTE_DAILY_UNAVAILABLE";
 
 function identity(value: unknown): value is string {
 	if (typeof value !== "string" || value.length === 0 || value.length > 256) return false;
@@ -74,12 +77,23 @@ export interface EnvironmentInvocation {
 	readonly __perchoEnvironment: 1;
 	readonly environment: EnvironmentRef;
 	readonly args: unknown;
+	/** Attachment observed immediately before the preload dispatches a remote call. */
+	readonly remoteBoundary?: RemoteEventBoundary;
 }
 
 export function isEnvironmentInvocation(value: unknown): value is EnvironmentInvocation {
 	return !!value && typeof value === "object" && "__perchoEnvironment" in value;
 }
 
-export function environmentInvocation(environment: EnvironmentRef, args: unknown): EnvironmentInvocation {
-	return { __perchoEnvironment: 1, environment: environmentRef(environment), args };
+export function environmentInvocation(
+	environment: EnvironmentRef,
+	args: unknown,
+	remoteBoundary?: RemoteEventBoundary,
+): EnvironmentInvocation {
+	return {
+		__perchoEnvironment: 1,
+		environment: environmentRef(environment),
+		args,
+		...(remoteBoundary ? { remoteBoundary } : {}),
+	};
 }

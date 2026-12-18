@@ -12,10 +12,12 @@ import {
 	emptyTranscript,
 	reduceEvent,
 	removeOptimisticUserMessage,
+	removeSteeringUserMessage,
 	type SessionPhase,
 	type SessionTranscriptState,
 	type StreamingState,
 	type SubagentRunUi,
+	syncSteeringUserMessages,
 	type UIMessage,
 	type UIToolCall,
 } from "@percho/shared";
@@ -31,6 +33,8 @@ export type PermissionRequest = SharedPermissionRequest;
 export interface SessionEntry extends SessionTranscriptState {
 	/** 同SID的全量/分页基线replace也必须重置视图窗口。 */
 	baselineRevision?: number;
+	/** 待确认的重试，仅用于 IPC 拒绝时安全恢复原卡。 */
+	retryReservation?: { card: UIMessage; index: number };
 	/** 最近一次基线读取失败；成功安装后清除。 */
 	historyLoadError?: string;
 	/** 本地历史页请求状态，不属于服务端活动态。 */
@@ -43,6 +47,26 @@ export interface SessionEntry extends SessionTranscriptState {
 }
 
 const EMPTY_ENTRY: SessionEntry = { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] };
+
+/** 基线仍包含同一失败时保留本地预留；真实运行中的基线则以服务端为准。 */
+export function preserveErrorRetry(previous: SessionEntry | undefined, baseline: SessionEntry): SessionEntry {
+	const reservation = previous?.retryReservation;
+	if (!reservation || baseline.agentActive || baseline.streaming || baseline.phase === "streaming")
+		return baseline;
+	const target = reservation.card.kind === "error" ? reservation.card.error.retryTarget : undefined;
+	if (!target) return baseline;
+	const index = baseline.messages.findIndex((message) => {
+		const ref = message.kind === "error" ? message.error.retryTarget : undefined;
+		return ref?.timestamp === target.timestamp && ref.entryId === target.entryId;
+	});
+	if (index < 0) return baseline;
+	return {
+		...baseline,
+		messages: baseline.messages.filter((_, i) => i !== index),
+		agentActive: true,
+		retryReservation: { ...reservation, index },
+	};
+}
 
 export function setSessionHistoryLoadError(sessionId: string, error: unknown): void {
 	useTranscriptStore.setState((state) => ({
@@ -65,6 +89,8 @@ interface TranscriptStore {
 	applyEvent: (sessionId: string, event: SessionEvent, opts?: { isActiveViewing?: boolean }) => void;
 	/** 乐观置 agent 运行状态（发送消息后立即置 true，失败/结束后置 false 修正） */
 	markAgentActive: (sessionId: string, active: boolean) => void;
+	beginErrorRetry: (sessionId: string, card: UIMessage) => void;
+	rollbackErrorRetry: (sessionId: string, card: UIMessage) => void;
 	/** 发送瞬间插入乐观用户气泡（返回本地 id，供发送失败时撤回；详见 shared/transcript/pending-user.ts） */
 	appendOptimisticUser: (
 		sessionId: string,
@@ -72,6 +98,8 @@ interface TranscriptStore {
 	) => string;
 	/** 发送失败撤回乐观气泡（已认领的不动） */
 	removeOptimisticUser: (sessionId: string, id: string) => void;
+	/** 撤回引导：移除对应的“引导中”气泡 */
+	removeSteeringUser: (sessionId: string, itemId: string) => void;
 	/** 清除完成未读标记（切到该会话/回到 chat 视图时调用） */
 	markCompletionSeen: (sessionId: string) => void;
 	addPermission: (sessionId: string, req: PermissionRequest) => void;
@@ -85,8 +113,6 @@ interface TranscriptStore {
 	resetSession: (sessionId: string) => void;
 	/** 打开历史会话时回放已有消息（不触发 reducer 事件流） */
 	loadHistory: (sessionId: string, messages: UIMessage[]) => void;
-	/** 直接设置排队中的 followUp（打开/切换会话时从 backend 拉初始值；运行中由 queue_update 事件驱动） */
-	setFollowUpQueue: (sessionId: string, queue: string[]) => void;
 	/** 打开会话时从 backend 恢复任务列表（compaction 后 UI 面板数据源；仅写 todos，不动消息） */
 	loadTodos: (sessionId: string, todos: TodoItem[]) => void;
 }
@@ -103,11 +129,13 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			let unseenCompletion = prev.unseenCompletion;
 			if (next.agentActive) unseenCompletion = false;
 			else if (prev.agentActive && !opts?.isActiveViewing) unseenCompletion = true;
+			if (current && next === prev && unseenCompletion === prev.unseenCompletion) return state;
 			return {
 				bySession: {
 					...state.bySession,
 					[sessionId]: {
 						...next,
+						retryReservation: event.type === "agent_start" ? undefined : current?.retryReservation,
 						unseenCompletion,
 						pendingPermissions: current?.pendingPermissions ?? [],
 						pendingDialogs: current?.pendingDialogs ?? [],
@@ -134,6 +162,47 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			};
 		});
 	},
+	beginErrorRetry: (sessionId, card) => {
+		set((state) => {
+			const current = state.bySession[sessionId];
+			if (!current) return state;
+			const index = current.messages.indexOf(card);
+			if (index < 0) return state;
+			const messages = current.messages.filter((message) => message !== card);
+			return {
+				bySession: {
+					...state.bySession,
+					[sessionId]: {
+						...current,
+						messages,
+						agentActive: true,
+						unseenCompletion: false,
+						retryReservation: { card, index },
+					},
+				},
+			};
+		});
+	},
+	rollbackErrorRetry: (sessionId, card) => {
+		set((state) => {
+			const current = state.bySession[sessionId];
+			const reservation = current?.retryReservation;
+			if (!current || reservation?.card !== card) return state;
+			const messages = [...current.messages];
+			messages.splice(reservation.index, 0, card);
+			return {
+				bySession: {
+					...state.bySession,
+					[sessionId]: {
+						...current,
+						messages,
+						agentActive: false,
+						retryReservation: undefined,
+					},
+				},
+			};
+		});
+	},
 	appendOptimisticUser: (sessionId, input) => {
 		useSessionViewStore.getState().ensure(sessionId);
 		let id = "";
@@ -151,6 +220,15 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			const current = state.bySession[sessionId];
 			if (!current) return state;
 			const next = removeOptimisticUserMessage(current, id);
+			if (next === current) return state;
+			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
+		});
+	},
+	removeSteeringUser: (sessionId, itemId) => {
+		set((state) => {
+			const current = state.bySession[sessionId];
+			if (!current) return state;
+			const next = removeSteeringUserMessage(current, itemId);
 			if (next === current) return state;
 			return { bySession: { ...state.bySession, [sessionId]: { ...current, ...next } } };
 		});
@@ -265,12 +343,19 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 		set((state) => {
 			const current = state.bySession[sessionId];
 			const notices =
-				current?.messages.filter((message) => message.kind === "system" && !message.compact) ?? [];
+				current?.messages.filter(
+					(message) => message.kind === "system" && !message.compact && !message.channelWake,
+				) ?? [];
+			const rebuilt = syncSteeringUserMessages({
+				...(current ?? emptyTranscript()),
+				messages: [...notices, ...messages],
+				pendingMessages: current?.pendingMessages ?? [],
+			});
 			return {
 				bySession: {
 					...state.bySession,
-					[sessionId]: {
-						messages: [...notices, ...messages],
+					[sessionId]: preserveErrorRetry(current, {
+						messages: rebuilt.messages,
 						baselineRevision: (current?.baselineRevision ?? 0) + 1,
 						streaming: null,
 						phase: "idle",
@@ -279,7 +364,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						compacting: false,
 						compactionPause: current?.compactionPause ?? null,
 						summarizationRetry: null,
-						followUpQueue: current?.followUpQueue ?? [],
+						pendingMessages: current?.pendingMessages ?? [],
 						// loadHistory 只换消息流（backend 回放会话树完整分支），todo 列表保留
 						todos: current?.todos ?? [],
 						// 错误卡派生自消息流本身，pending 状态不穿越回放
@@ -288,21 +373,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						pendingPermissions: current?.pendingPermissions ?? [],
 						pendingDialogs: current?.pendingDialogs ?? [],
 						extensionPrefillSource: current?.extensionPrefillSource,
-					},
-				},
-			};
-		});
-	},
-	setFollowUpQueue: (sessionId, queue) => {
-		set((state) => {
-			const current = state.bySession[sessionId];
-			return {
-				bySession: {
-					...state.bySession,
-					[sessionId]: {
-						...(current ?? { ...EMPTY_ENTRY }),
-						followUpQueue: queue,
-					},
+					}),
 				},
 			};
 		});

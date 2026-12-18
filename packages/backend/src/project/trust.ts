@@ -49,12 +49,13 @@ export interface ResolveTrustOptions {
 /**
  * 项目信任决策链，对齐 pi 的 resolveProjectTrusted（SDK 未导出，core/project-trust.js:17-58）。
  * 差异：CLI 支持 --approve 覆盖与扩展 project_trust 事件投票，桌面端无此两者。
+ * 桌面端的已存明确拒绝始终优先，包括空目录，不能因暂时无配置就让后台重开视为已信任。
  */
 export async function resolveProjectTrust(options: ResolveTrustOptions): Promise<boolean> {
 	const { cwd, trustStore, defaultProjectTrust, askUser } = options;
-	if (!hasTrustRequiringProjectResources(cwd)) return true;
 	const decision = trustStore.get(cwd);
 	if (decision !== null) return decision;
+	if (!hasTrustRequiringProjectResources(cwd)) return true;
 	switch (defaultProjectTrust) {
 		case "always":
 			return true;

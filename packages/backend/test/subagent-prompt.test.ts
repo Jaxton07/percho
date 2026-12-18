@@ -2,11 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-	READ_ONLY_GIT_COMMANDS,
-	subagentBoundaryViolation,
-	subagentPermissionMode,
-} from "../src/tools/subagent/policy";
+import { subagentBoundaryViolation, subagentPermissionMode } from "../src/tools/subagent/policy";
 import { describeBoundaries } from "../src/tools/subagent/prompt";
 
 describe("边界提示与执行同源", () => {
@@ -21,16 +17,17 @@ describe("边界提示与执行同源", () => {
 			expect(subagentBoundaryViolation(policy, "write", path, "/project")).toBeTruthy();
 		expect(subagentBoundaryViolation(policy, "write", `${root}-other/auth.json`, "/project")).toBeUndefined();
 	});
-	it("逐项只读 git 放行、deny 拒绝，收紧配置同步反映到文本", () => {
+	it("本地 Git 放行、push 与 deny 拒绝，提示同步说明共享目录约束", () => {
 		const policy = { agentDir: "/percho-state", deny: ["bash: npm publish*", "webfetch"] };
 		const text = describeBoundaries(policy);
 		expect(subagentBoundaryViolation(policy, "bash", '/bin/bash -c "git push"', "/project")).toBeTruthy();
-		expect(subagentBoundaryViolation(policy, "bash", "git status --git-dir=x", "/project")).toBeTruthy();
+		expect(subagentBoundaryViolation(policy, "bash", "git -C /project push", "/project")).toBeTruthy();
 		expect(subagentBoundaryViolation(policy, "bash", 'git status && echo "-C"', "/project")).toBeUndefined();
-		for (const name of READ_ONLY_GIT_COMMANDS) {
-			expect(text).toContain(name);
-			expect(subagentBoundaryViolation(policy, "bash", `git ${name}`, "/project")).toBeUndefined();
+		for (const command of ["git status", "git add file.txt", "git commit -m local"]) {
+			expect(subagentBoundaryViolation(policy, "bash", command, "/project")).toBeUndefined();
 		}
+		expect(text).toContain("local operations are allowed");
+		expect(text).toContain("Shared branch changes belong to the parent");
 		for (const [tool, command] of [
 			["bash", "npm publish"],
 			["webfetch", null],

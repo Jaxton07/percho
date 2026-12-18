@@ -1,5 +1,6 @@
-import type { SessionMeta } from "@percho/shared";
+import { environmentEntityKey, type SessionMeta } from "@percho/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { rememberDailyDirectory } from "../lib/daily";
 
 /** window.pi 的 mock：工作区 store 经 getPi() 访问，测试环境无 preload 注入 */
 type SaveUiStatePayload = { state: { sessionWorkspace: { files: string[]; activeFile: string | null } } };
@@ -185,6 +186,48 @@ describe("纯函数", () => {
 	});
 
 	describe("resolveWorkspaceSessions（读侧展示集）", () => {
+		it("hides retired remote members without removing or reordering the persisted workspace", () => {
+			const environment = {
+				kind: "ssh",
+				connectionId: "retired-workspace",
+				environmentId: "runtime",
+			} as const;
+			const key = (path: string) => environmentEntityKey(environment, path);
+			rememberDailyDirectory(key("/agent/daily"));
+			const history = [
+				{
+					sessionId: "local",
+					sessionFile: "/local.jsonl",
+					cwd: "/agent/daily",
+					createdAt: 1,
+					active: false,
+					messageCount: 1,
+				},
+				{
+					sessionId: key("old"),
+					sessionFile: key("/old.jsonl"),
+					cwd: key("/agent/daily"),
+					createdAt: 1,
+					active: false,
+					messageCount: 1,
+				},
+				{
+					sessionId: key("normal"),
+					sessionFile: key("/normal.jsonl"),
+					cwd: key("/work/daily"),
+					createdAt: 1,
+					active: false,
+					messageCount: 1,
+				},
+			] satisfies SessionMeta[];
+			const members = history.map((meta) => ({ sessionId: meta.sessionId, file: meta.sessionFile }));
+			const before = [...members];
+			expect(resolveWorkspaceSessions(members, [], history).map((meta) => meta.sessionId)).toEqual([
+				"local",
+				key("normal"),
+			]);
+			expect(members).toEqual(before);
+		});
 		const meta = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({
 			sessionId: id,
 			sessionFile: `/${id}.jsonl`,

@@ -19,6 +19,8 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { createCheckpoint } from "./performance/checkpoint.mjs";
+import { suiteRoot } from "./performance/paths.mjs";
 import { connect } from "./session-rendering-cdp.mjs";
 import { renderingFixture, renderingSession } from "./session-rendering-fixture.mjs";
 import { measureInteractions } from "./session-rendering-interactions.mjs";
@@ -26,8 +28,9 @@ import { installResourceProbe, readResources, removeResourceProbe } from "./sess
 import { verifyDiffViewState } from "./session-rendering-view-state.mjs";
 
 const repo = resolve(import.meta.dirname, ".."),
-	root = resolve(repo, ".local/tmp/session-rendering-baseline");
+	root = suiteRoot(repo, "rendering", ".local/tmp/session-rendering-baseline", "PERCHO_RENDERING_ROOT");
 await mkdir(root, { recursive: true });
+await mkdir(resolve(root, "project"), { recursive: true, mode: 0o700 });
 assert.equal(await realpath(root), root, "No symlink diagnostic root");
 for (const path of [root, resolve(root, "agent")]) {
 	assert.equal(await realpath(path), path, "No symlink diagnostic directory");
@@ -44,16 +47,19 @@ const viewOnly = process.argv.includes("--view-only");
 const resources = process.argv.includes("--resources");
 const host = resolve(root, after ? "frozen-after-host" : "frozen-host");
 const moduleFile = production
-	? JSON.parse(
+	? (process.env.PERCHO_RENDERING_MODULE ??
+		JSON.parse(
 			await readFile(
 				resolve(root, after ? "production-module-after.json" : "production-module.json"),
 				"utf8",
 			),
-		).file
+		).file)
 	: null;
-if (production) assert((await realpath(moduleFile)).startsWith(host + "/"));
+if (production)
+	assert((await realpath(moduleFile)).startsWith(`${process.env.PERCHO_RENDERING_MODULE ? root : host}/`));
 const toolCount = smoke || short ? 80 : 2600;
 assert.match(label, /^[a-z-]+$/);
+const checkpoint = createCheckpoint(resolve(root, `${label}-checkpoint.json`));
 await build({
 	stdin: {
 		contents: 'export { IpcChannels } from "./packages/shared/src/ipc-channels.ts";',
@@ -68,8 +74,8 @@ await build({
 const { IpcChannels } = await import(pathToFileURL(resolve(root, "contract.mjs")));
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-const renderer = await connect(9244),
-	main = await connect(9245);
+const renderer = await connect(Number(process.env.PERCHO_CDP_PORT ?? 9244)),
+	main = await connect(Number(process.env.PERCHO_INSPECT_PORT ?? 9245));
 let owned = false;
 const samples = [];
 try {
@@ -78,13 +84,14 @@ try {
 	);
 	assert.equal(identity.agent, resolve(root, "agent"));
 	assert.equal(identity.userData, resolve(root, "user-data-dev"));
-	if (process.env.PERCHO_RENDERING_OWNER_PID)
+	if (process.env.PERCHO_RENDERING_PID ?? process.env.PERCHO_RENDERING_OWNER_PID)
 		assert.equal(
 			identity.pid,
-			Number(process.env.PERCHO_RENDERING_OWNER_PID),
+			Number(process.env.PERCHO_RENDERING_PID ?? process.env.PERCHO_RENDERING_OWNER_PID),
 			"CDP does not belong to the launched child",
 		);
-	if (production) assert.equal(identity.appPath, host);
+	if (production)
+		assert.equal(identity.appPath, process.env.PERCHO_RENDERING_MODULE ? resolve(root, "host") : host);
 	owned = true;
 	await renderer.send("Emulation.setFocusEmulationEnabled", { enabled: true });
 	await renderer.send("Performance.enable");
@@ -104,11 +111,12 @@ try {
 		await pause(100);
 	}
 	await renderer.eval(`(async()=>{
-		const [{useSessionsStore:sessions},{useTranscriptStore:transcripts},{useUiStore:ui},{useUiPreferencesStore:prefs},core,{getExecutionApi}]=await ${production ? `import(${JSON.stringify(pathToFileURL(moduleFile).href)}).then(m=>[{useSessionsStore:m.diagSessions},{useTranscriptStore:m.diagTranscripts},{useUiStore:m.diagUi},{useUiPreferencesStore:m.diagPrefs},{emptyTranscript:m.diagEmpty,reduceEvent:m.diagReduce,views:m.diagViews},{getExecutionApi:m.diagApi}])` : `Promise.all([import('/src/stores/sessions.ts'),import('/src/stores/transcript.ts'),import('/src/stores/ui.ts'),import('/src/stores/ui-preferences.ts'),import('/@fs${repo}/packages/shared/src/transcript/index.ts'),import('/src/environment-api.ts')])`};
-		window.__renderDiag={sessions,transcripts,ui,prefs,core,getExecutionApi};
+		const [{useSessionsStore:sessions},{useTranscriptStore:transcripts},{useUiStore:ui},{useUiPreferencesStore:prefs},core,{getExecutionApi}]=await ${production ? `import(${JSON.stringify(pathToFileURL(moduleFile).href)}).then(m=>[{useSessionsStore:m.diagSessions},{useTranscriptStore:m.diagTranscripts},{useUiStore:m.diagUi},{useUiPreferencesStore:m.diagPrefs},{emptyTranscript:m.diagEmpty,reduceEvent:m.diagReduce,views:m.diagViews,i18n:m.diagI18n},{getExecutionApi:m.diagApi}])` : `Promise.all([import('/src/stores/sessions.ts'),import('/src/stores/transcript.ts'),import('/src/stores/ui.ts'),import('/src/stores/ui-preferences.ts'),import('/@fs${repo}/packages/shared/src/transcript/index.ts'),import('/src/environment-api.ts')])`};
+		const historyReady=${production ? ` (await import(${JSON.stringify(pathToFileURL(moduleFile).href)})).diagHistoryReady` : `(await import('/src/stores/session-history.ts')).isHistoryReady`};
+		window.__renderDiag={sessions,transcripts,ui,prefs,core,getExecutionApi,historyReady};
 		window.__renderDiag.received=0;
 		window.__renderDiag.off=window.pi.forEnvironment({kind:'local'}).onEvent(()=>{window.__renderDiag.received++});
-		prefs.setState({centerOrbEnabled:true,sidebarCollapsed:false});
+		prefs.setState({sidebarCollapsed:false});
 		window.resizeTo(1280,900);
 	})()`);
 	const events = renderingFixture(toolCount);
@@ -119,7 +127,13 @@ try {
 		`(()=>{const d=window.__renderDiag; d.events=${JSON.stringify(events)}; d.expected=d.events.reduce(d.core.reduceEvent,d.core.emptyTranscript());d.summary=s=>({messages:s.messages.length,tools:s.messages.flatMap(m=>m.tools??[]).map(t=>[t.id,t.name,t.args.length,t.output.length,t.state]),compactions:s.messages.filter(m=>m.compact?.status==='done').length,active:s.agentActive,streaming:!!s.streaming}); return d.summary(d.expected);})()`,
 	);
 	assert.equal(expected.tools.length, toolCount);
-	const snapshot = async (stage, round) => {
+	const snapshot = async (stage, round, timing) => {
+		// Timing stops before observer RPCs and checkpoint I/O. Persist it even if those probes fail.
+		const timedSample = timing ? { stage, round, ...timing } : null;
+		if (timedSample) {
+			samples.push(timedSample);
+			await checkpoint.save({ label, samples });
+		}
 		const processes = await main.eval(
 			"process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')('electron').app.getAppMetrics().map(p=>({type:p.type,memory:p.memory}))",
 		);
@@ -128,7 +142,7 @@ try {
 		const state = await renderer.eval(
 			`(()=>{const d=window.__renderDiag,s=d.transcripts.getState().bySession[d.sid]??d.core.emptyTranscript();return {messages:s.messages.length,tools:s.messages.reduce((n,m)=>n+(m.tools?.length??0),0),elements:document.querySelectorAll('*').length,diffLines:document.querySelectorAll('.diff-line').length,toolCards:document.querySelectorAll("details[class*='group/dets']").length,frames:d.frames.splice(0),longTasks:d.longTasks.splice(0),inputs:d.inputs.splice(0),dpr:devicePixelRatio,width:innerWidth,height:innerHeight,hidden:document.hidden};})()`,
 		);
-		samples.push({
+		const sample = {
 			stage,
 			round,
 			...state,
@@ -148,10 +162,10 @@ try {
 					.map((m) => [m.name, m.value]),
 			),
 			processes,
-		});
-		await writeFile(resolve(root, `${label}-checkpoint.json`), JSON.stringify({ label, samples }, null, 2), {
-			mode: 0o600,
-		});
+		};
+		if (timedSample) Object.assign(timedSample, sample);
+		else samples.push(sample);
+		await checkpoint.save({ label, samples });
 		console.log(
 			JSON.stringify({
 				stage,
@@ -165,9 +179,22 @@ try {
 		return samples.at(-1);
 	};
 	for (let round = 0; round < (interactionsOnly || viewOnly ? 0 : smoke ? 1 : 3); round++) {
-		const sid = await renderer.eval(
-			`(async()=>{const d=__renderDiag;d.meta=await d.getExecutionApi({kind:"local"}).createSession({options:{cwd:${JSON.stringify(resolve(root, "project"))}}});return d.meta.sessionId})()`,
+		await renderer.eval(
+			`(()=>{const d=__renderDiag;d.pendingCreate=null;d.getExecutionApi({kind:'local'}).createSession({options:{cwd:${JSON.stringify(resolve(root, "project"))}}}).then(meta=>{d.meta=meta;d.pendingCreate={sid:meta.sessionId}},error=>d.pendingCreate={error:String(error)});return true})()`,
 		);
+		let created;
+		const createUntil = Date.now() + 30000;
+		while (Date.now() < createUntil) {
+			created = await renderer.eval("__renderDiag.pendingCreate");
+			if (created) break;
+			if (process.env.PERCHO_PERF_RUN_DIR)
+				await renderer.eval(
+					"(()=>{const b=[...document.querySelectorAll('[role=dialog][aria-modal=true] button:enabled')].find(b=>['不信任','Do not trust'].includes(b.textContent?.trim()));b?.click();return !!b})()",
+				);
+			await pause(50);
+		}
+		assert(created && !created.error, created?.error ?? "Isolated session creation timed out");
+		const sid = created.sid;
 		await renderer.eval(
 			`(()=>{const d=window.__renderDiag;d.observer?.disconnect();cancelAnimationFrame(d.raf);clearInterval(d.interact);d.sid=${JSON.stringify(sid)};d.transcripts.getState().resetSession(d.sid);d.sessions.setState({sessions:[d.meta],activeSessionId:d.sid,newSessionDraft:null});d.frames=[];d.longTasks=[];d.inputs=[];d.last=0;d.observer=new PerformanceObserver(list=>{for(const e of list.getEntries())d.longTasks.push(e.duration)});d.observer.observe({entryTypes:['longtask']});const tick=t=>{if(d.last)d.frames.push(t-d.last);d.last=t;d.raf=requestAnimationFrame(tick)};d.raf=requestAnimationFrame(tick);})()`,
 		);
@@ -210,7 +237,9 @@ try {
 							"window.__renderDiag.prefs.setState({sidebarCollapsed:!window.__renderDiag.prefs.getState().sidebarCollapsed})",
 						),
 					);
-				await renderer.eval("document.querySelector('[contenteditable=true]')?.focus()");
+				const initialText = await renderer.eval(
+					`(()=>{const page=document.querySelector('[data-session-page]');if(page?.dataset.sessionId!==__renderDiag.sid)throw Error('Wrong session page');const editor=page.querySelector('.composer-editor[contenteditable=true]');editor.focus();if(document.activeElement!==editor)throw Error('Composer did not receive focus');return editor.textContent})()`,
+				);
 				for (let input = 0; input < (after ? 10 : 1); input++) {
 					const start = performance.now();
 					await renderer.send("Input.insertText", { text: "probe" });
@@ -218,6 +247,13 @@ try {
 					await renderer.eval(`window.__renderDiag.inputs.push(${performance.now() - start})`);
 					if (after) await pause(100);
 				}
+				assert.equal(
+					await renderer.eval(
+						"document.querySelector('[data-session-page] .composer-editor[contenteditable=true]')?.textContent",
+					),
+					initialText + "probe".repeat(after ? 10 : 1),
+					"Input samples must edit the active session's composer",
+				);
 				await pause(Math.max(0, 3300 - (performance.now() - stageStart)));
 				await snapshot(`steady-50-${part}`, round);
 			}
@@ -239,8 +275,7 @@ try {
 		await renderer.eval(
 			"(()=>{const d=__renderDiag;d.transcripts.getState().loadHistory(d.sid,d.expected.messages);d.sessions.setState({activeSessionId:d.sid,newSessionDraft:null});return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))})()",
 		);
-		await snapshot("local-history-mount", round);
-		samples.at(-1).mountRoundTripMs = performance.now() - start;
+		await snapshot("local-history-mount", round, { mountRoundTripMs: performance.now() - start });
 		await renderer.eval(
 			"(async()=>{const d=__renderDiag;d.sessions.getState().activateNewSessionDraft();await d.sessions.getState().closeSession(d.sid);})()",
 		);
@@ -252,10 +287,9 @@ try {
 		);
 		const start = performance.now();
 		await renderer.eval(
-			`(async()=>{const d=__renderDiag;const result=await d.sessions.getState().openFromHistory(${JSON.stringify(historyFile)});if(!result.ok)throw new Error('Synthetic history open failed');d.sid=result.meta.sessionId;return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))})()`,
+			`(async()=>{const d=__renderDiag;const result=await d.sessions.getState().openFromHistory(${JSON.stringify(historyFile)});if(!result.ok||!result.latest)throw new Error('Synthetic history open failed');d.sid=result.meta.sessionId;const until=performance.now()+15000;while(!d.historyReady(d.sid)||document.querySelector('[data-session-page]')?.dataset.sessionId!==d.sid||!document.querySelector('[data-session-page] [data-chat-row-key]')){if(performance.now()>until)throw Error('Active history did not render');await new Promise(r=>setTimeout(r,20))}return new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))})()`,
 		);
-		await snapshot("backend-history-open", round);
-		samples.at(-1).openRoundTripMs = performance.now() - start;
+		await snapshot("backend-history-open", round, { openRoundTripMs: performance.now() - start });
 		if (resources) await installResourceProbe(renderer);
 		if (viewOnly) {
 			await renderer.eval(

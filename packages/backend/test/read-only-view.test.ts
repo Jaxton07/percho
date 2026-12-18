@@ -192,7 +192,7 @@ describe("只读检视不是第二个SDK会话", () => {
 		await writeFile(file, rows.join("\n"));
 		const before = await readFile(file);
 		const { backend: b, modelRuntimeFactory } = backend(),
-			handlers = createExecutionHandlers(b, { allowInteractiveAuth: false });
+			handlers = createExecutionHandlers(b);
 		await b.openSession(file);
 		const full = await handlers.getSessionBaseline({ sessionId: "child", imageMode: "references" });
 		expect(full.transcript.history).toBeUndefined();
@@ -225,7 +225,7 @@ describe("只读检视不是第二个SDK会话", () => {
 	});
 	it("生产handler与分块协议传递引用基线和单图原字节，不接受路径式读取", async () => {
 		const { backend: b } = backend(),
-			handlers = createExecutionHandlers(b, { allowInteractiveAuth: false });
+			handlers = createExecutionHandlers(b);
 		const requests = new PassThrough(),
 			responses = new PassThrough(),
 			writer = new RuntimeWriter(responses);
@@ -483,7 +483,9 @@ describe("只读检视不是第二个SDK会话", () => {
 			expect(baseline.transcript.streaming?.tools.find((tool) => tool.id === "live-call")?.state).toBe(
 				"running",
 			);
-			expect(baseline.transcript.followUpQueue).toEqual(["Queued while old history is read"]);
+			expect(baseline.transcript.pendingMessages.map((item) => item.text)).toEqual([
+				"Queued while old history is read",
+			]);
 			expect(
 				baseline.transcript.messages.filter(
 					(message) => message.kind === "user" && message.text === "current prompt, exactly once",
@@ -635,9 +637,24 @@ describe("只读检视不是第二个SDK会话", () => {
 			// SDK停止不代表runner收尾完成，最后一次写入仍必须在删除之前。
 			manager.appendCustomEntry("late-finalize", { safe: true });
 			expect(await readFile(file, "utf8")).toContain("late-finalize");
-			internal.runningSubagents.delete("child");
+			// 收尾期间新 runner 接管同一身份：旧删除必须拒绝，不能删除新任务的源。
+			const replacement: SubagentRunHandle = {
+				completion: Promise.resolve(),
+				getSource: () => session,
+				getBranch: () => manager.getBranch(),
+				abort: vi.fn(async () => {}),
+				dispose: vi.fn(),
+			};
+			internal.runningSubagents.set("child", replacement);
 			completeRun();
-			await deleting;
+			await expect(deleting).rejects.toThrow(/runner changed/);
+			expect(await readFile(file, "utf8")).toContain("late-finalize");
+			internal.runningSubagents.delete("child");
+			const indexRemove = vi
+				.spyOn(b.getSessionCatalog(), "remove")
+				.mockRejectedValueOnce(new Error("index unavailable"));
+			await b.deleteSession("child", file);
+			expect(indexRemove).toHaveBeenCalledOnce();
 			await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
 			expect(() => liveLease.assert()).toThrow();
 		} finally {

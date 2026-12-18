@@ -149,21 +149,19 @@ function extractQuoted(text: string): string {
  * 提取包装执行的真实命令：`sh|bash|... -c <cmd>`（含 -lc 等合并 flag）与 `eval <cmd>`。
  * 无法提取返回 null。xargs / find -exec / python -c 等其余包装不在覆盖范围（模式方案天花板）。
  */
-export function extractShellExecArg(segment: string): string | null {
-	const tokens = segment.trim().split(/\s+/);
-	if (tokens[0] === "eval" && tokens.length > 1) {
-		return extractQuoted(tokens.slice(1).join(" ").trim());
+function extractRawShellExecArg(segment: string): string | null {
+	const tokens = [...segment.matchAll(/\S+/g)];
+	if (tokens[0]?.[0] === "eval" && tokens[1]) {
+		return extractQuoted(segment.slice(tokens[1].index).trim());
 	}
-	if (!WRAPPER_SHELLS.has(basename(tokens[0] ?? ""))) return null;
+	if (!WRAPPER_SHELLS.has(basename(tokens[0]?.[0] ?? ""))) return null;
 	let i = 1;
 	while (i < tokens.length) {
-		const flag = tokens[i];
+		const flag = tokens[i]?.[0];
 		if (!flag || !/^-[a-zA-Z]+$/.test(flag)) break;
 		if (flag.includes("c")) {
-			const rest = tokens
-				.slice(i + 1)
-				.join(" ")
-				.trim();
+			const next = tokens[i + 1];
+			const rest = next ? segment.slice(next.index).trim() : "";
 			return rest.length > 0 ? extractQuoted(rest) : null;
 		}
 		i++;
@@ -171,20 +169,27 @@ export function extractShellExecArg(segment: string): string | null {
 	return null;
 }
 
+/** Preserve the established whitespace-normalized candidates used by ordinary permission rules. */
+export function extractShellExecArg(segment: string): string | null {
+	return extractRawShellExecArg(segment.trim().split(/\s+/).join(" "));
+}
+
 /**
  * 收集 bash 求值候选：整串（兼容 "curl * | sh*" 整串模式）+ 各段 +
  * 命令替换内容与 -c/eval 包装参数（递归，嵌套替换/包装逐层剥开）。
+ * 可选归一化在每层执行体提取后调用；子代理用它处理续行，原权限匹配保持原文行为。
  */
-export function collectBashCandidates(command: string): string[] {
+export function collectBashCandidates(command: string, normalize?: (text: string) => string): string[] {
 	const candidates = new Set<string>();
 	const visited = new Set<string>();
-	const walk = (text: string) => {
+	const walk = (input: string) => {
+		const text = normalize ? normalize(input) : input;
 		if (visited.has(text)) return;
 		visited.add(text);
 		candidates.add(text);
 		for (const segment of splitShellSegments(text)) {
 			candidates.add(segment);
-			const execArg = extractShellExecArg(segment);
+			const execArg = normalize ? extractRawShellExecArg(segment) : extractShellExecArg(segment);
 			if (execArg) {
 				candidates.add(execArg);
 				walk(execArg);

@@ -17,14 +17,16 @@ import {
 } from "@dnd-kit/sortable";
 import type { SessionMeta } from "@percho/shared";
 import type { ComponentProps } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
+import { getDailyDirectoriesRevision, onDailyDirectoriesChanged } from "../../lib/daily";
 import { prefersReducedMotion, useListShift } from "../../lib/use-list-shift";
 import { useWorkspaceRemoval } from "../../lib/workspace-actions";
+import { useChannelNavigation } from "../../stores/channel-navigation";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
-import { useProjectsStore } from "../../stores/projects";
+import { loadReferencedSessionMetadata, useProjectsStore } from "../../stores/projects";
 import {
 	resolveWorkspaceSessions,
 	useSessionWorkspaceStore,
@@ -34,9 +36,11 @@ import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon } from "../icons";
+import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon, SearchIcon } from "../icons";
+import { SessionSearchDialog } from "../session-search/SessionSearchDialog";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import type { MenuAnchor } from "../ui/place-menu";
+import { Tooltip } from "../ui/Tooltip";
 import { RenamePopover } from "./RenamePopover";
 import { SessionAvatar } from "./SessionAvatar";
 import { canOpenSessionMenu, renameSession, sessionMenuItems } from "./session-menu";
@@ -117,7 +121,7 @@ function TabPill({
 				...(ghost ? { width: ghostWidth ?? 208 } : null),
 				...(hidden ? { opacity: 0 } : null),
 			}}
-			className={`no-drag tab-pill group relative flex ${ghost ? "" : "w-full"} cursor-pointer items-center gap-2 rounded-full px-2.5 py-1.5 text-ui-14 leading-[calc(1.25_/_0.875)] ${
+			className={`no-drag tab-pill group relative flex ${ghost ? "" : "w-full"} cursor-pointer items-center gap-1.5 rounded-full pl-2 pr-2.5 py-1.5 text-ui-14 leading-[calc(1.25_/_0.875)] ${
 				contextOpen
 					? "bg-hover text-ink"
 					: isActive
@@ -126,7 +130,7 @@ function TabPill({
 			} ${ghost ? "tab-dragging" : ""}`}
 			onClick={ghost ? undefined : buttonProps?.onClick}
 		>
-			{pinned && !session.readOnly && (
+			{pinned && (
 				<span className="flex shrink-0 text-ink-faint" aria-hidden="true">
 					<PinIcon size={11} />
 				</span>
@@ -232,10 +236,13 @@ function SessionTab({
 /** 顶栏：macOS hiddenInset 红绿灯在左（预留 pl-20）；Windows 系统按钮覆盖层在右（预留 pr-[140px]）；
  *  Linux 原生框架两侧均不预留。会话 tab 从左排开，可拖拽排序（浏览器标签式） */
 export function SessionTabBar() {
+	useSyncExternalStore(onDailyDirectoriesChanged, getDailyDirectoriesRevision, getDailyDirectoriesRevision);
 	const t = useT();
 	const platform = getPi().platform;
 	const sessions = useSessionsStore((s) => s.sessions);
-	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
+	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
+	const content = useChannelNavigation((s) => s.content);
+	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
 	const activateNewSessionDraft = useSessionsStore((s) => s.activateNewSessionDraft);
 
 	const cwd = useSessionsStore(selectActiveCwd);
@@ -244,6 +251,8 @@ export function SessionTabBar() {
 	const sidebarCollapsed = useUiPreferencesStore((s) => s.sidebarCollapsed);
 	const toggleSidebarCollapsed = useUiPreferencesStore((s) => s.toggleSidebarCollapsed);
 	const [activeId, setActiveId] = useState<string | null>(null);
+	const [searchOpen, setSearchOpen] = useState(false);
+	const searchButtonRef = useRef<HTMLButtonElement>(null);
 	/** 胶囊区横向滚动的滚轮监听：用回调 ref 而非 useEffect + ref 对象——悬浮模式下 scroller 不渲染，
 	 *  回调 ref 在挂载/卸载时天然重挂监听（React 19 支持返回清理函数，不用手写依赖数组） */
 	const attachScroller = useCallback((el: HTMLDivElement | null) => {
@@ -271,6 +280,12 @@ export function SessionTabBar() {
 	const stripShiftRef = useListShift({ skip: activeId !== null });
 	// 历史列表：工作区里「未加载」的成员要能从目录投影里拿到 meta（否则画不出胶囊）
 	const allSessions = useProjectsStore((s) => s.allSessions);
+	useEffect(() => {
+		void loadReferencedSessionMetadata([
+			...workspaceMembers.map((member) => ({ sessionId: member.sessionId, sessionFile: member.file })),
+			...pinnedSessions.map((sessionId) => ({ sessionId })),
+		]);
+	}, [workspaceMembers, pinnedSessions]);
 	/** 右键菜单：目标会话 + 触发胶囊矩形（null = 关闭） */
 	const [menu, setMenu] = useState<AnchorState | null>(null);
 	/** 重命名浮层：与菜单同锚点，菜单选中后菜单卸载、浮层同帧展开 */
@@ -299,6 +314,7 @@ export function SessionTabBar() {
 	const contextMenuItems = (sessionId: string): ContextMenuItem[] =>
 		sessionMenuItems(t, {
 			sessionId,
+			session: barSessions.find((s) => s.sessionId === sessionId),
 			pinned: pinnedSessions.includes(sessionId),
 			onRename: () => setRenaming(menu),
 		});
@@ -356,6 +372,21 @@ export function SessionTabBar() {
 			>
 				<PanelLeftIcon size={16} />
 			</button>
+			<Tooltip label={t("sidebar.search")}>
+				<button
+					type="button"
+					ref={searchButtonRef}
+					data-session-search-toggle=""
+					aria-label={t("sidebar.search")}
+					className="no-drag shrink-0 rounded-lg p-1.5 text-ink-dim transition-colors hover:bg-hover hover:text-ink"
+					onClick={() => setSearchOpen(true)}
+				>
+					<SearchIcon size={16} />
+				</button>
+			</Tooltip>
+			{searchOpen && (
+				<SessionSearchDialog onClose={() => setSearchOpen(false)} returnFocusRef={searchButtonRef} />
+			)}
 			{/* 胶囊区（含拖拽排序）：flex-1 吃掉中间剩余宽度 */}
 			<div
 				ref={(el) => {

@@ -5,6 +5,11 @@ import type { SessionMeta } from "./session";
 export interface EnvironmentUiState {
 	version: 1;
 	projects: string[];
+	/** Newest join first. Absent until the legacy project baseline is recovered. */
+	projectOrder?: string[];
+	/** Navigation-only suppression; older records omit it. */
+	hiddenProjects?: string[];
+	/** Local daily space plus retired remote references used only to hide legacy navigation. */
 	dailyDirs: string[];
 	pinnedSessions: string[];
 	pinnedProjects: string[];
@@ -29,9 +34,11 @@ function identity(value: unknown): string {
 	environmentEntityRef(value);
 	return value;
 }
-function identities(value: unknown): string[] {
-	if (!Array.isArray(value) || value.length > 10000) throw new Error("Invalid navigation list");
-	return [...new Set(value.map(identity))];
+function identities(value: unknown, limit = 10000): string[] {
+	if (!Array.isArray(value) || value.length > limit) throw new Error("Invalid navigation list");
+	const validated = new Set<string>();
+	for (const entry of value) validated.add(identity(entry));
+	return [...validated];
 }
 function nullableIdentity(value: unknown): string | null {
 	return value === null ? null : identity(value);
@@ -92,6 +99,16 @@ export function parseEnvironmentUiState(value: unknown): EnvironmentUiState | nu
 				name: typeof meta.name === "string" ? meta.name.slice(0, 1000) : undefined,
 				active: false,
 				messageCount: Math.max(0, meta.messageCount),
+				archivedAt:
+					typeof meta.archivedAt === "number" && Number.isFinite(meta.archivedAt)
+						? meta.archivedAt
+						: undefined,
+				archiveRevision:
+					typeof meta.archiveRevision === "number" && Number.isFinite(meta.archiveRevision)
+						? meta.archiveRevision
+						: undefined,
+				archiveCleanupPending: meta.archiveCleanupPending === true ? true : undefined,
+				readOnly: meta.readOnly === true ? true : undefined,
 				createdAt: meta.createdAt,
 				modifiedAt:
 					typeof meta.modifiedAt === "number" && Number.isFinite(meta.modifiedAt)
@@ -104,6 +121,9 @@ export function parseEnvironmentUiState(value: unknown): EnvironmentUiState | nu
 		return {
 			version: 1,
 			projects: identities(raw.projects),
+			// Lifetime join history can outgrow any one navigation list, without evicting old ranks.
+			...(raw.projectOrder === undefined ? {} : { projectOrder: identities(raw.projectOrder, Infinity) }),
+			hiddenProjects: identities(raw.hiddenProjects === undefined ? [] : raw.hiddenProjects),
 			dailyDirs: identities(raw.dailyDirs ?? []),
 			pinnedSessions: identities(raw.pinnedSessions),
 			pinnedProjects: identities(raw.pinnedProjects),

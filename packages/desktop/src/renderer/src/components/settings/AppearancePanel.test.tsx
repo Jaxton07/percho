@@ -48,9 +48,9 @@ it("旧轨道偏好开启时仍隐藏入口，其他外观设置和工作区保�
 	await act(async () => root.render(<AppearancePanel />));
 
 	expect(host.textContent).not.toContain("settings.sessionRail");
-	expect(host.querySelectorAll('[role="switch"]')).toHaveLength(2);
+	expect(host.querySelectorAll('[role="switch"]')).toHaveLength(1);
 	expect(host.textContent).toContain("settings.topBar");
-	expect(host.textContent).toContain("settings.centerOrb");
+	expect(host.textContent).not.toContain("settings.centerOrb");
 	expect(host.querySelector('[aria-label="settings.theme"]')).not.toBeNull();
 	for (const mode of ["Light", "Dark", "System"]) {
 		expect(host.textContent).toContain(`settings.theme${mode}`);
@@ -71,7 +71,7 @@ it("恢复可用性后显示真实轨道开关并反映旧偏好", async () => {
 	);
 	const switchButton = title?.parentElement?.parentElement?.querySelector('[role="switch"]');
 	expect(switchButton?.getAttribute("aria-checked")).toBe("true");
-	expect(host.querySelectorAll('[role="switch"]')).toHaveLength(3);
+	expect(host.querySelectorAll('[role="switch"]')).toHaveLength(2);
 	expect(useSessionWorkspaceStore.getState().members).toEqual(members);
 	expect(api.saveUiState).not.toHaveBeenCalled();
 });

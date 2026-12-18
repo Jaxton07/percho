@@ -1,5 +1,11 @@
-import { type AnyChannelDef, type InvokeHandlers, isEnvironmentInvocation } from "@percho/shared";
+import {
+	type AnyChannelDef,
+	environmentEntityKey,
+	type InvokeHandlers,
+	isEnvironmentInvocation,
+} from "@percho/shared";
 import { type IpcMainInvokeEvent, ipcMain } from "electron";
+import { forgetMedia } from "../chat-media";
 import { environmentRouter } from "../environment-router";
 
 /**
@@ -19,8 +25,17 @@ export function registerInvokeHandlers<T extends Record<string, AnyChannelDef>>(
 		const handler = handlers[key] as (args: unknown, event?: IpcMainInvokeEvent) => unknown;
 		environmentRouter.registerLocal(def.channel, handler);
 		ipcMain.handle(def.channel, (event, args: unknown) => {
-			if (def.scope === "environment" || isEnvironmentInvocation(args))
-				return environmentRouter.invoke(def.channel, args);
+			if (def.scope === "environment" || isEnvironmentInvocation(args)) {
+				const result = environmentRouter.invoke(def.channel, args);
+				if ((key === "closeSession" || key === "deleteSession") && isEnvironmentInvocation(args)) {
+					const id = environmentEntityKey(args.environment, (args.args as { sessionId: string }).sessionId);
+					return Promise.resolve(result).then((value) => {
+						if (key === "deleteSession" || (value as { closed: boolean }).closed) forgetMedia(id);
+						return value;
+					});
+				}
+				return result;
+			}
 			return handler(args, event);
 		});
 	}

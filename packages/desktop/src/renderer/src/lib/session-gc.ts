@@ -1,3 +1,5 @@
+import { isActiveSubagent, type PendingMessage, type SubagentRunData } from "@percho/shared";
+
 /**
  * 会话内存驻留策略（**纯函数**：不 import React、不调 IPC、不读时钟——`now` 由调用方传入）。
  *
@@ -15,6 +17,7 @@
 
 /** transcript 里与本策略有关的子集（`useTranscriptStore.bySession[sid]`） */
 export interface SessionGcEntry {
+	subagents?: SubagentRunData[];
 	/** agent 正在跑（含等审批：审批阻塞发生在 run 内部，isStreaming 两态都为 true） */
 	agentActive: boolean;
 	/** 未决权限请求队列 */
@@ -25,8 +28,8 @@ export interface SessionGcEntry {
 	unseenCompletion: boolean;
 	/** 正在压缩上下文 */
 	compacting: boolean;
-	/** 排队跟发（**只活在后端会话内存里、不落盘**，卸载即丢） */
-	followUpQueue: string[];
+	/** 待发送内容（**只活在后端会话内存里、不落盘**，卸载即丢） */
+	pendingMessages: PendingMessage[];
 	/**
 	 * transcript 里已知的消息条数。与 `item.messageCount`（磁盘元数据，只在打开时读一次）**取较大值**判断
 	 * 「有没有会话文件」——本次进程内新建的会话 meta 恒为 0（store 不随流式事件更新），只看 meta 会把它
@@ -44,11 +47,6 @@ export interface SessionGcOpen {
 	lastUsedAt: number;
 	/** 消息条数（磁盘元数据，打开时读一次）：与 transcript 条数取大值判断「有没有会话文件」 */
 	messageCount: number;
-	/**
-	 * 该会话在 backend 有有效频道订阅（GC 每轮拉一次订阅会话 ID 快照算出）。
-	 * 缺省 false = 不受保护；保护判定见 `isProtected`（阶段 1 接入）。
-	 */
-	hasChannelSubscriptions?: boolean;
 }
 
 export interface SessionGcInput {
@@ -84,7 +82,7 @@ export const GC_DEFAULTS = {
 
 /**
  * 保护判定（受保护会话**不占 K 名额**、永不卸载）。
- * 会话侧两条：0 消息 / 频道订阅（权限模式那条已随 D7 落盘退出保护清单）；
+ * 会话侧保护尚未落盘的空会话；
  * transcript 侧六条见 `SessionGcEntry`。导出给单测与接线层复用（接线层算候选时无需重复这套判断）。
  */
 export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefined): boolean {
@@ -93,9 +91,6 @@ export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefin
 			!!entry &&
 			(entry.pendingPermissions.length > 0 || entry.pendingDialogs.length > 0 || entry.unseenCompletion)
 		);
-	// 有频道订阅 = 明确驻留语义（spec channel-watch retention §6.2）：卸载会停 watcher，
-	// 会话从此收不到频道唤醒——用户显式订阅了就该留在内存里（退订即恢复普通 GC 资格）。
-	if (item.hasChannelSubscriptions) return true;
 	// 0 消息会话还没有会话文件（SDK 只在追加 entry 时才建文件）：磁盘历史里查不到它，
 	// 卸掉 = 会话条目从 UI 消失、用户刚选的模型/档位丢失（审计实测）。
 	// 判据取「磁盘 meta」与「transcript 实时条数」的较大值 —— 只信 meta 会把本次进程内
@@ -106,11 +101,12 @@ export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefin
 	if (!entry) return false;
 	return (
 		entry.agentActive ||
+		(entry.subagents?.some((run) => isActiveSubagent(run.status)) ?? false) ||
 		entry.compacting ||
 		entry.unseenCompletion ||
 		entry.pendingPermissions.length > 0 ||
 		entry.pendingDialogs.length > 0 ||
-		entry.followUpQueue.length > 0
+		entry.pendingMessages.length > 0
 	);
 }
 

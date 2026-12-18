@@ -51,6 +51,67 @@ async function packages() {
 	return JSON.parse(await readFile(join(root, "settings.json"), "utf8")).packages;
 }
 
+it("updates the configured installation without changing its source", async () => {
+	const path = join(root, "npm/node_modules/demo");
+	await mkdir(path, { recursive: true });
+	await writeFile(join(path, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }));
+	await writeFile(join(root, "settings.json"), JSON.stringify({ packages: ["npm:demo@latest"] }));
+	vi.mocked(DefaultPackageManager.prototype.install).mockImplementationOnce(async () => {
+		await writeFile(join(path, "package.json"), JSON.stringify({ name: "demo", version: "2.0.0" }));
+	});
+	reload.mockResolvedValue({ reloaded: 1, skipped: [] });
+	expect(await admin.updatePackage("npm:demo@latest", "user", "2.0.0")).toEqual({
+		status: "updated",
+		from: "1.0.0",
+		to: "2.0.0",
+		reload: { reloaded: 1, busy: 0, failed: 0 },
+	});
+	expect(DefaultPackageManager.prototype.install).toHaveBeenCalledWith("npm:demo@2.0.0", { local: false });
+	expect(await packages()).toEqual(["npm:demo@latest"]);
+});
+
+it("reports the actual version after an unexpected install result", async () => {
+	const path = join(root, "npm/node_modules/demo");
+	await mkdir(path, { recursive: true });
+	await writeFile(join(path, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }));
+	await writeFile(join(root, "settings.json"), JSON.stringify({ packages: ["npm:demo"] }));
+	vi.mocked(DefaultPackageManager.prototype.install).mockImplementationOnce(async () => {
+		await writeFile(join(path, "package.json"), JSON.stringify({ name: "demo", version: "1.5.0" }));
+	});
+	expect(await admin.updatePackage("npm:demo", "user", "2.0.0")).toMatchObject({
+		status: "failed",
+		stage: "verify",
+		from: "1.0.0",
+		to: "1.5.0",
+	});
+});
+
+it("skips stale targets and distinguishes install failure from unchanged results", async () => {
+	const path = join(root, "npm/node_modules/demo");
+	await mkdir(path, { recursive: true });
+	await writeFile(join(path, "package.json"), JSON.stringify({ name: "demo", version: "1.0.0" }));
+	await writeFile(join(root, "settings.json"), JSON.stringify({ packages: ["npm:demo"] }));
+	expect(await admin.updatePackage("npm:demo", "user", "0.9.0")).toMatchObject({
+		status: "skipped",
+		from: "1.0.0",
+		to: "1.0.0",
+	});
+	expect(DefaultPackageManager.prototype.install).not.toHaveBeenCalled();
+	vi.mocked(DefaultPackageManager.prototype.install).mockRejectedValueOnce(new Error("install error"));
+	expect(await admin.updatePackage("npm:demo", "user", "2.0.0")).toMatchObject({
+		status: "failed",
+		stage: "install",
+		error: "install error",
+	});
+	reload.mockResolvedValue({ reloaded: 1, skipped: [] });
+	expect(await admin.updatePackage("npm:demo", "user", "2.0.0")).toMatchObject({
+		status: "unchanged",
+		from: "1.0.0",
+		to: "1.0.0",
+		reload: { reloaded: 1, busy: 0, failed: 0 },
+	});
+});
+
 it("serializes overlapping installs and retains both persisted records", async () => {
 	const started = gate();
 	const release = gate();

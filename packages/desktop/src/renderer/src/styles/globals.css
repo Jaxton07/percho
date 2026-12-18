@@ -9,6 +9,7 @@
 @theme inline {
 	--color-canvas: var(--color-canvas);
 	--color-surface: var(--color-surface);
+	--color-overlay: var(--color-overlay);
 	--color-hover: var(--color-hover);
 	--color-border: var(--color-border);
 	--color-border-strong: var(--color-border-strong);
@@ -24,10 +25,14 @@
 	--color-on-accent: var(--color-on-accent);
 	--color-update: var(--color-update);
 	--color-on-update: var(--color-on-update);
+	--color-package-update: var(--color-package-update);
+	--color-on-package-update: var(--color-on-package-update);
 	--color-err: var(--color-err);
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
+	--color-link: var(--color-link);
 	--color-ok: var(--color-ok);
+	--color-remote-loading: var(--color-remote-loading);
 	--color-switch-off: var(--color-switch-off);
 	/* 阴影 token（shadow-soft/shadow-pop/shadow-dialog 工具类）：浅色深色系投影，深色白色发光 */
 	--shadow-soft: var(--shadow-soft);
@@ -39,6 +44,8 @@
 	--diff-sidebar-width: min(420px, 38vw);
 	--color-canvas: #ffffff;
 	--color-surface: #ffffff;
+	/* 压暗遮罩在深浅主题均为黑色，不复用会随主题翻转的 ink。 */
+	--color-overlay: #000000;
 	/* hover/选中底：中性锌灰，不带蓝调（slate 系 #f1f5f9 偏蓝，已弃） */
 	--color-hover: #f4f4f5;
 	--color-border: #e2e8f0;
@@ -50,8 +57,7 @@
 	--color-ink-2: #3f3f46;
 	--color-ink-dim: #71717a;
 	--color-ink-faint: #a1a1aa;
-	/* 工作中状态行文字基色：日间用浅一档灰（= ink-faint），给加深扫光让出对比空间
-	   （若用 ink-dim 本身偏深，扫光加深不明显） */
+	/* 运行状态标题弱化为浅灰，活动指示由小球与粒子承担。 */
 	--color-ink-working: #a1a1aa;
 	--color-on-ink: #ffffff;
 	--color-accent: #7c3aed;
@@ -61,13 +67,20 @@
 	/* 「重启」胶囊：很浅的蓝底 + 比背景深一档的中蓝字 */
 	--color-update: #e0f2fe;
 	--color-on-update: #0284c7;
+	--color-package-update: #007aff;
+	--color-on-package-update: #ffffff;
 	/* 报错 severity token：仅供 graphics（glyph/图标）着色用（error-system spec：只限一枚 glyph）+ 文案色 */
 	--color-err: #d6352c;
 	--color-warn: #c2740a;
 	--color-info: #a1a1aa;
+	--color-link: #176ac4;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
-	/* 子代理终态圆点：Apple 系统色。只给子代理用，不改通用 ok/severity 和 UI 插件状态点 */
+	--color-remote-loading: #708ca5;
+	/* 子代理头像随主题反转；身份差异只体现在眼睛动画，不再使用彩色。 */
+	--color-subagent-avatar: #4b4b53;
+	--color-subagent-eyes: #ffffff;
+	/* 子代理状态圆点：只给子代理用，不改通用 ok/severity 和 UI 插件状态点。 */
 	--color-subagent-ok: #34c759;
 	--color-subagent-err: #ff3b30;
 	/* 开关（Switch）关闭态轨道：独立中性浅灰，不随 border-strong 走 slate 蓝调 */
@@ -89,7 +102,7 @@
 	--shadow-dialog: 0 12px 40px rgba(0, 0, 0, 0.18);
 	--scrollbar-thumb: #d4d4d4;
 	--scrollbar-thumb-hover: #bfbfbf;
-	/* 思考深度横条（设计稿 .local/design/ux/model-thinking-picker）：蓝紫渐变 + 白滑块 + 白刻度，
+	/* 思考深度横条：蓝紫渐变 + 白滑块 + 白刻度，
 	   深浅各一份。填充铺满整条轨道、靠 clip-path 裁出宽度（见 .think-fill）：
 	   直接改 width 会把 linear-gradient 一起拉伸，同一档位在不同档位下颜色会变。 */
 	--bar-grad: linear-gradient(96deg, #4c6ef5 0%, #7c3aed 52%, #a855f7 100%);
@@ -111,7 +124,7 @@
 	--color-ink-2: #c6c6cd;
 	--color-ink-dim: #9a9aa3;
 	--color-ink-faint: #6e6e77;
-	/* 工作中状态行文字基色：夜间保持 ink-dim（提亮扫光在浅灰上正好） */
+	/* 运行状态标题夜间保持 ink-dim，保证可读性。 */
 	--color-ink-working: #9a9aa3;
 	--color-on-ink: #17171a;
 	--color-accent: #8b5cf6;
@@ -125,10 +138,15 @@
 	--color-rule: #34343c;
 	--color-update: #0c4a6e;
 	--color-on-update: #7dd3fc;
+	--color-package-update: #0a84ff;
 	--color-err: #f87171;
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
+	--color-link: #8bc4ff;
 	--color-ok: #34d399;
+	--color-remote-loading: #9abbd2;
+	--color-subagent-avatar: #d4d4d8;
+	--color-subagent-eyes: #18181b;
 	--color-subagent-ok: #30d158;
 	--color-subagent-err: #ff453a;
 	--color-switch-off: #4b4b53;
@@ -149,73 +167,41 @@
 	--scrollbar-thumb-hover: #5d5d66;
 }
 
-/* 子代理状态：工作中在 80×22 透明区域里放三颗打字点；终态从右向左收成 6px 圆点（左端固定）。
-   终态用 Apple 系统绿/红，只作用于子代理，不影响通用 severity / UI 插件状态点。 */
+/* 固定尾部占位；活动态三点波浪，终态单点，不动画改变布局宽度。 */
 .subagent-slot {
 	display: flex;
 	align-items: center;
+	width: 28px;
 	height: 22px;
 }
 
 .subagent-cap {
-	position: relative;
-	width: 80px;
-	height: 22px;
-	flex: none;
-	border-radius: 11px;
-	background-color: transparent;
-	overflow: hidden;
-	isolation: isolate;
-	transition:
-		width 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		height 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		border-radius 0.55s cubic-bezier(0.16, 1, 0.3, 1),
-		background-color 0.55s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.subagent-cap[data-state="done"] {
 	width: 6px;
 	height: 6px;
+	flex: none;
 	border-radius: 50%;
 	background-color: var(--color-subagent-ok);
 }
 
-.subagent-cap[data-state="error"] {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background-color: var(--color-subagent-err);
-}
-
-.subagent-cap[data-state="aborted"] {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background-color: var(--color-ink-faint);
+.subagent-cap[data-active="true"] {
+	display: flex;
+	align-items: center;
+	width: 28px;
+	height: 22px;
+	background-color: transparent;
 }
 
 .subagent-dots {
-	position: absolute;
-	inset: 0;
 	display: flex;
 	align-items: center;
-	justify-content: center;
-	gap: 7px;
-	opacity: 1;
-	transition: opacity 0.3s;
-}
-
-.subagent-cap[data-state="done"] .subagent-dots,
-.subagent-cap[data-state="error"] .subagent-dots,
-.subagent-cap[data-state="aborted"] .subagent-dots {
-	opacity: 0;
+	gap: 4px;
 }
 
 .subagent-dots i {
 	width: 5px;
 	height: 5px;
 	border-radius: 50%;
-	background-color: var(--color-ink-2);
+	background-color: var(--color-ink-dim);
 	animation: subagent-dot-wave 1.25s ease-in-out infinite;
 }
 
@@ -225,13 +211,6 @@
 
 .subagent-dots i:nth-child(3) {
 	animation-delay: 0.24s;
-}
-
-/* 终态点仍留在 DOM 里完成淡出，但不再跑无限动画；持久化的历史卡片尤其需要 */
-.subagent-cap[data-state="done"] .subagent-dots i,
-.subagent-cap[data-state="error"] .subagent-dots i,
-.subagent-cap[data-state="aborted"] .subagent-dots i {
-	animation-play-state: paused;
 }
 
 @keyframes subagent-dot-wave {
@@ -252,48 +231,15 @@
 		animation: none;
 		opacity: 0.7;
 	}
-
-	.subagent-cap {
-		transition: none;
-	}
 }
 
-/* 预览行上滑切换：新行从下方滑入，旧行向上滑出（时长恒定 0.32s，与 PreviewTicker 的 ANIMATION_MS 同步；不随队列积压变化）。slide-out 必须 forwards：动画结束后保持透明/位移终态，否则旧行在 React 移除前弹回可见造成重叠 */
-.preview-slide-in {
-	animation: preview-slide-in 0.32s ease-out;
+.subagent-cap[data-state="error"] {
+	background-color: var(--color-subagent-err);
 }
-.preview-slide-out {
-	animation: preview-slide-out 0.28s ease-in forwards;
-}
-@keyframes preview-slide-in {
-	from {
-		transform: translateY(100%) scale(0.97);
-		opacity: 0;
-		filter: blur(1.5px);
-	}
-	to {
-		transform: translateY(0) scale(1);
-		opacity: 1;
-		filter: blur(0);
-	}
-}
-@keyframes preview-slide-out {
-	from {
-		transform: translateY(0) scale(1);
-		opacity: 1;
-		filter: blur(0);
-	}
-	to {
-		transform: translateY(-100%) scale(0.97);
-		opacity: 0;
-		filter: blur(1.5px);
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.preview-slide-in,
-	.preview-slide-out {
-		animation: none;
-	}
+
+.subagent-cap[data-state="interrupted"],
+.subagent-cap[data-state="aborted"] {
+	background-color: var(--color-ink-faint);
 }
 
 /* 权限审批面板：进入从下方浮起（弹出感），退出下沉淡出（ApprovalDock 的 EXIT_MS 需与退出时长同步） */
@@ -468,6 +414,7 @@
       ③ 没有 html[data-session-slide] 就完全不生效（无 API / 减少动态偏好 / 导航失败都落到这条路）。 */
 :root {
 	--session-slide-time: 800ms; /* 定档依据见下面那段注释 */
+	--session-slide-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 /* 阻尼感只来自**缓动曲线**：两页都是走满 100% 的等距平移、同时长同缓动（所以两张快照边缘全程严丝合缝），
    曲线 cubic-bezier(0.16, 1, 0.3, 1) ≈ easeOutExpo —— 起步快、后段长时间轻轻收住，就是"滑过去被阻尼吸住"的手感。
@@ -509,16 +456,16 @@
 	}
 }
 html[data-session-slide="push"]::view-transition-old(session-page) {
-	animation: session-page-out-left var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-out-left var(--session-slide-time) var(--session-slide-ease) both;
 }
 html[data-session-slide="push"]::view-transition-new(session-page) {
-	animation: session-page-in-right var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-in-right var(--session-slide-time) var(--session-slide-ease) both;
 }
 html[data-session-slide="pop"]::view-transition-old(session-page) {
-	animation: session-page-out-right var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-out-right var(--session-slide-time) var(--session-slide-ease) both;
 }
 html[data-session-slide="pop"]::view-transition-new(session-page) {
-	animation: session-page-in-left var(--session-slide-time) cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation: session-page-in-left var(--session-slide-time) var(--session-slide-ease) both;
 }
 /* 快照画在顶层，位移不受容器 overflow 约束 —— 不裁的话聊天页会**横穿左栏**（实测：左栏像素被盖）。
    给 group 加裁剪后，两张快照只能在这个「画框」里出现：出门那张滑到框左缘就消失、进门那张从框右缘进来，
@@ -535,7 +482,7 @@ html[data-session-slide] {
 	--scrollbar-thumb-hover: transparent;
 }
 /* 频道订阅胶囊（spec D2）：宽度 0 ↔ 实测自然宽度，右缘固定、左端伸展；退场同曲线收起 + 淡出。
-   时长/缓动是设计基准（.local/design/ux/channel-subscription-pill/index.html），组件里同步一份常量
+   时长/缓动以此为准，组件里同步一份常量
    （CHANNEL_PILL_DURATION_MS）用于「退场结束」的兜底计时；两边改要一起改。 */
 .channel-pill {
 	width: 0;
@@ -583,11 +530,9 @@ html[data-session-slide] {
 }
 
 /* 会话 tab 状态：全部收拢到头像图标（颜色即语义），胶囊本体不动。
-   工作中 = 蓝底头像 MacBook 睡眠灯式慢呼吸（仅透明度起伏）；等待审批 = 静态琥珀；
-   完成未读 = 图标右上角 iOS 式绿点角标（静态，查看即消） */
-.tab-avatar-working {
-	animation: avatar-breathe 3.2s ease-in-out infinite;
-}
+   工作中 = thinking-orbs shaping 粒子（SessionAvatar 里画，不用 CSS 呼吸）；等待审批 = 静态琥珀；
+   完成未读 = 图标右上角 iOS 式绿点角标（静态，查看即消）。
+   avatar-breathe 仍用于左侧轨道收起态的细线（见 .rail-working） */
 @keyframes avatar-breathe {
 	0%,
 	100% {
@@ -595,11 +540,6 @@ html[data-session-slide] {
 	}
 	50% {
 		opacity: 1;
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.tab-avatar-working {
-		animation: none;
 	}
 }
 
@@ -787,7 +727,7 @@ html[data-session-slide] {
 		margin-left 340ms cubic-bezier(0.34, 1.25, 0.64, 1),
 		opacity 180ms ease 110ms;
 }
-/* 呼吸只作用于收起态的细线；展开/跟涨成白胶囊后由内部头像的 tab-avatar-working 承担（整个白胶囊闪透明度会像故障） */
+/* 呼吸只作用于收起态的细线；展开后头像换成 thinking-orbs 粒子，不再用 CSS 呼吸（整个白胶囊闪透明度会像故障） */
 .session-rail-item:not(.is-expanded):not(.is-near-1):not(.is-near-2) .rail-working {
 	animation: avatar-breathe 3.2s ease-in-out infinite;
 }
@@ -963,6 +903,9 @@ code {
 .user-message-text {
 	max-height: var(--user-message-full-height, none);
 	overflow: hidden;
+}
+
+.user-message-text[data-animate="true"] {
 	transition: max-height 280ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -973,7 +916,7 @@ code {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.user-message-text {
+	.user-message-text[data-animate="true"] {
 		transition: none;
 	}
 }
@@ -1136,18 +1079,36 @@ code {
 		background-position: -100% 0;
 	}
 }
-/* 扫光目标常态兜底：实心 currentColor 渐变 + text clip，渲染效果与普通文字一致；
-   让扫光元素始终走同一条渲染路径（clip:text + 透明填充），rAF 扫光只重写 backgroundImage
-  （光带位置烘焙在渐变 px 色标里，背景恒铺满元素）——挂载/卸载/清理的瞬间无纯色闪帧。 */
-.sweep-target {
-	background-image: linear-gradient(90deg, currentColor, currentColor);
-	-webkit-background-clip: text;
-	background-clip: text;
-	-webkit-text-fill-color: transparent;
-}
 @media (prefers-reduced-motion: reduce) {
 	.shimmer-sweep {
 		animation: none;
+	}
+}
+
+/* 引导中的用户气泡：一道横向高光扫过，只在未进入上下文期间挂在气泡上。
+   高光故意用白色字面量、不走语义 token：这是“反光”而不是界面色，
+   与 Tooltip 的纯白/纯黑同一类例外；用 ink 在浅灰底上只会把气泡弄脏。 */
+.queue-sweep {
+	background-image: linear-gradient(100deg, transparent 44%, rgb(255 255 255 / 0.8) 50%, transparent 56%);
+	background-size: 220% 100%;
+	background-repeat: no-repeat;
+	animation: queue-sweep 2.6s linear infinite;
+}
+[data-theme="dark"] .queue-sweep {
+	background-image: linear-gradient(100deg, transparent 44%, rgb(255 255 255 / 0.14) 50%, transparent 56%);
+}
+@keyframes queue-sweep {
+	from {
+		background-position: 180% 0;
+	}
+	to {
+		background-position: -80% 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.queue-sweep {
+		animation: none;
+		opacity: 0;
 	}
 }
 
@@ -1173,6 +1134,21 @@ code {
 }
 .markdown-body .paragraph-node {
 	margin: 0.55rem 0;
+}
+/* 普通词间空格无需 pre-wrap；在数 MB 的纯文本上，它会显著增加 Chromium
+   序列化无障碍树的时间。 */
+.markdown-body[data-single-spaced-prose] .text-node {
+	white-space: normal;
+	text-rendering: optimizeSpeed;
+	font-kerning: none;
+	font-variant-ligatures: none;
+}
+/* 超长纯文本按句分组，保留组尾空格，以免整段复制时单词粘连。 */
+.markdown-body[data-single-spaced-prose] .text-node:not(:only-child) {
+	display: inline-block;
+	width: 100%;
+	vertical-align: top;
+	white-space: break-spaces;
 }
 .markdown-body ul,
 .markdown-body ol {
@@ -1384,7 +1360,6 @@ code {
 
 /* ============================================================
    turn-diff：轮末文件变更 chip + 右侧 diff 栏
-   设计稿：.local/design/ux/turn_diff/index.html（动画/配色以此为准）
    ============================================================ */
 :root {
 	--diff-add: #16a34a;
@@ -1411,11 +1386,15 @@ code {
 .turn-diff-plain {
 	font-size: calc(12.5px * var(--fs-ui-scale, 1));
 	display: flex;
+	align-items: center;
+	gap: 7px;
 }
 .turn-diff-head {
 	display: inline-flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 7px;
+	white-space: nowrap;
 	cursor: pointer;
 	user-select: none;
 	list-style: none;
@@ -2062,7 +2041,6 @@ code {
 
 /* ============================================================
    error-system：统一报错（会话内错误条 / Composer 内联条 / 重试瞬态）
-   设计稿：.local/design/ux/error-system/index.html（v2 定稿）
    —— 无边框悬浮卡片（rounded-xl + bg-surface + shadow-soft，QueueBar/TodoPanel 同款）；
    severity 只由一枚 14px 着色 glyph 表达；操作是幽灵文字按钮
    ============================================================ */
@@ -2084,6 +2062,19 @@ code {
 	user-select: none;
 	list-style: none;
 	transition: background 0.15s ease;
+}
+.error-note-wrapper {
+	position: relative;
+}
+.error-note-with-action summary {
+	padding-right: 44px;
+	line-height: max(14px, calc(20px * var(--fs-ui-scale, 1)));
+}
+.error-note-retry {
+	position: absolute;
+	top: calc(9px + max(14px, 20px * var(--fs-ui-scale, 1)) / 2);
+	right: 6px;
+	transform: translateY(-50%);
 }
 .error-note summary::-webkit-details-marker {
 	display: none;
@@ -2127,6 +2118,9 @@ code {
 	align-self: center;
 	transition: transform 0.18s ease;
 	opacity: 0.7;
+}
+:where(.error-note-with-action) .error-note-chev {
+	margin-left: 0;
 }
 .error-note[open] .error-note-chev {
 	transform: rotate(90deg);
@@ -2192,6 +2186,9 @@ code {
 .error-note-act:hover:not(:disabled) {
 	color: var(--color-ink-2);
 	background: var(--color-hover);
+}
+.error-note-retry:hover:not(:disabled) {
+	background: transparent;
 }
 .error-note-act.strong {
 	color: var(--color-ink);
@@ -2437,6 +2434,7 @@ code {
    同全站浮层语言：无边框 surface 面 + shadow-pop；`html body` 前缀保证压过库里的 :where() 规则
    ============================================================ */
 html body .markstream-react.mermaid-modal-overlay {
+	justify-content: safe center;
 	/* 遮罩跟全屏看图一致用纯黑（ImagePreview 的 bg-black/80 同语言）；不是主题色，不参与 token 切换 */
 	background: rgb(0 0 0 / 0.62);
 	backdrop-filter: blur(2px);
@@ -2492,17 +2490,43 @@ html body .markstream-react .mermaid-modal-body {
 	padding: 4px 0 8px;
 	background: transparent;
 }
-.mermaid-modal-content [data-mermaid-wrapper] {
+/* 两处预览都靠 SVG 撑高度。弹层规则须压过后加载的 .markstream-react .absolute。 */
+.markstream-react .mermaid-modal-content [data-mermaid-wrapper],
+.markdown-body .md-mermaid [data-mermaid-wrapper] {
 	position: static;
 	cursor: default;
-	pointer-events: none; /* 弹层只做看图，拖拽平移是僵尸交互（无缩放也无重置） */
+	pointer-events: none; /* 已禁用缩放控件，不让拖拽把图移出可视区 */
+}
+
+/* 经典流程图的默认节点和分组采用应用主题色；有前置配置的图保留原配色。 */
+:is(.md-mermaid:not([data-mermaid-authored-config]), .mermaid-modal-content)
+svg.flowchart:not([data-mermaid-authored-config]) {
+	.node[data-look="classic"] > .label-container {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖生成的 SVG ID 规则，行内 classDef / style 仍优先 */
+		fill: var(--color-hover) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 同上 */
+		stroke: var(--color-ink-dim) !important;
+	}
+	.cluster[data-look="classic"] > rect {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖生成的 SVG ID 规则 */
+		fill: var(--color-surface) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 同上 */
+		stroke: var(--color-border-strong) !important;
+	}
+}
+
+/* 只圆化原本没有圆角的矩形，不改 Mermaid 显式选用的节点形状。 */
+:is(.md-mermaid, .mermaid-modal-content)
+	svg.flowchart
+	.node[data-look="classic"]
+	> rect.label-container:not([rx], [ry]),
+:is(.md-mermaid, .mermaid-modal-content) svg.flowchart .cluster[data-look="classic"] > rect:not([rx], [ry]) {
+	rx: 8px;
+	ry: 8px;
 }
 
 /* ============================================================
-   mermaid 图表卡（components/chat/MermaidBlock.tsx）
-   语言与代码块一致：无边框浮层卡 + hover 才浮现的工具栏。
-   header DOM 必须保留（按钮在里面），只做视觉悬浮化；库的选择器都是
-   :where(.markstream-react) 零/低优先级，这里用 .markdown-body .md-mermaid 压过去。
+   Mermaid 行内预览：平铺在对话正文里，只保留悬浮工具栏。
    ============================================================ */
 .markdown-body .md-mermaid {
 	margin: 1rem 0; /* 与库的 my-4 对齐 */
@@ -2510,12 +2534,11 @@ html body .markstream-react .mermaid-modal-body {
 .markdown-body .md-mermaid .mermaid-block {
 	position: relative; /* 悬浮 header 的定位参照 */
 	border: none;
-	border-radius: 12px;
-	background: var(--color-surface);
+	border-radius: 0;
+	background: transparent;
 	color: var(--color-ink);
 	margin: 0;
-	margin-inline: 8px; /* 同代码块：给 shadow-soft 留外扩空间，阴影四周完整 */
-	box-shadow: var(--shadow-soft);
+	box-shadow: none;
 }
 /* 工具栏：header 悬浮 —— 常态隐身（图就是图），hover / 键盘聚焦时浮现 */
 .markdown-body .md-mermaid .mermaid-block-header {
@@ -2600,13 +2623,8 @@ body > div.markstream-react.ms-tooltip[role="tooltip"]:not(.tooltip-element) {
 	/* biome-ignore lint/complexity/noImportantStyles: 同上 */
 	max-height: min(620px, 70vh) !important;
 	overflow: auto;
-	padding: 20px 16px;
+	padding: 20px 0;
 	background: transparent;
-}
-.markdown-body .md-mermaid [data-mermaid-wrapper] {
-	position: static;
-	cursor: default;
-	pointer-events: none; /* 缩放/拖拽已关（showZoomControls:false），避免"把图拖出可视区"的僵尸交互 */
 }
 /* 渲染中行：库的文案是硬编码英文，隐藏它、用组件传进来的 i18n 变量顶上 */
 .markdown-body .md-mermaid .mermaid-loading {

@@ -5,7 +5,8 @@
  * 离线重放脚本（scripts/replay-compaction-bound.mts）可 import 同一份决策/有界逻辑做同构验证。
  * 消息用**结构投影类型**（与 SDK `AgentMessage` 兼容，经 `unknown` 收窄），与蒸发核心同做法。
  *
- * 行为规则唯一权威：.local/agent-work/spec/compaction-bounded.md（D1–D8 + §6 A1–A9）。
+ * 产品只使用 enabled / thresholdPct 触发提前压缩；摘要预算、裁剪和冷却字段仅供旧纯函数离线回放。
+ * SDK 集成约束见 docs/sdk.md，不将离线算法重新接入产品摘要。
  */
 
 // ---------- 配置（内部调参面，不进设置页；spec D7） ----------
@@ -25,7 +26,7 @@ export interface CompactionGuardConfig {
 	cooldownMs: number;
 }
 
-/** 默认值 = 产品行为（改默认值算行为变更，要过 review；spec D7） */
+/** 提前触发默认值与旧离线回放参数；后四项不改变产品摘要输入。 */
 export const DEFAULT_COMPACTION_GUARD_CONFIG: CompactionGuardConfig = {
 	enabled: true,
 	thresholdPct: 80,

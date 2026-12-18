@@ -18,6 +18,7 @@ export {
 export { type LanObserverBackend, LanObserverServer, type LanObserverServerOptions } from "./lan/server";
 export { createLogger, initLogging, type Logger } from "./log";
 export { fetchPackageCatalog, parseCatalogHtml } from "./packages/catalog";
+export { PackageCatalog } from "./packages/catalog-snapshot";
 export { cleanPathText, resolveExistingPath, resolvePathTarget } from "./path-target";
 export {
 	createPermissionConfigLoader,
@@ -53,7 +54,7 @@ export {
 } from "./permissions/extension";
 export { PermissionGate, type PermissionRequestMeta, type PermissionResponder } from "./permissions/gate";
 export { PiBackend, type PiBackendOptions } from "./pi-backend";
-export { validateProjectDirectory } from "./project/directory";
+export { listProjectDirectories, validateProjectDirectory } from "./project/directory";
 export {
 	buildTrustOptions,
 	type ResolveTrustOptions,
@@ -75,9 +76,36 @@ export {
 	workspaceConfigPath,
 } from "./project/workspace-store";
 export { RemoteMutationUnknownError } from "./runtime/client";
-export { installSshRuntime } from "./runtime/install";
-export { remoteAuthGuide, SshRuntimeConnection, sshArguments, validateSshAlias } from "./runtime/ssh";
-export { checkSshRequirements, preflightSsh, sshFailureKind } from "./runtime/ssh-preflight";
+export {
+	inspectSshRuntimeRelease,
+	installSshRuntime,
+	type SshRuntimeArtifact,
+	selectSshRuntime,
+} from "./runtime/install";
+export {
+	remoteAuthGuide,
+	SshRuntimeConnection,
+	sshArguments,
+	stopSshRuntime,
+	validateSshAlias,
+} from "./runtime/ssh";
+export { stageSshManagedNode } from "./runtime/ssh-managed-node";
+export {
+	assertSshBootstrapTarget,
+	type ManagedNodeArtifact,
+	probeSshBootstrapHost,
+	resolveSshNode,
+	type SshBootstrapHost,
+	sshBootstrapIdentityGuard,
+	sshManagedNodeVerification,
+} from "./runtime/ssh-node-host";
+export {
+	checkSshRequirements,
+	preflightSsh,
+	resolveSshTarget,
+	sshFailureKind,
+} from "./runtime/ssh-preflight";
+export { mediaBytes } from "./session/media-file";
 export {
 	assignEntryIds,
 	blockImages,
@@ -90,7 +118,6 @@ export {
 } from "./session/messages";
 export { type RegisteredSession, SessionRegistry } from "./session/registry";
 export { beginSessionSwitchProbe, finishSessionSwitchProbe } from "./session/switch-diagnostics";
-export { TraceRecorder } from "./session/trace";
 export { LoginService, type LoginServiceDeps } from "./settings/login";
 export { ModelPrefsService } from "./settings/model-prefs";
 export { SettingsService } from "./settings/settings";
@@ -100,12 +127,13 @@ export {
 	inspectLocalStorage,
 	type LocalStorageRecord,
 	readStorageRecord,
+	StorageInitializationError,
 	type StorageInspection,
 	type StorageProgress,
+	type StorageWork,
 } from "./storage/local-storage";
 export { migrateNavigation } from "./storage/preferences";
 export { type LocalSessionPaths, localSessionPaths } from "./storage/session-paths";
-export { makeShowImageTool, resolveShowImagePath, type ShowImageDetails } from "./tools/show-image";
 export { formatTodoList, makeTodoTool, normalizeTodos } from "./tools/todo";
 export { makeTodoReminderExtension } from "./tools/todo-reminder";
 export {
@@ -120,3 +148,14 @@ export {
 	type WebFetchDetails,
 	type WebFetchOptions,
 } from "./tools/webfetch";
+export {
+	formatSearchOutput,
+	makeWebSearchTool,
+	normalizeQueries,
+	readWebSearchOverride,
+	readWebSearchSettings,
+	resolveSearchCredentials,
+	type WebSearchDetails,
+	type WebSearchOverride,
+	writeWebSearchOverride,
+} from "./tools/websearch";
