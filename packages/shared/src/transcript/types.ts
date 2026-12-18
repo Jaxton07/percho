@@ -5,6 +5,7 @@ import type { ComposerDocument } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
 import type { ModelGenerationStats } from "../model-generation";
+import type { ScheduleToolStatus } from "../scheduled-tasks";
 import type { LegacyCompactionPause, PendingMessage } from "../session";
 import type { SessionHistoryWindow } from "../session-history";
 import type { SkillInvocationDisplay } from "../skill-invocation";
@@ -144,6 +145,7 @@ export interface CompactionUiState {
 
 /** 工具调用卡片状态 */
 export interface UIToolCall {
+	scheduleStatus?: ScheduleToolStatus;
 	/** Derived display cards belong to their root and never select the outer activity. */
 	activityRootId?: string;
 	chart?: ChartResult;
@@ -189,7 +191,14 @@ export interface StreamingState {
 	/** 当前轮已收到终态的工具调用，用于过滤事件重放。 */
 	finishedToolCallIds?: string[];
 	/** Live only, in start order. No script or tool results are retained. */
-	nestedActivities?: Array<{ rootId: string; id: string; name: string; args?: string; startedAt: number }>;
+	nestedActivities?: Array<{
+		rootId: string;
+		id: string;
+		name: string;
+		args?: string;
+		startedAt: number;
+		scheduleStatus?: ScheduleToolStatus;
+	}>;
 	/** show_image 发图缓冲：tool_execution_end 先入缓冲，turn_end 固化时排在 assistant 消息之后（与历史回放顺序一致） */
 	pendingImages: { images: DisplayImage[]; paths: string[]; toolCallId?: string; blockIndex?: number }[];
 	/** 子代理运行缓冲：tool_execution_start 建占位（工作中），end 用 details 完善，turn_end 固化为独立消息 */

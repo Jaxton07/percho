@@ -22,7 +22,7 @@ import { pushToast } from "./toasts";
 
 export const EMPTY_SCHEDULE: ScheduleSnapshot = { plans: [], runs: [], proposals: [] };
 export type ScheduledDestination =
-	| { page: "plans" }
+	| { page: "plans"; focusPlanId?: string }
 	| { page: "history"; planId: string; returnFocus?: HTMLElement }
 	| {
 			page: "chat";
@@ -132,7 +132,10 @@ export async function ensureScheduledProjectTrust(cwd: string) {
 
 export async function commandScheduledTask(command: ScheduleCommand) {
 	const request = ++revision;
-	accept(await api().scheduleCommand({ command }), request);
+	const { applied, ...snapshot } = await api().scheduleCommand({ command });
+	accept(snapshot, request);
+	// Return the command receipt even if a newer refresh already supplied the rendered snapshot.
+	return { ...snapshot, applied };
 }
 
 let ownNavigation = { activation: -1, intent: -1 };
@@ -169,6 +172,23 @@ export function initScheduledTasks() {
 export function openScheduledPlans() {
 	startNavigation();
 	useScheduledTasksStore.setState({ destination: plansPage, unavailable: null });
+}
+
+export async function openScheduledPlan(planId: string) {
+	const owner = startNavigation();
+	const findPlan = () => useScheduledTasksStore.getState().snapshot.plans.find((item) => item.id === planId);
+	let plan = findPlan();
+	if (!plan) {
+		// A refresh begun before the save finished can temporarily win over its command snapshot.
+		await refreshScheduledTasks();
+		if (!isCurrent(owner)) return;
+		plan = findPlan();
+	}
+	if (!plan || plan.status === "deleted") {
+		pushToast("warning", "scheduledTasks.notFound");
+		return;
+	}
+	useScheduledTasksStore.setState({ destination: { page: "plans", focusPlanId: planId }, unavailable: null });
 }
 
 export function openScheduledHistory(planId: string, returnFocus?: HTMLElement) {

@@ -41,7 +41,7 @@ interface Evidence {
 	time: number;
 	inputAt?: number;
 	edit?: { target: string; withdrawn: boolean };
-	failure?: { planId: string; reason: string };
+	failure?: { planId: string; runId?: string; reason: string };
 	assistant?: { result: ReturnType<typeof resultOf> };
 }
 
@@ -73,9 +73,13 @@ class RecoveryIndex {
 			!message.isError &&
 			message.toolName === "report_schedule_failure"
 		) {
-			const details = message.details as { planId?: unknown; reason?: unknown } | undefined;
+			const details = message.details as { planId?: unknown; runId?: unknown; reason?: unknown } | undefined;
 			if (typeof details?.planId === "string" && typeof details.reason === "string")
-				step.failure = { planId: details.planId, reason: details.reason.slice(0, 300) };
+				step.failure = {
+					planId: details.planId,
+					runId: typeof details.runId === "string" ? details.runId : undefined,
+					reason: details.reason.slice(0, 300),
+				};
 		}
 	}
 
@@ -93,7 +97,11 @@ class RecoveryIndex {
 				return { status: "stopped", endedAt: step.time };
 			}
 			if (step.inputAt !== undefined && assistantSeen) return pending;
-			if (step.failure?.planId === run.planId) failure = step.failure.reason;
+			if (
+				step.failure?.planId === run.planId &&
+				(step.failure.runId === undefined || step.failure.runId === run.id)
+			)
+				failure = step.failure.reason;
 			if (!step.assistant) continue;
 			assistantSeen = true;
 			pending = undefined;

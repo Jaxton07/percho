@@ -1,4 +1,5 @@
 import { parseMcpToolName } from "../mcp";
+import { type ScheduleToolAction, type ScheduleToolStatus, scheduleToolAction } from "../scheduled-tasks";
 import type { UIToolCall } from "./types";
 
 /** 折叠组工具的语义分类（展示统计用）；未知工具归 other（按原始工具名各自计数）；subagent 为正向汇总段（不计工具明细） */
@@ -62,6 +63,7 @@ export interface SummarySegment {
 	name: string;
 	/** MCP server 名（category === "mcp" 时才有；显示为 `blender ×3`） */
 	server?: string;
+	schedule?: { action?: ScheduleToolAction; status?: ScheduleToolStatus };
 	count: number;
 }
 
@@ -79,7 +81,17 @@ export function summarizeCategories(
 			const category = categoryOf(tool.name);
 			// MCP 段按 server 归并：`blender › look` + `blender › get_scene_info` → 一段 `blender ×2`
 			const mcp = category === "mcp" ? parseMcpToolName(tool.name) : undefined;
-			const key = mcp ? `mcp:${mcp.server}` : category === "other" ? tool.name : category;
+			const schedule =
+				tool.name === "schedule"
+					? { action: scheduleToolAction(tool.args), status: tool.scheduleStatus }
+					: undefined;
+			const key = schedule
+				? `schedule:${schedule.action ?? ""}:${schedule.status ?? ""}`
+				: mcp
+					? `mcp:${mcp.server}`
+					: category === "other"
+						? tool.name
+						: category;
 			const existing = segments.get(key);
 			if (existing) existing.count += 1;
 			else
@@ -88,6 +100,7 @@ export function summarizeCategories(
 					category,
 					name: tool.name,
 					...(mcp ? { server: mcp.server } : {}),
+					...(schedule ? { schedule } : {}),
 					count: 1,
 				});
 		}

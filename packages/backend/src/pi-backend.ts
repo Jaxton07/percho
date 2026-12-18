@@ -13,6 +13,7 @@ import {
 	type ExtensionError,
 	getAgentDir,
 	hasTrustRequiringProjectResources,
+	loadSkillsFromDir,
 	ModelRuntime,
 	ProjectTrustStore,
 	resizeImage,
@@ -100,6 +101,7 @@ import {
 	type TodoItem,
 	todosFromBranch,
 } from "@percho/shared";
+import { SCHEDULE_SKILL } from "./agent-docs";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
 import { isGitUnavailableError } from "./git";
@@ -229,7 +231,7 @@ import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 import { makeWebSearchTool, readWebSearchOverride } from "./tools/websearch";
 
-export type { InlineExtension } from "@earendil-works/pi-coding-agent";
+export type { InlineExtension, LoadSkillsResult } from "@earendil-works/pi-coding-agent";
 export type ResizeMediaImage = typeof resizeImage;
 
 const log = createLogger("backend");
@@ -1632,6 +1634,10 @@ export class PiBackend {
 			projectTrust: options.projectTrust,
 			agentDocsDir: options.agentDocsDir,
 			builtinSkillsDir: options.builtinSkillsDir,
+			loadScheduleSkill: () =>
+				this.schedules && options.builtinSkillsDir
+					? loadSkillsFromDir({ dir: join(options.builtinSkillsDir, SCHEDULE_SKILL), source: "percho" })
+					: undefined,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
 		});
@@ -1662,10 +1668,11 @@ export class PiBackend {
 		preferBuiltin: boolean,
 		getPermissionMode: () => PermissionMode,
 		modeRef: PermissionModeRef,
+		includeSchedules: boolean,
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
 		if (this.memory) tools.push(...memoryTools(this.memory));
-		if (this.schedules) {
+		if (this.schedules && includeSchedules) {
 			const schedules = this.schedules;
 			tools.push(
 				...scheduleTools(schedules, (id) => {
@@ -2425,6 +2432,7 @@ export class PiBackend {
 						deps.preferBuiltin,
 						deps.getPermissionMode,
 						deps.modeRef,
+						settingsManager.isProjectTrusted(),
 					),
 					sessionManager: SessionManager.create(cwd),
 					settingsManager,
@@ -2586,6 +2594,7 @@ export class PiBackend {
 						deps.preferBuiltin,
 						deps.getPermissionMode,
 						deps.modeRef,
+						!readOnly && settingsManager.isProjectTrusted(),
 					),
 				});
 			},

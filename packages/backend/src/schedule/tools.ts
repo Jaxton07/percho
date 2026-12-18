@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { type ScheduleDraft, scheduleTimes } from "@percho/shared";
+import { type ScheduleChange, type ScheduleDraft, scheduleIssue, scheduleTimes } from "@percho/shared";
 import { Type } from "typebox";
+import { SCHEDULE_SKILL } from "../agent-docs";
 import type { ToolDefinition } from "../pi-backend";
 import type { WritableRegisteredSession } from "../session/registry";
+import { SCHEDULE_FAILURE_TOOL } from "./results";
 import type { ScheduledSessions } from "./sessions";
+import { querySchedules, scheduleError } from "./tool-query";
 
 const time = Type.String({ description: "Local 24-hour HH:mm" });
 const rule = Type.Union([
@@ -30,22 +33,72 @@ const rule = Type.Union([
 	}),
 ]);
 
-const proposal = Type.Object({
-	prompt: Type.String({
-		minLength: 1,
-		description:
-			"Self-contained instructions for each run: identify targets, expected output and any stop conditions.",
-	}),
-	name: Type.Optional(Type.String()),
-	timeZone: Type.Optional(Type.String({ description: "IANA zone such as Asia/Shanghai" })),
-	mode: Type.Optional(Type.Union([Type.Literal("dedicated"), Type.Literal("fresh"), Type.Literal("wake")])),
-	rule: Type.Optional(rule),
-});
+const schedule = Type.Object(
+	{
+		action: Type.Union([
+			Type.Literal("list"),
+			Type.Literal("get"),
+			Type.Literal("create"),
+			Type.Literal("update"),
+			Type.Literal("pause"),
+			Type.Literal("resume"),
+			Type.Literal("end"),
+		]),
+		patch: Type.Optional(
+			Type.Object(
+				{
+					name: Type.Optional(Type.String()),
+					prompt: Type.Optional(Type.String({ minLength: 1 })),
+					timeZone: Type.Optional(Type.String({ minLength: 1 })),
+					rule: Type.Optional(rule),
+				},
+				{ additionalProperties: false },
+			),
+		),
+		prompt: Type.Optional(
+			Type.String({ minLength: 1, description: "Self-contained instructions for create." }),
+		),
+		stopCondition: Type.Optional(
+			Type.String({
+				minLength: 1,
+				maxLength: 1000,
+				description: "Explicit user-requested condition for this plan to end itself.",
+			}),
+		),
+		timeZone: Type.Optional(Type.String({ description: "IANA time zone." })),
+		mode: Type.Optional(Type.Union([Type.Literal("dedicated"), Type.Literal("fresh"), Type.Literal("wake")])),
+		rule: Type.Optional(rule),
+		planId: Type.Optional(Type.String({ minLength: 1 })),
+		name: Type.Optional(Type.String({ minLength: 1 })),
+		status: Type.Optional(
+			Type.Union([Type.Literal("active"), Type.Literal("paused"), Type.Literal("ended")]),
+		),
+		project: Type.Optional(Type.String({ minLength: 1 })),
+		limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+		offset: Type.Optional(Type.Integer({ minimum: 0 })),
+	},
+	{ additionalProperties: false },
+);
+const actionFields = {
+	list: ["name", "status", "project", "limit", "offset"],
+	get: ["planId"],
+	create: ["prompt", "name", "timeZone", "mode", "rule", "stopCondition"],
+	update: ["planId", "patch"],
+	pause: ["planId"],
+	resume: ["planId"],
+	end: ["planId"],
+};
+const waitForConfirmation = "Ask the user to confirm the draft in Percho before claiming any change.";
+
+function scheduleReply<T>(result: T) {
+	return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result };
+}
+
 const failure = Type.Object({
 	planId: Type.String({ minLength: 1 }),
+	runId: Type.Optional(Type.String({ minLength: 1 })),
 	reason: Type.String({ minLength: 1, maxLength: 300 }),
 });
-const end = Type.Object({ planId: Type.Optional(Type.String({ minLength: 1 })) });
 
 export function scheduleTools(
 	schedules: ScheduledSessions,
@@ -53,84 +106,163 @@ export function scheduleTools(
 ) {
 	return [
 		{
-			name: "propose_schedule",
-			label: "Propose a scheduled task",
-			description:
-				"Propose a local recurring task or one-time reminder. The user must review and confirm the editable draft in Percho; this tool NEVER enables a task. Default: dedicated reusable chat, daily at 09:00 in the local time zone. Use fresh for independent chats. Use wake ONLY when explicitly asked to return to this very conversation. Never claim a proposal has been enabled. delay runs once after N minutes; interval repeats every N minutes. For time windows, bounds, cron, RRULE or uncertain rules, consult Percho docs, tools/schedule.md. Never silently approximate or extend the schedule.",
-			parameters: proposal,
+			name: "schedule",
+			label: "Scheduled tasks",
+			description: `Query or draft changes to local scheduled tasks. Before any action, read the built-in ${SCHEDULE_SKILL} Skill in a separate call and wait for its result. Skip the read only while its contents remain in context. Drafts need confirmation in Percho.`,
+			parameters: schedule,
 			execute: async (_id, params, _signal, _update, ctx) => {
+				const { action } = params;
 				const sessionId = ctx.sessionManager.getSessionId();
 				const { session, cwd } = owner(sessionId);
+				const unexpected = Object.keys(params).find(
+					(key) => key !== "action" && !actionFields[action].includes(key),
+				);
+				if (unexpected)
+					return scheduleReply(
+						scheduleError("invalid_arguments", `Action ${action} does not accept ${unexpected}.`),
+					);
+				if (action === "list" || action === "get") {
+					let snapshot: ReturnType<typeof schedules.engine.querySnapshot>;
+					try {
+						snapshot = schedules.engine.querySnapshot();
+					} catch {
+						return scheduleReply(scheduleError("unavailable", "Local scheduled task data is unavailable."));
+					}
+					return scheduleReply(querySchedules(snapshot, { ...params, action }));
+				}
 				const sessionFile = session.sessionFile;
-				if (!sessionFile || !params.prompt.trim())
-					throw new Error("A saved chat and instructions are required");
+				if (!sessionFile)
+					return scheduleReply(scheduleError("invalid_arguments", "A saved chat is required."));
+				const source = { sessionId, sessionFile };
+				if (action !== "create") {
+					const planId = params.planId?.trim();
+					if (!planId)
+						return scheduleReply(
+							scheduleError(
+								"invalid_arguments",
+								"Choose the exact planId first.",
+								"List matching tasks; ask if more than one matches.",
+							),
+						);
+					if (action === "update" && !Object.keys(params.patch ?? {}).length)
+						return scheduleReply(
+							scheduleError("invalid_arguments", "Provide only the fields to change in patch."),
+						);
+					if (action === "end") {
+						const activeRuns = schedules.turns.activeRuns(sessionId, planId);
+						if (activeRuns.length) {
+							try {
+								const plan = await schedules.engine.endAuthorizedRun(planId, activeRuns);
+								return scheduleReply({
+									status: "applied",
+									planId,
+									planStatus: plan.status,
+									next: "Confirm future triggers have ended; finish the current reply.",
+								});
+							} catch {
+								return scheduleReply(
+									scheduleError(
+										"auto_end_unavailable",
+										"This run could not end the plan under its current authorization.",
+										"Report the outcome without claiming the plan ended.",
+									),
+								);
+							}
+						}
+					}
+					const intent: ScheduleChange =
+						action === "update" ? { action, patch: params.patch ?? {} } : { action };
+					try {
+						const proposal = await schedules.engine.proposeChange({
+							id: randomUUID(),
+							source,
+							planId,
+							intent,
+						});
+						return scheduleReply({
+							status: "pending_confirmation",
+							proposalId: proposal.id,
+							planId,
+							change: action,
+							planStatus: proposal.change?.before.status,
+							previewNextAt: proposal.change?.previewNextAt,
+							next: waitForConfirmation,
+						});
+					} catch (error) {
+						if (error instanceof Error && error.message === scheduleIssue("notFound"))
+							return scheduleReply(
+								scheduleError("not_found", "No matching plan.", "List plans to find the exact ID."),
+							);
+						if (error instanceof Error && error.message === scheduleIssue("noFuture"))
+							return scheduleReply(
+								scheduleError("no_future", "The proposed schedule has no future occurrence."),
+							);
+						return scheduleReply(
+							scheduleError(
+								"change_rejected",
+								"The requested change could not be drafted.",
+								"Check the latest plan status and the proposed fields before retrying.",
+							),
+						);
+					}
+				}
+				const prompt = params.prompt?.trim();
+				if (!prompt)
+					return scheduleReply(
+						scheduleError("invalid_arguments", "Provide instructions for the scheduled task."),
+					);
+				const stopCondition = params.stopCondition?.trim();
+				if (params.stopCondition !== undefined && !stopCondition)
+					return scheduleReply(
+						scheduleError("invalid_arguments", "An automatic stop condition cannot be blank."),
+					);
 				const draft: ScheduleDraft = {
 					cwd,
 					name: params.name,
-					prompt: params.prompt.trim(),
+					prompt,
+					...(stopCondition && { stopCondition }),
 					mode: params.mode ?? "dedicated",
 					rule: params.rule ?? { type: "daily", time: "09:00" },
 					timeZone: params.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
 					notify: true,
 				};
 				const now = Date.now();
-				const preview = scheduleTimes(draft.rule, draft.timeZone, now, now, 3);
-				if (!preview.length) throw new Error("The proposed schedule has no future occurrence");
+				let preview: number[];
+				try {
+					preview = scheduleTimes(draft.rule, draft.timeZone, now, now, 3);
+				} catch {
+					return scheduleReply(
+						scheduleError("invalid_time", "Invalid rule or time zone.", "Check the time rule in the Skill."),
+					);
+				}
+				if (!preview.length)
+					return scheduleReply(scheduleError("no_future", "The schedule has no future occurrence."));
 				const id = randomUUID();
-				await schedules.engine.propose({ id, draft, source: { sessionId, sessionFile } });
-				return {
-					content: [
-						{
-							type: "text",
-							text: "Draft ready for review in this chat. Not enabled; the user must confirm it.",
-						},
-					],
-					details: { proposalId: id, preview },
-				};
+				await schedules.engine.propose({ id, draft, source });
+				return scheduleReply({
+					status: "pending_confirmation",
+					proposalId: id,
+					preview,
+					next: waitForConfirmation,
+				});
 			},
-		} satisfies ToolDefinition<typeof proposal>,
+		} satisfies ToolDefinition<typeof schedule>,
 		{
-			name: "report_schedule_failure",
+			name: SCHEDULE_FAILURE_TOOL,
+			exposure: "model-only",
 			label: "Report an incomplete scheduled check",
 			description:
-				"During an automated run, call this if the requested job could not be completed (for instance missing access or unrecoverable tool errors). A successful check that found a failed CI build or no change is NOT a failure. Get the exact participating planId by calling end_schedule without arguments. This marks only this run, not the plan. Explain the problem in your reply.",
+				"Call before replying when a scheduled run cannot complete its required work. Use the planId and runId from the active input. Text alone does not record failure; a completed check that found bad news is a success.",
 			parameters: failure,
-			execute: async (_id, { planId, reason }, _signal, _update, ctx) => {
+			execute: async (_id, { planId, runId, reason }, _signal, _update, ctx) => {
 				const id = ctx.sessionManager.getSessionId();
 				owner(id);
-				schedules.turns.fail(id, planId, reason);
+				const reportedRunId = schedules.turns.fail(id, planId, reason, runId);
 				return {
 					content: [{ type: "text", text: "Recorded for this run. Future triggers are unchanged." }],
-					details: { planId, reason },
+					details: { planId, runId: reportedRunId, reason: reason.trim() },
 				};
 			},
 		} satisfies ToolDefinition<typeof failure>,
-		{
-			name: "end_schedule",
-			label: "End this scheduled task",
-			description:
-				"Only for a stop condition specified by the user. Call without arguments to see the scheduled tasks being answered in THIS turn. Then pass the exact planId of the task whose condition was met. Ends only its future triggers, not the current reply or another alarm. If attribution is unclear do not end anything.",
-			parameters: end,
-			execute: async (_id, { planId }, _signal, _update, ctx) => {
-				const sessionId = ctx.sessionManager.getSessionId();
-				owner(sessionId);
-				const eligible = schedules.turns.plans(sessionId);
-				if (!planId) {
-					const choices = schedules.engine
-						.snapshot()
-						.plans.filter((plan) => eligible.has(plan.id))
-						.map(({ id, name, prompt, status }) => ({ planId: id, name, prompt, status }));
-					return { content: [{ type: "text", text: JSON.stringify(choices) }], details: {} };
-				}
-				if (!eligible.has(planId)) throw new Error("This plan does not belong to the current scheduled turn");
-				await schedules.command({ action: "end", planId });
-				return {
-					content: [
-						{ type: "text", text: "The selected schedule has ended. No more triggers will be sent." },
-					],
-					details: { planId },
-				};
-			},
-		} satisfies ToolDefinition<typeof end>,
 	];
 }

@@ -1,7 +1,12 @@
+import { type ScheduleToolAction, type ScheduleToolStatus, scheduleToolAction } from "@percho/shared";
 import type { Translate } from "../../i18n";
+import { scheduleToolLabel } from "./schedule-tool-label";
 import { displayName } from "./tool-label";
 
-export type ActivityStatus = { kind: ActivityStatusKind } | { kind: "legacy"; name: string };
+export type ActivityStatus =
+	| { kind: ActivityStatusKind }
+	| { kind: "legacy"; name: string }
+	| { kind: "schedule"; action?: ScheduleToolAction; finished: boolean; result?: ScheduleToolStatus };
 
 const kinds = [
 	"inspect",
@@ -299,9 +304,16 @@ export function contributesActivity(name: string) {
 	return name !== "show_image" && name !== "parallel";
 }
 
-export function activityStatus(name: string, args?: string, finished = false): ActivityStatus | null {
+export function activityStatus(
+	name: string,
+	args?: string,
+	finished = false,
+	scheduleResult?: ScheduleToolStatus,
+): ActivityStatus | null {
 	if (!contributesActivity(name)) return null;
 	if (name === "bash") return classifyCommand(args);
+	if (name === "schedule")
+		return { kind: "schedule", action: scheduleToolAction(args), finished, result: scheduleResult };
 	// Use the neutral tool name after the call; it describes the action without claiming an outcome.
 	const scheduleKind = Object.hasOwn(scheduleTools, name) ? scheduleTools[name] : undefined;
 	if (scheduleKind) return finished ? { kind: "legacy", name } : STATUS[scheduleKind];
@@ -311,6 +323,7 @@ export function activityStatus(name: string, args?: string, finished = false): A
 
 export function translateActivityStatus(status: ActivityStatus, t: Translate): string {
 	if (status.kind === "legacy") return displayName(status.name, t);
+	if (status.kind === "schedule") return scheduleToolLabel(t, status.action, !status.finished, status.result);
 	if (status.kind === "working") return t("message.working");
 	return t(`message.activity.${status.kind}`);
 }

@@ -1,4 +1,5 @@
 import type { UiError } from "../errors";
+import { scheduleToolOutputStatus } from "../scheduled-tasks";
 import type { SessionMessage } from "../session";
 import { subagentUiStatus } from "../subagent";
 import { newSubagentKey, newToolKey } from "./helpers";
@@ -121,6 +122,9 @@ export function messagesToUIMessages(
 			name: tool.name,
 			args: tool.args,
 			output: tool.output,
+			...(tool.name === "schedule"
+				? { scheduleStatus: tool.isError ? "error" : scheduleToolOutputStatus(tool.output) }
+				: {}),
 			...(tool.diff ? { diff: tool.diff } : {}),
 			...(tool.chart ? { chart: tool.chart } : {}),
 			...(tool.memoryTaskId ? { memoryTaskId: tool.memoryTaskId } : {}),

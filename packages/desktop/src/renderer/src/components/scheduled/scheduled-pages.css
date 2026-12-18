@@ -28,6 +28,10 @@
 	border-radius: 14px;
 	background: var(--color-surface);
 }
+.scheduled-card:focus {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 2px;
+}
 .scheduled-icon,
 .scheduled-add,
 .scheduled-search,

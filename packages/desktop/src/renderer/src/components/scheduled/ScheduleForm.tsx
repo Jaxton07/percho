@@ -15,6 +15,7 @@ import { useT } from "../../i18n";
 import { scheduleDiagnostic } from "../../lib/scheduled-display";
 import { syncEdgeFade, useEdgeFade } from "../../lib/use-edge-fade";
 import { ChevronDownIcon, ClockIcon, CloseIcon, FolderOpenIcon } from "../icons";
+import { ScheduleChangeReview } from "./ScheduleChangeReview";
 import { ScheduleSelect } from "./schedule-form-pickers";
 import {
 	buildRule,
@@ -27,17 +28,23 @@ import {
 } from "./schedule-form-rule";
 import "./schedule-form.css";
 
-interface ScheduleFormProps {
+type ScheduleFormProps = {
 	plan?: ScheduledPlan;
 	proposal?: ScheduleProposal;
 	defaultCwd?: string;
 	projects: string[];
 	models: AvailableModel[];
 	defaultModel?: SessionModelRef;
-	onSave: (draft: ScheduleDraft) => Promise<void>;
 	onClose: () => void;
 	onDiscard?: () => Promise<void>;
-}
+} & (
+	| { onSave: (draft: ScheduleDraft) => Promise<void>; onConfirmChange?: never }
+	| {
+			proposal: ScheduleProposal & { change: NonNullable<ScheduleProposal["change"]> };
+			onSave?: never;
+			onConfirmChange: () => Promise<void>;
+	  }
+);
 
 type Mode = Exclude<ScheduleDraft["mode"], "memory">;
 type RowName = "time" | "local" | "project" | "mode" | "model" | "permission" | "name";
@@ -93,6 +100,18 @@ function LocalNotes() {
 	);
 }
 
+function StopCondition({ value, existing = false }: { value: string; existing?: boolean }) {
+	const t = useT();
+	return (
+		<div className="sf-stop-condition">
+			<p className="font-medium">
+				{t(existing ? "scheduleForm.stopConditionEnabled" : "scheduleForm.stopCondition")}
+			</p>
+			<p>{value}</p>
+		</div>
+	);
+}
+
 export function ScheduleForm({
 	plan,
 	proposal,
@@ -101,11 +120,12 @@ export function ScheduleForm({
 	models,
 	defaultModel,
 	onSave,
+	onConfirmChange,
 	onClose,
 	onDiscard,
 }: ScheduleFormProps) {
 	const t = useT();
-	const { repeat, timing, reviewTiming, formatTime, offset } = useRuleCopy();
+	const { timing, reviewTiming, formatTime, offset } = useRuleCopy();
 	const titleId = useId();
 	const dialog = useRef<HTMLDialogElement>(null);
 	const title = useRef<HTMLHeadingElement>(null);
@@ -114,6 +134,7 @@ export function ScheduleForm({
 	const promptField = useRef<HTMLLabelElement>(null);
 	const submitting = useRef(false);
 	const initial = plan ?? proposal?.draft;
+	const change = proposal?.change;
 	const [now, setNow] = useState(Date.now);
 	const [prompt, setPrompt] = useState(initial?.prompt ?? "");
 	const [name, setName] = useState(initial?.name ?? "");
@@ -190,7 +211,7 @@ export function ScheduleForm({
 	const [timeOpen, setTimeOpen] = useState(false);
 	const initialFocus = useRef<FocusField | undefined>(advanced ? (!cwd ? "project" : "model") : undefined);
 	const built = buildRule(inputs, now, zone);
-	const preview = previewRule(built, zone, now, plan);
+	const preview = change ? { times: [] } : previewRule(built, zone, now, plan);
 
 	useLayoutEffect(() => {
 		const popup = dialog.current;
@@ -203,9 +224,10 @@ export function ScheduleForm({
 	}, []);
 
 	useEffect(() => {
+		if (change) return;
 		const ticker = window.setInterval(() => setNow(Date.now()), 30_000);
 		return () => window.clearInterval(ticker);
-	}, []);
+	}, [change]);
 
 	useEffect(() => {
 		const scrollBody = body.current;
@@ -296,6 +318,10 @@ export function ScheduleForm({
 	async function submit(event: FormEvent) {
 		event.preventDefault();
 		if (submitting.current) return;
+		if (change || !onSave) {
+			if (onConfirmChange) await commit("save", onConfirmChange, t("scheduleForm.changeFailed"));
+			return;
+		}
 		if (!prompt.trim()) return reveal("prompt", t("scheduleForm.promptRequired"));
 		if (!cwd) return reveal("project", t("scheduleForm.projectRequired"));
 		if (!wake && !settings) return reveal("model", t("scheduleForm.modelRequired"));
@@ -362,7 +388,15 @@ export function ScheduleForm({
 		t("scheduleForm.untitled");
 	const next = preview.times?.[0];
 	const hasInvalid = Boolean(!cwd || !prompt.trim() || (!wake && !settings) || preview.error);
-	const action = proposal ? (confirming ? "enable" : "review") : plan ? "save" : "create";
+	const action = change
+		? "confirmChange"
+		: proposal
+			? confirming
+				? "enable"
+				: "review"
+			: plan
+				? "save"
+				: "create";
 
 	return createPortal(
 		<dialog
@@ -380,11 +414,13 @@ export function ScheduleForm({
 				<header className="sf-header">
 					<h2 className="text-ui-18" id={titleId} ref={title} tabIndex={-1}>
 						{t(
-							proposal && confirming
-								? "scheduleForm.confirmTitle"
-								: plan
-									? "scheduleForm.editTitle"
-									: "scheduleForm.addTitle",
+							change
+								? "scheduleForm.changeTitle"
+								: proposal && confirming
+									? "scheduleForm.confirmTitle"
+									: plan
+										? "scheduleForm.editTitle"
+										: "scheduleForm.addTitle",
 						)}
 					</h2>
 					<button
@@ -397,7 +433,11 @@ export function ScheduleForm({
 						<CloseIcon />
 					</button>
 				</header>
-				{confirming ? (
+				{change && proposal ? (
+					<div className="sf-body edge-fade" ref={body}>
+						<ScheduleChangeReview change={change} draft={proposal.draft} />
+					</div>
+				) : confirming ? (
 					<div className="sf-body edge-fade" ref={body}>
 						<article className="sf-receipt" aria-label={t("scheduleForm.proposal")}>
 							<div className="sf-receipt-head">
@@ -407,6 +447,7 @@ export function ScheduleForm({
 								<h3 className="text-ui-16">{proposedName}</h3>
 							</div>
 							<p className="sf-prompt-summary">{prompt}</p>
+							{proposal?.draft.stopCondition && <StopCondition value={proposal.draft.stopCondition} />}
 							<dl className="sf-summary-grid">
 								{summary(
 									t("scheduleForm.timing"),
@@ -487,6 +528,7 @@ export function ScheduleForm({
 								}}
 							/>
 						</label>
+						{plan?.stopCondition && <StopCondition value={plan.stopCondition} existing />}
 						<div className="sf-group">
 							<RepeatFields inputs={inputs} change={updateRule} />
 							<Row
@@ -701,7 +743,7 @@ export function ScheduleForm({
 						>
 							{t(onDiscard ? "scheduleForm.discardProposal" : "scheduleForm.cancel")}
 						</button>
-						{confirming && (
+						{confirming && !change && (
 							<button
 								type="button"
 								className="sf-button"
@@ -714,7 +756,11 @@ export function ScheduleForm({
 								{t("scheduleForm.edit")}
 							</button>
 						)}
-						<button type="submit" className="sf-button sf-primary" disabled={busy || !prompt.trim()}>
+						<button
+							type="submit"
+							className="sf-button sf-primary"
+							disabled={busy || (change ? !onConfirmChange : !prompt.trim())}
+						>
 							{t(`scheduleForm.${committing === "save" ? "saving" : action}`)}
 						</button>
 					</div>

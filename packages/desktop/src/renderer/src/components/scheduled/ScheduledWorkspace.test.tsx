@@ -1,20 +1,21 @@
 // @vitest-environment happy-dom
-import type { ScheduleProposal } from "@percho/shared";
+import type { ScheduledPlan, ScheduleProposal, ScheduleSnapshot } from "@percho/shared";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { useI18nStore } from "../../i18n";
-import { EMPTY_SCHEDULE, useScheduledTasksStore } from "../../stores/scheduled-tasks";
+import { EMPTY_SCHEDULE, refreshScheduledTasks, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
 import { ScheduledWorkspace } from "./ScheduledWorkspace";
 
-const { scheduleCommand, ensureProjectTrust } = vi.hoisted(() => ({
+const { scheduleCommand, ensureProjectTrust, getSchedule } = vi.hoisted(() => ({
 	scheduleCommand: vi.fn(),
 	ensureProjectTrust: vi.fn(async () => true),
+	getSchedule: vi.fn(),
 }));
 vi.mock("../../environment-api", async (original) => ({
 	...(await original<typeof import("../../environment-api")>()),
-	getExecutionApi: () => ({ scheduleCommand, ensureProjectTrust }),
+	getExecutionApi: () => ({ scheduleCommand, ensureProjectTrust, getSchedule }),
 }));
 
 function draft(id: string, sessionId = "chat"): ScheduleProposal {
@@ -32,6 +33,10 @@ function draft(id: string, sessionId = "chat"): ScheduleProposal {
 		},
 	};
 }
+function planFor(draft: ScheduleProposal["draft"], id: string): ScheduledPlan {
+	return { ...draft, id, name: draft.name ?? id, status: "active", version: 1, anchorAt: 0 };
+}
+
 const publish = (...proposals: ScheduleProposal[]) =>
 	act(() => useScheduledTasksStore.setState({ ready: true, snapshot: { ...EMPTY_SCHEDULE, proposals } }));
 const activeChat = (id: string) => act(() => useSessionsStore.setState({ activeSessionId: id }));
@@ -74,6 +79,8 @@ beforeEach(() => {
 	useScheduledTasksStore.setState(initialSchedule);
 	useSessionsStore.setState({ activeSessionId: "chat" });
 	scheduleCommand.mockReset().mockResolvedValue(EMPTY_SCHEDULE);
+	ensureProjectTrust.mockClear();
+	getSchedule.mockReset();
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -150,6 +157,168 @@ it.each([
 	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(1);
 	expect(pill()?.textContent).toContain(other.id);
 });
+
+it("links a successful save to its exact plan even when a newer refresh wins the snapshot race", async () => {
+	mount();
+	publish();
+	const proposal = draft("Morning brief");
+	proposal.draft.mode = "wake";
+	const created = {
+		...planFor(proposal.draft, "created-plan"),
+		name: "Saved morning brief",
+		nextAt: Date.UTC(2032, 0, 3, 9),
+	};
+	const other = { ...created, id: "other-plan", rule: { type: "daily" as const, time: "10:00" } };
+	const after = { ...EMPTY_SCHEDULE, plans: [created, other] };
+	let finish!: (value: ScheduleSnapshot) => void;
+	scheduleCommand.mockReturnValueOnce(
+		new Promise<ScheduleSnapshot>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	publish(proposal);
+	const confirm = dialog()?.querySelector<HTMLButtonElement>("button[type=submit]");
+	assert(confirm);
+	await act(async () => confirm.click());
+	expect(host.textContent).not.toContain("Task enabled");
+	const newerProjection = { ...after, plans: [other] };
+	getSchedule
+		.mockResolvedValueOnce(newerProjection)
+		.mockRejectedValueOnce(new Error("refresh unavailable"))
+		.mockResolvedValueOnce(after);
+	await act(async () => refreshScheduledTasks());
+	await act(async () => finish({ ...after, applied: { proposalId: proposal.id, planId: created.id } }));
+	expect(useScheduledTasksStore.getState().snapshot).toBe(newerProjection);
+	expect(dialog()).toBeNull();
+	expect(pill()).toBeNull();
+	expect(host.querySelector('[role="status"]')?.textContent).toContain("Task enabled · Saved morning brief");
+	const when = new Intl.DateTimeFormat("en", {
+		timeZone: "UTC",
+		dateStyle: "medium",
+		timeStyle: "short",
+	}).format(created.nextAt);
+	expect(host.querySelector('[role="status"]')?.textContent).toContain(`Next run: ${when}`);
+	expect(useScheduledTasksStore.getState().destination).toBeNull();
+	const view = [...host.querySelectorAll("button")].find((button) => button.textContent === "View task");
+	assert(view);
+	const sessions = useSessionsStore.getState().sessions;
+	const log = vi.spyOn(console, "error").mockImplementationOnce(() => {});
+	await act(async () => view.click());
+	log.mockRestore();
+	expect(useScheduledTasksStore.getState().destination).toBeNull();
+	expect(view.isConnected).toBe(true);
+	await act(async () => view.click());
+	expect(getSchedule).toHaveBeenCalledTimes(3);
+	expect(view.isConnected).toBe(false);
+	expect(useScheduledTasksStore.getState().destination).toEqual({ page: "plans", focusPlanId: created.id });
+	expect(document.activeElement?.textContent).toContain("Daily · 09:00");
+	expect(document.activeElement?.textContent).not.toContain("Daily · 10:00");
+	expect(useSessionsStore.getState().sessions).toBe(sessions);
+	expect(useSessionsStore.getState().activeSessionId).toBe("chat");
+});
+
+it("reviews exact update values without an edit path, and preserves the draft after command failure", async () => {
+	const proposal = draft("update-proposal");
+	const before = planFor({ ...proposal.draft, name: "Morning brief" }, "existing-task");
+	const patch = {
+		name: "Afternoon brief",
+		prompt: "Summarize the afternoon results",
+		rule: { type: "weekly" as const, days: [1, 3], time: "14:30" },
+		timeZone: "America/New_York",
+	};
+	mount();
+	publish();
+	const other = draft("Other proposal");
+	publish(
+		{
+			...proposal,
+			draft: { ...proposal.draft, ...patch },
+			change: {
+				planId: before.id,
+				before,
+				intent: { action: "update", patch },
+				previewNextAt: Date.UTC(2032, 0, 5, 19, 30),
+			},
+		},
+		other,
+	);
+	const review = dialog();
+	assert(review);
+	expect(pill()?.textContent).toContain("Task change draft · Morning brief");
+	expect(review.textContent).toContain("Review scheduled task change");
+	expect(review.textContent).toContain("/fixture");
+	const differences = review.querySelector(".sf-change-differences")?.textContent;
+	expect(differences).toContain("BeforeMorning briefAfterAfternoon brief");
+	expect(differences).toContain("BeforeWrite a short briefAfterSummarize the afternoon results");
+	expect(review.textContent).toContain("14:30");
+	expect(review.textContent).toContain("America/New_York");
+	const estimated = [...review.querySelectorAll("p")].find((p) =>
+		p.textContent?.startsWith("Estimated next run:"),
+	);
+	expect(estimated?.textContent).toContain("14:30 · America/New_York");
+	expect(review.textContent).toContain("These changes apply to future runs");
+	expect(review.querySelector("textarea, input, [contenteditable]")).toBeNull();
+	expect([...review.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Edit");
+	const confirm = review.querySelector<HTMLButtonElement>("button[type=submit]");
+	assert(confirm && !confirm.disabled);
+
+	scheduleCommand.mockRejectedValueOnce(new Error("backend unreachable"));
+	await act(async () => confirm.click());
+	expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("backend unreachable");
+	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(2);
+
+	scheduleCommand.mockResolvedValueOnce({ ...EMPTY_SCHEDULE, proposals: [other] });
+	await act(async () => confirm.click());
+	expect(scheduleCommand.mock.calls).toEqual([
+		[{ command: { action: "confirmChange", proposalId: proposal.id } }],
+		[{ command: { action: "confirmChange", proposalId: proposal.id } }],
+	]);
+	expect(ensureProjectTrust).not.toHaveBeenCalled();
+	expect(dialog()).toBeNull();
+	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(1);
+	expect(pill()?.textContent).toContain(other.id);
+});
+
+it.each([
+	["pause", "active", "Paused", "No new runs will be scheduled"],
+	["resume", "paused", "Enabled if there is a future run", "Scheduling resumes at the next eligible time"],
+	["end", "active", "Ended", "Future scheduled runs will stop"],
+] as const)(
+	"reviews %s and keeps it on close until explicitly discarded",
+	async (action, status, after, impact) => {
+		const proposal = draft("Morning brief");
+		const before = { ...planFor(proposal.draft, "existing-task"), status };
+		mount();
+		publish();
+		publish({
+			...proposal,
+			change: {
+				planId: before.id,
+				before,
+				intent: { action },
+				previewNextAt: action === "resume" ? null : undefined,
+			},
+		});
+		expect(dialog()?.querySelector(".sf-change-differences")?.textContent).toContain(`After${after}`);
+		if (action === "resume") expect(dialog()?.textContent).toContain("Estimated next run: No upcoming run");
+		else expect(dialog()?.textContent).not.toContain("Estimated next run:");
+		expect(dialog()?.textContent).toContain(impact);
+		act(() => dialog()?.dispatchEvent(new Event("cancel", { cancelable: true })));
+		expect(dialog()).toBeNull();
+		expect(pill()).not.toBeNull();
+		expect(scheduleCommand).not.toHaveBeenCalled();
+		act(() => pill()?.click());
+		const discard = [...(dialog()?.querySelectorAll("button") ?? [])].find(
+			(button) => button.textContent === "Discard draft",
+		);
+		assert(discard);
+		await act(async () => discard.click());
+		expect(scheduleCommand).toHaveBeenCalledExactlyOnceWith({
+			command: { action: "reject", proposalId: proposal.id },
+		});
+		expect(pill()).toBeNull();
+	},
+);
 
 it("keeps restored and other-chat drafts manual, and cancels auto-open if you switch chats mid-entry", async () => {
 	const stored = draft("Stored");

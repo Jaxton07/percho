@@ -153,7 +153,10 @@ export class ScheduledSessions {
 			if (plan.mode === "wake") plan.currentSettings = await this.current(plan.target);
 		}
 		for (const proposal of snapshot.proposals) {
-			if (proposal.draft.mode === "wake") proposal.currentSettings = await this.current(proposal.source);
+			if (proposal.draft.mode === "wake") {
+				const target = proposal.change ? proposal.change.before.target : proposal.source;
+				proposal.currentSettings = await this.current(target);
+			}
 		}
 		return snapshot;
 	}
@@ -162,8 +165,9 @@ export class ScheduledSessions {
 		const result = this.engine.command(command);
 		if (command.action === "save" && command.planId)
 			await this.edit(command.planId, result, command.draft.settings?.permission);
-		else await result;
-		return this.snapshot();
+		const { applied } = await result;
+		const snapshot = await this.snapshot();
+		return applied ? { ...snapshot, applied } : snapshot;
 	}
 
 	private async validate(draft: ScheduleDraft, target?: ScheduleSession) {
@@ -290,7 +294,7 @@ export class ScheduledSessions {
 		};
 		const beforeBind = (session: ScheduleSession) => {
 			this.opening.set(run.id, { planId: plan.id, session });
-			this.turns.prepare(session.sessionId, run);
+			this.turns.prepare(session.sessionId, run, plan.stopCondition);
 		};
 		const releaseOpening = () => {
 			const pending = this.opening.get(run.id);
@@ -354,7 +358,7 @@ export class ScheduledSessions {
 				text: plan.prompt,
 				prepare: async (signal) => {
 					signal?.throwIfAborted();
-					this.turns.prepare(sessionId, run);
+					this.turns.prepare(sessionId, run, plan.stopCondition);
 					try {
 						checkProject();
 						if (this.host.writable(sessionId) !== owner) throw new Error(scheduleIssue("unavailable"));
@@ -397,7 +401,7 @@ export class ScheduledSessions {
 					);
 				},
 				started: (ref) => {
-					this.turns.start(sessionId, run);
+					this.turns.start(sessionId, run, plan.stopCondition);
 					this.record(run.id, { ...ref, status: "running", startedAt: Date.now(), settings: actual });
 				},
 				rejected: (error) => {

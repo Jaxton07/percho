@@ -250,9 +250,92 @@ it.each([
 });
 
 it.each([
-	["zh", "正在拟定定时任务草案", "拟定定时任务草案", "组合执行"],
-	["en", "Drafting a scheduled task", "Draft a scheduled task", "Run script"],
-] as const)("%s：定时任务草案在组合执行中的文案", async (language, running, name, script) => {
+	["list", "read", "正在查询定时任务", "查询定时任务"],
+	["get", "read", "正在查看定时任务详情", "查看定时任务详情"],
+	["create", "pending_confirmation", "正在拟定定时任务草案", "拟定定时任务草案 · 待确认"],
+	["update", "pending_confirmation", "正在拟定任务修改", "修改定时任务 · 待确认"],
+	["pause", "pending_confirmation", "正在拟定任务暂停", "暂停定时任务 · 待确认"],
+	["resume", "error", "正在拟定任务恢复", "恢复定时任务 · 失败"],
+	["end", "applied", "正在处理任务结束", "结束定时任务 · 已生效"],
+] as const)(
+	"schedule %s uses its action and actual result in the status and tool card",
+	async (action, status, running, finished) => {
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		locale.language = "zh";
+		container = document.createElement("div");
+		document.body.append(container);
+		root = createRoot(container);
+		let state = emptyTranscript();
+		const send = (type: string, fields: object = {}) => {
+			state = reduceEvent(state, { type, ...fields } as AgentSessionEvent);
+		};
+		const args = { action };
+		const toolCall = { type: "toolCall", id: "schedule-1", name: "schedule", arguments: args };
+		send("agent_start");
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, partial: { content: [toolCall] } },
+		});
+		send("message_update", { assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall } });
+		send("tool_execution_start", { toolCallId: toolCall.id, toolName: toolCall.name, args });
+		const render = async () => {
+			const row = buildChatRows(state, "session").find((r) => r.kind === "metaGroup");
+			if (row?.kind !== "metaGroup") throw new Error("Missing projected group");
+			await act(() =>
+				required(root).render(<MetaGroup items={row.items} working={row.working} endImmediately />),
+			);
+			return required(required(container).querySelector("summary")).textContent;
+		};
+		expect(await render()).toBe(running);
+		send("tool_execution_end", {
+			toolCallId: toolCall.id,
+			toolName: toolCall.name,
+			isError: false,
+			result: { details: { status }, content: [] },
+		});
+		expect(await render()).toBe(finished);
+		send("agent_end", { messages: [] });
+		expect(await render()).toContain(finished);
+	},
+);
+
+it.each([
+	[
+		"zh",
+		"propose_schedule",
+		{ prompt: "Daily brief" },
+		"正在拟定定时任务草案",
+		"拟定定时任务草案",
+		"组合执行",
+		undefined,
+	],
+	[
+		"en",
+		"propose_schedule",
+		{ prompt: "Daily brief" },
+		"Drafting a scheduled task",
+		"Draft a scheduled task",
+		"Run script",
+		undefined,
+	],
+	[
+		"zh",
+		"schedule",
+		{ action: "pause" },
+		"正在拟定任务暂停",
+		"暂停定时任务 · 待确认",
+		"组合执行",
+		"pending_confirmation",
+	],
+	[
+		"en",
+		"schedule",
+		{ action: "end" },
+		"Handling the end of a scheduled task",
+		"End scheduled task · Applied",
+		"Run script",
+		"applied",
+	],
+] as const)("%s：%s 在组合执行中的文案", async (language, tool, args, running, name, script, status) => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	locale.language = language;
 	container = document.createElement("div");
@@ -275,7 +358,12 @@ it.each([
 		send("tool_execution_start", { toolCallId: id, toolName, args });
 	};
 	const endTool = (toolCallId: string, toolName: string) => {
-		send("tool_execution_end", { toolCallId, toolName, isError: false, result: { content: [] } });
+		send("tool_execution_end", {
+			toolCallId,
+			toolName,
+			isError: false,
+			result: { content: [], ...(toolName === tool && { details: { status } }) },
+		});
 	};
 	const summary = async () => {
 		const row = buildChatRows(state, "session").find((r) => r.kind === "metaGroup");
@@ -285,21 +373,21 @@ it.each([
 		);
 		return required(container?.querySelector("summary")).textContent;
 	};
-	const args = { prompt: "Daily brief" };
 	send("agent_start");
 	startTool("root", "codemode", 0, {});
 	send("tool_execution_start", {
 		toolCallId: "root/1",
 		parentToolCallId: "root",
-		toolName: "propose_schedule",
+		toolName: tool,
 		args,
 	});
 	expect(await summary()).toBe(running);
-	endTool("root/1", "propose_schedule");
+	endTool("root/1", tool);
+	if (status) expect(await summary()).toBe(name);
 	endTool("root", "codemode");
-	startTool("direct", "propose_schedule", 1, args);
+	startTool("direct", tool, 1, args);
 	expect(await summary()).toBe(running);
-	endTool("direct", "propose_schedule");
+	endTool("direct", tool);
 	expect(await summary()).toBe(name);
 	send("agent_end", { messages: [] });
 	expect(await summary()).toBe(`${script} ×1 · ${name} ×1`);

@@ -1,6 +1,14 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ScheduleDraft, ScheduledPlan, ScheduleRun, ScheduleSession } from "@percho/shared";
+import {
+	MEMORY_PLAN_ID,
+	type ScheduleChange,
+	type ScheduleDraft,
+	type ScheduledPlan,
+	type ScheduleRun,
+	type ScheduleSession,
+	SESSION_CHANNELS,
+} from "@percho/shared";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ScheduleEngine } from "../src/schedule/engine";
 
@@ -100,6 +108,7 @@ test("an external valid edit invalidates the scheduler instead of being overwrit
 	await expect(task.command({ action: "run", planId: plan.id })).rejects.toThrow();
 	now = Date.UTC(2026, 0, 1, 9);
 	await expect(task.resume()).rejects.toThrow();
+	expect(() => task.querySnapshot()).toThrow(/changed outside the scheduler/);
 	expect(task.snapshot().runs).toHaveLength(0);
 	expect(sent).toHaveLength(0);
 	expect(readFileSync(path, "utf8")).toBe(external);
@@ -176,6 +185,217 @@ function draft(changes: Partial<ScheduleDraft> = {}): ScheduleDraft {
 		...changes,
 	};
 }
+
+function proposeChange(task: ScheduleEngine, planId: string, intent: ScheduleChange, id = "change") {
+	return task.proposeChange({
+		id,
+		planId,
+		intent,
+		source: { sessionId: "source", sessionFile: join(dir, "source.jsonl") },
+	});
+}
+
+test("a persisted update proposal is inert until confirmed once and ignores scheduler-only progress", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({
+		action: "save",
+		draft: draft({ settings: { provider: "test", modelId: "test", permission: "fullAccess" } }),
+	});
+	const proposal = await proposeChange(task, plan.id, {
+		action: "update",
+		patch: { prompt: "Check only CI" },
+	});
+	expect(proposal.change).toMatchObject({ planId: plan.id, before: plan, intent: { action: "update" } });
+	expect(proposal.draft).toMatchObject({ prompt: "Check only CI", settings: { permission: "fullAccess" } });
+	expect(task.plan(plan.id)).toEqual(plan);
+	await expect(
+		task.command({ action: "save", proposalId: proposal.id, draft: proposal.draft }),
+	).rejects.toThrow();
+
+	now = Date.UTC(2026, 0, 1, 9);
+	await task.resume();
+	await vi.waitFor(() => expect(sent).toHaveLength(1));
+	const target = { sessionId: "bound", sessionFile: join(dir, "bound.jsonl") };
+	await task.patchRun(sent[0][1].id, { status: "done", session: target });
+	const { nextAt } = task.plan(plan.id);
+	expect(nextAt).not.toBe(plan.nextAt);
+	await task.stop();
+	const reopened = engine();
+	await reopened.start();
+	const command = { action: "confirmChange", proposalId: proposal.id } as const;
+	const results = await Promise.allSettled([reopened.command(command), reopened.command(command)]);
+	expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+	expect(results[0]).toMatchObject({ value: { applied: { proposalId: proposal.id, planId: plan.id } } });
+	expect(reopened.snapshot().applied).toBeUndefined();
+	expect(reopened.snapshot().proposals).toHaveLength(0);
+	expect(reopened.plan(plan.id)).toMatchObject({
+		prompt: "Check only CI",
+		status: "active",
+		nextAt,
+		target,
+		version: plan.version + 1,
+	});
+});
+
+test("creating from a proposal returns its exact accepted plan ID only on that command", async () => {
+	const task = engine();
+	await task.start();
+	const source = { sessionId: "source", sessionFile: join(dir, "source.jsonl") };
+	await task.propose({ id: "create", source, draft: draft() });
+	const result = await task.command({ action: "save", proposalId: "create", draft: draft() });
+	expect(result.applied).toEqual({ proposalId: "create", planId: result.plans[0].id });
+	expect(task.snapshot().applied).toBeUndefined();
+});
+
+test("only explicit confirmed pause, resume and end apply to the targeted plan; reject never applies", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	const paused = await proposeChange(task, plan.id, { action: "pause" });
+	await expect(proposeChange(task, plan.id, { action: "resume" }, "invalid-resume")).rejects.toThrow();
+	await task.command({ action: "reject", proposalId: paused.id });
+	await expect(task.command({ action: "confirmChange", proposalId: paused.id })).rejects.toThrow();
+	expect(task.plan(plan.id)).toEqual(plan);
+	for (const [action, status] of [
+		["pause", "paused"],
+		["resume", "active"],
+		["end", "ended"],
+	] as const) {
+		const p = await proposeChange(task, plan.id, { action });
+		const confirm = { action: "confirmChange", proposalId: p.id } as const;
+		expect(() => SESSION_CHANNELS.scheduleCommand.validate({ command: confirm })).not.toThrow();
+		expect(() =>
+			SESSION_CHANNELS.scheduleCommand.validate({ command: { ...confirm, planId: plan.id } }),
+		).toThrow();
+		await task.command(confirm);
+		expect(task.plan(plan.id).status).toBe(status);
+	}
+	await expect(proposeChange(task, plan.id, { action: "end" })).rejects.toThrow();
+	await task.command({ action: "delete", planId: plan.id });
+	await expect(
+		proposeChange(task, plan.id, { action: "update", patch: { prompt: "New" } }),
+	).rejects.toThrow();
+});
+
+test("real configuration, status and problem ABA invalidate old proposals even after restart", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	const update = await proposeChange(
+		task,
+		plan.id,
+		{ action: "update", patch: { name: "Reviewed" } },
+		"status-aba",
+	);
+	await task.command({ action: "pause", planId: plan.id });
+	await task.command({ action: "resume", planId: plan.id });
+	expect(task.plan(plan.id)).toMatchObject({ status: "active", version: plan.version });
+	await expect(task.command({ action: "confirmChange", proposalId: update.id })).rejects.toThrow(
+		"SCHEDULE:changeConflict",
+	);
+	const end = await proposeChange(task, plan.id, { action: "end" }, "settings-aba");
+	await task.updateSettings(plan.id, { modelId: "other" });
+	await task.updateSettings(plan.id, { modelId: "test" });
+	await expect(task.command({ action: "confirmChange", proposalId: end.id })).rejects.toThrow(
+		"SCHEDULE:changeConflict",
+	);
+	await task.pauseForPlan(plan.id, "problem A");
+	const resume = await proposeChange(task, plan.id, { action: "resume" }, "problem-aba");
+	await task.pauseForPlan(plan.id, "problem B");
+	await task.pauseForPlan(plan.id, "problem A");
+	await task.stop();
+	const reopened = engine();
+	await reopened.start();
+	for (const proposal of [update, end, resume]) {
+		await expect(reopened.command({ action: "confirmChange", proposalId: proposal.id })).rejects.toThrow(
+			"SCHEDULE:changeConflict",
+		);
+	}
+	expect(reopened.plan(plan.id)).toMatchObject({ status: "paused", problem: "problem A", name: plan.name });
+});
+
+test("a consumed one-time schedule cannot accept a proposal for its previous active state", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft({ rule: { type: "delay", minutes: 1 } }) });
+	const p = await proposeChange(task, plan.id, { action: "pause" });
+	now = morning + 60_000;
+	await task.resume();
+	await expect(task.command({ action: "confirmChange", proposalId: p.id })).rejects.toThrow(
+		"SCHEDULE:changeConflict",
+	);
+	expect(task.plan(plan.id).status).toBe("ended");
+});
+
+test.each(["delay", "interval"] as const)(
+	"confirmation cannot silently replace an expired %s preview",
+	async (type) => {
+		const task = engine();
+		await task.start();
+		const {
+			plans: [plan],
+		} = await task.command({ action: "save", draft: draft({ rule: { type, minutes: 1 } }) });
+		await task.command({ action: "pause", planId: plan.id });
+		const p = await proposeChange(task, plan.id, { action: "resume" });
+		expect(p.change?.previewNextAt).toEqual(morning + 60_000);
+		now = morning + 120_000;
+		await expect(task.command({ action: "confirmChange", proposalId: p.id })).rejects.toThrow(
+			"SCHEDULE:changeConflict",
+		);
+		expect(task.plan(plan.id).status).toBe("paused");
+		expect(task.snapshot().proposals).toHaveLength(1);
+	},
+);
+
+test("change proposals reject extra fields, invalid patches and built-in plans", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	for (const intent of [
+		{ action: "update", patch: { prompt: "ok", settings: { permission: "fullAccess" } } },
+		{ action: "update", patch: { rule: { type: "daily", time: "09:00", cwd } } },
+		{ action: "update", patch: { rule: { type: "daily", time: "bad" } } },
+		{ action: "update", patch: { prompt: "  " } },
+		{ action: "update", patch: {} },
+		{ action: "pause", patch: { prompt: "ok" } },
+	])
+		await expect(proposeChange(task, plan.id, intent as ScheduleChange)).rejects.toThrow();
+	const valid = await proposeChange(task, plan.id, { action: "pause" });
+	await expect(task.propose({ ...valid, id: "create-smuggled" })).rejects.toThrow();
+	await expect(proposeChange(task, MEMORY_PLAN_ID, { action: "pause" }, "built-in")).rejects.toThrow(
+		/built-in/i,
+	);
+	expect(task.snapshot().proposals).toHaveLength(1);
+});
+
+test("confirming an update revalidates model and stored directory; a failed update leaves the draft pending", async () => {
+	const validate = vi.fn(async () => {});
+	const task = engine({ validate });
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	const p = await proposeChange(task, plan.id, { action: "update", patch: { prompt: "New prompt" } });
+	const confirm = { action: "confirmChange", proposalId: p.id } as const;
+	validate.mockRejectedValueOnce(new Error("model unavailable"));
+	await expect(task.command(confirm)).rejects.toThrow("model unavailable");
+	renameSync(cwd, join(dir, "old-project"));
+	mkdirSync(cwd);
+	await expect(task.command(confirm)).rejects.toThrow("SCHEDULE:replaced");
+	expect(task.plan(plan.id)).toEqual(plan);
+	expect(task.snapshot().proposals).toHaveLength(1);
+});
 
 test("only one scheduler can own a root, and stopping releases it", async () => {
 	const first = engine();

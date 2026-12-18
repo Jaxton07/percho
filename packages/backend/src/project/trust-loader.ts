@@ -1,9 +1,11 @@
+import { join } from "node:path";
 import type { InlineExtension, McpRuntimeSnapshot, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { DefaultResourceLoader, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { agentDocsPrompt } from "../agent-docs";
+import { agentDocsPrompt, SCHEDULE_SKILL } from "../agent-docs";
 import { createLogger } from "../log";
 import { MEDIA_PRESENTATION_PROMPT } from "../media-prompt";
 import type { PermissionConfirm, PermissionModeRef } from "../permissions/extension";
+import type { LoadSkillsResult } from "../pi-backend";
 import { bindComposerInputBridge, createComposerInputBridge } from "../session/composer-input";
 import { builtinExtensions } from "./builtin-extensions";
 import { resolveProjectTrust, type TrustOptionInternal } from "./trust";
@@ -54,6 +56,7 @@ export class ProjectResourceLoader {
 			projectTrust?: boolean;
 			agentDocsDir?: string;
 			builtinSkillsDir?: string;
+			loadScheduleSkill?: () => LoadSkillsResult | undefined;
 			/** 桌面端集成：提示段落与 SDK 发现的 APPEND_SYSTEM.md 合并，额外技能目录透传。 */
 			desktopIntegration?: {
 				appendSystemPrompt: string[];
@@ -98,6 +101,18 @@ export class ProjectResourceLoader {
 				...(this.deps.desktopIntegration?.additionalSkillPaths ?? []),
 				...(this.deps.builtinSkillsDir ? [this.deps.builtinSkillsDir] : []),
 			],
+			// Local scheduling uses the installed manual, never a same-name project copy. On other hosts
+			// leave user skills alone and hide only the inapplicable packaged manual.
+			skillsOverride: (base) => {
+				const packagePath = this.deps.builtinSkillsDir && join(this.deps.builtinSkillsDir, SCHEDULE_SKILL);
+				const builtin = settingsManager.isProjectTrusted() ? this.deps.loadScheduleSkill?.() : undefined;
+				if (!builtin)
+					return { ...base, skills: base.skills.filter((skill) => skill.baseDir !== packagePath) };
+				return {
+					skills: [...base.skills.filter(({ name }) => name !== SCHEDULE_SKILL), ...builtin.skills],
+					diagnostics: [...base.diagnostics, ...builtin.diagnostics],
+				};
+			},
 			// appendSystemPrompt 会替换文件发现；override 在发现后合并，保留 SDK 信任/优先级规则。
 			appendSystemPromptOverride: (base) => [
 				...(this.deps.desktopIntegration?.appendSystemPrompt ?? []),

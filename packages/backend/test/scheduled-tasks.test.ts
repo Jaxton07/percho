@@ -1,6 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	getCurrentTools,
+} from "@earendil-works/pi-ai";
 import {
 	getAgentDir,
 	ModelRuntime,
@@ -171,12 +175,114 @@ async function create(mode: ScheduleDraft["mode"] = "dedicated") {
 	return plan;
 }
 
+async function scheduleTool(sessionId: string, args: Record<string, unknown>) {
+	const callId = `schedule-${fake.stream.mock.calls.length}`;
+	fake.stream.mockImplementationOnce(() =>
+		reply([{ type: "toolCall", name: "schedule", id: callId, arguments: args }]),
+	);
+	await api.prompt({ sessionId, text: "Check my schedules" });
+	let result: { isError?: boolean; content: { text?: string }[] } | undefined;
+	await wait(() => {
+		result = fake.stream.mock.calls
+			.at(-1)?.[1]
+			.messages.find(
+				(message: { role: string; toolCallId?: string }) =>
+					message.role === "toolResult" && message.toolCallId === callId,
+			);
+		expect(result).toBeDefined();
+	});
+	await wait(() =>
+		expect(backend.listActiveSessionRuntime().every(({ streaming }) => !streaming)).toBe(true),
+	);
+	assert(
+		result && !result.isError && result.content[0]?.text,
+		`Unexpected schedule result: ${JSON.stringify(result)}`,
+	);
+	return JSON.parse(result.content[0].text);
+}
+
+test("chat can query saved plans without exposing instructions in the list or changing any plan", async () => {
+	const first = await create();
+	await api.scheduleCommand({
+		command: { action: "save", draft: { ...draft, name: "Other briefing", prompt: "Private instruction" } },
+	});
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const before = await api.getSchedule();
+	const listing = await scheduleTool(sessionId, {
+		action: "list",
+		project: "project",
+		limit: 1,
+		name: "check",
+	});
+	expect(listing).toMatchObject({
+		status: "read",
+		total: 1,
+		items: [{ planId: first.id, name: "Check CI", status: "active", nextAt: first.nextAt }],
+	});
+	expect(listing.items[0]).not.toHaveProperty("prompt");
+	expect(await scheduleTool(sessionId, { action: "get", planId: first.id })).toMatchObject({
+		status: "read",
+		plan: { planId: first.id, prompt: "Check CI" },
+	});
+	expect(await scheduleTool(sessionId, { action: "get", planId: "missing" })).toMatchObject({
+		status: "error",
+		code: "not_found",
+	});
+	expect(await scheduleTool(sessionId, { action: "list", status: "paused" })).toMatchObject({
+		status: "read",
+		items: [],
+	});
+	expect(await api.getSchedule()).toEqual(before);
+	expect(await api.getLoadedSessions()).toHaveLength(1);
+});
+
+test("chat changes stay pending until desktop confirmation and keep the original plan identity", async () => {
+	const plan = await create();
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const patch = { rule: { type: "weekly", days: [5], time: "16:00" } };
+	const update = await scheduleTool(sessionId, { action: "update", planId: plan.id, patch });
+	expect(update).toMatchObject({
+		status: "pending_confirmation",
+		planId: plan.id,
+		proposalId: expect.any(String),
+	});
+	expect((await api.getSchedule()).plans).toEqual([plan]);
+	const confirmed = await api.scheduleCommand({
+		command: { action: "confirmChange", proposalId: update.proposalId },
+	});
+	expect(confirmed.plans).toEqual([
+		expect.objectContaining({ id: plan.id, prompt: plan.prompt, rule: patch.rule }),
+	]);
+	for (const [action, status] of [
+		["pause", "paused"],
+		["resume", "active"],
+		["end", "ended"],
+	]) {
+		const change = await scheduleTool(sessionId, { action, planId: plan.id });
+		expect(change).toMatchObject({ status: "pending_confirmation", planId: plan.id });
+		expect((await api.getSchedule()).plans[0]?.status).not.toBe(status);
+		const result = await api.scheduleCommand({
+			command: { action: "confirmChange", proposalId: change.proposalId },
+		});
+		expect(result.plans[0]?.status).toBe(status);
+	}
+});
+
 test("a proposal is inert until confirmed, and even a fully trusted source cannot grant its own plan full access", async () => {
 	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
 	await api.setPermissionMode({ sessionId, mode: "fullAccess" });
-	invoke("propose_schedule", { prompt: "Daily brief", rule: draft.rule, timeZone: draft.timeZone });
-	await api.prompt({ sessionId, text: "please schedule my brief" });
-	await wait(async () => expect((await api.getSchedule()).proposals).toHaveLength(1));
+	const result = await scheduleTool(sessionId, {
+		action: "create",
+		prompt: "Daily brief",
+		rule: draft.rule,
+		timeZone: draft.timeZone,
+	});
+	expect(result).toMatchObject({
+		status: "pending_confirmation",
+		proposalId: expect.any(String),
+		preview: [expect.any(Number), expect.any(Number), expect.any(Number)],
+	});
+	expect(result).not.toHaveProperty("planId");
 	const {
 		proposals: [proposal],
 		plans,
@@ -289,9 +395,9 @@ async function alarms() {
 		reply(
 			["Review PR", "Prepare release summary"].map((prompt, i) => ({
 				type: "toolCall" as const,
-				name: "propose_schedule",
+				name: "schedule",
 				id: `alarm-${i}`,
-				arguments: { mode: "wake", prompt },
+				arguments: { action: "create", mode: "wake", prompt, stopCondition: "The fixture check passes" },
 			})),
 		),
 	);
@@ -314,7 +420,7 @@ async function alarms() {
 	return { sessionId, ids: [first.id, second.id] as const };
 }
 
-test("two alarms and a human follow-up share one answer; the agent can end only an explicitly identified participating plan", async () => {
+test("two alarms and a human follow-up share one answer without sharing end or failure attribution", async () => {
 	const { sessionId, ids } = await alarms();
 	const unrelated = await create();
 	const first = Promise.withResolvers<void>();
@@ -322,8 +428,9 @@ test("two alarms and a human follow-up share one answer; the agent can end only 
 		await first.promise;
 		return reply();
 	});
-	invoke("end_schedule", { planId: unrelated.id });
-	invoke("end_schedule", { planId: ids[0] });
+	invoke("schedule", { action: "end", planId: unrelated.id });
+	invoke("schedule", { action: "end", planId: ids[0] });
+	invoke("report_schedule_failure", { planId: ids[0], reason: "Fixture A is missing" });
 	try {
 		await api.prompt({ sessionId, text: "Busy right now" });
 		await wait(() => expect(fake.stream).toHaveBeenCalledTimes(1));
@@ -335,10 +442,15 @@ test("two alarms and a human follow-up share one answer; the agent can end only 
 		first.resolve();
 	}
 	await wait(async () =>
-		expect((await api.getSchedule()).runs.map((r) => r.status)).toEqual(["done", "done"]),
+		expect((await api.getSchedule()).runs.map((r) => r.status)).toEqual(["failed", "done"]),
 	);
-	const { plans, runs } = await api.getSchedule();
+	const { plans, runs, proposals } = await api.getSchedule();
 	expect(plans.map((p) => p.status)).toEqual(["ended", "active", "active"]);
+	expect(runs[0]?.summary).toBe("Fixture A is missing");
+	expect(runs[1]?.summary).not.toBe("Fixture A is missing");
+	expect(proposals).toEqual([
+		expect.objectContaining({ change: expect.objectContaining({ planId: unrelated.id }) }),
+	]);
 	expect(runs.map((r) => r.session?.sessionId)).toEqual([sessionId, sessionId]);
 	expect(runs.map((r) => r.settings?.modelId)).toEqual(["other", "other"]);
 	const users = fake.stream.mock.calls[1]?.[1].messages.filter((m: { role: string }) => m.role === "user");
@@ -632,6 +744,24 @@ test("a scheduled reply cut off at its output limit does not own the next human 
 	]);
 });
 
+test("a run cannot end a plan without a stop condition from a confirmed draft", async () => {
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({
+		command: { action: "save", draft: { ...draft, stopCondition: "Forged authorization" } },
+	});
+	expect(plan.stopCondition).toBeUndefined();
+	invoke("schedule", { action: "end", planId: plan.id });
+	await run(plan.id);
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const result = fake.stream.mock.calls[1][1].messages.find((m: { role: string }) => m.role === "toolResult");
+	expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "error", code: "auto_end_unavailable" });
+	expect(await api.getSchedule()).toMatchObject({
+		plans: [expect.objectContaining({ id: plan.id, status: "active" })],
+		proposals: [],
+	});
+});
+
 test("only the active scheduled request receives reporting instructions and its exact plan id", async () => {
 	const plan = await create();
 	await run(plan.id);
@@ -646,27 +776,53 @@ test("only the active scheduled request receives reporting instructions and its 
 		);
 	expect(request(0)).toContain("report_schedule_failure");
 	expect(request(0)).toContain(plan.id);
+	expect(getCurrentTools(fake.stream.mock.calls[0][1].messages).map(({ name }) => name)).toContain(
+		"report_schedule_failure",
+	);
 	expect(readFileSync(session.sessionFile, "utf8")).not.toContain("Scheduled run for planId");
 	await api.prompt({ sessionId: session.sessionId, text: "Can you explain that?" });
 	await wait(() => expect(fake.stream).toHaveBeenCalledTimes(2));
 	expect(request(1)).not.toContain("report_schedule_failure");
+	expect(getCurrentTools(fake.stream.mock.calls[1][1].messages).map(({ name }) => name)).not.toContain(
+		"report_schedule_failure",
+	);
 });
 
-test("a verified inability to complete a check is not a successful bad-news report", async () => {
-	const plan = await create();
-	invoke("report_schedule_failure", { planId: plan.id, reason: "Unable to access CI" });
-	fake.stream.mockImplementationOnce(() =>
-		reply([{ type: "text", text: "No access to CI, please reconnect." }]),
-	);
-	await run(plan.id);
-	await wait(async () =>
-		expect((await api.getSchedule()).runs[0]).toMatchObject({
-			status: "failed",
-			summary: "Unable to access CI",
-		}),
-	);
-	expect((await api.getSchedule()).plans[0]?.status).toBe("active");
-});
+test.each([false, true])(
+	"a verified inability is not a successful bad-news report (Code Mode only: %s)",
+	async (only) => {
+		if (only) {
+			await api.setCodemodeEnabled({ enabled: true });
+			await api.setCodemodeOnly({ only: true });
+		}
+		const plan = await create();
+		invoke("report_schedule_failure", { planId: plan.id, reason: "Unable to access CI" });
+		fake.stream.mockImplementationOnce(() =>
+			reply([{ type: "text", text: "No access to CI, please reconnect." }]),
+		);
+		await run(plan.id);
+		await wait(async () =>
+			expect((await api.getSchedule()).runs[0]).toMatchObject({
+				status: "failed",
+				summary: "Unable to access CI",
+			}),
+		);
+		const { plans, runs } = await api.getSchedule();
+		expect(plans[0]?.status).toBe("active");
+		const runSession = runs[0]?.session;
+		assert(runSession);
+		const tools = (index: number) =>
+			getCurrentTools(fake.stream.mock.calls[index]?.[1].messages).map(({ name }) => name);
+		expect(tools(0)).toContain("report_schedule_failure");
+		expect(tools(1)).toContain("report_schedule_failure");
+		if (only) expect(tools(0)).toContain("codemode");
+		const persisted = readFileSync(runSession.sessionFile, "utf8");
+		expect(persisted).toContain('"toolName":"report_schedule_failure"');
+		await api.prompt({ sessionId: runSession.sessionId, text: "What happened?" });
+		await wait(() => expect(fake.stream).toHaveBeenCalledTimes(3));
+		expect(tools(2)).not.toContain("report_schedule_failure");
+	},
+);
 
 test("recovery cannot use a sibling answer after the SDK withdrew this scheduled entry", async () => {
 	const plan = await create();

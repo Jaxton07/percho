@@ -33,6 +33,50 @@
 		animation: schedule-proposal-slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
 }
+.schedule-enabled-notice {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: fit-content;
+	max-width: 100%;
+	margin-bottom: 7px;
+	padding: 4px 6px 4px 10px;
+	border: 1px solid var(--color-border);
+	border-radius: 10px;
+	background: var(--color-surface);
+	color: var(--color-ink-dim);
+}
+.schedule-enabled-notice > svg {
+	flex: none;
+}
+.schedule-enabled-copy {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 8px;
+	min-width: 0;
+}
+.schedule-enabled-copy strong {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	color: var(--color-ink);
+	font-weight: 600;
+}
+.schedule-enabled-view,
+.schedule-enabled-dismiss {
+	flex: none;
+	padding: 4px 6px;
+	border-radius: 5px;
+	cursor: pointer;
+}
+.schedule-enabled-view {
+	color: var(--color-ink);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.schedule-enabled-view:hover,
+.schedule-enabled-dismiss:hover {
+	background: var(--color-hover);
+}
 @keyframes schedule-proposal-slide-in {
 	from {
 		opacity: 0;

@@ -3,6 +3,32 @@ import type { AgentSession, AssistantMessage } from "../pi-backend";
 import { scheduledRunId } from "./admission";
 
 type Result = Pick<ScheduleRun, "status" | "summary">;
+type ModelMessages = AgentSession["agent"]["state"]["messages"];
+export const SCHEDULE_FAILURE_TOOL = "report_schedule_failure";
+
+function withoutFailureTool(messages: ModelMessages): ModelMessages {
+	const used = messages.some(
+		(message) =>
+			(message.role === "toolResult" && message.toolName === SCHEDULE_FAILURE_TOOL) ||
+			(message.role === "assistant" &&
+				message.content.some((part) => part.type === "toolCall" && part.name === SCHEDULE_FAILURE_TOOL)),
+	);
+	if (used) {
+		// Keep declarations for historical calls, but withdraw the tool from this request.
+		return [
+			...messages,
+			{ role: "system", content: "", toolsRemoved: [{ name: SCHEDULE_FAILURE_TOOL }], timestamp: Date.now() },
+		];
+	}
+	return messages.map((message) => {
+		if (message.role !== "system" || !message.toolsAdded?.some(({ name }) => name === SCHEDULE_FAILURE_TOOL))
+			return message;
+		return {
+			...message,
+			toolsAdded: message.toolsAdded.filter(({ name }) => name !== SCHEDULE_FAILURE_TOOL),
+		};
+	});
+}
 export function resultOf(message: AssistantMessage): Result | undefined {
 	switch (message.stopReason) {
 		case "aborted":
@@ -26,9 +52,15 @@ export function resultOf(message: AssistantMessage): Result | undefined {
 	}
 }
 
+interface ScheduledInput {
+	planId: string;
+	stopCondition?: string;
+}
+
 interface ScheduledTurn {
-	preparing: Map<string, string>;
-	runs: Map<string, string>;
+	preparing: Map<string, ScheduledInput>;
+	runs: Map<string, ScheduledInput>;
+	requestRuns: Set<string>;
 	waiting: Set<string>;
 	failures: Map<string, string>;
 	answered: Map<string, Result>;
@@ -43,19 +75,20 @@ export class ScheduledTurns {
 	private readonly turns = new Map<string, ScheduledTurn>();
 	constructor(private readonly update: (runId: string, patch: Partial<ScheduleRun>) => void) {}
 
-	prepare(sessionId: string, run: ScheduleRun) {
+	prepare(sessionId: string, run: ScheduleRun, stopCondition?: string) {
 		let turn = this.turns.get(sessionId);
 		if (!turn) {
 			turn = {
 				preparing: new Map(),
 				runs: new Map(),
+				requestRuns: new Set(),
 				waiting: new Set(),
 				failures: new Map(),
 				answered: new Map(),
 			};
 			this.turns.set(sessionId, turn);
 		}
-		turn.preparing.set(run.id, run.planId);
+		turn.preparing.set(run.id, { planId: run.planId, stopCondition });
 		return turn;
 	}
 
@@ -66,10 +99,10 @@ export class ScheduledTurns {
 		if (!turn.preparing.size && !turn.runs.size && !turn.answered.size) this.turns.delete(sessionId);
 	}
 
-	start(sessionId: string, run: ScheduleRun) {
-		const turn = this.prepare(sessionId, run);
+	start(sessionId: string, run: ScheduleRun, stopCondition?: string) {
+		const turn = this.prepare(sessionId, run, stopCondition);
 		turn.preparing.delete(run.id);
-		turn.runs.set(run.id, run.planId);
+		turn.runs.set(run.id, { planId: run.planId, stopCondition });
 	}
 
 	owns(sessionId: string) {
@@ -79,33 +112,48 @@ export class ScheduledTurns {
 
 	/** Annotate only active scheduled inputs in the model request, never the SDK
 	 * transcript or subsequent human questions in the same conversation. */
-	requestContext(sessionId: string, messages: AgentSession["agent"]["state"]["messages"]) {
+	requestContext(sessionId: string, messages: ModelMessages) {
 		const turn = this.turns.get(sessionId);
-		if (!turn || (!turn.preparing.size && !turn.runs.size)) return messages;
-		const result: typeof messages = [];
+		if (!turn) return withoutFailureTool(messages);
+		turn.requestRuns.clear();
+		const result: ModelMessages = [];
 		for (const message of messages) {
 			const id = scheduledRunId(message);
-			const plan = id && (turn.preparing.get(id) ?? turn.runs.get(id));
-			if (plan && message.role === "user")
+			const input = id && (turn.preparing.get(id) ?? turn.runs.get(id));
+			if (id && input) {
+				turn.requestRuns.add(id);
+				const stop = input.stopCondition
+					? ` If you verify the user-authorized stop condition ${JSON.stringify(input.stopCondition)}, use schedule action end with this planId.`
+					: " No automatic stop is authorized for this run.";
 				result.push({
 					role: "system",
-					content: `Scheduled run for planId ${JSON.stringify(plan)}: the next input is automated. If you cannot complete this job, call report_schedule_failure with this planId and a reason before replying. A completed check that found bad news or no change is a success. Only end this plan if its user-defined stop condition is met.`,
+					content: `Scheduled run for planId ${JSON.stringify(input.planId)}, runId ${JSON.stringify(id)}: the next input is automated. If you cannot complete the required work (for example, a required file is missing), call ${SCHEDULE_FAILURE_TOOL} with these IDs and a reason before your final reply. Text alone does not mark the run failed. A completed check that found bad news or no change is a success.${stop}`,
 					timestamp: message.timestamp,
 				});
+			}
 			result.push(message);
 		}
-		return result;
+		return turn.requestRuns.size ? result : withoutFailureTool(result);
 	}
 
-	plans(sessionId: string) {
-		return new Set(this.turns.get(sessionId)?.runs.values());
-	}
-
-	fail(sessionId: string, planId: string, reason: string) {
+	/** A run must be in the latest request AND admitted to the model, not merely queued. */
+	activeRuns(sessionId: string, planId: string): string[] {
 		const turn = this.turns.get(sessionId);
-		if (!turn || !this.plans(sessionId).has(planId) || !reason.trim())
-			throw new Error("Specify a task from this scheduled turn and a reason");
-		turn.failures.set(planId, reason.trim().slice(0, 300));
+		return turn ? [...turn.requestRuns].filter((runId) => turn.runs.get(runId)?.planId === planId) : [];
+	}
+
+	fail(sessionId: string, planId: string, reason: string, runId?: string): string {
+		const turn = this.turns.get(sessionId);
+		const candidates = this.activeRuns(sessionId, planId);
+		const selected = runId
+			? candidates.find((id) => id === runId)
+			: candidates.length === 1
+				? candidates[0]
+				: undefined;
+		if (!turn || !selected || !reason.trim())
+			throw new Error("Specify an unambiguous run from this scheduled turn and a reason");
+		turn.failures.set(selected, reason.trim().slice(0, 300));
+		return selected;
 	}
 
 	interaction(sessionId: string, requestId: string, pending: boolean) {
@@ -122,8 +170,8 @@ export class ScheduledTurns {
 	}
 
 	private collect(turn: ScheduledTurn, result: Result) {
-		for (const [id, planId] of turn.runs) {
-			const failure = turn.failures.get(planId);
+		for (const id of turn.runs.keys()) {
+			const failure = turn.failures.get(id);
 			turn.answered.set(
 				id,
 				failure && result.status === "done" ? { status: "failed", summary: failure } : result,

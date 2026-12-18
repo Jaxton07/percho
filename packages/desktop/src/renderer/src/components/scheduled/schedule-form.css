@@ -434,6 +434,18 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+.sf-stop-condition {
+	margin: 8px 0;
+	padding: 6px 9px;
+	border-inline-start: 2px solid var(--color-warn);
+	border-radius: 6px;
+	background: var(--color-hover);
+	overflow-wrap: anywhere;
+}
+.sf-stop-condition > p + p {
+	margin-top: 3px;
+	white-space: pre-wrap;
+}
 .sf-summary-grid {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -468,6 +480,33 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.sf-change-target,
+.sf-change-differences,
+.sf-change-impact {
+	margin-top: 10px;
+}
+.sf-change-differences > div {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 4px 8px;
+	border-top: 1px solid var(--color-border);
+	padding-block: 6px;
+}
+.sf-change-differences dt {
+	grid-column: 1 / -1;
+	font-weight: 500;
+}
+.sf-change-differences dd {
+	padding: 5px 8px;
+	border-radius: 7px;
+	background: var(--color-hover);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.sf-change-differences small,
+.sf-change-impact {
+	color: var(--color-ink-dim);
 }
 .sf-receipt + .sf-invalid {
 	margin-top: 7px;

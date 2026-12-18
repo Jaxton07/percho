@@ -9,9 +9,9 @@ import {
 	type ScheduleSession,
 } from "@percho/shared";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useT } from "../../i18n";
+import { useI18nStore, useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
-import { scheduleDiagnostic } from "../../lib/scheduled-display";
+import { formatScheduledTime, scheduleDiagnostic } from "../../lib/scheduled-display";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
@@ -19,6 +19,7 @@ import {
 	commandScheduledTask,
 	ensureScheduledProjectTrust,
 	openScheduledHistory,
+	openScheduledPlan,
 	openScheduledPlanChat,
 	openScheduledRun,
 	refreshScheduledTasks,
@@ -31,7 +32,7 @@ import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { ChatBackButton } from "../chat/SubagentBackButton";
-import { ClockIcon } from "../icons";
+import { ClockIcon, CloseIcon } from "../icons";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { historyCalendar, RunHistory } from "./RunHistory";
 import { PlanCards, targetForPlan } from "./ScheduledPages";
@@ -81,7 +82,7 @@ function ScheduleProposalBar({
 
 	return (
 		<div className="schedule-proposal-bar">
-			{proposals.map(({ id, draft }) => (
+			{proposals.map(({ id, draft, change }) => (
 				<button
 					key={id}
 					ref={id === autoOpenId ? pendingPill : undefined}
@@ -92,10 +93,53 @@ function ScheduleProposalBar({
 				>
 					<ClockIcon size={14} />
 					<span className="truncate">
-						{t("scheduledTasks.proposal")} · {draft.name || draft.prompt.slice(0, 64)}
+						{change
+							? `${t("scheduleForm.changeProposal")} · ${change.before.name}`
+							: `${t("scheduledTasks.proposal")} · ${draft.name || draft.prompt.slice(0, 64)}`}
 					</span>
 				</button>
 			))}
+		</div>
+	);
+}
+
+type EnabledPlan = Pick<ScheduledPlan, "id" | "name" | "nextAt" | "timeZone">;
+
+function ScheduleEnabledNotice({
+	plan,
+	onView,
+	onDismiss,
+}: {
+	plan: EnabledPlan;
+	onView: () => void;
+	onDismiss: () => void;
+}) {
+	const t = useT();
+	const language = useI18nStore((state) => state.language);
+	return (
+		<div className="schedule-enabled-notice text-ui-12">
+			<ClockIcon size={14} />
+			<div className="schedule-enabled-copy" role="status">
+				<strong>{t("scheduledTasks.taskEnabled", { name: plan.name })}</strong>
+				<span>
+					{plan.nextAt === undefined
+						? t("scheduledTasks.enabledNoNext")
+						: t("scheduledTasks.enabledNext", {
+								when: formatScheduledTime(plan.nextAt, plan.timeZone, language),
+							})}
+				</span>
+			</div>
+			<button type="button" className="schedule-enabled-view" onClick={onView}>
+				{t("scheduledTasks.viewTask")}
+			</button>
+			<button
+				type="button"
+				className="schedule-enabled-dismiss"
+				aria-label={t("scheduleForm.close")}
+				onClick={onDismiss}
+			>
+				<CloseIcon size={14} />
+			</button>
 		</div>
 	);
 }
@@ -113,6 +157,7 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 	const failed = useScheduledTasksStore((s) => s.failed);
 	const unavailable = useScheduledTasksStore((s) => s.unavailable);
 	const [editor, setEditor] = useState<Editor>();
+	const [enabled, setEnabled] = useState<{ plan: EnabledPlan; sessionId: string }>();
 	const [autoOpenId, setAutoOpenId] = useState<string>();
 	const previousProposals = useRef<{ sessionId: string | null; proposals: readonly ScheduleProposal[] }>(
 		null,
@@ -141,6 +186,7 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 	// biome-ignore lint/correctness/useExhaustiveDependencies: navigation discards in-progress overlays
 	useEffect(() => {
 		setEditor(undefined);
+		setEnabled(undefined);
 		setConfirmation(undefined);
 		setAutoOpenId(undefined);
 	}, [destination, activeSession, inChannel]);
@@ -243,12 +289,27 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 		void commandScheduledTask(command).catch((error) =>
 			pushToast("error", "scheduledTasks.commandFailed", scheduleDiagnostic(t, String(error))),
 		);
-	const proposalBar = availableProposals.length > 0 && (
-		<ScheduleProposalBar
-			proposals={availableProposals}
-			autoOpenId={availableProposals.some((item) => item.id === autoOpenId) ? autoOpenId : undefined}
-			onOpen={openProposal}
-		/>
+	const visibleEnabled = enabled?.sessionId === proposalSession ? enabled.plan : undefined;
+	const proposalBar = (availableProposals.length > 0 || visibleEnabled) && (
+		<>
+			{visibleEnabled && (
+				<ScheduleEnabledNotice
+					plan={visibleEnabled}
+					onDismiss={() => setEnabled(undefined)}
+					onView={() => {
+						updateListVersion((count) => count + 1);
+						void openScheduledPlan(visibleEnabled.id);
+					}}
+				/>
+			)}
+			{availableProposals.length > 0 && (
+				<ScheduleProposalBar
+					proposals={availableProposals}
+					autoOpenId={availableProposals.some((item) => item.id === autoOpenId) ? autoOpenId : undefined}
+					onOpen={openProposal}
+				/>
+			)}
+		</>
 	);
 	return (
 		<div
@@ -269,6 +330,7 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 							availability={availability}
 							unavailableModels={unavailableModels}
 							allowCreate={allowCreate}
+							focusPlanId={showPlanList ? destination.focusPlanId : undefined}
 							onAdd={() => setEditor({ kind: "add" })}
 							onEdit={(item) => setEditor({ kind: "edit", planId: item.id })}
 							onChat={(id, target, trigger) => void openScheduledPlanChat(id, target, trigger)}
@@ -338,6 +400,7 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 						defaultCwd={defaultCwd}
 						onClose={() => setEditor((current) => (current === editor ? undefined : current))}
 						onCreated={() => updateListVersion((count) => count + 1)}
+						onProposalEnabled={(plan, sessionId) => setEnabled({ plan, sessionId })}
 					/>
 				)}
 			{confirmation && showPlanList && (
@@ -366,12 +429,14 @@ function ScheduledEditor({
 	defaultCwd,
 	onClose,
 	onCreated,
+	onProposalEnabled,
 }: {
 	plan?: ScheduledPlan;
 	proposal?: ScheduleProposal;
 	defaultCwd?: string;
 	onClose: () => void;
 	onCreated: () => void;
+	onProposalEnabled: (plan: EnabledPlan, sessionId: string) => void;
 }) {
 	const t = useT();
 	const models = useSessionsStore((s) => selectEnvironmentModels(s, LOCAL_ENVIRONMENT));
@@ -404,6 +469,27 @@ function ScheduledEditor({
 		inherited && proposal && !proposal.currentSettings
 			? { ...proposal, currentSettings: inherited }
 			: proposal;
+	const onDiscard = proposal
+		? async () => {
+				await commandScheduledTask({ action: "reject", proposalId: proposal.id });
+				onClose();
+			}
+		: undefined;
+	if (effectiveProposal?.change) {
+		return (
+			<ScheduleForm
+				proposal={{ ...effectiveProposal, change: effectiveProposal.change }}
+				projects={[]}
+				models={[]}
+				onConfirmChange={async () => {
+					await commandScheduledTask({ action: "confirmChange", proposalId: effectiveProposal.id });
+					onClose();
+				}}
+				onClose={onClose}
+				onDiscard={onDiscard}
+			/>
+		);
+	}
 	const projects = [
 		...new Set(
 			[
@@ -440,24 +526,20 @@ function ScheduledEditor({
 				if (!localDirectory(draft.cwd)) throw new Error(t("scheduledTasks.trustRequired"));
 				if (!(await ensureScheduledProjectTrust(draft.cwd)))
 					throw new Error(t("scheduledTasks.trustRequired"));
-				await commandScheduledTask({
+				const { applied, plans } = await commandScheduledTask({
 					action: "save",
 					draft: draft.mode === "wake" ? { ...draft, settings: undefined } : draft,
 					planId: plan?.id,
 					proposalId: proposal?.id,
 				});
-				if (!plan && !proposal) onCreated();
+				if (proposal && applied?.proposalId === proposal.id) {
+					const created = plans.find((item) => item.id === applied.planId);
+					if (created) onProposalEnabled(created, proposal.source.sessionId);
+				} else if (!plan && !proposal) onCreated();
 				onClose();
 			}}
 			onClose={onClose}
-			onDiscard={
-				proposal
-					? async () => {
-							await commandScheduledTask({ action: "reject", proposalId: proposal.id });
-							onClose();
-						}
-					: undefined
-			}
+			onDiscard={onDiscard}
 		/>
 	);
 }

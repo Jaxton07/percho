@@ -54,17 +54,20 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 			break;
 		}
 	}
+	const nestedForRoot = tool?.name === "codemode" ? nested : undefined;
 	const child =
-		tool?.name === "codemode"
-			? nested?.findLast((a) => a.rootId === tool?.id && contributesActivity(a.name))
-			: undefined;
+		nestedForRoot?.findLast(
+			(a) => a.rootId === tool?.id && !a.scheduleStatus && contributesActivity(a.name),
+		) ?? nestedForRoot?.findLast((a) => a.rootId === tool?.id && a.scheduleStatus);
 	if (child) name = child.name;
 	const args = child ? child.args : tool?.id ? tool.args : undefined;
+	const scheduleResult = child ? child.scheduleStatus : tool?.scheduleStatus;
+	const finished = child ? Boolean(child.scheduleStatus) : tool?.state === "done" || tool?.state === "error";
 	const mapped = useMemo(() => {
 		if (name === "show_chart" && tool?.state === "done") return STATUS.chartReady;
 		if (name === "show_chart" && tool?.state === "error") return STATUS.chartError;
-		return name ? activityStatus(name, args, tool?.state === "done" || tool?.state === "error") : undefined;
-	}, [name, args, tool?.state]);
+		return name ? activityStatus(name, args, finished, scheduleResult) : undefined;
+	}, [name, args, finished, scheduleResult, tool?.state]);
 	const subagentIsLatest = Boolean(
 		activeSubagent &&
 			(!name ||

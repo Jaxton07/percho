@@ -1,3 +1,5 @@
+export const SCHEDULE_SKILL = "percho-schedule";
+
 /** The host supplies its own absolute resource path. Never resolve guides against the user's project. */
 export function agentDocsPrompt(dir?: string): string[] {
 	if (!dir) return [];
