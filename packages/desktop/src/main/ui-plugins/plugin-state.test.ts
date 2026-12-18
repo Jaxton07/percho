@@ -154,6 +154,32 @@ describe("PluginStateStore", () => {
 		expect(disk("demo")).toEqual({ a: 1, b: 2 });
 	});
 
+	it("coalesces 120 frames of state updates without delaying another plugin's write", async () => {
+		const write = vi.spyOn(JsonStore.prototype, "write");
+		const frames = 120;
+		const frameIntervalMs = 15;
+		await store.apply("other", [set("enabled", true)]);
+		for (let frame = 0; frame < frames; frame++) {
+			if (frame > 0) await vi.advanceTimersByTimeAsync(frameIntervalMs);
+			if (frame === 300 / frameIntervalMs) {
+				expect(write).toHaveBeenCalledOnce();
+				await write.mock.results[0]?.value;
+				expect(disk("other")).toEqual({ enabled: true });
+			}
+			await store.apply("demo", [set("x", frame), set("y", -frame), set("visible", frame % 2 === 1)]);
+		}
+
+		expect(write).toHaveBeenCalledOnce();
+		expect(existsSync(file("demo"))).toBe(false);
+		await vi.advanceTimersByTimeAsync(299);
+		expect(write).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(write).toHaveBeenCalledTimes(2);
+		await store.shutdown();
+		expect(write).toHaveBeenCalledTimes(2);
+		expect(disk("demo")).toEqual({ x: 119, y: -119, visible: true });
+	});
+
 	it("coalesces edits while a write is blocked, even if their timers have expired", async () => {
 		const first = deferred();
 		const write = vi.spyOn(JsonStore.prototype, "write").mockReturnValueOnce(first.promise);
