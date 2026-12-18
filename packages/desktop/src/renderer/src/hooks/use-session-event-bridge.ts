@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { subscribeExecutionEnvironments } from "../environment-api";
 import { translate, useI18nStore } from "../i18n";
 import { useChannelNavigation } from "../stores/channel-navigation";
-import { useDraftStore, withDraftText } from "../stores/drafts";
+import { useDraftStore } from "../stores/drafts";
 import { EventConflator } from "../stores/event-conflator";
 import { acceptInteractionEvent, useInteractionStore } from "../stores/interactions";
 import { useProjectsStore } from "../stores/projects";
@@ -88,8 +88,7 @@ export function useSessionEventBridge({
 				pushExtensionToast(event.level, event.message, event.extensionPath || undefined);
 			});
 			const offEditorText = pi.onExtensionEditorText((event) => {
-				useDraftStore.getState().updateDraft(event.sessionId, (d) => withDraftText(d, event.text));
-				useTranscriptStore.getState().markExtensionPrefill(event.sessionId, event.source ?? "");
+				useDraftStore.getState().prefillFromExtension(event.sessionId, event.text, event.source);
 			});
 			const offTrust = pi.onTrustRequest((req) =>
 				acceptInteractionEvent(environment, req.revision, req, () => onTrustRequest(req)),
