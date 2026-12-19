@@ -790,9 +790,17 @@ body {
 	background: transparent;
 }
 
-/* 设置了自定义背景图时 body 透明，让 #root 内的背景层透出 */
-[data-has-bg="true"] body {
-	background: transparent;
+/* 有壁纸时，工作台的大底透出同一张图；不改弹窗、菜单等独立表面。 */
+[data-has-bg="true"] {
+	--wallpaper-selection: color-mix(in srgb, var(--color-bubble) 72%, transparent);
+	--wallpaper-hover: color-mix(in srgb, var(--color-hover) 68%, transparent);
+}
+[data-has-bg="true"] :is(body, .session-tab-bar, .sidebar, [data-composer-surface]) {
+	background-color: transparent;
+}
+[data-has-bg="true"] :is(.session-tab-bar .tab-pill, .sidebar [data-session-active]) {
+	--color-bubble: var(--wallpaper-selection);
+	--color-hover: var(--wallpaper-hover);
 }
 
 /* 应用背景层：图片 cover + 主题感知遮罩（透明度 = 设置的 dim 值，inline style 控制） */

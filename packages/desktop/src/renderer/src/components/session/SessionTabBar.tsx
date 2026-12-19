@@ -357,7 +357,7 @@ export function SessionTabBar() {
 
 	return (
 		<div
-			className={`${dragging ? "" : "drag-region"} flex h-12 shrink-0 items-center gap-1 bg-canvas ${chromePadding}`}
+			className={`session-tab-bar ${dragging ? "" : "drag-region"} flex h-12 shrink-0 items-center gap-1 bg-canvas ${chromePadding}`}
 		>
 			{/* 左栏开合（右栏 diff 图标的镜像）：开态底色区分；左栏收起后展开也靠它，设置入口就在左栏里 */}
 			<button
