@@ -74,6 +74,35 @@ declare module "@percho/plugin-api" {
 		"chat.todo-panel": Record<string, never>;
 	}
 
+	/** plugin.json 的可选 settings 条目（仅类型，无运行时导出）。详见 SPEC §12。 */
+	export type UiPluginSettingField = {
+		key: string;
+		label: string;
+		description?: string;
+	} & (
+		| { type: "range"; min: number; max: number; step: number; default: number }
+		| { type: "toggle"; default: boolean }
+		| { type: "select"; options: { value: string; label: string }[]; default: string }
+	);
+
+	/** desktop.pet 组件的呈现状态；位置、输入与比例由宿主管理。 */
+	export interface DesktopPetProps {
+		/** 活跃会话是否正在工作。 */
+		working: boolean;
+		/** 是否已跨过轻点阈值，进入拖动。 */
+		dragging: boolean;
+		/** 从 0 开始，每次轻点加一。 */
+		clickCount: number;
+		/** 每次指针移动的水平逻辑像素增量；手势结束时为 0。 */
+		velocityX: number;
+		cursor?: { x: number; y: number };
+		lastClick?: { x: number; y: number };
+		activity?: "idle" | "thinking" | "typing" | "waiting" | "retrying" | "done" | "error";
+		setMenu?: (items: { label: string; run: () => void }[]) => void;
+		/** 系统偏好减少动态效果，随偏好更新。 */
+		reducedMotion: boolean;
+	}
+
 	/** 上下文使用量（useContextUsage 返回值；percent/tokens 为 null 表示未知） */
 	export interface ContextUsageInfo {
 		tokens: number | null;
@@ -181,6 +210,31 @@ declare module "@percho/plugin-api" {
 		summarizeArgs(args: string): string;
 		displayToolName(name: string): string;
 	};
+	export type UiPluginFeedSnapshot =
+		| Readonly<{ status: "loading" }>
+		| Readonly<{ status: "waiting" }>
+		| Readonly<{ status: "ready"; data: Readonly<Record<string, unknown>>; updatedAt: number }>
+		| Readonly<{
+				status: "unavailable";
+				reason: "undeclared" | "inactive" | "watchUnavailable" | "subscriptionLimit";
+		  }>
+		| Readonly<{ status: "error"; reason: "readFailed" | "tooLarge" | "invalidJson" }>;
+
+	export interface SessionUsage {
+		readonly inputTokens: number;
+		readonly outputTokens: number;
+		/** null means the current backend does not provide the field. */
+		readonly cacheReadTokens: number | null;
+		readonly cacheWriteTokens: number | null;
+		/** Estimated cost recorded in the session, in USD. */
+		readonly cost: number;
+	}
+	export type SessionUsageResult =
+		| Readonly<{ status: "loading" }>
+		| Readonly<{ status: "ready"; data: SessionUsage; updatedAt: number; refreshing?: boolean }>
+		| Readonly<{ status: "unavailable" }>
+		| Readonly<{ status: "error" }>;
+
 	export const hooks: {
 		useT(): (key: string, params?: Record<string, string | number>) => string;
 		/** 上下文使用量（事件驱动刷新；sessionId 为 null/draft 时返回 null）——token 仪表盘用 */
@@ -192,7 +246,8 @@ declare module "@percho/plugin-api" {
 		/**
 		 * 插件持久化状态（重启 Percho 后仍在），用法同 useState：
 		 * `const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 })`。
-		 * - 按宿主提供的插件名分区（并非安全沙箱）；主进程检查总开关以及单插件的启用和信任标记。
+		 * - 按宿主提供的插件名分区（并非安全沙箱）；只允许已启用且受信的有效插件读写。
+		 * - plugin.json 中 settings 条目的 key 与此 Hook 共享状态；组件应使用同一默认值并校验读回的旧值。
 		 * - key 以字母或数字开头、最长 64（`[A-Za-z0-9._-]`）；每个插件最多 64 个 key、整份 JSON 最多 64 KiB。
 		 * - 遵循 JSON 序列化语义；传入或返回 undefined（类型应包含 undefined）删除键，null 是值。不得存私密数据。
 		 * - renderer 按 microtask 批次提交，main 提供缓存读并按插件合并写入（300 ms）。
@@ -201,6 +256,10 @@ declare module "@percho/plugin-api" {
 		 * - 只能在插件组件中调用（无头插件的 activate() 里不可用）。
 		 */
 		usePluginState<T>(key: string, fallback: T): [T, (next: T | ((prev: T) => T)) => void, boolean];
+		/** Read a declared JSON feed for the enclosing plugin component. updatedAt is file write time in ms. */
+		usePluginFeed(feed: string): UiPluginFeedSnapshot;
+		/** Read the active session only, routed to its actual execution environment. */
+		useHostData(source: "sessionUsage"): SessionUsageResult;
 	};
 	export const stores: {
 		useTranscriptStore: unknown;
@@ -224,6 +283,8 @@ declare module "@percho/plugin-api" {
 	export const useQuota: typeof hooks.useQuota;
 	export const useLanguage: typeof hooks.useLanguage;
 	export const usePluginState: typeof hooks.usePluginState;
+	export const usePluginFeed: typeof hooks.usePluginFeed;
+	export const useHostData: typeof hooks.useHostData;
 	// store hooks 顶层便捷导出（与 shim 解构一致，例：import { useSessionsStore } from "@percho/plugin-api"）
 	export const useTranscriptStore: unknown;
 	export const useSessionsStore: unknown;

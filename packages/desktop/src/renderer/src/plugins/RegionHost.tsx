@@ -1,6 +1,5 @@
 import type { UiPluginAnchor } from "@percho/shared";
 import type { ComponentType, ReactNode } from "react";
-import { useUiPluginsStore } from "../stores/ui-plugins";
 import { PluginBoundary } from "./PluginBoundary";
 import { type Contribution, useUiPluginRegistry } from "./registry";
 import { type RegionName, UI_REGIONS } from "./slots";
@@ -56,13 +55,10 @@ export function RegionHost({
 	const list = useUiPluginRegistry((s) => s.contributions[region]) ?? EMPTY_CONTRIBUTIONS;
 	// 热重载换新边界实例（errored 归零），与 Slot 的 key 语义一致
 	const nonces = useUiPluginRegistry((s) => s.loadNonces);
-	// 全局总开关：关 = 全部贡献立即停用（与 Slot 同一开关语义；registry 保留，开回即恢复）
-	const masterOn = useUiPluginsStore((s) => s.config.enabled);
-	const hasContent = masterOn && list.length > 0;
 	// leading 只在角区域有意义（那里有共用的绝对定位容器）；其他区域没有贡献就整体不渲染
 	const isCorner = CORNER_POS_CLASSES[region] !== undefined;
 	const showCornerContainer = (Boolean(leading) || layout === "flow") && isCorner;
-	if (!hasContent && !showCornerContainer) return null;
+	if (list.length === 0 && !showCornerContainer) return null;
 
 	const renderContribution = (c: Contribution) => {
 		const Comp = c.component as ComponentType<Record<string, never>>;
@@ -111,7 +107,7 @@ export function RegionHost({
 					}
 				>
 					{leading}
-					{hasContent && list.map(renderContribution)}
+					{list.map(renderContribution)}
 				</div>
 			);
 		case UI_REGIONS.ComposerFooter:

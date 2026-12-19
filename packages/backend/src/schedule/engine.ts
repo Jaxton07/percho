@@ -43,16 +43,17 @@ interface ScheduleEngineOptions {
 	captureDelivery?: CaptureScheduleDelivery;
 }
 
-interface DirectoryIdentity {
+interface DirectoryBinding {
 	path: string;
-	dev: string;
-	ino: string;
-	birth: string;
+	// Kept on disk for older Percho versions. Only the path participates in validation.
+	dev?: string;
+	ino?: string;
+	birth?: string;
 }
 
 type State = Omit<ScheduleSnapshot, "applied"> & {
 	schema: 1;
-	directories: Record<string, DirectoryIdentity>;
+	directories: Record<string, DirectoryBinding>;
 	/** A persisted claim not yet handed off; removed before entering the SDK. */
 	pending: Record<string, ScheduledPlan>;
 };
@@ -66,6 +67,7 @@ const emptyState = (): State => ({
 	pending: {},
 });
 const clockPollMs = 30_000;
+const legacyDirectoryPause = scheduleIssue("replaced");
 const single = (plan: ScheduledPlan) => plan.rule.type === "once" || plan.rule.type === "delay";
 const nextTime = (plan: ScheduledPlan, now: number) =>
 	scheduleTimes(plan.rule, plan.timeZone, now, plan.anchorAt)[0];
@@ -101,6 +103,11 @@ const paused = (plan: ScheduledPlan, problem?: string) => {
 	plan.status = "paused";
 	plan.problem = problem;
 	plan.nextAt = undefined;
+};
+const resumed = (plan: ScheduledPlan, nextAt: number | undefined) => {
+	plan.status = nextAt === undefined ? "ended" : "active";
+	plan.problem = undefined;
+	plan.nextAt = nextAt;
 };
 const terminal = (run: ScheduleRun) => !["queued", "running", "approval"].includes(run.status);
 const settled = (status: ScheduleRun["status"] | undefined) =>
@@ -171,21 +178,20 @@ function applyRunPatch(
 	if (terminal(run)) run.endedAt = patch.endedAt ?? now;
 }
 
-function directoryIdentity(cwd: string): DirectoryIdentity {
+function resolveDirectory(cwd: string) {
 	if (!isAbsolute(cwd)) throw new Error("Select an absolute project directory");
 	try {
 		const path = realpathSync(cwd);
 		const stat = statSync(path, { bigint: true });
-		if (stat.isDirectory())
-			return { path, dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs) };
+		if (stat.isDirectory()) return { path, stat };
 	} catch (cause) {
 		throw new Error(scheduleIssue("directoryMissing"), { cause });
 	}
 	throw new Error(scheduleIssue("directoryMissing"));
 }
 
-function sameDirectory(a: DirectoryIdentity | undefined, b: DirectoryIdentity): boolean {
-	return a?.path === b.path && a.dev === b.dev && a.ino === b.ino && a.birth === b.birth;
+function directoryBinding({ path, stat }: ReturnType<typeof resolveDirectory>): DirectoryBinding {
+	return { path, dev: String(stat.dev), ino: String(stat.ino), birth: String(stat.birthtimeNs) };
 }
 
 function settingsFields(settings: Partial<ScheduleSettings> | undefined): ScheduleSettings {
@@ -333,21 +339,17 @@ function parseState(raw: string): State {
 	const plans = new Map<string, ScheduledPlan>();
 	for (const plan of data.plans) {
 		checkPlan(plan);
-		const identity = data.directories[plan.id];
+		const directory = data.directories[plan.id];
 		if (
 			plans.has(plan.id) ||
 			!Object.hasOwn(data.directories, plan.id) ||
-			!identity ||
-			!nonEmpty(identity.path) ||
-			!isAbsolute(identity.path) ||
-			!nonEmpty(identity.dev) ||
-			!nonEmpty(identity.ino) ||
-			!nonEmpty(identity.birth)
+			!nonEmpty(directory?.path) ||
+			!isAbsolute(directory.path)
 		)
-			invalid("plan identity");
+			invalid("plan directory");
 		plans.set(plan.id, plan);
 	}
-	if (Object.keys(data.directories).length !== plans.size) invalid("orphaned directory identity");
+	if (Object.keys(data.directories).length !== plans.size) invalid("orphaned directory binding");
 
 	const runs = new Map<string, ScheduleRun>();
 	const scheduled = new Map<string, Set<number>>();
@@ -678,11 +680,24 @@ export class ScheduleEngine {
 			run.summary = scheduleIssue("heldForReview");
 		}
 		for (const plan of next.plans) {
-			if (plan.status !== "active") continue;
+			const legacyPause = plan.status === "paused" && plan.problem === legacyDirectoryPause;
+			if (plan.status !== "active" && !legacyPause) continue;
+			// A manual run can fail while its plan was already paused by the user.
+			// Don't turn that ambiguous case into a recurring task on upgrade.
+			if (
+				legacyPause &&
+				next.runs.findLast((run) => run.planId === plan.id && run.summary === legacyDirectoryPause)
+					?.trigger === "manual"
+			)
+				continue;
 			try {
 				this.assertDirectory(plan);
 				await this.options.validate(plan, plan.target);
 				this.assertDirectory(plan);
+				if (legacyPause) {
+					resumed(plan, nextTime(plan, afterClaims(next, plan.id, now)));
+					changed = true;
+				}
 			} catch (error) {
 				paused(plan, reason(error));
 				changed = true;
@@ -725,9 +740,8 @@ export class ScheduleEngine {
 	}
 
 	assertDirectory(plan: ScheduledPlan): void {
-		const stored = this.state.directories[plan.id];
-		const actual = directoryIdentity(plan.cwd);
-		if (!stored || !sameDirectory(stored, actual)) throw new Error(scheduleIssue("replaced"));
+		const { path } = resolveDirectory(plan.cwd);
+		if (this.state.directories[plan.id]?.path !== path) throw new Error(scheduleIssue("directoryChanged"));
 	}
 
 	private kick(): void {
@@ -996,7 +1010,7 @@ export class ScheduleEngine {
 		if (previewNextAt !== undefined && reviewNextAt(next, plan, intent, draft, now) !== previewNextAt)
 			throw new Error(scheduleIssue("changeConflict"));
 		if (intent.action === "update") {
-			// A review cannot adopt a replacement directory, even before the first dedicated run.
+			// A reviewed edit cannot silently change the bound path, even before the first dedicated run.
 			this.assertDirectory(plan);
 			await this.save(next, { action: "save", planId, draft }, now);
 		} else {
@@ -1028,24 +1042,25 @@ export class ScheduleEngine {
 		});
 		const target = previous?.target ?? (draft.mode === "wake" ? proposal?.source : undefined);
 		if (previous?.status === "deleted") throw new Error(scheduleIssue("notFound"));
-		const identity = directoryIdentity(draft.cwd);
+		const { path } = resolveDirectory(draft.cwd);
 		const activeRun = previous && next.runs.some((run) => run.planId === previous.id && !terminal(run));
 		if (previous?.target || activeRun) {
-			if (previous.mode !== draft.mode || !sameDirectory(next.directories[previous.id], identity)) {
+			if (previous.mode !== draft.mode || next.directories[previous.id]?.path !== path) {
 				throw new Error(scheduleIssue("lockedTarget"));
 			}
 		}
 		if (draft.mode === "wake") {
 			if (!target || (previous && previous.mode !== "wake"))
 				throw new Error("Only the original chat may propose a wake-up");
-			if (proposal && !sameDirectory(directoryIdentity(proposal.draft.cwd), identity)) {
+			if (proposal && resolveDirectory(proposal.draft.cwd).path !== path) {
 				throw new Error("A wake-up must use the original chat's project directory");
 			}
 		}
 		const { anchorAt, status, nextAt } = draftTiming(next, previous, draft, now);
 		if (status === "active" && nextAt === undefined) throw new Error(scheduleIssue("noFuture"));
 		await this.options.validate(draft, target);
-		if (!sameDirectory(identity, directoryIdentity(draft.cwd))) throw new Error(scheduleIssue("replaced"));
+		const directory = resolveDirectory(draft.cwd);
+		if (directory.path !== path) throw new Error(scheduleIssue("directoryChanged"));
 		const id = previous?.id ?? randomUUID();
 		const plan: ScheduledPlan = {
 			...draft,
@@ -1062,7 +1077,7 @@ export class ScheduleEngine {
 			await this.revokeGrants(previous);
 		if (previous) next.plans[next.plans.indexOf(previous)] = plan;
 		else next.plans.push(plan);
-		next.directories[id] = identity;
+		next.directories[id] = directoryBinding(directory);
 		if (proposal) next.proposals.splice(next.proposals.indexOf(proposal), 1);
 		return id;
 	}
@@ -1092,7 +1107,7 @@ export class ScheduleEngine {
 						anchorAt: now,
 					};
 					next.plans.push(plan);
-					next.directories[plan.id] = directoryIdentity(directory);
+					next.directories[plan.id] = directoryBinding(resolveDirectory(directory));
 				} else if (!time && plan.problem !== "Memory disabled") return;
 				if (time) {
 					if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("Invalid daily time");
@@ -1121,7 +1136,7 @@ export class ScheduleEngine {
 				if (plan.status !== "active") return false;
 				paused(plan);
 				break;
-			case "resume":
+			case "resume": {
 				if (plan.status !== "paused") return false;
 				try {
 					this.assertDirectory(plan);
@@ -1134,11 +1149,11 @@ export class ScheduleEngine {
 					}
 					throw error;
 				}
-				plan.nextAt = nextTime(plan, afterClaims(next, plan.id, now));
-				if (!fromEditor && plan.nextAt === undefined) throw new Error(scheduleIssue("noFuture"));
-				plan.status = plan.nextAt === undefined ? "ended" : "active";
-				plan.problem = undefined;
+				const nextAt = nextTime(plan, afterClaims(next, plan.id, now));
+				if (!fromEditor && nextAt === undefined) throw new Error(scheduleIssue("noFuture"));
+				resumed(plan, nextAt);
 				break;
+			}
 			case "end":
 			case "delete":
 				// Reconcile interrupted downgrades from earlier versions before ownership ends.

@@ -1,19 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const state = vi.hoisted(() => ({
-	windows: [] as Array<{ isDestroyed: () => boolean; webContents: { send: ReturnType<typeof vi.fn> } }>,
-}));
-vi.mock("electron", () => ({ BrowserWindow: { getAllWindows: () => state.windows } }));
-
+import { EventEmitter } from "node:events";
+import type { BrowserWindow } from "electron";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getWorkbenchWindow, registerWorkbenchWindow } from "../workbench-window";
 import { forward, sendToRenderer } from "./send";
 
-beforeEach(() => {
-	state.windows = [];
-});
+function workbench() {
+	const window = Object.assign(new EventEmitter(), {
+		isDestroyed: vi.fn(() => false),
+		webContents: { send: vi.fn(), isDestroyed: vi.fn(() => false) },
+	});
+	registerWorkbenchWindow(window as unknown as BrowserWindow);
+	return window;
+}
+afterEach(() => getWorkbenchWindow()?.emit("closed"));
 describe("renderer event send leaf", () => {
 	it("preserves the source of execution events and rejects remote native events", () => {
-		const window = { isDestroyed: () => false, webContents: { send: vi.fn() } };
-		state.windows = [window];
+		const window = workbench();
 		const remote = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
 		const payload = {
 			sessionId: "same-id",
@@ -27,8 +29,7 @@ describe("renderer event send leaf", () => {
 		expect(window.webContents.send).toHaveBeenCalledTimes(1);
 	});
 	it("adds desktop-only connection boundary metadata to a sourced event", () => {
-		const window = { isDestroyed: () => false, webContents: { send: vi.fn() } };
-		state.windows = [window];
+		const window = workbench();
 		const remote = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
 		const boundary = { epoch: "run", generation: 2 };
 		const payload = {
@@ -39,8 +40,7 @@ describe("renderer event send leaf", () => {
 		expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith("pi:event", payload, remote, boundary);
 	});
 	it("explicit source forward passes the same payload through the typed send leaf", () => {
-		const window = { isDestroyed: () => false, webContents: { send: vi.fn() } };
-		state.windows = [window];
+		const window = workbench();
 		const payload = { kind: "config" as const };
 		let emit: (value: typeof payload) => void = () => {
 			throw new Error("source not bound");
@@ -52,24 +52,15 @@ describe("renderer event send leaf", () => {
 		expect(window.webContents.send).toHaveBeenCalledWith("uiPlugins:event", payload);
 		expect(window.webContents.send.mock.calls[0]?.[1]).toBe(payload);
 	});
-	it("uses exactly the first window and forwards the original channel/payload without cloning", () => {
-		const first = { isDestroyed: () => false, webContents: { send: vi.fn() } };
-		const second = { isDestroyed: () => false, webContents: { send: vi.fn() } };
-		state.windows = [first, second];
-		const payload = { kind: "changed" as const, name: "demo" };
-		expect(sendToRenderer("uiPlugins:event", payload)).toBeUndefined();
-		expect(first.webContents.send).toHaveBeenCalledOnce();
-		expect(first.webContents.send).toHaveBeenCalledWith("uiPlugins:event", payload);
-		expect(first.webContents.send.mock.calls[0]?.[1]).toBe(payload);
-		expect(second.webContents.send).not.toHaveBeenCalled();
-	});
-	it("no window is a no-op; a destroyed first window does not fall through to another window", () => {
+	it("does nothing without a live workbench and renderer", () => {
 		expect(sendToRenderer("app:quit-requested", { requestId: null })).toBeUndefined();
-		const destroyed = { isDestroyed: () => true, webContents: { send: vi.fn() } };
-		const second = { isDestroyed: () => false, webContents: { send: vi.fn() } };
-		state.windows = [destroyed, second];
-		expect(sendToRenderer("app:quit-requested", { requestId: null })).toBeUndefined();
-		expect(destroyed.webContents.send).not.toHaveBeenCalled();
-		expect(second.webContents.send).not.toHaveBeenCalled();
+		const window = workbench();
+		window.webContents.isDestroyed.mockReturnValue(true);
+		sendToRenderer("app:quit-requested", { requestId: null });
+		window.webContents.isDestroyed.mockReturnValue(false);
+		window.isDestroyed.mockReturnValue(true);
+		sendToRenderer("app:quit-requested", { requestId: null });
+		window.emit("closed");
+		expect(window.webContents.send).not.toHaveBeenCalled();
 	});
 });

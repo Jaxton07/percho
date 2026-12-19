@@ -134,7 +134,7 @@ app.whenReady().then(async () => {
 			join(app.getPath("userData"), "lan-observer.json"),
 			join(app.getPath("userData"), "lan-audit.jsonl"),
 		);
-		uiPluginsManager = new UiPluginManager();
+		uiPluginsManager = new UiPluginManager(app.commandLine.hasSwitch("disable-ui-plugins"));
 		await uiPluginsManager.init();
 		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
@@ -154,7 +154,7 @@ app.whenReady().then(async () => {
 
 		app.on("activate", () => {
 			if (windowLifecycle.isQuitting || windowLifecycle.showMainWindow()) return;
-			createWindow(resolveTheme(uiState?.theme), initialBounds);
+			createWindow(resolveTheme(nativeTheme.themeSource), initialBounds);
 		});
 	} catch (error) {
 		storage.failWorkbench(error);
@@ -162,7 +162,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") app.quit();
+	if (process.platform !== "darwin" && !windowLifecycle.isQuitting) app.quit();
 });
 
 installAppShutdown(app, async () => {

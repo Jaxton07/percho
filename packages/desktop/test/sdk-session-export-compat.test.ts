@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Window } from "happy-dom";
@@ -63,7 +64,13 @@ it("HTML 页眉统计完整会话，JSONL 保留活动分支与原始父子关�
 		const source = await readFile(file, "utf8");
 		const persisted = SessionManager.open(file);
 		const stats = await f.backend.getStats(sessionId);
-		expect(stats).toEqual({ inputTokens: 63, outputTokens: 126, cost: 63 / 128 });
+		expect(stats).toEqual({
+			inputTokens: 63,
+			outputTokens: 126,
+			cacheReadTokens: 189,
+			cacheWriteTokens: 252,
+			cost: 63 / 128,
+		});
 
 		window.document.write(await f.backend.exportSession(sessionId, "html"));
 		await window.happyDOM.whenAsyncComplete();
@@ -92,6 +99,51 @@ it("HTML 页眉统计完整会话，JSONL 保留活动分支与原始父子关�
 		expect(await readFile(file, "utf8")).toBe(source);
 	} finally {
 		await window.happyDOM.close();
+		await f.close();
+	}
+}, 30_000);
+
+it("makes standalone manual compaction usage readable at the SDK's successful completion event", async () => {
+	const f = await workflow(() => ({ ...textReply("fixture summary"), usage: usage(4) }));
+	try {
+		await writeFile(
+			join(f.agentDir, "settings.json"),
+			JSON.stringify({ cacheWarming: "off", compaction: { enabled: false, keepRecentTokens: 64 } }),
+		);
+		const history = SessionManager.create(f.cwd);
+		history.appendModelChange("async-fixture", "fixture");
+		for (let i = 0; i < 4; i++) {
+			history.appendMessage({
+				role: "user",
+				content: `Earlier request ${i}: ${"long text ".repeat(40)}`,
+				timestamp: i * 2,
+			});
+			history.appendMessage({ ...textReply("earlier response"), usage: usage(1), timestamp: i * 2 + 1 });
+		}
+		const file = history.getSessionFile();
+		if (!file) throw new Error("Missing persisted session file");
+		const { sessionId } = await f.backend.openSession(file);
+		const events: string[] = [];
+		const readAtCompletion: ReturnType<typeof f.backend.getStats>[] = [];
+		const off = f.backend.onEvent((id, event) => {
+			if (id !== sessionId) return;
+			if (event.type === "agent_settled") events.push(event.type);
+			if (event.type === "compaction_end" && event.reason === "manual" && event.result && !event.aborted) {
+				events.push(event.type);
+				readAtCompletion.push(f.backend.getStats(sessionId));
+			}
+		});
+		try {
+			await f.backend.compact(sessionId);
+			const totals = await Promise.all(readAtCompletion);
+			expect(events).toEqual(["compaction_end"]);
+			expect(totals).toEqual([
+				{ inputTokens: 8, outputTokens: 16, cacheReadTokens: 24, cacheWriteTokens: 32, cost: 8 / 128 },
+			]);
+		} finally {
+			off();
+		}
+	} finally {
 		await f.close();
 	}
 }, 30_000);

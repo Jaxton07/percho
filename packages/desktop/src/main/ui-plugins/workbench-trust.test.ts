@@ -4,7 +4,6 @@ import { UiWorkbenchTrust } from "./workbench-trust";
 
 function fixture() {
 	let config: UiPluginsConfig = {
-		enabled: true,
 		plugins: { legacy: { enabled: true, trusted: true } },
 		assignments: {},
 	};
@@ -31,7 +30,7 @@ function fixture() {
 describe("workbench-wide plugin trust", () => {
 	it("does not ask for dormant plugins on a fresh renderer, but gates their later code delivery", async () => {
 		const f = fixture();
-		f.set({ enabled: false, plugins: { legacy: { enabled: false, trusted: true } }, assignments: {} });
+		f.set({ plugins: { legacy: { enabled: false, trusted: true } }, assignments: {} });
 		await f.gate.authorizeRemote();
 		expect(f.confirm).not.toHaveBeenCalled();
 		await f.gate.serve("legacy", async () => ({ code: "newly loaded" }));
@@ -40,10 +39,9 @@ describe("workbench-wide plugin trust", () => {
 	it("includes code already delivered even after the plugin is disabled and removed from config", async () => {
 		const f = fixture();
 		await f.gate.serve("legacy", async () => ({ code: "fixture" }));
-		f.set({ enabled: false, plugins: {}, assignments: {} });
+		f.set({ plugins: {}, assignments: {} });
 		await f.gate.authorizeRemote();
 		expect(f.confirm).toHaveBeenCalledWith(["legacy"]);
-		expect(f.config().enabled).toBe(false);
 		expect(f.config().plugins.legacy?.enabled).toBe(false);
 	});
 	it("coalesces startup refusal, preserves local code access, and only reconsiders on explicit retry", async () => {
@@ -63,7 +61,7 @@ describe("workbench-wide plugin trust", () => {
 	});
 	it("never delivers new plugin code into an already remote-capable renderer before approval", async () => {
 		const f = fixture();
-		f.set({ enabled: false, plugins: {}, assignments: {} });
+		f.set({ plugins: {}, assignments: {} });
 		await f.gate.authorizeRemote();
 		f.confirm.mockResolvedValue(false);
 		const load = vi.fn(async () => ({ code: "must-not-execute" }));
@@ -119,7 +117,7 @@ describe("workbench-wide plugin trust", () => {
 	it("does not treat a failed trust write as approval and still remembers served code after config damage", async () => {
 		const f = fixture();
 		await f.gate.serve("legacy", async () => ({ code: "fixture" }));
-		f.set({ enabled: false, plugins: {}, assignments: {} });
+		f.set({ plugins: {}, assignments: {} });
 		f.approve.mockRejectedValueOnce(new Error("corrupt config"));
 		await expect(f.gate.authorizeRemote()).rejects.toThrow("corrupt config");
 		f.gate.resetDecline();

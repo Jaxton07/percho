@@ -32,6 +32,7 @@ import { useSessionCatalogStore } from "../../../stores/session-catalog";
 import { RefreshIcon } from "../../icons";
 import { Select } from "../../ui/Select";
 import { Tooltip } from "../../ui/Tooltip";
+import { card, grid, primaryAction as installAction, pill } from "../plugin-card-styles";
 import { DetailDialog } from "./DetailDialog";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 
@@ -41,12 +42,8 @@ type Detail =
 	| { kind: "catalog"; pkg: CatalogPackage };
 const EMPTY_PROJECTS: readonly SessionCatalogProject[] = [];
 const CATALOG_PAGE_SIZE = 50;
-const grid = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))] gap-3";
-const card = "flex min-h-[164px] min-w-0 flex-col overflow-hidden rounded-xl bg-surface p-3 shadow-soft";
 const action = "rounded-lg px-2 py-1 text-ui-12 font-medium text-ink-dim hover:bg-hover disabled:opacity-40";
-const pill = "shrink-0 rounded-full border-0 px-2.5 py-1 text-ui-11 font-medium";
 const updateAction = `${pill} bg-package-update text-on-package-update transition-colors hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-package-update disabled:cursor-not-allowed disabled:opacity-40`;
-const installAction = `${pill} bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint disabled:cursor-not-allowed disabled:opacity-40`;
 const installedPill = `${pill} bg-hover text-ink-dim`;
 
 export function ExtensionsPanel() {

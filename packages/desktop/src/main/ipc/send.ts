@@ -6,7 +6,7 @@ import {
 	type SubscriptionChannel,
 	type SubscriptionPayload,
 } from "@percho/shared";
-import { BrowserWindow } from "electron";
+import { getWorkbenchWindow } from "../workbench-window";
 
 /** Window-owned sensitive events must never fall back to the first available window. */
 export function sendToWindow<C extends SubscriptionChannel>(
@@ -29,8 +29,8 @@ export function sendToRenderer<C extends SubscriptionChannel>(
 		if (def?.scope !== "environment") throw new Error("Desktop events cannot originate remotely");
 		environment = environmentRef(environment);
 	}
-	const window = BrowserWindow.getAllWindows()[0];
-	if (window && !window.isDestroyed()) {
+	const window = getWorkbenchWindow();
+	if (window && !window.webContents.isDestroyed()) {
 		if (environment && boundary) window.webContents.send(channel, payload, environment, boundary);
 		else if (environment) window.webContents.send(channel, payload, environment);
 		else window.webContents.send(channel, payload);

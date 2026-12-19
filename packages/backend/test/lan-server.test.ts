@@ -244,8 +244,17 @@ describe("LanObserverServer", () => {
 		expect(refs.every((ref) => (ref as unknown[]).length === 1)).toBe(true);
 	});
 
-	it("requires a valid token and serves snapshot plus SSE", async () => {
-		const server = await start();
+	it("requires a valid token and serves the original LAN stats fields in the snapshot and SSE", async () => {
+		const server = await start(0, {
+			...backend(),
+			getStats: async () => ({
+				inputTokens: 1,
+				outputTokens: 2,
+				cost: 0.01,
+				cacheReadTokens: 3,
+				cacheWriteTokens: 4,
+			}),
+		});
 		const port = server.status().port;
 		expect(port).not.toBeNull();
 		await expect(request(`http://127.0.0.1:${port}/api/snapshot`)).resolves.toMatchObject({ status: 401 });
@@ -262,7 +271,10 @@ describe("LanObserverServer", () => {
 			list: [{ sessionId: "session-1" }],
 			views: [{ sessionId: "session-1", assistantTail: "hello", agentActive: true }],
 		});
-		await expect(sse(`http://127.0.0.1:${port}/api/stream?t=${token}`)).resolves.toContain("event: view");
+		expect(JSON.parse(snapshot.text).views[0].stats).toEqual({ inputTokens: 1, outputTokens: 2, cost: 0.01 });
+		const stream = await sse(`http://127.0.0.1:${port}/api/stream?t=${token}`);
+		expect(stream).toContain("event: view");
+		expect(stream).not.toMatch(/cache(?:Read|Write)Tokens/);
 	});
 
 	it("stream handshake carries retry hint and named ping heartbeat (client watchdog relies on it)", async () => {

@@ -3,14 +3,15 @@ import { join } from "node:path";
 import { DESKTOP_TRAY_COPY, IpcChannels } from "@percho/shared";
 import { app, type BrowserWindow, Menu, nativeImage, Tray } from "electron";
 import { appIdentity, releaseChannel } from "./app-identity";
-import { sendToRenderer } from "./ipc/send";
+import { sendToWindow } from "./ipc/send";
+import { getWorkbenchWindow } from "./workbench-window";
 
 const QUIT_ACK_TIMEOUT_MS = 1500;
 type QuitRequest = { id: string; shown: boolean };
 
 /** Owns only the desktop window/quit intent, never sessions or execution resources. */
 class WindowLifecycle {
-	private window?: BrowserWindow;
+	private started = false;
 	private tray?: Tray;
 	private language?: "zh" | "en";
 	private guard = false;
@@ -26,33 +27,35 @@ class WindowLifecycle {
 	}
 
 	bind(window: BrowserWindow): void {
-		this.window = window;
 		this.rendererUnresponsive = false;
 		this.rendererGone = false;
 		window.on("unresponsive", () => {
-			if (this.window === window) this.rendererUnresponsive = true;
+			if (getWorkbenchWindow() === window) this.rendererUnresponsive = true;
 		});
 		window.on("responsive", () => {
-			if (this.window === window) this.rendererUnresponsive = false;
+			if (getWorkbenchWindow() === window) this.rendererUnresponsive = false;
 		});
 		window.webContents.on("render-process-gone", () => {
-			if (this.window === window) this.rendererGone = true;
+			if (getWorkbenchWindow() === window) this.rendererGone = true;
 		});
 		window.webContents.on("did-finish-load", () => {
-			if (this.window === window) this.rendererGone = false;
+			if (getWorkbenchWindow() === window) this.rendererGone = false;
 		});
 		window.once("closed", () => {
-			if (this.window !== window) return;
+			if (getWorkbenchWindow()) return;
 			this.clearRequest(false);
 			this.destroyTray();
-			this.window = undefined;
 			this.guard = false;
+			// 辅助窗口还在时不会触发 window-all-closed，但工作台真正关闭仍应退出。
+			if (this.started && process.platform !== "darwin") this.quit();
 		});
 	}
 
 	/** Called only once storage and the workbench are ready. */
 	start(): void {
-		if (process.platform !== "win32" || this.quitting || !this.window || this.window.isDestroyed()) return;
+		if (this.quitting || !getWorkbenchWindow()) return;
+		this.started = true;
+		if (process.platform !== "win32") return;
 		if (this.tray && !this.tray.isDestroyed()) return;
 		this.language ??= app.getLocale().startsWith("zh") ? "zh" : "en";
 		try {
@@ -97,24 +100,26 @@ class WindowLifecycle {
 	}
 
 	showMainWindow(): boolean {
-		if (this.quitting || !this.window || this.window.isDestroyed()) return false;
-		if (this.window.isMinimized()) this.window.restore();
-		this.window.show();
-		this.window.focus();
+		const window = getWorkbenchWindow();
+		if (this.quitting || !window) return false;
+		if (window.isMinimized()) window.restore();
+		window.show();
+		window.focus();
 		return true;
 	}
 
 	handleClose(event: { preventDefault(): void }): void {
-		if (this.quitting) return;
+		const window = getWorkbenchWindow();
+		if (this.quitting || !window) return;
 		if (process.platform === "darwin") {
 			event.preventDefault();
-			this.window?.hide();
+			window.hide();
 		} else if (process.platform === "win32") {
 			if (this.tray && !this.tray.isDestroyed()) {
 				event.preventDefault();
 				this.clearRequest(true);
-				this.window?.hide();
-			} else if (this.guard && this.window && !this.window.webContents.isDestroyed()) {
+				window.hide();
+			} else if (this.guard && !window.webContents.isDestroyed()) {
 				event.preventDefault();
 				this.requestQuit();
 			}
@@ -137,7 +142,8 @@ class WindowLifecycle {
 		} else {
 			try {
 				this.showMainWindow();
-				sendToRenderer(IpcChannels.QuitRequested, { requestId: request.id });
+				const window = getWorkbenchWindow();
+				if (window) sendToWindow(window, IpcChannels.QuitRequested, { requestId: request.id });
 			} catch {
 				this.quit();
 			}
@@ -155,11 +161,10 @@ class WindowLifecycle {
 		if (this.quitting) return;
 		try {
 			this.showMainWindow();
-			const window = this.window;
+			const window = getWorkbenchWindow();
 			if (
 				!this.guard ||
 				!window ||
-				window.isDestroyed() ||
 				window.webContents.isDestroyed() ||
 				this.rendererUnresponsive ||
 				this.rendererGone
@@ -174,7 +179,7 @@ class WindowLifecycle {
 			const request = { id: randomUUID(), shown: false };
 			this.pending = request;
 			this.waitForDialog(request);
-			sendToRenderer(IpcChannels.QuitRequested, { requestId: request.id });
+			sendToWindow(window, IpcChannels.QuitRequested, { requestId: request.id });
 		} catch (error) {
 			console.warn("Unable to show quit confirmation", error);
 			this.quit();
@@ -225,9 +230,10 @@ class WindowLifecycle {
 		this.probe = undefined;
 		clearTimeout(this.timer);
 		this.timer = undefined;
-		if (notify && hadRequest && this.window && !this.window.webContents.isDestroyed()) {
+		const window = getWorkbenchWindow();
+		if (notify && hadRequest && window) {
 			try {
-				sendToRenderer(IpcChannels.QuitRequested, { requestId: null });
+				sendToWindow(window, IpcChannels.QuitRequested, { requestId: null });
 			} catch (error) {
 				console.warn("Unable to dismiss quit confirmation", error);
 			}

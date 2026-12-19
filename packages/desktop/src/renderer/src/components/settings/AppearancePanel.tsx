@@ -243,23 +243,23 @@ export function AppearancePanel() {
 
 	return (
 		<div>
-			<div className="flex w-fit gap-5 border-b border-border px-0.5 pt-0.5">
+			<div role="tablist" className="flex shrink-0 rounded-lg bg-hover p-0.5">
 				{APPEARANCE_TABS.map((tabDef) => (
 					<button
 						key={tabDef.id}
 						type="button"
-						className={`relative -mb-px border-b-2 px-0.5 pb-[9px] pt-[5px] text-ui-13 transition-colors ${
-							tab === tabDef.id
-								? "border-ink font-medium text-ink"
-								: "border-transparent text-ink-faint hover:text-ink-2"
-						}`}
+						role="tab"
+						aria-selected={tab === tabDef.id}
+						className={`flex-1 rounded-md px-3 py-1 text-ui-12 ${tab === tabDef.id ? "bg-surface font-medium text-ink shadow-sm" : "text-ink-dim"}`}
 						onClick={() => setTab(tabDef.id)}
 					>
 						{t(tabDef.labelKey)}
 					</button>
 				))}
 			</div>
-			<div className="pt-5">{tab === "basics" ? <AppearanceBasics /> : <UiPluginsSection />}</div>
+			<div role="tabpanel" className="pt-4">
+				{tab === "basics" ? <AppearanceBasics /> : <UiPluginsSection />}
+			</div>
 		</div>
 	);
 }

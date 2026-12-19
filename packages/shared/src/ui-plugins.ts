@@ -14,6 +14,7 @@ export const KNOWN_UI_SLOTS: string[] = Object.values(UI_SLOTS);
 export const UI_REGIONS = {
 	AppBackground: "app.background",
 	AppOverlay: "app.overlay",
+	DesktopPet: "desktop.pet",
 	CornerTopLeft: "chat.corner.top-left",
 	CornerTopRight: "chat.corner.top-right",
 	CornerBottomLeft: "chat.corner.bottom-left",
@@ -39,6 +40,38 @@ export const UI_PLUGIN_ANCHORS = [
 ] as const;
 export type UiPluginAnchor = (typeof UI_PLUGIN_ANCHORS)[number];
 
+export const PET_SCALE = { min: 50, max: 150, step: 5, default: 100 } as const;
+
+export function isPetScale(percent: unknown): percent is number {
+	return (
+		typeof percent === "number" &&
+		percent >= PET_SCALE.min &&
+		percent <= PET_SCALE.max &&
+		(percent - PET_SCALE.min) % PET_SCALE.step === 0
+	);
+}
+
+export interface DesktopPetSpec {
+	width: number;
+	height: number;
+	padding: number;
+	/** CSS polygon 的百分比顶点（不含外层 polygon）。 */
+	hitArea: string;
+}
+
+export type DesktopPetProblem = {
+	id: string;
+	field: "id" | "pet" | "width" | "height" | "padding" | "hitArea";
+};
+
+export type DesktopPetCommand =
+	| { kind: "prepare"; name: string; id: string; percent: number }
+	| { kind: "resize"; token: string; percent: number; commit: boolean }
+	| { kind: "hit"; token: string; active: boolean }
+	| { kind: "menu"; token: string; labels: string[]; backLabel: string }
+	| { kind: "start" | "move" | "drop"; token: string; x: number; y: number }
+	| { kind: "show" | "close" | "cancel"; token: string };
+
 /** 一条区域贡献声明（spec §16）：id 必填 slug（插件内唯一）；region 必须是已知区域 */
 export interface UiPluginContribution {
 	/** 必填：/^[a-z0-9][a-z0-9-]*$/，插件内唯一 */
@@ -49,8 +82,68 @@ export interface UiPluginContribution {
 	export: string;
 	/** 仅 app.overlay 有意义：九宫格锚点，缺省 bottom-right；其他区域忽略 */
 	anchor?: UiPluginAnchor;
+	pet?: DesktopPetSpec;
 	/** 可选展示名（settings.panel 用作分类标题） */
 	title?: string;
+}
+
+/** 宿主编辑器的声明式字段；key 对应同名 usePluginState 状态。 */
+export type UiPluginSettingField = {
+	key: string;
+	label: string;
+	description?: string;
+} & (
+	| { type: "range"; min: number; max: number; step: number; default: number }
+	| { type: "toggle"; default: boolean }
+	| { type: "select"; options: { value: string; label: string }[]; default: string }
+);
+
+/** Check both manifest defaults and saved values (which may predate the current manifest). */
+export function isUiPluginSettingValue(
+	field: UiPluginSettingField,
+	value: unknown,
+): value is UiPluginSettingField["default"] {
+	switch (field.type) {
+		case "toggle":
+			return typeof value === "boolean";
+		case "select":
+			return field.options.some((option) => option.value === value);
+		case "range": {
+			if (typeof value !== "number" || !Number.isFinite(value) || value < field.min || value > field.max) {
+				return false;
+			}
+			const steps = (value - field.min) / field.step;
+			const nearest = Math.round(steps);
+			// Decimal steps (such as 0.1) can introduce floating-point rounding noise.
+			return (
+				(nearest > 0 || value === field.min) &&
+				Number.isSafeInteger(nearest) &&
+				Math.abs(steps - nearest) <= 1e-7
+			);
+		}
+	}
+}
+
+export const UI_PLUGIN_MAX_FEEDS = 16;
+
+export function isUiPluginFeedId(value: unknown): value is string {
+	return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(value);
+}
+
+export function uiPluginFeedFilename(feed: string): string {
+	return `feed-${feed}.json`;
+}
+
+export type UiPluginFeedSnapshot =
+	| { status: "loading" }
+	| { status: "waiting" }
+	| { status: "ready"; data: Record<string, unknown>; updatedAt: number }
+	| { status: "unavailable"; reason: "undeclared" | "inactive" | "watchUnavailable" | "subscriptionLimit" }
+	| { status: "error"; reason: "readFailed" | "tooLarge" | "invalidJson" };
+
+export interface UiPluginFeedEvent {
+	subscriptionId: string;
+	snapshot: UiPluginFeedSnapshot;
 }
 
 /** 插件清单（userData/ui-plugins/<name>/plugin.json） */
@@ -67,6 +160,12 @@ export interface UiPluginManifest {
 	contributions?: UiPluginContribution[];
 	/** 无头插件（spec §11）：不提供任何组件，加载时调用入口导出 `activate()`（可返回清理函数，禁用/热重载时调用）。slots / contributions / headless 至少其一 */
 	headless?: boolean;
+	/** 非空时提供宿主渲染的编辑字段。 */
+	settings?: UiPluginSettingField[];
+	/** 可由组件读取的独立外部 JSON feed 名单。 */
+	feeds?: string[];
+	/** 仅随包内置插件可声明默认开启，用户的显式选择优先。 */
+	defaultEnabled?: boolean;
 	/** 可选展示字段 */
 	version?: string;
 	displayName?: string;
@@ -86,22 +185,24 @@ export interface UiPluginInfo {
 	contributions: UiPluginContribution[];
 	/** 无头插件（声明 headless，无槽位/贡献，仅 activate 副作用） */
 	headless?: boolean;
+	/** 校验通过的编辑字段。 */
+	settings?: UiPluginSettingField[];
+	feeds?: string[];
 	enabled: boolean;
 	trusted: boolean;
 	/** manifest 校验失败原因（invalid 时不参与加载） */
-	invalidReason?: string;
+	invalidReason?: string | DesktopPetProblem;
 	/** 最近一次构建错误（有旧产物时旧版仍生效） */
 	buildError?: string;
 	/** dist 产物是否存在 */
 	built: boolean;
-	/** 内置插件（随包分发于 resources/ui-plugins/builtin/，源码只读，产物构建到 userData 版本化缓存）；userData 同名插件会遮蔽它 */
+	/** 内置插件只从随包源码构建到内存，不允许本地同名插件覆盖 */
 	builtin?: boolean;
+	desktopPetUnsupported?: boolean;
 }
 
 /** 持久化配置（userData/ui-plugins.json） */
 export interface UiPluginsConfig {
-	/** 全局总开关（默认 false！首次发布保守默认） */
-	enabled: boolean;
 	plugins: Record<
 		string,
 		{
@@ -128,7 +229,9 @@ export function isValidUiPluginStateKey(key: unknown): key is string {
 }
 
 /** main → renderer 事件载荷 */
-export type UiPluginsEventPayload = { kind: "changed"; name: string } | { kind: "config" };
+export type UiPluginsEventPayload =
+	| { kind: "changed"; name: string }
+	| { kind: "config"; deactivated?: string };
 
 export const UI_WORKBENCH_TRUST_COPY: Record<
 	"zh" | "en",

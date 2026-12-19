@@ -1,9 +1,9 @@
 import type { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInThisContext } from "node:vm";
-import { APP_CHANNELS, IpcChannels } from "@percho/shared";
+import { APP_CHANNELS, IpcChannels, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const fake = vi.hoisted(() => ({
 	sdk: null as any,
 	handlers: new Map<string, (...args: any[]) => any>(),
 	windows: [] as any[],
+	focused: undefined as Electron.BrowserWindow | undefined,
 	trays: [] as any[],
 	quit: vi.fn(),
 	cleanup: vi.fn(),
@@ -38,10 +39,6 @@ vi.mock("./composer-edit-menu", () => ({
 	showComposerEditMenu: vi.fn(),
 	cancelComposerEditMenu: vi.fn(),
 }));
-vi.mock("./task-notifications", () => ({
-	taskNotificationNavigation: { setReady: vi.fn() },
-	setTaskNotificationNavigationReady: vi.fn(),
-}));
 vi.mock("./ui-state", () => ({ loadUiState: vi.fn(), saveUiState: vi.fn(), saveUiStateSync: vi.fn() }));
 vi.mock("./environment-router", () => ({ environmentRouter: { registerLocal: vi.fn(), invoke: vi.fn() } }));
 vi.mock("electron", async () => {
@@ -50,6 +47,7 @@ vi.mock("electron", async () => {
 		getPath: () => fake.dir,
 		getVersion: () => "1.0.0",
 		getLocale: () => "en",
+		getAppMetrics: () => [],
 		getName: () => "Percho",
 		isPackaged: true,
 		quit: () => {
@@ -64,6 +62,8 @@ vi.mock("electron", async () => {
 		destroyed = false;
 		webContents = Object.assign(new EventEmitter(), {
 			send: vi.fn(),
+			mainFrame: {},
+			reload: vi.fn(),
 			isDestroyed: () => this.destroyed,
 			setWindowOpenHandler: vi.fn(),
 			setZoomFactor: vi.fn(),
@@ -76,18 +76,31 @@ vi.mock("electron", async () => {
 		hide = vi.fn(() => {
 			this.visible = false;
 		});
-		focus = vi.fn();
+		focus = vi.fn(() => {
+			fake.focused = this as unknown as Electron.BrowserWindow;
+		});
 		loadFile = vi.fn();
 		loadURL = vi.fn();
-		constructor() {
+		setBackgroundColor = vi.fn();
+		setTitleBarOverlay = vi.fn();
+		getNormalBounds = vi.fn(() => ({ x: 40, y: 60, width: 1000, height: 700 }));
+		constructor(readonly options: Electron.BrowserWindowConstructorOptions) {
 			super();
 			fake.windows.push(this);
+			app.emit("web-contents-created", {}, this.webContents);
+			app.emit("browser-window-created", {}, this);
 		}
 		isDestroyed() {
 			return this.destroyed;
 		}
 		isMinimized() {
 			return false;
+		}
+		isVisible() {
+			return this.visible;
+		}
+		isFocused() {
+			return fake.focused === (this as unknown as Electron.BrowserWindow);
 		}
 		close() {
 			let prevented = false;
@@ -96,10 +109,14 @@ vi.mock("electron", async () => {
 					prevented = true;
 				},
 			});
-			if (!prevented) {
-				this.destroyed = true;
-				this.emit("closed");
-			}
+			if (!prevented) this.destroy();
+		}
+		destroy() {
+			this.destroyed = true;
+			this.emit("closed");
+		}
+		static getFocusedWindow() {
+			return fake.focused ?? null;
 		}
 		static getAllWindows() {
 			return fake.windows.filter((w) => !w.destroyed);
@@ -133,7 +150,10 @@ vi.mock("electron", async () => {
 		nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
 		nativeTheme: {},
 		shell: {},
-		dialog: {},
+		dialog: {
+			showOpenDialog: vi.fn().mockResolvedValue({ canceled: true, filePaths: [] }),
+			showSaveDialog: vi.fn().mockResolvedValue({ canceled: true }),
+		},
 	};
 });
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
@@ -143,10 +163,15 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	fake.handlers.clear();
 	fake.windows = [];
+	fake.focused = undefined;
 	fake.trays = [];
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
-	const root = join(process.cwd(), "../../.local/tmp/windows-close-to-tray/integration");
-	mkdirSync(root, { recursive: true });
+	let root = realpathSync(join(import.meta.dirname, "../../../.."));
+	for (const part of [".local", "tmp", "pet-workbench"]) {
+		root = join(root, part);
+		mkdirSync(root, { recursive: true });
+		if (realpathSync(root) !== root) throw new Error(`Redirected test directory: ${root}`);
+	}
 	fake.dir = mkdtempSync(join(root, "case-"));
 	Object.defineProperty(process, "resourcesPath", { configurable: true, value: join(fake.dir, "resources") });
 });
@@ -159,17 +184,19 @@ afterEach(async () => {
 	rmSync(fake.dir, { recursive: true, force: true });
 });
 
-async function setup() {
+async function setup(withAuxiliary = false) {
 	const { createWindow } = await import("./window");
 	const { windowLifecycle } = await import("./window-lifecycle");
-	const { app, autoUpdater } = await import("electron");
+	const { app, autoUpdater, BrowserWindow } = await import("electron");
 	app.removeAllListeners();
 	autoUpdater.removeAllListeners();
 	app.on("quit", fake.cleanup);
+	const auxiliary = withAuxiliary ? new BrowserWindow({ transparent: true, show: true }) : undefined;
 	const window = createWindow();
 	window.emit("ready-to-show");
+	auxiliary?.focus();
 	windowLifecycle.start();
-	return { window, app };
+	return { window, app, auxiliary };
 }
 function action(label: string) {
 	const item = fake.trays[0].menu.find((entry: any) => entry.label === label);
@@ -181,22 +208,105 @@ function requestId(window: Electron.BrowserWindow): string {
 		.mock.calls.filter((call) => call[0] === IpcChannels.QuitRequested)
 		.at(-1)?.[1].requestId as string;
 }
-function invoke(channel: string, args: unknown) {
+function invoke(channel: string, args: unknown, window?: Electron.BrowserWindow) {
 	const handler = fake.handlers.get(channel);
 	if (!handler) throw new Error(`Missing ${channel}`);
-	return handler({}, args);
+	return handler({ sender: window?.webContents, senderFrame: window?.webContents.mainFrame }, args);
 }
 
-it("routes tray cancellation and confirmation through registered shared IPC handlers", async () => {
-	const { window } = await setup();
+it("routes workbench events, notification navigation and native dialogs independently of window order and focus", async () => {
+	Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+	const { window, auxiliary } = await setup(true);
+	const { BrowserWindow, dialog } = await import("electron");
+	const { registerAppIpc } = await import("./ipc/app");
+	const { sendToRenderer } = await import("./ipc/send");
+	const { taskNotificationNavigation } = await import("./task-notifications");
+	registerAppIpc({} as never);
+	expect(BrowserWindow.getAllWindows()[0]).toBe(auxiliary);
+	expect(BrowserWindow.getFocusedWindow()).toBe(auxiliary);
+	const payload = {
+		sessionId: "session",
+		event: { type: "agent_end" as const, messages: [], willRetry: false },
+	};
+	sendToRenderer(IpcChannels.Event, payload);
+	expect(window.webContents.send).toHaveBeenCalledWith(IpcChannels.Event, payload);
+	const {
+		setTaskNotificationNavigationReady,
+		pickBackgroundImage,
+		pickDirectory,
+		saveFileDialog,
+		exportUpdateDiagnostics,
+	} = APP_CHANNELS;
+	expect(() => invoke(setTaskNotificationNavigationReady.channel, { ready: true }, auxiliary)).toThrow();
+	window.close();
+	const target = { environment: LOCAL_ENVIRONMENT, sessionId: "session" };
+	taskNotificationNavigation.click(target, () => true);
+	expect(window.isVisible()).toBe(true);
+	expect(window.focus).toHaveBeenCalledOnce();
+	invoke(setTaskNotificationNavigationReady.channel, { ready: true }, window);
+	expect(window.webContents.send).toHaveBeenCalledWith(IpcChannels.TaskNotificationClick, {
+		target,
+		queued: true,
+	});
+	await invoke(pickBackgroundImage.channel, undefined, window);
+	await invoke(pickDirectory.channel, undefined, window);
+	await invoke(saveFileDialog.channel, { defaultName: "example", content: "test" }, window);
+	await invoke(exportUpdateDiagnostics.channel, undefined, window);
+	for (const fn of [dialog.showOpenDialog, dialog.showSaveDialog]) {
+		expect(fn).toHaveBeenCalledTimes(2);
+		for (const [parent] of vi.mocked(fn).mock.calls) expect(parent).toBe(window);
+	}
+	expect(auxiliary?.webContents.send).not.toHaveBeenCalled();
+
+	window.destroy();
+	vi.mocked(dialog.showOpenDialog).mockClear();
+	sendToRenderer(IpcChannels.Event, payload);
+	await expect(invoke(pickDirectory.channel, undefined)).resolves.toBeNull();
+	expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+	expect(auxiliary?.webContents.send).not.toHaveBeenCalled();
+	const { createWindow } = await import("./window");
+	const replacement = createWindow();
+	sendToRenderer(IpcChannels.Event, payload);
+	expect(replacement.webContents.send).toHaveBeenCalledExactlyOnceWith(IpcChannels.Event, payload);
+});
+
+it("leaves auxiliary chrome and position alone, and closing it preserves the hidden workbench", async () => {
+	const { window, auxiliary } = await setup(true);
+	const { applyChromeTheme } = await import("./window");
+	const { saveUiState, saveUiStateSync } = await import("./ui-state");
+	applyChromeTheme("dark");
+	expect(window.setBackgroundColor).toHaveBeenCalledWith("#17171a");
+	expect(window.setTitleBarOverlay).toHaveBeenCalledWith(expect.objectContaining({ color: "#17171a" }));
+	expect(auxiliary?.setBackgroundColor).not.toHaveBeenCalled();
+	expect(auxiliary?.setTitleBarOverlay).not.toHaveBeenCalled();
+	auxiliary?.emit("move");
+	auxiliary?.close();
+	expect(saveUiState).not.toHaveBeenCalled();
+	expect(saveUiStateSync).not.toHaveBeenCalled();
+	window.emit("move");
+	window.close();
+	expect(saveUiStateSync).toHaveBeenCalledExactlyOnceWith({ windowBounds: window.getNormalBounds() });
+	expect(window.isVisible()).toBe(false);
+	expect(fake.quit).not.toHaveBeenCalled();
+	action("Show main window");
+	expect(window.isVisible()).toBe(true);
+	expect(fake.windows).toHaveLength(2);
+});
+
+it("routes tray cancellation and confirmation only through the workbench with auxiliaries present", async () => {
+	const { window, auxiliary } = await setup(true);
 	const { registerAppIpc } = await import("./ipc/app");
 	registerAppIpc({} as never);
-	invoke(APP_CHANNELS.setQuitGuard.channel, { enabled: true });
+	invoke(APP_CHANNELS.setQuitGuard.channel, { enabled: true }, window);
 	window.close();
 	action("Quit");
 	const first = requestId(window);
-	invoke(APP_CHANNELS.quitDialogShown.channel, { requestId: first });
-	invoke(APP_CHANNELS.cancelQuit.channel, { requestId: first });
+	expect(first).toEqual(expect.any(String));
+	expect(() => invoke(APP_CHANNELS.confirmQuit.channel, { requestId: first }, auxiliary)).toThrow(
+		"Invalid quit confirmation source",
+	);
+	invoke(APP_CHANNELS.quitDialogShown.channel, { requestId: first }, window);
+	invoke(APP_CHANNELS.cancelQuit.channel, { requestId: first }, window);
 	expect(fake.quit).not.toHaveBeenCalled();
 	expect(fake.cleanup).not.toHaveBeenCalled();
 	window.close();
@@ -204,14 +314,50 @@ it("routes tray cancellation and confirmation through registered shared IPC hand
 	action("Quit");
 	const second = requestId(window);
 	expect(second).not.toBe(first);
-	invoke(APP_CHANNELS.confirmQuit.channel, { requestId: first });
+	invoke(APP_CHANNELS.confirmQuit.channel, { requestId: first }, window);
 	expect(fake.quit).not.toHaveBeenCalled();
-	invoke(APP_CHANNELS.quitDialogShown.channel, { requestId: second });
-	invoke(APP_CHANNELS.confirmQuit.channel, { requestId: second });
+	invoke(APP_CHANNELS.quitDialogShown.channel, { requestId: second }, window);
+	invoke(APP_CHANNELS.confirmQuit.channel, { requestId: second }, window);
 	expect(fake.quit).toHaveBeenCalledOnce();
 	expect(fake.cleanup).toHaveBeenCalledOnce();
 	expect(window.isDestroyed()).toBe(true);
+	expect(auxiliary?.isDestroyed()).toBe(true);
+	expect(auxiliary?.webContents.send).not.toHaveBeenCalled();
 	expect(fake.trays[0].isDestroyed()).toBe(true);
+});
+
+it("still quits when the workbench actually closes on Linux with an auxiliary open", async () => {
+	Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+	const { window, auxiliary } = await setup(true);
+	window.close();
+	expect(fake.quit).toHaveBeenCalledOnce();
+	expect(window.isDestroyed()).toBe(true);
+	expect(auxiliary?.isDestroyed()).toBe(true);
+});
+
+it("keeps session and crash recovery hooks scoped to the current workbench", async () => {
+	vi.useFakeTimers();
+	try {
+		const { window } = await setup();
+		const { BrowserWindow } = await import("electron");
+		const { registerSessionsIpc } = await import("./ipc/sessions");
+		const { attachRendererWatchdog } = await import("./renderer-watchdog");
+		const setViewedSubagent = vi.fn();
+		const backend = { setViewedSubagent, getEventRates: () => new Map() } as never;
+		registerSessionsIpc(backend);
+		attachRendererWatchdog(backend);
+		const auxiliary = new BrowserWindow({ transparent: true });
+		const crash = { reason: "crashed", exitCode: 1 };
+		auxiliary.webContents.emit("did-start-loading");
+		auxiliary.webContents.emit("render-process-gone", {}, crash);
+		expect(setViewedSubagent).not.toHaveBeenCalled();
+		expect(auxiliary.webContents.reload).not.toHaveBeenCalled();
+		window.webContents.emit("render-process-gone", {}, crash);
+		expect(setViewedSubagent).toHaveBeenCalledOnce();
+		expect(window.webContents.reload).toHaveBeenCalledOnce();
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 // Load the installed vendor module unchanged, substituting only Electron's native event source.
@@ -294,7 +440,9 @@ it("an IPC confirmation without a live request cannot quit the application", asy
 	const { window } = await setup();
 	const { registerAppIpc } = await import("./ipc/app");
 	registerAppIpc({} as never);
-	expect(() => invoke(APP_CHANNELS.confirmQuit.channel, {})).toThrow("Invalid execution request arguments");
+	expect(() => invoke(APP_CHANNELS.confirmQuit.channel, {}, window)).toThrow(
+		"Invalid execution request arguments",
+	);
 	expect(fake.quit).not.toHaveBeenCalled();
 	expect(window.isDestroyed()).toBe(false);
 });

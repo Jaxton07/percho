@@ -21,7 +21,7 @@ import { registerPackagesIpc } from "./packages";
 import { forward, sendToRenderer } from "./send";
 import { registerSessionsIpc } from "./sessions";
 import { registerSettingsIpc } from "./settings";
-import { registerUiPluginsIpc } from "./ui-plugins";
+import { registerUiPluginManagementIpc, registerUiPluginsIpc } from "./ui-plugins";
 
 /**
  * IPC 注册组合入口：按域拆在 ./sessions ./settings ./packages ./app ./ui-plugins 五个文件，
@@ -52,8 +52,9 @@ export function registerIpc(
 			});
 			return result.response === 1;
 		},
+		(name) => uiPluginsManager.info(name)?.builtin === true,
 	);
-	const authorizeRemote = () => trust.authorizeRemote();
+	const authorizeRemote = () => (uiPluginsManager.safeMode ? Promise.resolve() : trust.authorizeRemote());
 	setEnvironmentUiAuthorization(authorizeRemote);
 	void remoteConnectionManager.startAutoConnect(authorizeRemote);
 	registerInvokeHandlers(REMOTE_CHANNELS, {
@@ -95,6 +96,7 @@ export function registerIpc(
 	registerAppIpc(backend);
 	registerExtensionDialogIpc(backend);
 	registerUiPluginsIpc(uiPluginsManager, trust);
+	registerUiPluginManagementIpc(uiPluginsManager, trust);
 	registerLanIpc(lan);
 	// 热重载 watcher：插件源码变更 → 重建 → 推 changed 事件（renderer 经 loader reloadPlugin 热替换）
 	uiPluginsManager.startWatcher((name) => {

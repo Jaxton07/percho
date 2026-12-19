@@ -78,7 +78,7 @@ export default A;
 export const { version, components, helpers, hooks, stores } = A;
 export const { Button, Dropdown, Tooltip, Markdown, ImagePreview } = A.components;
 export const { summarizeArgs, displayToolName } = A.helpers;
-export const { useT, useContextUsage, useQuota, useLanguage, usePluginState } = A.hooks;
+export const { useT, useContextUsage, useQuota, useLanguage, usePluginState, usePluginFeed, useHostData } = A.hooks;
 export const { useTranscriptStore, useSessionsStore, useUiStore, useProjectsStore, useSettingsStore, useUiPreferencesStore } = A.stores;`,
 };
 
@@ -127,13 +127,14 @@ const ASSET_LOADERS: Record<string, "dataurl"> = {
 export async function buildPlugin(
 	pluginDir: string,
 	mainEntry: string,
-	options?: { outDir?: string },
-): Promise<{ ok: true } | { ok: false; error: string }> {
-	// 产物目录：默认插件目录内 dist/；内置插件（resources 只读）由 manager 指定 userData 版本化缓存目录
+	options?: { outDir?: string; inMemory?: boolean },
+): Promise<{ ok: true; code?: string } | { ok: false; error: string }> {
+	// 免确认的内置插件只使用当前进程构建的内存产物。
 	const outDir = options?.outDir ?? join(pluginDir, "dist");
 	try {
 		const { build } = await loadEsbuild();
-		await build({
+		const result = await build({
+			write: !options?.inMemory,
 			entryPoints: [join(pluginDir, mainEntry)],
 			bundle: true,
 			format: "esm",
@@ -147,6 +148,11 @@ export async function buildPlugin(
 			loader: ASSET_LOADERS,
 			plugins: [perchoExternalsPlugin],
 		});
+		if (options?.inMemory) {
+			const output = result.outputFiles?.find((file) => file.path === join(outDir, "index.js"));
+			if (!output) return { ok: false, error: "Missing bundled UI plugin output" };
+			return { ok: true, code: output.text };
+		}
 		return { ok: true };
 	} catch (err) {
 		const esbuildErr = err as {

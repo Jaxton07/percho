@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { listProjectDirectories, type PiBackend, validateProjectDirectory } from "@percho/backend";
 import { APP_CHANNELS, environmentEntityRef } from "@percho/shared";
-import { app, BrowserWindow, dialog, nativeTheme, shell } from "electron";
+import { app, dialog, type IpcMainInvokeEvent, nativeTheme, shell } from "electron";
 import { releaseChannel } from "../app-identity";
 import { pickBackgroundImage } from "../background";
 import { mediaHandlers } from "../chat-media";
@@ -29,10 +29,15 @@ import {
 } from "../updater";
 import { getUsageStatsEnabled, setUsageStatsEnabled } from "../usage-stats";
 import { windowLifecycle } from "../window-lifecycle";
+import { getWorkbenchWindow, isWorkbenchMainFrame } from "../workbench-window";
 import { registerInvokeHandlers } from "./invoke";
 
 /** 项目仓库地址（帮助跳转 + 关于页） */
 const REPO_URL = "https://github.com/Jaxton07/percho";
+
+function requireWorkbenchQuitSource(event?: IpcMainInvokeEvent): void {
+	if (!isWorkbenchMainFrame(event)) throw new Error("Invalid quit confirmation source");
+}
 
 /** Native file actions must never interpret a remote UI reference as a local path. */
 function localDirectory(cwd: string | null): string | null {
@@ -77,24 +82,22 @@ export function registerAppIpc(backend: PiBackend): void {
 		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
 		listProjectDirectories: ({ path }) => listProjectDirectories(path),
 		saveFileDialog: async ({ defaultName, content }) => {
-			const window = BrowserWindow.getAllWindows()[0];
-			const options: Electron.SaveDialogOptions = {
+			const window = getWorkbenchWindow();
+			if (!window) return null;
+			const result = await dialog.showSaveDialog(window, {
 				defaultPath: defaultName,
 				filters: [{ name: "All Files", extensions: ["*"] }],
-			};
-			const result = window
-				? await dialog.showSaveDialog(window, options)
-				: await dialog.showSaveDialog(options);
+			});
 			if (result.canceled || !result.filePath) return null;
 			await writeFile(result.filePath, content, "utf-8");
 			return result.filePath;
 		},
 		pickDirectory: async () => {
-			const window = BrowserWindow.getAllWindows()[0];
-			const options: Electron.OpenDialogOptions = { properties: ["openDirectory", "createDirectory"] };
-			const result = window
-				? await dialog.showOpenDialog(window, options)
-				: await dialog.showOpenDialog(options);
+			const window = getWorkbenchWindow();
+			if (!window) return null;
+			const result = await dialog.showOpenDialog(window, {
+				properties: ["openDirectory", "createDirectory"],
+			});
 			return result.canceled ? null : (result.filePaths[0] ?? null);
 		},
 		getGitBranch: ({ cwd }) => getGitBranch(cwd),
@@ -135,7 +138,10 @@ export function registerAppIpc(backend: PiBackend): void {
 			await saveUiState(state);
 			if (typeof state.preventIdleSleep === "boolean") setIdleSleepPrevention(state.preventIdleSleep);
 		},
-		pickBackgroundImage: () => pickBackgroundImage(BrowserWindow.getAllWindows()[0]),
+		pickBackgroundImage: async () => {
+			const window = getWorkbenchWindow();
+			return window ? pickBackgroundImage(window) : null;
+		},
 		checkForUpdates: () => checkForUpdates(),
 		downloadUpdate: () => downloadUpdate(),
 		installUpdate: () => installUpdate(),
@@ -143,32 +149,34 @@ export function registerAppIpc(backend: PiBackend): void {
 		getUsageStatsEnabled,
 		setUsageStatsEnabled,
 		exportUpdateDiagnostics: async () => {
-			const window = BrowserWindow.getAllWindows()[0];
-			const options: Electron.SaveDialogOptions = {
+			const window = getWorkbenchWindow();
+			if (!window) return null;
+			const result = await dialog.showSaveDialog(window, {
 				defaultPath: `percho-update-diagnostics-${new Date().toISOString().slice(0, 10)}.json`,
 				filters: [{ name: "JSON", extensions: ["json"] }],
-			};
-			const result = window
-				? await dialog.showSaveDialog(window, options)
-				: await dialog.showSaveDialog(options);
+			});
 			if (result.canceled || !result.filePath) return null;
 			await writeFile(result.filePath, JSON.stringify(await buildUpdateDiagnosticReport(), null, 2), "utf8");
 			return result.filePath;
 		},
 		// 退出确认的回执与操作只作用于对应请求。
-		setQuitGuard: (args) => {
+		setQuitGuard: (args, event) => {
+			requireWorkbenchQuitSource(event);
 			APP_CHANNELS.setQuitGuard.validate(args);
 			windowLifecycle.setQuitGuard(args.enabled);
 		},
-		quitDialogShown: (args) => {
+		quitDialogShown: (args, event) => {
+			requireWorkbenchQuitSource(event);
 			APP_CHANNELS.quitDialogShown.validate(args);
 			windowLifecycle.ackQuitDialog(args.requestId);
 		},
-		confirmQuit: (args) => {
+		confirmQuit: (args, event) => {
+			requireWorkbenchQuitSource(event);
 			APP_CHANNELS.confirmQuit.validate(args);
 			windowLifecycle.confirmQuit(args.requestId);
 		},
-		cancelQuit: (args) => {
+		cancelQuit: (args, event) => {
+			requireWorkbenchQuitSource(event);
 			APP_CHANNELS.cancelQuit.validate(args);
 			windowLifecycle.cancelQuit(args.requestId);
 		},

@@ -1,11 +1,22 @@
 {
 	"name": "ds-whale-maid",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"displayName": "鲸鱼娘女仆",
-	"description": "DeepSeek 鲸鱼娘女仆桌宠：呼吸浮动、会眨眼，agent 工作时吐泡泡陪伴，可拖拽摆放，点她会开心",
+	"description": "蓝白鲸鱼娘陪你工作、等你确认。摸摸头、轻点尾巴，右键可喂点心、玩泡泡、切换安静模式。",
 	"perchoUi": 1,
 	"main": "src/index.tsx",
 	"contributions": [
-		{ "id": "pet", "region": "app.overlay", "anchor": "bottom-right", "export": "Pet", "title": "鲸鱼娘" }
+		{
+			"id": "pet",
+			"region": "desktop.pet",
+			"export": "Pet",
+			"title": "鲸鱼娘",
+			"pet": {
+				"width": 110,
+				"height": 128,
+				"padding": 30,
+				"hitArea": "38% 8%, 48% 6%, 60% 9%, 70% 20%, 73% 28%, 84% 37%, 74% 41%, 80% 50%, 83% 60%, 84% 67%, 88% 63%, 96% 58%, 96% 65%, 93% 70%, 87% 73%, 86% 81%, 80% 88%, 72% 92%, 60% 92%, 48% 95%, 32% 94%, 28% 97%, 19% 95%, 10% 94%, 4% 84%, 5% 81%, 16% 75%, 11% 70%, 9% 64%, 13% 58%, 22% 50%, 14% 49%, 19% 42%, 19% 29%, 23% 20%, 30% 13%"
+			}
+		}
 	]
 }
