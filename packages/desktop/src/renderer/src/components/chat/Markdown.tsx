@@ -137,12 +137,17 @@ export function Markdown({
 			event.preventDefault();
 			return;
 		}
-		const link = classifyMarkdownLink(href);
+		const remote = cwd !== null && environmentEntityRef(cwd).environment.kind === "ssh";
+		const allowWindowsDrive = Boolean(cwd) && !remote && getPi().platform === "win32";
+		const link = classifyMarkdownLink(href, { allowWindowsDrive });
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
 		event.preventDefault();
-		if (link.kind === "unsupported") return;
-		if (link.kind === "file" && cwd && environmentEntityRef(cwd).environment.kind === "ssh") {
+		if (link.kind === "unsupported") {
+			pushToast("error", "toast.unsupportedLink");
+			return;
+		}
+		if (link.kind === "file" && cwd && remote) {
 			setMenu({ target: link.target, cwd, anchor: anchorOfElement(anchor) });
 			return;
 		}

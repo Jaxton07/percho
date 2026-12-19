@@ -2000,6 +2000,7 @@ export const en: Messages = {
 		sessionRenameFailed: "Failed to rename session",
 		directoryOpenFailed: "Could not open project directory",
 		pathOpenFailed: "Could not open file",
+		unsupportedLink: "Unsupported link",
 		pathRevealFailed: "Could not reveal in Finder",
 		pathRevealFailedExplorer: "Could not show in File Explorer",
 		pathRevealFailedFolder: "Could not show in folder",

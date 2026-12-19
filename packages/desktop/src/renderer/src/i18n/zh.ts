@@ -1932,6 +1932,7 @@ export const zh = {
 		sessionRenameFailed: "重命名失败",
 		directoryOpenFailed: "无法打开项目目录",
 		pathOpenFailed: "无法打开文件",
+		unsupportedLink: "不支持打开此链接",
 		pathRevealFailed: "无法在访达中显示",
 		pathRevealFailedExplorer: "无法在文件资源管理器中显示",
 		pathRevealFailedFolder: "无法在文件夹中显示",
