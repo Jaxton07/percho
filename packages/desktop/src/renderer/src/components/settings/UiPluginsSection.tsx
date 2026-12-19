@@ -144,7 +144,11 @@ function PluginRow({ plugin }: { plugin: UiPluginInfo }) {
 		.map((c) => `${c.title ?? c.id}（${t((REGION_KEYS[c.region] ?? c.region) as MessageKey)}）`)
 		.join(" · ");
 
-	const errorText = plugin.invalidReason ?? plugin.buildError ?? loadError;
+	const issue = plugin.invalidReason;
+	const errorText =
+		typeof issue === "object"
+			? t(`settings.uiPlugins.petProblem.${issue.field}`, { id: issue.id })
+			: (issue ?? plugin.buildError ?? loadError);
 	const errorLabel = plugin.invalidReason
 		? t("settings.uiPlugins.statusInvalid")
 		: plugin.buildError
@@ -216,15 +220,20 @@ function PluginRow({ plugin }: { plugin: UiPluginInfo }) {
 			{plugin.desktopPetUnsupported && (
 				<p className="ml-4 mt-2 text-ui-11 text-ink-dim">{t("settings.uiPlugins.petUnsupported")}</p>
 			)}
-			{plugin.enabled && plugin.trusted && !errorText && !plugin.desktopPetUnsupported && (
-				<PluginNameContext.Provider value={plugin.name}>
-					{plugin.contributions.map((c) =>
-						c.region === UI_REGIONS.DesktopPet ? (
-							<PetSizeControl key={c.id} name={plugin.name} id={c.id} title={c.title ?? c.id} />
-						) : null,
-					)}
-				</PluginNameContext.Provider>
-			)}
+			{plugin.enabled &&
+				plugin.trusted &&
+				!plugin.invalidReason &&
+				!loadError &&
+				(!plugin.buildError || plugin.built) &&
+				!plugin.desktopPetUnsupported && (
+					<PluginNameContext.Provider value={plugin.name}>
+						{plugin.contributions.map((c) =>
+							c.region === UI_REGIONS.DesktopPet ? (
+								<PetSizeControl key={c.id} name={plugin.name} id={c.id} title={c.title ?? c.id} />
+							) : null,
+						)}
+					</PluginNameContext.Provider>
+				)}
 			{errorText && (
 				<div className="ml-4 mt-2 rounded-lg bg-hover px-2.5 py-1.5 font-mono text-ui-11 leading-relaxed break-words whitespace-pre-wrap text-ink-dim select-text">
 					<div className="font-sans text-err">{errorLabel}</div>

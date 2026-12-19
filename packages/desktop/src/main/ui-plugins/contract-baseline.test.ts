@@ -405,7 +405,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 				.map(([key, path], index) => `const alias${index}: typeof A.${path.join(".")} = A.${key};`);
 			await writeFile(
 				fixture,
-				`import * as A from "@percho/plugin-api";\n${aliases.join("\n")}\n${assetChecks.join("\n")}\ndeclare const run: A.SubagentRunUi;\nconst thinking: string | undefined = run.thinkingLevel; const store: unknown = A.useProjectsStore;\nconst pet: A.DesktopPetProps = { working: false, dragging: false, clickCount: 0, velocityX: 0 };`,
+				`import * as A from "@percho/plugin-api";\n${aliases.join("\n")}\n${assetChecks.join("\n")}\ndeclare const run: A.SubagentRunUi;\nconst thinking: string | undefined = run.thinkingLevel; const store: unknown = A.useProjectsStore;\nconst pet: A.DesktopPetProps = { working: false, dragging: false, clickCount: 0, velocityX: 0, reducedMotion:false };`,
 			);
 			const declaration = new URL("../../../resources/ui-plugins/percho-ui.d.ts", import.meta.url).pathname;
 			const program = ts.createProgram([fixture, declaration], {
@@ -442,7 +442,9 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 		const root = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
 		const overlay = await readManifest(join(root, "examples", "overlay-pet"));
 		expect(filterContributions(overlay?.contributions)).toMatchObject([{ region: UI_REGIONS.AppOverlay }]);
-		const dir = await mkdtemp(join(tmpdir(), "plugin-desktop-pet-"));
+		const task = resolve(root, "../../../../.local/tmp/plugin-desktop-pet");
+		await mkdir(task, { recursive: true });
+		const dir = await mkdtemp(join(task, "case-"));
 		try {
 			for (const [area, id] of [
 				["builtin", "ds-whale-maid"],
@@ -466,6 +468,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 							dragging: boolean;
 							clickCount: number;
 							velocityX: number;
+							reducedMotion: boolean;
 						}>
 					>,
 				};
@@ -479,7 +482,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 				};
 				new Function("window", "module", "exports", code)({ PerchoUI: host }, module, module.exports);
 				const Pet = required(module.exports[required(contributions[0]).export]);
-				const props = { dragging: false, clickCount: 0, velocityX: 0 };
+				const props = { dragging: false, clickCount: 0, velocityX: 0, reducedMotion: false };
 				const idle = renderToStaticMarkup(React.createElement(Pet, { ...props, working: false }));
 				const working = renderToStaticMarkup(React.createElement(Pet, { ...props, working: true }));
 				expect(idle).toContain('role="img"');

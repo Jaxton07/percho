@@ -1,7 +1,7 @@
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
 type Bounds = Point & Size;
-export type Area = { id: number; workArea: Bounds };
+export type Area = { id: number; workArea: Bounds; bounds?: Bounds };
 
 type EdgeOffset<Edge> = { edge: Edge; distance: number };
 export type Placement = {
@@ -38,7 +38,7 @@ function selectArea(bounds: Bounds, areas: Area[], cursor?: Point): Area {
 	let bestGap = Infinity;
 	for (const area of areas) {
 		const intersection = overlap(bounds, area.workArea);
-		const hasCursor = cursor !== undefined && contains(area.workArea, cursor);
+		const hasCursor = cursor !== undefined && contains(area.bounds ?? area.workArea, cursor);
 		const distance = intersection === 0 && !hasCursor ? gap(bounds, area.workArea) : Infinity;
 		if (
 			intersection > bestOverlap ||

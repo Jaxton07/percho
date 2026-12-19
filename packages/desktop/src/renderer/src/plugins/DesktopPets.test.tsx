@@ -70,6 +70,24 @@ afterEach(async () => {
 function Pet({ working, clickCount, dragging }: { working: boolean; clickCount: number; dragging: boolean }) {
 	return <span>{`${working ? "working" : "idle"}:${clickCount}:${dragging ? "drag" : "rest"}`}</span>;
 }
+it("角色渲染失败后清理已创建的原生窗，热重载可重新显示", async () => {
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	const Broken = () => {
+		throw new Error("broken pet");
+	};
+	useUiPluginRegistry.getState().applyPlugin(plugin, { Pet: Broken }, []);
+	await act(async () => root.render(<DesktopPets />));
+	expect(error).toHaveBeenCalled();
+	expect(commands).toHaveBeenCalledWith({ kind: "close", token: "pet-test" });
+	expect(doc.body.querySelector("button")).toBeNull();
+	await act(async () => {
+		useUiPluginRegistry.getState().removePlugin(plugin.name);
+		useUiPluginRegistry.getState().applyPlugin(plugin, { Pet }, []);
+	});
+	expect(doc.body.textContent).toBe("working:0:rest");
+	expect(window.open).toHaveBeenCalledTimes(2);
+});
+
 it("在桌宠窗展示当前会话状态，区分轻点、拖回原点和失去抓取，停用时释放窗口", async () => {
 	useUiPluginRegistry.getState().applyPlugin(plugin, { Pet }, []);
 	await act(async () => root.render(<DesktopPets />));
@@ -93,7 +111,7 @@ it("在桌宠窗展示当前会话状态，区分轻点、拖回原点和失去�
 	expect(doc.body.textContent).toBe("working:1:drag");
 	await pointer("pointerup", 10);
 	expect(doc.body.textContent).toBe("working:1:rest");
-	expect(commands).toHaveBeenCalledWith({ kind: "drop", token: "pet-test" });
+	expect(commands).toHaveBeenCalledWith({ kind: "drop", token: "pet-test", x: 10, y: 10 });
 	await pointer("pointerdown", 10);
 	await pointer("pointermove", 50);
 	commands.mockClear();

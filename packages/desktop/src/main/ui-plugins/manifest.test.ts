@@ -45,11 +45,11 @@ describe("desktop.pet manifest", () => {
 			validatePet({ ...validPet, padding: 0, hitArea: "0% 0%, 100% 0%, 50.5% 50%, 100% 100%, 0% 100%" }),
 		).toBeNull();
 		expect(validatePet({ ...validPet, padding: 0.5 })).toBeNull();
-		expect(validatePet(validPet, "p".repeat(49))).toContain("48");
+		expect(validatePet(validPet, "p".repeat(49))).toMatchObject({ field: "id" });
 	});
 
 	it.each([undefined, null, [], "pet"])("rejects missing or malformed pet metadata: %j", (pet) => {
-		expect(validatePet(pet)).toContain("缺少 pet");
+		expect(validatePet(pet)).toEqual({ id: "pet", field: "pet" });
 	});
 
 	it.each([
@@ -63,7 +63,7 @@ describe("desktop.pet manifest", () => {
 		["padding", Infinity],
 		["padding", null],
 	])("rejects invalid pet.%s (%j)", (key, value) => {
-		expect(validatePet({ ...validPet, [String(key)]: value })).toContain(`pet.${key}`);
+		expect(validatePet({ ...validPet, [String(key)]: value })).toEqual({ id: "pet", field: key });
 	});
 
 	it("accepts 64 points and rejects 65 points", () => {
@@ -73,7 +73,7 @@ describe("desktop.pet manifest", () => {
 				return `${(50 + 50 * Math.cos(angle)).toFixed(4)}% ${(50 + 50 * Math.sin(angle)).toFixed(4)}%`;
 			}).join(", ");
 		expect(validatePet({ ...validPet, hitArea: circle(64) })).toBeNull();
-		expect(validatePet({ ...validPet, hitArea: circle(65) })).toContain("pet.hitArea");
+		expect(validatePet({ ...validPet, hitArea: circle(65) })).toEqual({ id: "pet", field: "hitArea" });
 	});
 
 	it.each([
@@ -90,7 +90,7 @@ describe("desktop.pet manifest", () => {
 		`polygon(${validPet.hitArea})`,
 		`${validPet.hitArea},`,
 	])("rejects malformed or degenerate hit contour: %s", (hitArea) => {
-		expect(validatePet({ ...validPet, hitArea })).toContain("pet.hitArea");
+		expect(validatePet({ ...validPet, hitArea })).toEqual({ id: "pet", field: "hitArea" });
 	});
 });
 

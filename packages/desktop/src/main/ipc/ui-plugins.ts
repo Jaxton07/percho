@@ -32,15 +32,13 @@ export function registerUiPluginsIpc(
 			pushConfigEvent();
 		},
 		uiPluginsList: () =>
-			desktopPetsUnsupported()
-				? manager
-						.list()
-						.map((plugin) =>
-							plugin.contributions.some((c) => c.region === UI_REGIONS.DesktopPet)
-								? { ...plugin, desktopPetUnsupported: true }
-								: plugin,
-						)
-				: manager.list(),
+			manager
+				.list()
+				.map((plugin) =>
+					plugin.contributions.some((c) => c.region === UI_REGIONS.DesktopPet) && desktopPetsUnsupported()
+						? { ...plugin, desktopPetUnsupported: true }
+						: plugin,
+				),
 		uiPluginsPet: (command, event) => {
 			const owner = getWorkbenchWindow();
 			if (!owner || !isWorkbenchMainFrame(event)) return Promise.resolve(null);

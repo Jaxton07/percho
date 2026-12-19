@@ -31,7 +31,8 @@ describe("placePet", () => {
 
 	it("breaks a tie using the pointer's work area and clamps only the overflowing axis", () => {
 		const point = { x: -60, y: 100 };
-		const areas = [upperLeft, primary];
+		const areas = [upperLeft, { ...primary, bounds: { x: 0, y: 0, width: 1000, height: 800 } }];
+		expect(placePet(point, size, areas, { x: 5, y: 12 }).placement.displayId).toBe(1);
 		const left = placePet(point, size, areas, { x: -1, y: 110 });
 		const right = placePet(point, size, areas, { x: 0, y: 110 });
 		expect(left.bounds).toEqual({ x: -120, y: 100, ...size });

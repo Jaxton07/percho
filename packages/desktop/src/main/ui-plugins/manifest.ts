@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "@percho/backend";
 import {
+	type DesktopPetProblem,
 	KNOWN_UI_REGIONS,
 	KNOWN_UI_SLOTS,
 	UI_PLUGIN_ANCHORS,
@@ -71,29 +72,32 @@ function isHitPolygon(value: unknown): boolean {
 	return twiceArea !== 0;
 }
 
-function validatePet(c: UiPluginContribution): string | null {
+function validatePet(c: UiPluginContribution): DesktopPetProblem | null {
 	const { id, pet } = c;
-	if (id.length > 48) return `contribution ${id} 的桌宠 id 最长 48 个字符`;
+	if (id.length > 48) return { id, field: "id" };
 	if (!pet || typeof pet !== "object" || Array.isArray(pet)) {
-		return `contribution ${id} 缺少 pet 桌宠配置`;
+		return { id, field: "pet" };
 	}
 	for (const key of ["width", "height"] as const) {
 		const size = pet[key];
 		if (!Number.isInteger(size) || size < 32 || size > 640) {
-			return `contribution ${id} 的 pet.${key} 须为 32–640 的整数`;
+			return { id, field: key };
 		}
 	}
 	if (!Number.isFinite(pet.padding) || pet.padding < 0 || pet.padding > 96) {
-		return `contribution ${id} 的 pet.padding 须为 0–96 的数值`;
+		return { id, field: "padding" };
 	}
 	if (!isHitPolygon(pet.hitArea)) {
-		return `contribution ${id} 的 pet.hitArea 须为 3–64 个 0–100% 坐标组成的简单多边形`;
+		return { id, field: "hitArea" };
 	}
 	return null;
 }
 
 /** manifest 校验（spec §5 + §16）：任一不满足 → 返回原因，插件标记 invalid 不参与加载 */
-export function validateManifest(dirName: string, m: Partial<UiPluginManifest>): string | null {
+export function validateManifest(
+	dirName: string,
+	m: Partial<UiPluginManifest>,
+): string | DesktopPetProblem | null {
 	if (!m || typeof m !== "object") return "plugin.json 缺失或损坏";
 	if (typeof m.name !== "string" || !NAME_RE.test(m.name) || m.name !== dirName) {
 		return `name 非法（须匹配 ${NAME_RE.source} 且与目录名一致）`;

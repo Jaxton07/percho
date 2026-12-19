@@ -80,11 +80,24 @@ async function reloadAll(): Promise<void> {
 	for (const region of Object.keys(registeredContributions)) {
 		for (const c of registeredContributions[region] ?? []) registeredNames.add(c.pluginName);
 	}
-	for (const name of Object.keys(useUiPluginRegistry.getState().cleanups)) registeredNames.add(name);
+	const retained = new Set<string>();
+	for (const name of Object.keys(useUiPluginRegistry.getState().cleanups)) {
+		const plugin = plugins.find((p) => p.name === name);
+		if (
+			config.enabled &&
+			plugin?.enabled &&
+			plugin.trusted &&
+			!plugin.invalidReason &&
+			!registeredNames.has(name)
+		)
+			retained.add(name);
+		else registeredNames.add(name);
+	}
 	for (const name of registeredNames) useUiPluginRegistry.getState().removePlugin(name);
 	if (!config.enabled) return;
 	for (const p of plugins) {
-		if (!p.enabled || !p.trusted || p.invalidReason || p.buildError) continue;
+		if (retained.has(p.name) || !p.enabled || !p.trusted || p.invalidReason || (p.buildError && !p.built))
+			continue;
 		const res = await getPi().uiPluginsReadCode({ name: p.name });
 		if ("error" in res) {
 			console.warn(`[ui-plugins] ${p.name} 读代码失败:`, res.error);

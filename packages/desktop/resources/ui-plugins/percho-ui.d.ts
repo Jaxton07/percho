@@ -84,6 +84,8 @@ declare module "@percho/plugin-api" {
 		clickCount: number;
 		/** 每次指针移动的水平逻辑像素增量；手势结束时为 0。 */
 		velocityX: number;
+		/** 系统偏好减少动态效果，随偏好更新。 */
+		reducedMotion: boolean;
 	}
 
 	/** 上下文使用量（useContextUsage 返回值；percent/tokens 为 null 表示未知） */

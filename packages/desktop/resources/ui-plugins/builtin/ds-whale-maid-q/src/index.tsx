@@ -27,6 +27,7 @@ function frameOpacity(frame: Frame, active: Frame): number {
 }
 
 const petCss = `
+.percho-ds-whale-maid-q-bubbles { --bubble-outline: rgba(125, 175, 255, 0.95); --bubble-fill: rgba(190, 220, 255, 0.35); }
 @keyframes percho-ds-whale-maid-q-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
 .percho-ds-whale-maid-q-float, .percho-ds-whale-maid-q-bounce, .percho-ds-whale-maid-q-stage { width: 100%; height: 100%; }
 .percho-ds-whale-maid-q-float { animation: percho-ds-whale-maid-q-float 3.8s ease-in-out infinite; }
@@ -52,7 +53,7 @@ const petCss = `
 .percho-ds-whale-maid-q-bubbles { position: absolute; left: 64%; top: 0; }
 .percho-ds-whale-maid-q-bubbles i {
 	box-sizing: border-box; position: absolute; width: 9px; height: 9px; border-radius: 50%;
-	border: 1.5px solid rgba(125, 175, 255, 0.95); background: rgba(190, 220, 255, 0.35);
+	border: 1.5px solid var(--bubble-outline); background: var(--bubble-fill);
 	opacity: 0; animation: percho-ds-whale-maid-q-bubble 1.8s ease-in infinite;
 }
 .percho-ds-whale-maid-q-bubbles i:nth-child(2) { left: 14px; width: 6px; height: 6px; animation-delay: 0.6s; }
@@ -79,7 +80,13 @@ const petCss = `
 	.percho-ds-whale-maid-q-stage:not([data-dragging]), .percho-ds-whale-maid-q-frame { transition: none; }
 }`;
 
-export const Pet = memo(function Pet({ working, dragging, clickCount, velocityX }: DesktopPetProps) {
+export const Pet = memo(function Pet({
+	working,
+	dragging,
+	clickCount,
+	velocityX,
+	reducedMotion,
+}: DesktopPetProps) {
 	const lang = useLanguage();
 	const lastClick = useRef(clickCount);
 	const [happyClick, setHappyClick] = useState(0);
@@ -97,7 +104,7 @@ export const Pet = memo(function Pet({ working, dragging, clickCount, velocityX 
 	const happy = happyClick > 0;
 	useEffect(() => {
 		setBlinking(false);
-		if (working || dragging || happy || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+		if (working || dragging || happy || reducedMotion) return;
 		let open: ReturnType<typeof setTimeout>;
 		let closed: ReturnType<typeof setTimeout>;
 		const blink = () => {
@@ -117,15 +124,14 @@ export const Pet = memo(function Pet({ working, dragging, clickCount, velocityX 
 			clearTimeout(open);
 			clearTimeout(closed);
 		};
-	}, [working, dragging, happy]);
+	}, [working, dragging, happy, reducedMotion]);
 
 	useEffect(() => {
 		setWorkFlip(false);
-		if (!working || dragging || happy || window.matchMedia("(prefers-reduced-motion: reduce)").matches)
-			return;
+		if (!working || dragging || happy || reducedMotion) return;
 		const timer = setInterval(() => setWorkFlip((frame) => !frame), 600);
 		return () => clearInterval(timer);
-	}, [working, dragging, happy]);
+	}, [working, dragging, happy, reducedMotion]);
 
 	const active: Frame = dragging
 		? "squash"
@@ -138,7 +144,7 @@ export const Pet = memo(function Pet({ working, dragging, clickCount, velocityX 
 				: blinking
 					? "blink"
 					: "idle";
-	const stretch = dragging ? Math.min(Math.abs(velocityX) * 0.004, 0.07) : 0;
+	const stretch = dragging && !reducedMotion ? Math.min(Math.abs(velocityX) * 0.004, 0.07) : 0;
 	return (
 		<div
 			className="percho-ds-whale-maid-q-float"

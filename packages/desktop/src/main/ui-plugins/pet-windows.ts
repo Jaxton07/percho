@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type DesktopPetCommand, type DesktopPetSpec, isPetScale, UI_REGIONS } from "@percho/shared";
-import { BrowserWindow, screen, type WindowOpenHandlerResponse } from "electron";
+import { app, BrowserWindow, screen, type WindowOpenHandlerResponse } from "electron";
 import type { UiPluginManager } from "./manager";
 import {
 	type Placement,
@@ -18,10 +18,12 @@ const pets = new Map<string, PetWindow>();
 type Bounds = Point & Size;
 
 export function desktopPetsUnsupported() {
+	if (process.platform !== "linux") return false;
+	const backend = app.commandLine.getSwitchValue("ozone-platform");
+	if (backend && backend !== "auto") return backend !== "x11";
 	return (
-		process.platform === "linux" &&
-		process.env.XDG_SESSION_TYPE === "wayland" &&
-		!process.argv.includes("--ozone-platform=x11")
+		process.env.XDG_SESSION_TYPE === "wayland" ||
+		(!process.env.XDG_SESSION_TYPE && !!process.env.WAYLAND_DISPLAY)
 	);
 }
 
@@ -45,6 +47,11 @@ function legacyPoint(name: string, id: string, offset: unknown, owner: BrowserWi
 	};
 }
 
+// Use the pointer sample that generated the event. A later IPC-time cursor may
+// already be on a different display. Keep native bounds inside signed int range.
+function validPointer({ x, y }: Point) {
+	return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) < 1e7 && Math.abs(y) < 1e7;
+}
 function sizeAt(spec: DesktopPetSpec, percent: number) {
 	return { width: (spec.width * percent) / 100, height: (spec.height * percent) / 100 };
 }
@@ -125,8 +132,14 @@ class PetWindow {
 	}
 	private restore = () => {
 		this.grab = undefined;
-		this.previewOrigin = undefined;
-		this.body = restorePet(this.placement, this.size, screen.getAllDisplays(), screen.getPrimaryDisplay());
+		const areas = screen.getAllDisplays();
+		const fallback = screen.getPrimaryDisplay();
+		if (this.previewOrigin) {
+			this.previewOrigin = restorePet(this.placement, sizeAt(this.spec, this.savedPercent), areas, fallback);
+			this.body = resizePet(this.previewOrigin, this.size, areas);
+		} else {
+			this.body = restorePet(this.placement, this.size, areas, fallback);
+		}
 		this.layout();
 	};
 	private save() {
@@ -239,14 +252,14 @@ class PetWindow {
 				}
 				break;
 			case "start": {
-				const p = screen.getCursorScreenPoint();
-				this.grab = { x: p.x - this.body.x, y: p.y - this.body.y };
+				if (!validPointer(command)) return;
+				this.grab = { x: command.x - this.body.x, y: command.y - this.body.y };
 				break;
 			}
 			case "move":
 			case "drop": {
-				if (!this.grab) return;
-				const p = screen.getCursorScreenPoint();
+				if (!this.grab || !validPointer(command)) return;
+				const p = command;
 				const next = { x: p.x - this.grab.x, y: p.y - this.grab.y };
 				if (command.kind === "move") {
 					this.body = { ...this.body, ...next };
@@ -307,10 +320,16 @@ export async function petCommand(
 	manager: UiPluginManager,
 	command: DesktopPetCommand,
 ): Promise<string | null> {
-	if (!command || desktopPetsUnsupported()) return null;
+	if (!command) return null;
 	if (command.kind === "prepare") {
 		const { name, id, percent } = command;
-		if (typeof name !== "string" || !isPetScale(percent) || !manager.canUseState(name)) return null;
+		if (
+			typeof name !== "string" ||
+			!isPetScale(percent) ||
+			!manager.canUseState(name) ||
+			desktopPetsUnsupported()
+		)
+			return null;
 		const spec = manager
 			.info(name)
 			?.contributions.find((c) => c.region === UI_REGIONS.DesktopPet && c.id === id)?.pet;

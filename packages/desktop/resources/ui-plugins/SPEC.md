@@ -273,10 +273,11 @@ export interface DesktopPetProps {
 	dragging: boolean;
 	clickCount: number;
 	velocityX: number;
+	reducedMotion: boolean;
 }
 ```
 
-`working` 表示工作台当前活跃会话正在工作；没有活跃会话时为 `false`。`dragging` 表示手势已越过 5 DIP 的轻点阈值。`clickCount` 初始为 0，每次轻点加 1，拖动结束不会计作轻点。`velocityX` 是逐次指针移动的水平 DIP 增量（向右为正），手势结束归 0。
+`reducedMotion` 跟随系统减少动态效果的偏好。`working` 表示工作台当前活跃会话正在工作；没有活跃会话时为 `false`。`dragging` 表示手势已越过 5 DIP 的轻点阈值。`clickCount` 初始为 0，每次轻点加 1，拖动结束不会计作轻点。`velocityX` 是逐次指针移动的水平 DIP 增量（向右为正），手势结束归 0。
 
 组件使用宿主提供的相对定位容器（默认角色宽高），用 `width: 100%` / `height: 100%` 填充；宿主统一缩放角色与留白。组件通过 React portal 挂载到独立窗口，用内联 style 或命名隔离的 `<style>`；不要依赖 Tailwind、工作台全局样式或 CSS 变量。可以用 `useLanguage()`，工作状态直接消费 props。宿主捕获所有指针，呈现子树是 `pointer-events: none`；不要开启子树指针事件、自行监听输入、定位系统窗口或记录桌宠位置。动画应尊重 `prefers-reduced-motion`。
 

@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { BrowserWindow as NativeWindow } from "electron";
+import { type BrowserWindow as NativeWindow, screen } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UiPluginManager } from "./manager";
 import { closeDisabledPets, petCommand, petPopup } from "./pet-windows";
@@ -12,6 +12,7 @@ vi.mock("electron", async () => {
 	const { EventEmitter } = await import("node:events");
 	const area = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 800 } };
 	return {
+		app: { commandLine: { getSwitchValue: () => "x11" } },
 		screen: Object.assign(new EventEmitter(), {
 			getAllDisplays: () => [area],
 			getPrimaryDisplay: () => area,
@@ -90,11 +91,10 @@ it("仅许可授权的桌宠创建一次空白窗，拖放持久化，关闭后�
 	expect(win.options).toMatchObject({ transparent: true, focusable: false, show: false });
 	expect(win.showInactive).toHaveBeenCalledOnce();
 	apply.mockClear();
-	await petCommand(owner, manager, { kind: "start", token });
-	desktop.cursor = { x: 500, y: 200 };
-	await petCommand(owner, manager, { kind: "move", token });
+	await petCommand(owner, manager, { kind: "start", token, x: 600, y: 400 });
+	await petCommand(owner, manager, { kind: "move", token, x: 540, y: 230 });
 	expect(apply).not.toHaveBeenCalled();
-	await petCommand(owner, manager, { kind: "drop", token });
+	await petCommand(owner, manager, { kind: "drop", token, x: 500, y: 200 });
 	expect(apply).toHaveBeenCalledOnce();
 	expect(win.setBounds).toHaveBeenLastCalledWith({ x: 970, y: 370, width: 120, height: 220 });
 	await petCommand(owner, manager, { kind: "close", token });
@@ -110,7 +110,9 @@ it("迁移旧锚点，预览取消不写盘，重新加载后优先使用确认�
 	apply.mockClear();
 	await petCommand(owner, manager, { kind: "resize", token, percent: 150, commit: false });
 	expect(win.setBounds).toHaveBeenLastCalledWith({ x: 570, y: 265, width: 180, height: 330 });
+	screen.emit("display-metrics-changed");
 	await petCommand(owner, manager, { kind: "resize", token, percent: 100, commit: true });
+	expect(win.setBounds).toHaveBeenLastCalledWith({ x: 600, y: 370, width: 120, height: 220 });
 	expect(apply).not.toHaveBeenCalled();
 	await petCommand(owner, manager, { kind: "resize", token, percent: 150, commit: true });
 	expect(apply).toHaveBeenCalledOnce();
@@ -122,12 +124,20 @@ it("迁移旧锚点，预览取消不写盘，重新加载后优先使用确认�
 	closeDisabledPets();
 	expect(next.win.destroy).toHaveBeenCalledOnce();
 });
+it("桌宠渲染进程异常及工作台销毁均清理原生窗", async () => {
+	const { win } = await open();
+	win.webContents.emit("render-process-gone");
+	expect(win.destroy).toHaveBeenCalledOnce();
+	const next = await open();
+	owner.webContents.emit("destroyed");
+	expect(next.win.destroy).toHaveBeenCalledOnce();
+});
+
 it("拖动中保持命中，取消回到原位，工作台重载回收所有窗口", async () => {
 	const { win, token } = await open();
 	await petCommand(owner, manager, { kind: "hit", token, active: true });
-	await petCommand(owner, manager, { kind: "start", token });
-	desktop.cursor = { x: 10, y: 10 };
-	await petCommand(owner, manager, { kind: "move", token });
+	await petCommand(owner, manager, { kind: "start", token, x: 600, y: 400 });
+	await petCommand(owner, manager, { kind: "move", token, x: 10, y: 10 });
 	await petCommand(owner, manager, { kind: "hit", token, active: false });
 	expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
 	await petCommand(owner, manager, { kind: "cancel", token });

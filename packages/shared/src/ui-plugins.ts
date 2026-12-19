@@ -59,11 +59,17 @@ export interface DesktopPetSpec {
 	hitArea: string;
 }
 
+export type DesktopPetProblem = {
+	id: string;
+	field: "id" | "pet" | "width" | "height" | "padding" | "hitArea";
+};
+
 export type DesktopPetCommand =
 	| { kind: "prepare"; name: string; id: string; percent: number }
 	| { kind: "resize"; token: string; percent: number; commit: boolean }
 	| { kind: "hit"; token: string; active: boolean }
-	| { kind: "show" | "close" | "start" | "move" | "drop" | "cancel"; token: string };
+	| { kind: "start" | "move" | "drop"; token: string; x: number; y: number }
+	| { kind: "show" | "close" | "cancel"; token: string };
 
 /** 一条区域贡献声明（spec §16）：id 必填 slug（插件内唯一）；region 必须是已知区域 */
 export interface UiPluginContribution {
@@ -116,7 +122,7 @@ export interface UiPluginInfo {
 	enabled: boolean;
 	trusted: boolean;
 	/** manifest 校验失败原因（invalid 时不参与加载） */
-	invalidReason?: string;
+	invalidReason?: string | DesktopPetProblem;
 	/** 最近一次构建错误（有旧产物时旧版仍生效） */
 	buildError?: string;
 	/** dist 产物是否存在 */

@@ -9,7 +9,13 @@ import { PluginBoundary } from "./PluginBoundary";
 import { usePetScale } from "./pet-scale";
 import { type Contribution, useUiPluginRegistry } from "./registry";
 
-type PetProps = { working: boolean; dragging: boolean; clickCount: number; velocityX: number };
+type PetProps = {
+	reducedMotion: boolean;
+	working: boolean;
+	dragging: boolean;
+	clickCount: number;
+	velocityX: number;
+};
 type Popup = { token: string; view: Window };
 type Drag = { pointer: number; x: number; y: number; lastX: number; moved: boolean };
 
@@ -32,6 +38,14 @@ function PetSurface({
 	const { token, view } = popup;
 	const active = useSessionsStore((s) => s.activeSessionId);
 	const working = useTranscriptStore((s) => (active ? (s.bySession[active]?.agentActive ?? false) : false));
+	const [motionPreference] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)"));
+	const [reducedMotion, setReducedMotion] = useState(motionPreference.matches);
+	useEffect(() => {
+		const sync = () => setReducedMotion(motionPreference.matches);
+		motionPreference.addEventListener("change", sync);
+		sync();
+		return () => motionPreference.removeEventListener("change", sync);
+	}, [motionPreference]);
 	const [clickCount, setClicks] = useState(0);
 	const [velocityX, setVelocity] = useState(0);
 	const [dragging, setDragging] = useState(false);
@@ -61,12 +75,13 @@ function PetSurface({
 	function move(e: PointerEvent<HTMLButtonElement>) {
 		const d = drag.current;
 		if (!d || e.pointerId !== d.pointer) return;
+		const delta = e.screenX - d.lastX;
+		d.lastX = e.screenX;
 		if (!d.moved && Math.hypot(e.screenX - d.x, e.screenY - d.y) < 5) return;
 		d.moved = true;
 		setDragging(true);
-		setVelocity(e.screenX - d.lastX);
-		d.lastX = e.screenX;
-		void send({ kind: "move", token });
+		setVelocity(delta);
+		void send({ kind: "move", token, x: e.screenX, y: e.screenY });
 	}
 	function finish(e: PointerEvent<HTMLButtonElement>, cancel: boolean) {
 		const d = drag.current;
@@ -76,7 +91,9 @@ function PetSurface({
 		setDragging(false);
 		setVelocity(0);
 		if (!cancel && !d.moved) setClicks((n) => n + 1);
-		void send({ kind: !cancel && d.moved ? "drop" : "cancel", token });
+		void send(
+			!cancel && d.moved ? { kind: "drop", token, x: e.screenX, y: e.screenY } : { kind: "cancel", token },
+		);
 		setHit(!cancel && view.document.elementFromPoint(e.clientX, e.clientY) === hit.current);
 	}
 	return (
@@ -92,11 +109,14 @@ function PetSurface({
 			}}
 		>
 			<div style={{ pointerEvents: "none", width: "100%", height: "100%" }}>
-				<Character {...{ working, dragging, clickCount, velocityX }} />
+				<Character {...{ working, dragging, clickCount, velocityX, reducedMotion }} />
 			</div>
 			<button
 				type="button"
 				aria-label={view.document.title}
+				onClick={(e) => {
+					if (e.detail === 0) setClicks((n) => n + 1);
+				}}
 				ref={hit}
 				style={{
 					position: "absolute",
@@ -116,7 +136,7 @@ function PetSurface({
 					e.preventDefault();
 					e.currentTarget.setPointerCapture(e.pointerId);
 					drag.current = { pointer: e.pointerId, x: e.screenX, y: e.screenY, lastX: e.screenX, moved: false };
-					void send({ kind: "start", token });
+					void send({ kind: "start", token, x: e.screenX, y: e.screenY });
 				}}
 				onPointerMove={move}
 				onPointerUp={(e) => finish(e, false)}
@@ -143,6 +163,7 @@ function PetPortal({ contribution, spec }: { contribution: Contribution; spec: D
 			if (!disposed) {
 				const view = window.open("about:blank", token);
 				if (view) {
+					view.document.body.dataset.plugin = name;
 					view.document.title = contribution.title ?? name;
 					view.document.body.style.cssText = "margin:0;overflow:hidden;background:transparent";
 					setPopup({ token, view });
