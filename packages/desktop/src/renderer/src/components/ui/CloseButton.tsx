@@ -1,11 +1,14 @@
+import type { Ref } from "react";
 import { useT } from "../../i18n";
 import { SettingsIcon } from "../icons/SettingsIcon";
 
 export function CloseButton({
+	ref,
 	onClick,
 	label,
 	className,
 }: {
+	ref?: Ref<HTMLButtonElement>;
 	onClick: () => void;
 	label?: string;
 	className?: string;
@@ -13,6 +16,7 @@ export function CloseButton({
 	const t = useT();
 	return (
 		<button
+			ref={ref}
 			type="button"
 			aria-label={label ?? t("common.close")}
 			onClick={onClick}

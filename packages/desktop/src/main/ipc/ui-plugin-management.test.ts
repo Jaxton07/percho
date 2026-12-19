@@ -1,0 +1,263 @@
+import { EventEmitter } from "node:events";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const host = vi.hoisted(() => ({
+	root: "",
+	open: vi.fn(),
+	confirm: vi.fn(),
+	trash: vi.fn(),
+	send: vi.fn(),
+	handlers: {} as Record<string, (args: unknown, event?: IpcMainInvokeEvent) => Promise<unknown>>,
+}));
+vi.mock("electron", () => ({
+	app: { getPath: () => host.root, getLocale: () => "en" },
+	dialog: { showOpenDialog: host.open, showMessageBox: host.confirm },
+	shell: { trashItem: host.trash },
+}));
+vi.mock("./invoke", () => ({
+	registerInvokeHandlers: (_: unknown, handlers: typeof host.handlers) =>
+		Object.assign(host.handlers, handlers),
+}));
+vi.mock("./send", () => ({ sendToRenderer: host.send }));
+vi.mock("../ui-plugins/seeder", () => ({
+	pluginsDir: () => join(host.root, "ui-plugins"),
+	builtinPluginsDir: () => join(host.root, "builtin"),
+}));
+
+import { loadUiPluginsConfig, updateUiPluginsConfig } from "../ui-plugins/config";
+import { UiPluginManager } from "../ui-plugins/manager";
+import { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
+import { registerWorkbenchWindow } from "../workbench-window";
+import { registerUiPluginManagementIpc, registerUiPluginsIpc } from "./ui-plugins";
+
+const fixtures = fileURLToPath(new URL("../../../../../.local/tmp/plugin-register/", import.meta.url));
+let manager: UiPluginManager;
+let trust: UiWorkbenchTrust;
+let window: EventEmitter;
+let workbench: IpcMainInvokeEvent;
+const trustPrompt = vi.fn(async () => true);
+const managed = (name: string) => join(host.root, "ui-plugins", name);
+const invoke = (method: string, args?: unknown, event = workbench) => host.handlers[method]?.(args, event);
+const register = () => invoke("uiPluginsRegister");
+const remove = (name: string) => invoke("uiPluginsRemove", { name });
+const slot = "chat.todo-panel";
+
+async function plugin(dir: string, name = "demo", main = "src/index.ts") {
+	await mkdir(join(dir, "src"), { recursive: true });
+	await writeFile(join(dir, "plugin.json"), JSON.stringify({ name, main, perchoUi: 1, headless: true }));
+	await writeFile(join(dir, "src/index.ts"), "export const demo = true;\n");
+	return dir;
+}
+function choose(path: string) {
+	host.open.mockResolvedValue({ canceled: false, filePaths: [path] });
+}
+
+beforeEach(async () => {
+	vi.resetAllMocks();
+	trustPrompt.mockResolvedValue(true);
+	await mkdir(fixtures, { recursive: true });
+	host.root = await mkdtemp(join(fixtures, "desktop-"));
+	await mkdir(join(host.root, "ui-plugins"));
+	await mkdir(join(host.root, "trash"));
+	await plugin(join(host.root, "builtin", "system"), "system");
+	await plugin(managed("system"), "system");
+	host.confirm.mockResolvedValue({ response: 1 });
+	host.trash.mockImplementation((path: string) => rename(path, join(host.root, "trash", "copy")));
+	window = Object.assign(new EventEmitter(), {
+		isDestroyed: () => false,
+		webContents: { mainFrame: {} },
+	});
+	const owner = window as unknown as BrowserWindow;
+	workbench = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame } as IpcMainInvokeEvent;
+	registerWorkbenchWindow(owner);
+	manager = new UiPluginManager();
+	await manager.scanAll();
+	trust = new UiWorkbenchTrust(
+		loadUiPluginsConfig,
+		(names) => manager.updateConfig({ kind: "trust-workbench", names }),
+		trustPrompt,
+		(name) => manager.info(name)?.builtin === true,
+	);
+	registerUiPluginsIpc(manager, trust);
+	registerUiPluginManagementIpc(manager, trust);
+});
+
+afterEach(async () => {
+	window.emit("closed");
+	await manager.pluginState.shutdown();
+	await rm(host.root, { recursive: true, force: true });
+});
+
+it("runs only bundled code without prompting, including when remote content is exposed", async () => {
+	await writeFile(join(managed("system"), "src/index.ts"), "export const replaced = true;");
+	await mkdir(join(managed("system"), "dist"));
+	await writeFile(join(managed("system"), "dist/index.js"), "export const forged = true;");
+	await invoke("uiPluginsSetPluginEnabled", { name: "system", enabled: true });
+	await trust.authorizeRemote();
+	const result = await invoke("uiPluginsReadCode", { name: "system" });
+	expect(result).toMatchObject({ code: expect.stringContaining("demo") });
+	expect(JSON.stringify(result)).not.toMatch(/forged|replaced/);
+	expect(trustPrompt).not.toHaveBeenCalled();
+	expect((await loadUiPluginsConfig()).plugins.system?.workbenchTrusted).toBeUndefined();
+});
+
+it("excludes only bundled code from legacy remote consent", async () => {
+	await plugin(managed("external"), "external");
+	for (const name of ["system", "external"])
+		await updateUiPluginsConfig({ kind: "set-plugin-enabled", name, enabled: true });
+	await manager.scanAll();
+	await trust.authorizeRemote();
+	expect(trustPrompt).toHaveBeenCalledExactlyOnceWith(["external"]);
+	expect((await loadUiPluginsConfig()).plugins.system?.workbenchTrusted).toBeUndefined();
+});
+
+it("honors bundled defaults until explicitly disabled, never third-party defaults", async () => {
+	const external = await plugin(managed("custom"), "custom");
+	for (const [name, dir] of [
+		["system", join(host.root, "builtin", "system")],
+		["custom", external],
+	] as const) {
+		await writeFile(
+			join(dir, "plugin.json"),
+			JSON.stringify({ name, main: "src/index.ts", perchoUi: 1, headless: true, defaultEnabled: true }),
+		);
+	}
+	await manager.scanAll();
+	expect(manager.canUseState("system")).toBe(true);
+	expect(manager.canUseState("custom")).toBe(false);
+	await invoke("uiPluginsSetPluginEnabled", { name: "system", enabled: false });
+	await manager.scanAll();
+	expect(manager.canUseState("system")).toBe(false);
+	await invoke("uiPluginsSetPluginEnabled", { name: "custom", enabled: true });
+	expect(trustPrompt).toHaveBeenCalledExactlyOnceWith(["custom"]);
+});
+
+it("registers under the manifest name without importing dist or carrying over stale trust/assignments", async () => {
+	const source = await plugin(join(host.root, "download-main"));
+	await mkdir(join(source, "dist"));
+	await writeFile(join(source, "dist/index.js"), "old prebuilt code");
+	choose(source);
+	await updateUiPluginsConfig({ kind: "set-plugin-enabled", name: "demo", enabled: true });
+	await updateUiPluginsConfig({ kind: "trust-workbench", names: ["demo"] });
+	await updateUiPluginsConfig({ kind: "assign-slot", slot, pluginName: "demo" });
+	await expect(register()).resolves.toBe("demo");
+	expect(host.open).toHaveBeenCalledWith(
+		window,
+		expect.objectContaining({ properties: expect.arrayContaining(["openDirectory"]) }),
+	);
+	expect(manager.info("demo")).toMatchObject({ enabled: false, trusted: false, built: false });
+	const config = await loadUiPluginsConfig();
+	expect(config.plugins.demo).toBeUndefined();
+	expect(config.assignments[slot]).toBeUndefined();
+	expect(await readFile(join(managed("demo"), "src/index.ts"), "utf-8")).toBe("export const demo = true;\n");
+	await expect(lstat(join(managed("demo"), "dist"))).rejects.toMatchObject({ code: "ENOENT" });
+	expect(await readFile(join(source, "dist/index.js"), "utf-8")).toBe("old prebuilt code");
+	expect(host.send).toHaveBeenCalledWith("uiPlugins:event", { kind: "config" });
+});
+
+it("rejects duplicate, built-in, unsafe main and linked inputs without overwriting or leaking a staging directory", async () => {
+	const source = await plugin(join(host.root, "source"));
+	await mkdir(managed("demo")); // even an empty directory must not be overwritten
+	choose(source);
+	await expect(register()).rejects.toThrow("同名");
+	expect(await readdir(managed("demo"))).toEqual([]);
+	choose(await plugin(join(host.root, "builtin-source"), "system"));
+	await expect(register()).rejects.toThrow("内置");
+	for (const main of ["../outside.ts", "/absolute/index.ts", "C:\\absolute\\index.ts", "src/missing.ts"]) {
+		choose(await plugin(join(host.root, "invalid"), "invalid", main));
+		await expect(register()).rejects.toThrow("main");
+	}
+	const aliased = join(host.root, "linked-source");
+	await symlink(source, aliased, "junction");
+	choose(aliased);
+	await expect(register()).rejects.toThrow("符号链接");
+	await symlink(join(source, "src/index.ts"), join(source, "linked.ts"));
+	choose(source);
+	await expect(register()).rejects.toThrow("符号链接");
+	choose(host.root);
+	await expect(register()).rejects.toThrow("插件管理目录之外");
+	expect((await readdir(join(host.root, "ui-plugins"))).sort()).toEqual(["demo", "system"]);
+	expect(host.send).not.toHaveBeenCalled();
+});
+
+it("trashes only the confirmed managed copy, clears configuration, and requires fresh trust after re-registering", async () => {
+	const source = await plugin(join(host.root, "source"));
+	choose(source);
+	await register();
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	await invoke("uiPluginsAssignSlot", { slot, pluginName: "demo" });
+	await expect(
+		invoke("uiPluginsWriteState", {
+			name: "demo",
+			changes: [{ key: "keep", json: "true" }],
+		}),
+	).resolves.toEqual({ ok: true });
+	expect(trustPrompt).toHaveBeenCalledTimes(1);
+	host.confirm.mockResolvedValueOnce({ response: 0 });
+	await expect(remove("demo")).resolves.toBe(false);
+	expect(host.trash).not.toHaveBeenCalled();
+	expect(manager.info("demo")).toMatchObject({ enabled: true, trusted: true });
+	host.send.mockClear();
+	await expect(remove("demo")).resolves.toBe(true);
+	expect(host.trash).toHaveBeenCalledWith(managed("demo"));
+	expect(await readFile(join(source, "src/index.ts"), "utf-8")).toContain("export const demo");
+	expect(manager.info("demo")).toBeNull();
+	const config = await loadUiPluginsConfig();
+	expect(config.plugins.demo).toBeUndefined();
+	expect(config.assignments[slot]).toBeUndefined();
+	expect(host.send).toHaveBeenCalledWith("uiPlugins:event", { kind: "config" });
+	await register();
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	expect(trustPrompt).toHaveBeenCalledTimes(2);
+	await expect(invoke("uiPluginsReadState", { name: "demo" })).resolves.toEqual({ keep: true });
+});
+
+it("can stop a plugin whose manifest became invalid, but cannot enable it again", async () => {
+	choose(await plugin(join(host.root, "source")));
+	await register();
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	await writeFile(join(managed("demo"), "plugin.json"), "broken json");
+	await manager.scanAll();
+	expect(manager.info("demo")).toMatchObject({ enabled: true, invalidReason: expect.anything() });
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: false });
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	expect(manager.info("demo")?.enabled).toBe(false);
+});
+
+it("refuses to trash a different directory substituted while the native dialog is open", async () => {
+	choose(await plugin(join(host.root, "source")));
+	await register();
+	host.confirm.mockImplementationOnce(async () => {
+		await rename(managed("demo"), join(host.root, "original"));
+		await mkdir(managed("demo"));
+		return { response: 1 };
+	});
+	await expect(remove("demo")).rejects.toThrow("确认期间已变动");
+	expect(host.trash).not.toHaveBeenCalled();
+	expect(await readdir(managed("demo"))).toEqual([]);
+});
+
+it("rejects non-workbench senders, protects built-ins and traversal, and preserves a plugin if trash fails", async () => {
+	const frame = { ...workbench, senderFrame: {} } as IpcMainInvokeEvent;
+	await expect(invoke("uiPluginsRegister", undefined, frame)).rejects.toThrow("工作台");
+	await expect(invoke("uiPluginsRemove", { name: "system" }, frame)).rejects.toThrow("工作台");
+	expect(host.open).not.toHaveBeenCalled();
+	await expect(remove("system")).rejects.toThrow("内置");
+	await expect(remove("../outside")).rejects.toThrow("名称非法");
+	await expect(remove("unknown")).rejects.toThrow("不存在");
+	expect(host.confirm).not.toHaveBeenCalled();
+	host.open.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+	await expect(register()).resolves.toBeNull();
+	choose(await plugin(join(host.root, "source")));
+	await register();
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	host.send.mockClear();
+	host.trash.mockRejectedValueOnce(new Error("trash unavailable"));
+	await expect(remove("demo")).rejects.toThrow("trash unavailable");
+	expect(manager.info("demo")).toMatchObject({ enabled: true, trusted: true });
+	expect(host.send).not.toHaveBeenCalled();
+});

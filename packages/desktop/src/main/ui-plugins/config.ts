@@ -4,31 +4,35 @@ import type { UiPluginsConfig } from "@percho/shared";
 import { app } from "electron";
 
 const log = createLogger("ui-plugins-config");
+const CONFIG_VERSION = 1;
+type StoredConfig = Partial<UiPluginsConfig> & { version?: number; enabled?: boolean };
 
-/** 配置损坏/缺失时返回的默认值（首次发布保守默认：总开关关、无插件、无指派） */
+/** 配置损坏/缺失时默认不启用任何插件。 */
 export function defaultUiPluginsConfig(): UiPluginsConfig {
-	return { enabled: false, plugins: {}, assignments: {} };
+	return { plugins: {}, assignments: {} };
 }
 
 function uiPluginsConfigPath(): string {
 	return join(app.getPath("userData"), "ui-plugins.json");
 }
 
-function configStore(): JsonStore<Partial<UiPluginsConfig> | null> {
-	return new JsonStore<Partial<UiPluginsConfig> | null>({
+function configStore(): JsonStore<StoredConfig | null> {
+	return new JsonStore<StoredConfig | null>({
 		path: uiPluginsConfigPath(),
 		defaultValue: () => null,
 	});
 }
 
 /** 字段校验 + 默认值填充（未知字段丢弃；enabled/trusted 必须 boolean 否则归默认） */
-function normalize(parsed: Partial<UiPluginsConfig>): UiPluginsConfig {
+function normalize(parsed: StoredConfig): UiPluginsConfig {
+	// 旧版缺失或无效的总开关也视为关闭，不能让休眠插件因升级而执行。
+	const allowEnabled = parsed.version === CONFIG_VERSION || parsed.enabled === true;
 	const plugins: UiPluginsConfig["plugins"] = {};
 	if (parsed.plugins && typeof parsed.plugins === "object") {
 		for (const [name, p] of Object.entries(parsed.plugins)) {
 			if (!p || typeof p !== "object") continue;
 			plugins[name] = {
-				enabled: typeof p.enabled === "boolean" ? p.enabled : false,
+				enabled: allowEnabled && p.enabled === true,
 				trusted: typeof p.trusted === "boolean" ? p.trusted : false,
 				...(p.workbenchTrusted === true ? { workbenchTrusted: true } : {}),
 			};
@@ -42,13 +46,24 @@ function normalize(parsed: Partial<UiPluginsConfig>): UiPluginsConfig {
 		}
 	}
 	return {
-		enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : false,
 		plugins,
 		assignments,
 	};
 }
 
-/** 读取持久化配置；文件缺失/损坏返回默认（不是 null：配置损坏不应阻塞插件系统） */
+/** 启动时持久化迁移；失败时读取路径仍按同一规则归一化，不恢复旧总关下的插件。 */
+export async function migrateUiPluginsConfig(): Promise<void> {
+	const store = configStore();
+	const parsed = await store.read();
+	if (!parsed || typeof parsed !== "object" || parsed.version === CONFIG_VERSION) return;
+	try {
+		await store.update((draft) => ({ ...normalize(draft ?? {}), version: CONFIG_VERSION }));
+	} catch (err) {
+		log.error("ui-plugins config migration failed", err);
+	}
+}
+
+/** 读取持久化配置；文件缺失/损坏返回默认（配置损坏不应阻塞插件系统）。 */
 export async function loadUiPluginsConfig(): Promise<UiPluginsConfig> {
 	const parsed = await configStore().read();
 	return normalize(parsed ?? {});
@@ -56,9 +71,10 @@ export async function loadUiPluginsConfig(): Promise<UiPluginsConfig> {
 
 export type UiPluginsConfigCommand =
 	| { kind: "trust-workbench"; names: string[] }
-	| { kind: "set-enabled"; enabled: boolean }
+	| { kind: "set-builtin-enabled"; name: string; enabled: boolean }
 	| { kind: "set-plugin-enabled"; name: string; enabled: boolean }
-	| { kind: "assign-slot"; slot: string; pluginName: string | null };
+	| { kind: "assign-slot"; slot: string; pluginName: string | null }
+	| { kind: "forget-plugin"; name: string };
 
 /**
  * 持久化配置意图：旧字段读取与新值计算都在 JsonStore 的 update 队列内。
@@ -78,8 +94,9 @@ export async function updateUiPluginsConfig(command: UiPluginsConfigCommand): Pr
 							workbenchTrusted: true,
 						};
 					break;
-				case "set-enabled":
-					config.enabled = command.enabled;
+				case "set-builtin-enabled":
+					// 内置开关只保存意愿，不能给将来同名的本地源码留下授权。
+					config.plugins[command.name] = { enabled: command.enabled, trusted: false };
 					break;
 				case "set-plugin-enabled":
 					config.plugins[command.name] = {
@@ -92,8 +109,14 @@ export async function updateUiPluginsConfig(command: UiPluginsConfigCommand): Pr
 					if (command.pluginName === null) delete config.assignments[command.slot];
 					else config.assignments[command.slot] = command.pluginName;
 					break;
+				case "forget-plugin":
+					delete config.plugins[command.name];
+					for (const [slot, name] of Object.entries(config.assignments)) {
+						if (name === command.name) delete config.assignments[slot];
+					}
+					break;
 			}
-			return config;
+			return { ...config, version: CONFIG_VERSION };
 		});
 	} catch (err) {
 		log.error("ui-plugins config save failed", err);

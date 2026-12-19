@@ -9,7 +9,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildPlugin } from "./build";
 import { filterContributions, readManifest, validateManifest } from "./manifest";
 
@@ -377,6 +377,14 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 		const summary = await source("../../../../shared/src/subagent.ts");
 		expect(fields(summary, "SubagentRunSummary")).toEqual(fields(data.declaration, "SubagentRunSummary"));
 		expect(fields(summary, "SubagentRunSummary")).toEqual(fields(snippets, "SubagentRunSummary"));
+		const settingsContract = (root: ts.Node) =>
+			typeTokens(
+				required(
+					find(root, ts.isTypeAliasDeclaration).find((node) => node.name.text === "UiPluginSettingField"),
+				).type,
+			);
+		const pluginTypes = await source("../../../../shared/src/ui-plugins.ts");
+		expect(settingsContract(data.declaration)).toEqual(settingsContract(pluginTypes));
 		const pets = await source("../../renderer/src/plugins/DesktopPets.tsx");
 		expect(fields(data.declaration, "DesktopPetProps")).toEqual(fields(pets, "PetProps"));
 		expect(fields(data.declaration, "DesktopPetProps")).toEqual(fields(snippets, "DesktopPetProps"));
@@ -438,6 +446,47 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			await rm(dir, { recursive: true, force: true });
 		}
 	}, 20000);
+	it("ships a buildable overlay example whose settings are read via the plugin API", async () => {
+		const plugin = fileURLToPath(
+			new URL("../../../resources/ui-plugins/examples/overlay-pet/", import.meta.url),
+		);
+		const manifest = required((await readManifest(plugin)) ?? undefined);
+		expect(validateManifest("overlay-pet", manifest)).toBeNull();
+		expect(manifest.settings?.map((field) => field.type)).toEqual(["range", "toggle", "select"]);
+		const outDir = await mkdtemp(join(tmpdir(), "percho-plugin-settings-example-"));
+		try {
+			expect(await buildPlugin(plugin, required(manifest.main), { outDir })).toEqual({ ok: true });
+			const built = await readFile(join(outDir, "index.js"), "utf8");
+			const { code } = await transform(built, { format: "cjs" });
+			const module = { exports: {} as Record<string, React.ComponentType> };
+			const state: Record<string, unknown> = { size: 64, look: "star", breathe: false };
+			const usePluginState = vi.fn((key: string) => [state[key]]);
+			new Function("window", "module", "exports", code)(
+				{
+					PerchoUI: {
+						React,
+						jsxRuntime,
+						components: {},
+						helpers: {},
+						stores: { useSessionsStore: () => "session", useTranscriptStore: () => true },
+						hooks: { usePluginState },
+					},
+				},
+				module,
+				module.exports,
+			);
+			const Overlay = required(module.exports.Pet);
+			const html = renderToStaticMarkup(React.createElement(Overlay));
+			expect(html).toContain("width:64px");
+			expect(html).toContain("⭐");
+			expect(html).not.toContain("shadow-soft pet-breathe");
+			expect(usePluginState.mock.calls).toEqual(
+				manifest.settings?.map((field) => [field.key, field.default]),
+			);
+		} finally {
+			await rm(outDir, { recursive: true, force: true });
+		}
+	});
 	it("ships the two built-in desktop pets and a working new example without replacing the overlay example", async () => {
 		const root = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
 		const overlay = await readManifest(join(root, "examples", "overlay-pet"));

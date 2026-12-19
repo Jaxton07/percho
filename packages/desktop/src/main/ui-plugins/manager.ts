@@ -8,16 +8,18 @@ import { buildPlugin } from "./build";
 import {
 	defaultUiPluginsConfig,
 	loadUiPluginsConfig,
+	migrateUiPluginsConfig,
 	type UiPluginsConfigCommand,
 	updateUiPluginsConfig,
 } from "./config";
+import { directoryIdentity, physicalDirectory, registerLocalDirectory } from "./local-directory";
 
 const log = createLogger("ui-plugins");
 
 import { newestMtime } from "./fs-tree";
 import { filterContributions, NAME_RE, readManifest, validateManifest } from "./manifest";
 import { PluginStateStore } from "./plugin-state";
-import { builtinPluginsDir, pluginsDir, seedBuiltinPlugins, seedDocs } from "./seeder";
+import { builtinPluginsDir, pluginsDir, seedDocs } from "./seeder";
 
 /** manifest 读取 + 校验 + contributions 过滤（manifest.ts）；资源目录等路径原语见 seeder.ts */
 export { filterContributions } from "./manifest";
@@ -29,8 +31,10 @@ export class UiPluginManager {
 	private infos = new Map<string, UiPluginInfo>();
 	/** name → 插件目录绝对路径（白名单：readCode/openDir 只接受扫描到的合法名） */
 	private dirNames = new Map<string, string>();
-	/** 随包内置插件名集合（init 时导出到用户目录；此处仅用于合成 builtin 标志 → 面板 badge/启用免确认） */
+	/** 同一进程内固定随包来源，不允许用户目录的同名插件接管免确认身份。 */
 	private builtinNames = new Set<string>();
+	private readonly builtinCode = new Map<string, string>();
+	private builtinsScanned = false;
 	/** 持久化配置缓存（updateConfig 后刷新；scanAll 时叠加） */
 	private config: UiPluginsConfig = defaultUiPluginsConfig();
 	/** 热重载 watcher（startWatcher 启动；will-quit 时关闭） */
@@ -39,6 +43,8 @@ export class UiPluginManager {
 	private rebuildTimers = new Map<string, NodeJS.Timeout>();
 	/** 配置提交与扫描发布共用一条串行链，旧扫描不能在新提交之后回灌缓存。 */
 	private configWork: Promise<void> = Promise.resolve();
+
+	constructor(readonly safeMode = false) {}
 
 	private enqueueConfigWork<T>(work: () => Promise<T>): Promise<T> {
 		const result = this.configWork.then(work);
@@ -50,7 +56,83 @@ export class UiPluginManager {
 		return result;
 	}
 
-	/** 确保插件根目录存在、分发规范文档与内置插件、加载配置 + 首次扫描 */
+	/** Builds and code reads cannot race a managed directory move/replacement. */
+	private directoryWork: Promise<void> = Promise.resolve();
+
+	private enqueueDirectoryWork<T>(work: () => Promise<T>): Promise<T> {
+		const result = this.directoryWork.then(work);
+		this.directoryWork = result.then(
+			() => {},
+			() => {},
+		);
+		return result;
+	}
+
+	registerLocal(source: string, checkWorkbench: () => void): Promise<string> {
+		return this.enqueueDirectoryWork(() =>
+			this.enqueueConfigWork(async () => {
+				checkWorkbench();
+				const root = await physicalDirectory(this.rootDir());
+				const name = await registerLocalDirectory(
+					source,
+					root,
+					(name) => this.builtinNames.has(name),
+					(name) => {
+						checkWorkbench();
+						return updateUiPluginsConfig({ kind: "forget-plugin", name });
+					},
+				);
+				await this.scanAllInner();
+				return name;
+			}),
+		);
+	}
+
+	async removeLocal(
+		name: string,
+		confirm: (path: string) => Promise<boolean>,
+		trash: (path: string) => Promise<void>,
+		onRemoved: () => void,
+	): Promise<boolean> {
+		if (!NAME_RE.test(name)) throw new Error("插件名称非法");
+		if (this.builtinNames.has(name)) throw new Error("不能删除内置插件");
+		if (!this.dirNames.has(name)) throw new Error(`插件不存在：${name}`);
+		const root = await physicalDirectory(this.rootDir());
+		const target = join(root, name);
+		const expected = await directoryIdentity(target);
+		if (!(await confirm(target))) return false;
+		return this.enqueueDirectoryWork(() =>
+			this.enqueueConfigWork(async () => {
+				if (this.builtinNames.has(name)) throw new Error("不能删除内置插件");
+				const current = await directoryIdentity(target);
+				if (
+					(await physicalDirectory(this.rootDir())) !== root ||
+					current.dev !== expected.dev ||
+					current.ino !== expected.ino
+				) {
+					throw new Error("插件目录在确认期间已变动，请重试");
+				}
+				await trash(target);
+				clearTimeout(this.rebuildTimers.get(name));
+				this.rebuildTimers.delete(name);
+				try {
+					await updateUiPluginsConfig({ kind: "forget-plugin", name });
+				} finally {
+					// The move is irreversible here, even if saving the new configuration failed.
+					this.infos.delete(name);
+					this.dirNames.delete(name);
+					try {
+						await this.scanAllInner();
+					} finally {
+						onRemoved();
+					}
+				}
+				return true;
+			}),
+		);
+	}
+
+	/** 确保插件根目录存在、分发规范文档、加载配置 + 首次扫描 */
 	async init(): Promise<void> {
 		await mkdir(pluginsDir(), { recursive: true });
 		// 0.4.0 内置插件版本化缓存目录的遗留（seed 方案后不再需要，静默清掉）
@@ -58,15 +140,18 @@ export class UiPluginManager {
 			() => {},
 		);
 		await seedDocs();
-		await seedBuiltinPlugins();
+		await migrateUiPluginsConfig();
 		await this.scanAll();
 	}
 
-	/** 合成单个插件的 UiPluginInfo（统一从用户插件目录扫描；builtin 标志来自随包名单） */
+	/** 合成单个插件的 UiPluginInfo（内置身份只取决于宿主随包来源） */
 	private async scanOne(name: string, srcDir: string): Promise<UiPluginInfo> {
 		const manifest = await readManifest(srcDir);
 		const invalidReason = validateManifest(name, manifest ?? {});
 		const prev = this.infos.get(name);
+		const builtin = this.builtinNames.has(name);
+		const saved = this.config.plugins[name];
+		const enabled = saved?.enabled ?? (builtin && manifest?.defaultEnabled === true);
 		return {
 			name,
 			displayName: typeof manifest?.displayName === "string" ? manifest.displayName : undefined,
@@ -76,42 +161,48 @@ export class UiPluginManager {
 			slots: manifest?.slots ?? {},
 			contributions: filterContributions(manifest?.contributions),
 			headless: manifest?.headless === true ? true : undefined,
-			enabled: this.config.plugins[name]?.enabled ?? false,
-			trusted: this.config.plugins[name]?.trusted ?? false,
+			settings: invalidReason ? undefined : manifest?.settings,
+			enabled: enabled && (builtin || !!saved?.trusted),
+			trusted: builtin || !!saved?.trusted,
 			invalidReason: invalidReason ?? undefined,
 			buildError: prev?.buildError,
-			built: existsSync(join(srcDir, "dist/index.js")),
-			builtin: this.builtinNames.has(name) || undefined, // 用户插件不落字段（保持载荷干净）
+			built: builtin ? this.builtinCode.has(name) : existsSync(join(srcDir, "dist/index.js")),
+			builtin: builtin || undefined, // 用户插件不落字段（保持载荷干净）
 		};
 	}
 
-	/** 扫描 userData/ui-plugins/ 每个子目录：校验 manifest 并合成 UiPluginInfo（叠加 config/产物状态） */
+	/** 扫描随包插件和 userData/ui-plugins/：校验 manifest 并合成 UiPluginInfo（叠加 config/产物状态） */
 	scanAll(): Promise<UiPluginInfo[]> {
 		return this.enqueueConfigWork(() => this.scanAllInner());
 	}
 
 	private async scanAllInner(): Promise<UiPluginInfo[]> {
 		this.config = await loadUiPluginsConfig();
-		// 随包内置名单（每次扫描现取，目录静态几乎零开销）
-		const builtinEntries = await readdir(builtinPluginsDir(), { withFileTypes: true }).catch(() => []);
-		this.builtinNames = new Set(
-			builtinEntries.filter((e) => e.isDirectory() && NAME_RE.test(e.name)).map((e) => e.name),
-		);
+		if (!this.builtinsScanned) {
+			const bundled = await readdir(builtinPluginsDir(), { withFileTypes: true }).catch((error) => {
+				if (error.code === "ENOENT") return [];
+				throw error;
+			});
+			this.builtinNames = new Set(
+				bundled.filter((entry) => entry.isDirectory() && NAME_RE.test(entry.name)).map((entry) => entry.name),
+			);
+			this.builtinsScanned = true;
+		}
 		const dir = pluginsDir();
 		const out: UiPluginInfo[] = [];
-		const seen = new Set<string>();
+		const seen = new Set(this.builtinNames);
 		const entries = await readdir(dir, { withFileTypes: true }).catch((err) => {
 			log.error("scanAll readdir failed", err);
 			return [];
 		});
 		for (const entry of entries) {
-			if (!entry.isDirectory()) continue;
-			const name = entry.name;
-			if (!NAME_RE.test(name)) continue; // 目录名非法直接跳过（不占白名单）
+			if (entry.isDirectory() && NAME_RE.test(entry.name)) seen.add(entry.name);
+		}
+		for (const name of seen) {
+			const srcDir = join(this.builtinNames.has(name) ? builtinPluginsDir() : dir, name);
 			try {
-				seen.add(name);
-				this.dirNames.set(name, join(dir, name));
-				const info = await this.scanOne(name, join(dir, name));
+				this.dirNames.set(name, srcDir);
+				const info = await this.scanOne(name, srcDir);
 				this.infos.set(name, info);
 				out.push(info);
 			} catch (err) {
@@ -125,6 +216,7 @@ export class UiPluginManager {
 					enabled: false,
 					trusted: false,
 					built: false,
+					builtin: this.builtinNames.has(name) || undefined,
 					invalidReason: `扫描异常: ${msg}`,
 				};
 				this.infos.set(name, info);
@@ -151,22 +243,40 @@ export class UiPluginManager {
 		return this.infos.get(name) ?? null;
 	}
 
-	/** 状态通道遵守总开关和单插件启用/信任；共享工作台不提供调用者隔离。 */
+	/** 代码、状态与桌宠只对已启用且信任的插件开放；共享工作台不提供调用者隔离。 */
 	canUseState(name: string): boolean {
 		const info = this.info(name);
-		return this.config.enabled && Boolean(info?.enabled && info.trusted && !info.invalidReason);
+		return !this.safeMode && Boolean(info?.enabled && info.trusted && !info.invalidReason);
 	}
 
 	/**
 	 * 确保插件已构建：dist 缺失或源码比 dist 新 → 构建；force=true 无条件重建。
 	 * 失败记 buildError（旧产物保留继续生效）；无效插件/未知名返回 false。
 	 */
-	async ensureBuilt(name: string, force = false): Promise<boolean> {
+	ensureBuilt(name: string, force = false): Promise<boolean> {
+		return this.enqueueDirectoryWork(() => this.ensureBuiltInner(name, force));
+	}
+
+	private async ensureBuiltInner(name: string, force: boolean): Promise<boolean> {
+		if (this.safeMode) return false;
 		const info = this.infos.get(name);
 		if (!info || info.invalidReason) return false;
 		const pluginDir = this.dirNames.get(name);
 		const manifest = await readManifest(pluginDir ?? "");
 		if (!pluginDir || !manifest || typeof manifest.main !== "string") return false;
+		if (info.builtin) {
+			if (!force && this.builtinCode.has(name)) return true;
+			const result = await buildPlugin(pluginDir, manifest.main, { inMemory: true });
+			if (result.ok && result.code !== undefined) this.builtinCode.set(name, result.code);
+			const latest = this.infos.get(name);
+			if (latest)
+				this.infos.set(name, {
+					...latest,
+					built: this.builtinCode.has(name),
+					buildError: result.ok ? undefined : result.error,
+				});
+			return result.ok;
+		}
 		const dist = join(pluginDir, "dist/index.js");
 		try {
 			let needsBuild = force || !existsSync(dist);
@@ -199,23 +309,29 @@ export class UiPluginManager {
 	 * 读插件构建产物（白名单：只接受扫描到的合法名；先 ensureBuilt 再读 dist/index.js）。
 	 * 返回 { manifest, code } 或 { error }。
 	 */
-	async readCode(name: string): Promise<{ manifest: UiPluginManifest; code: string } | { error: string }> {
-		const info = this.infos.get(name);
-		if (!info || info.invalidReason) return { error: `未知插件 ${name}` };
+	readCode(name: string): Promise<{ manifest: UiPluginManifest; code: string } | { error: string }> {
+		return this.enqueueDirectoryWork(() => this.readCodeInner(name));
+	}
+
+	private async readCodeInner(
+		name: string,
+	): Promise<{ manifest: UiPluginManifest; code: string } | { error: string }> {
+		if (!this.canUseState(name)) return { error: "Plugin is not enabled" };
 		const pluginDir = this.dirNames.get(name);
 		if (!pluginDir) return { error: `未知插件 ${name}` };
-		const ok = await this.ensureBuilt(name);
-		if (!ok) {
-			// 构建失败：旧产物存在则继续生效（spec §6，不清 dist）；buildError 已进 list 由面板展示
-			if (!existsSync(join(pluginDir, "dist/index.js"))) {
-				return { error: this.infos.get(name)?.buildError ?? `构建失败：${name}` };
-			}
+		const ok = await this.ensureBuiltInner(name, false);
+		const dist = join(pluginDir, "dist/index.js");
+		// 允许旧产物兜底，但内置插件只认本进程从随包源码构建的产物。
+		const builtin = this.builtinNames.has(name);
+		if (!ok && !(builtin ? this.builtinCode.has(name) : existsSync(dist))) {
+			return { error: this.infos.get(name)?.buildError ?? `构建失败：${name}` };
 		}
 		try {
 			const [manifest, code] = await Promise.all([
 				readManifest(pluginDir),
-				readFile(join(pluginDir, "dist/index.js"), "utf-8"),
+				builtin ? this.builtinCode.get(name) : readFile(dist, "utf-8"),
 			]);
+			if (code === undefined) return { error: `构建失败：${name}` };
 			if (!manifest || validateManifest(name, manifest)) return { error: "manifest 校验失败" };
 			// 未知 region 条目已被过滤（与 scanAll 合成 info 同源），registry 只注册已知区域
 			const cleanManifest: UiPluginManifest = {
@@ -243,7 +359,7 @@ export class UiPluginManager {
 	 * 启动热重载 watcher：监听插件目录（recursive），变更落在某插件的 src/ 或 plugin.json
 	 * → 300ms 防抖后重新扫描+构建（无论成败）→ 回调通知（推 { kind: "changed", name }）。
 	 * dist/ 下的构建产物事件忽略（否则构建自身会触发重建死循环）；watch 失败只告警不致命。
-	 * （内置插件已导出到本目录，天然被覆盖——无需第二路 watcher）
+	 * 内置插件只从随包资源构建，忽略旧导出副本。
 	 */
 	startWatcher(onChange: (name: string) => void): void {
 		if (this.watchers.length > 0) return;
@@ -253,7 +369,7 @@ export class UiPluginManager {
 					if (typeof filename !== "string") return;
 					const rel = filename.split(/[\\/]/);
 					const name = rel[0];
-					if (!name || !NAME_RE.test(name)) return;
+					if (!name || !NAME_RE.test(name) || this.builtinNames.has(name)) return;
 					const rest = rel.slice(1);
 					if (rest[0] === "dist" || (rest.length === 0 && !this.infos.has(name))) return;
 					this.scheduleRebuild(name, onChange);
@@ -273,7 +389,9 @@ export class UiPluginManager {
 				this.rebuildTimers.delete(name);
 				void (async () => {
 					await this.scanAll(); // 可能插件被删/改名/plugin.json 变更
-					if (this.infos.has(name)) await this.ensureBuilt(name); // 失败时 buildError 已更新（旧产物继续生效）
+					await this.enqueueDirectoryWork(async () => {
+						if (this.canUseState(name)) await this.ensureBuiltInner(name, false);
+					});
 					onChange(name);
 				})();
 			}, 300),
@@ -291,7 +409,11 @@ export class UiPluginManager {
 	/** 提交配置意图并刷新扫描缓存；两步与其他扫描整体串行。 */
 	updateConfig(command: UiPluginsConfigCommand): Promise<void> {
 		return this.enqueueConfigWork(async () => {
-			await updateUiPluginsConfig(command);
+			await updateUiPluginsConfig(
+				command.kind === "set-plugin-enabled" && this.builtinNames.has(command.name)
+					? { ...command, kind: "set-builtin-enabled" }
+					: command,
+			);
 			await this.scanAllInner();
 		});
 	}

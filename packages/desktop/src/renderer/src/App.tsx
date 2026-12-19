@@ -136,7 +136,7 @@ export default function App() {
 		initAppQuit();
 		// 日常空间目录缓存（pill/轨道/侧栏的空间归属判定依赖；失败静默，入口退化为不显示）
 		void initDailyDir();
-		// UI 插件加载链路（总开关关时只订阅事件，零开销）
+		// UI 插件加载链路（只加载已启用且信任的插件）
 		void initUiPlugins();
 	}, []);
 

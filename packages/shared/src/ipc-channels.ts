@@ -1130,12 +1130,14 @@ export const APP_CHANNELS = {
 /** UI 插件域：配置读写 / 列表 / 构建 / 代码读取 / 目录打开（参数校验在 handler 内） */
 export const UI_PLUGINS_CHANNELS = {
 	uiPluginsPet: ch("uiPlugins:pet", "desktop")<DesktopPetCommand, string | null>(),
-	/** 读 UI 插件全局配置（总开关/启用信任表/槽位指派） */
+	/** 读 UI 插件启用信任表和槽位指派 */
 	uiPluginsGetConfig: ch("uiPlugins:getConfig", "desktop")<void, UiPluginsConfig>(),
-	/** 设 UI 插件全局总开关 */
-	uiPluginsSetEnabled: ch("uiPlugins:setEnabled", "desktop")<{ enabled: boolean }, void>(),
 	/** 列 UI 插件（含 enabled/trusted/buildError/invalidReason） */
 	uiPluginsList: ch("uiPlugins:list", "desktop")<void, UiPluginInfo[]>(),
+	/** 由工作台选择并注册本地插件副本；取消返回 null。 */
+	uiPluginsRegister: ch("uiPlugins:register", "desktop")<void, string | null>(),
+	/** 经工作台原生确认后将非内置插件副本移至废纸篓；取消返回 false。 */
+	uiPluginsRemove: ch("uiPlugins:remove", "desktop")<{ name: string }, boolean>(),
 	/** 读插件构建产物（name 必须是扫描到的合法插件名，禁路径） */
 	uiPluginsReadCode: ch("uiPlugins:readCode", "desktop")<
 		{ name: string },

@@ -17,7 +17,6 @@ import {
 	type SettingsCategory,
 	useLocalSettingsStore as useSettingsStore,
 } from "../../stores/settings";
-import { useUiPluginsStore } from "../../stores/ui-plugins";
 import { ChevronDownIcon, PuzzleIcon } from "../icons";
 import { SettingsIcon } from "../icons/SettingsIcon";
 import { CloseButton } from "../ui/CloseButton";
@@ -156,10 +155,9 @@ function SettingsDialogBody({
 	const setCategory = useSettingsStore((s) => s.setCategory);
 
 	// settings.panel 贡献：动态分类（插件停用/卸载即消失）；稳定引用（空用模块级 EMPTY）
-	// 全局总开关关闭时隐藏插件分类（与 RegionHost 同一开关语义；当前正在看的分类回落 comingSoon 空态）
-	const masterOn = useUiPluginsStore((s) => s.config.enabled);
-	const registryCategories = useUiPluginRegistry((s) => s.contributions[UI_REGIONS.SettingsPanel]);
-	const pluginCategories = masterOn ? (registryCategories ?? EMPTY_CONTRIBUTIONS) : EMPTY_CONTRIBUTIONS;
+	const pluginCategories = useUiPluginRegistry(
+		(s) => s.contributions[UI_REGIONS.SettingsPanel] ?? EMPTY_CONTRIBUTIONS,
+	);
 	// 贡献边界 key 带 loadNonce（与 RegionHost 一致）：热重载换新边界实例，settings.panel 贡献崩溃后可恢复
 	const pluginNonces = useUiPluginRegistry((s) => s.loadNonces);
 
@@ -345,11 +343,7 @@ function SettingsDialogBody({
 						}
 					>
 						<div
-							className={
-								category === "general" || category === "appearance" || category === "remote"
-									? "settings-dialog-form"
-									: undefined
-							}
+							className={category === "general" || category === "remote" ? "settings-dialog-form" : undefined}
 						>
 							<h1 className="text-ui-28 font-semibold text-ink">
 								{staticCategory

@@ -195,9 +195,7 @@ function PetPortal({ contribution, spec }: { contribution: Contribution; spec: D
 export function DesktopPets() {
 	const list = useUiPluginRegistry((s) => s.contributions[UI_REGIONS.DesktopPet]);
 	const nonces = useUiPluginRegistry((s) => s.loadNonces);
-	const enabled = useUiPluginsStore((s) => s.config.enabled);
 	const plugins = useUiPluginsStore((s) => s.plugins);
-	if (!enabled) return null;
 	return list?.map((c) => {
 		const info = plugins.find((p) => p.name === c.pluginName);
 		if (!c.pet || !info?.enabled || !info.trusted || info.invalidReason || info.desktopPetUnsupported)

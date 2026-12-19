@@ -1,44 +1,61 @@
-import type { LoadedSkill, ResourceScope } from "@percho/shared";
+import type { LoadedSkill } from "@percho/shared";
+import { useState } from "react";
 import { useT } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
+import { DetailDialog } from "./extensions/DetailDialog";
+import { card, grid } from "./plugin-card-styles";
 
-/** 来源作用域 badge：用户级中性色，项目级 accent 系，临时合成最弱 */
-function ScopeBadge({ scope }: { scope: ResourceScope }) {
+function SkillCard({ skill }: { skill: LoadedSkill }) {
 	const t = useT();
-	const key =
-		scope === "project"
+	const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+	const scope = t(
+		skill.scope === "project"
 			? "settings.skills.scopeProject"
-			: scope === "temporary"
+			: skill.scope === "temporary"
 				? "settings.skills.scopeTemporary"
-				: "settings.skills.scopeUser";
-	return (
-		<span
-			className={`shrink-0 rounded px-1.5 py-0.5 text-ui-10 font-medium ${
-				scope === "project" ? "bg-accent/10 text-accent" : "bg-hover text-ink-2"
-			}`}
-		>
-			{t(key)}
+				: "settings.skills.scopeUser",
+	);
+	const meta = (
+		<span className="flex items-center gap-2 text-ui-11 text-ink-faint">
+			{scope}
+			{skill.disableModelInvocation && (
+				<span className="rounded-md border border-border px-1 text-ui-10">
+					{t("settings.skills.manualOnly")}
+				</span>
+			)}
 		</span>
 	);
-}
-
-function SkillRow({ skill }: { skill: LoadedSkill }) {
-	const t = useT();
 	return (
-		<li className="py-2.5">
-			<div className="flex items-center gap-2">
-				<span className="min-w-0 flex-1 truncate text-ui-13 font-medium text-ink">{skill.name}</span>
-				{skill.disableModelInvocation && (
-					<span className="shrink-0 rounded px-1.5 py-0.5 text-ui-10 text-ink-faint">
-						{t("settings.skills.manualOnly")}
-					</span>
-				)}
-				<ScopeBadge scope={skill.scope} />
-			</div>
-			{skill.description && (
-				<p className="mt-0.5 line-clamp-2 text-ui-12 leading-relaxed text-ink-dim">{skill.description}</p>
+		<li className={card}>
+			<button
+				type="button"
+				aria-haspopup="dialog"
+				aria-label={skill.name}
+				onClick={(event) => setOpener(event.currentTarget)}
+				className="-m-3 flex min-w-0 flex-1 cursor-pointer flex-col gap-1 rounded-xl p-3 text-left hover:bg-ink/[0.025] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink-faint"
+			>
+				<span className="w-full truncate text-ui-13 font-medium text-ink" title={skill.name}>
+					{skill.name}
+				</span>
+				{meta}
+				<span className="mt-1 line-clamp-3 break-words text-ui-12 leading-relaxed text-ink-dim">
+					{skill.description}
+				</span>
+				<span className="mt-auto w-full truncate pt-2 font-mono text-ui-10 text-ink-faint" title={skill.path}>
+					{skill.path}
+				</span>
+			</button>
+			{opener && (
+				<DetailDialog compact name={skill.name} returnFocus={opener} onClose={() => setOpener(null)}>
+					{meta}
+					<p className="mt-3 whitespace-pre-wrap break-words text-ui-12 leading-relaxed text-ink-2 select-text">
+						{skill.description}
+					</p>
+					<p className="mt-4 break-all rounded-lg bg-hover p-2 font-mono text-ui-11 text-ink-dim select-text">
+						{skill.path}
+					</p>
+				</DetailDialog>
 			)}
-			<p className="mt-1 truncate font-mono text-ui-10 text-ink-faint">{skill.path}</p>
 		</li>
 	);
 }
@@ -61,9 +78,9 @@ export function SkillsPanel() {
 			{skills.length === 0 ? (
 				<p className="py-8 text-center text-ui-13 text-ink-faint">{t("settings.skills.empty")}</p>
 			) : (
-				<ul className="mt-3 divide-y divide-border">
+				<ul className={`mt-4 ${grid}`}>
 					{skills.map((skill) => (
-						<SkillRow key={skill.path} skill={skill} />
+						<SkillCard key={skill.path} skill={skill} />
 					))}
 				</ul>
 			)}

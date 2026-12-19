@@ -1,7 +1,7 @@
 # Percho UI 插件开发规范（SPEC）
 
 > 本文件随 Percho 桌面端分发到当前实例的 `userData/ui-plugins/`，是 agent 编写 UI 插件的权威依据。以桌面会话提示里的 `SPEC.md` 绝对路径为准；其所在目录就是该实例的插件根。
-> 配套类型声明：同目录 `percho-ui.d.ts`（与宿主 `window.PerchoUI` 暴露清单**逐名一致**）。完整示例在同目录的 `_examples/token-meter/` 与 `_examples/overlay-pet/`。
+> 配套类型声明：同目录 `percho-ui.d.ts`（与宿主 `window.PerchoUI` 暴露清单**逐名一致**）。完整示例在同目录的 `_examples/`。
 > `~/.percho/ui-plugins` 只是兼容链接，可能不存在或指向其他实例。Beta 或设置了 `PERCHO_AGENT_DIR` 的实例不创建该链接；插件根由应用的 `userData` 决定，不由 Agent 数据目录决定。
 
 ## 1. 什么是 UI 插件
@@ -82,7 +82,8 @@ interface SubagentRunUi {
 - `perchoUi`：必填，宿主契约版本，当前只接受 `1`；
 - `main`：必填，插件目录内相对路径，**禁止 `..` 穿越**；后缀 `.ts/.tsx/.js/.jsx`；
 - `slots`：替换组件时填写，key 必须是上表槽位名，value 是具名导出名；`slots`、`contributions` 或 `headless: true` 至少声明一类；
-- `version` / `displayName` / `description`：可选展示字段。
+- `version` / `displayName` / `description`：可选展示字段；
+- `settings`：可选的宿主编辑字段数组，见 §12；它不替代 `slots`、`contributions` 或 `headless`。
 
 ## 3. 可用导入（两个虚拟模块 + 静态图片资产）
 
@@ -146,7 +147,7 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 // 拖动中只更新本地画面，松手时 setPos(最终位置) 存一次。
 ```
 
-- 公开 Hook 按宿主提供的插件名分区，保存到 `userData/ui-plugin-state/<插件名>.json`。主进程对状态读写检查全局总开关以及单插件的启用和信任标记；不满足时读到空、写入被拒。这是公开接口的分区约定，不是插件间的安全沙箱。
+- 公开 Hook 按宿主提供的插件名分区，保存到 `userData/ui-plugin-state/<插件名>.json`。主进程仅允许已启用且受信的有效插件读写状态；不满足时读到空、写入被拒。这是公开接口的分区约定，不是插件间的安全沙箱。
 - key 必须以字母或数字开头，最长 64 个字符（`[A-Za-z0-9._-]`）；每个插件最多 64 个 key，整份 JSON 以 UTF-8 编码计最多 64 KiB。值遵循 `JSON.stringify` 的语义（如 Date 变为字符串，循环引用或 BigInt 不可序列化）。传 `undefined` 或让 updater 返回 `undefined` 删除该 key（类型应包含 `undefined`）；`null` 是会保存的 JSON 值。
 - setter 乐观更新本地状态，渲染进程按 microtask 批次提交写入；主进程按插件缓存状态供读取，各插件的写入在 300 ms 内合并。应用正常退出时等待主进程已接收的写入；强制退出或写入尚未送达主进程时，不保证保存。
 - `ready` 表示初始读取已结束，不是保存回执。读回缺失或读取失败时使用 fallback；不要把读回的旧值直接当成当前类型，应校验后再使用。保存失败时，当前页面可继续显示乐观值；手动修改状态文件要重启后才会重新读取。
@@ -166,7 +167,7 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 
 ## 7. 热重载流程
 
-宿主对 `userData/ui-plugins/` 开 fs.watch：`src/` 或 `plugin.json` 保存后 **300ms 防抖自动重建**并热替换（无需重启应用）。构建失败 → 旧版继续生效，设置面板显示错误。**保存即见效**是设计目标，改完直接看界面。
+启用受信插件时宿主会构建源码；注册但未启用的插件不会自动构建。已启用、受信的插件保存 `src/` 或 `plugin.json` 后自动重建并热更新，无需重启。构建失败时设置面板显示错误，并在有旧产物时继续使用旧版。
 
 ## 8. 完整示例
 
@@ -176,9 +177,9 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 
 1. 按桌面会话提示的绝对路径读取本 SPEC 和同目录的 `percho-ui.d.ts`；若没有可核实的路径，请用户在当前桌面的「设置 → 外观 → UI 插件」点「打开目录」确认，勿猜测路径或用其他实例副本。
 2. 在插件根下新建 `<name>/plugin.json` 和入口源码（如 `<name>/src/index.tsx`），不要在 `_examples/` 下直接开发。
-3. 保存 → 宿主自动构建（面板若显示「构建失败」则修语法/导入问题）；
-4. **引导用户去「设置 → 外观 → UI 插件」启用**（打开总开关，再启用单个插件并确认工作台级信任，agent 无权代劳）；
-5. 用户确认替换生效后，迭代样式时直接改 `src/index.tsx` 保存即可热替换。
+3. 保存清单和源码。插件根之外的本地目录可点「注册插件」选择；宿主会复制目录，不自动启用。第三方插件可从插件菜单删除；
+4. **引导用户去「设置 → 外观 → UI 插件」启用该插件**，第三方插件首次启用时确认工作台级信任，agent 无权代劳。宿主在启用时构建，若失败按错误修正语法或导入；
+5. 用户确认替换生效后，迭代样式时直接改宿主插件目录中的 `src/index.tsx`，保存即可热更新。
 
 ## 10. Region/Contribution：往页面加挂新组件（Phase 3）
 
@@ -226,9 +227,9 @@ Slot 是「替换」，Region/Contribution 是「新增」：插件可以在宿�
 
 - `chat.corner.top-right` 与任务列表面板（TodoPanel）同角：宿主容器已预留 `pt-12` 偏移，贡献堆在面板下方；面板展开（完整列表）时可能遮挡贡献，属预期；
 - 同角多贡献纵向堆叠，顺序 = 启用先后（先启用的在上）；
-- `settings.panel` 贡献渲染为设置弹窗的独立分类（分类 id `plugin:<name>:<cid>`，标题 = `title`），随插件启停自动增删；
+- `settings.panel` 贡献渲染为设置弹窗的独立分类（分类 id `plugin:<name>:<cid>`，标题 = `title`），仍只在插件受信且启用后可用，也会出现在该插件卡片的编辑页。它与 `settings` 声明式编辑字段相互独立；
 - 排查：贡献根元素外层的宿主容器挂 `data-plugin="<name>"` 属性（插件无需自己做）；
-- **内置插件**：安装版首次启动或版本变化时，把随包插件直接导出到当前插件根下（不设 `builtin/` 子目录）；与用户插件共用扫描、构建、热重载和工作台级信任，面板标为「内置」。**直接修改导出的副本可能在下次启动刷新时被覆盖；定制请另存为新目录**（同步修改 `plugin.json` 的 `name`）。安装版手动删除后同版本不会重新导出；开发态每次启动都会同步。
+- **内置插件**：仅宿主随包目录中的插件免工作台信任确认，直接从随包源码构建到内存，不运行用户目录中的同名源码或 `dist`。旧版导出的同名副本保留但不生效；定制时复制到新目录并更改清单 `name`，作为第三方插件启用。仅随包清单可用 `defaultEnabled: true` 指定默认开启，用户手动开关优先。
 - 新 hooks（`percho-ui.d.ts` 已声明）：`useContextUsage(sessionId)` 返回 `{ tokens, contextWindow, percent }`（事件驱动刷新，token 仪表盘用）；`useQuota()` 返回 `{ windows, updatedAt, error? }`（全局额度，无 key/无订阅返回 null，turn 结束刷新 + 60s 轮询，额度圆环用）；`useLanguage()` 返回 `"zh" | "en"`（插件自有文案跟随中英）。
 - `composer.footer` 行内区域：挂在 ContextRing 旁的 flex 行内，贡献组件无 props；需要悬停交互的子树自己开 `pointer-events-auto`（Tooltip 内部已处理）。
 
@@ -238,7 +239,7 @@ Slot 是「替换」，Region/Contribution 是「新增」：插件可以在宿�
 
 ### 10.5 桌面桌宠
 
-`desktop.pet` 不在工作台中重复显示，也不回退到 `app.overlay`。每个获授权且启用的贡献对应一个不抢焦点的透明小窗；宿主管理拖拽、点击、穿透、缩放、跨屏和位置记忆。用户可在「设置 → 外观 → UI 插件」调整大小；无法可靠放置桌宠的平台会在该条目提示。
+`desktop.pet` 不在工作台中重复显示，也不回退到 `app.overlay`。每个获授权且启用的贡献对应一个不抢焦点的透明小窗；宿主管理拖拽、点击、穿透、缩放、跨屏和位置记忆。宿主会为每个受支持的桌宠自动提供大小控件；无需在 `settings` 重复声明。用户可在启用后通过「设置 → 外观 → UI 插件」的插件卡片编辑页调整大小；无法可靠放置桌宠的平台会在该条目提示。
 
 ```json
 {
@@ -309,4 +310,30 @@ export function activate() {
 纪律：
 - `activate` 抛错或缺导出 → 该插件记为加载失败（等同槽位导出缺失），不炸宿主；清理函数抛错只告警；
 - 与组件插件同一条启用/信任/热重载路径，面板中「无槽位/无贡献」即无头插件；
-- 参考实现：插件根下的 `voice-alerts/`（内置语音提醒）：全局安静检测 + `new Audio(dataUrl)` 播放，开关即插件启用开关（规范要求禁用时清理自身监听与定时器；不能撤销已经执行的代码）。
+- 参考实现：随包 `voice-alerts`（内置语音提醒）：全局安静检测 + `new Audio(dataUrl)` 播放，开关即插件启用开关（规范要求禁用时清理自身监听与定时器；不能撤销已经执行的代码）。
+
+## 12. 声明式设置：`plugin.json` 的 `settings`
+
+声明非空 `settings` 后，宿主在 UI 插件卡片的编辑页按数组顺序渲染控件。省略或填写空数组即不添加自定义字段，不影响宿主自动提供的桌面桌宠大小控件。编辑器不需要插件导出设置组件；已启用且受信时才可读写编辑值。
+
+```json
+{
+	"settings": [
+		{ "type": "range", "key": "size", "label": "大小", "min": 32, "max": 80, "step": 4, "default": 48 },
+		{ "type": "toggle", "key": "breathe", "label": "呼吸动画", "default": true },
+		{
+			"type": "select",
+			"key": "look",
+			"label": "外观",
+			"options": [{ "value": "paw", "label": "爪印" }, { "value": "star", "label": "星星" }],
+			"default": "paw"
+		}
+	]
+}
+```
+
+- 最多 64 个字段。`key` 遵循 `usePluginState` 的键规则，在插件内唯一；`pet-size.` 和 `pet-position.` 前缀为宿主保留。每项的 `label` 必须是非空字符串，`description` 为可选说明文字。
+- `range`：`min`、`max`、`step`、`default` 均为有限数值；`min < max`、`step > 0`；`max` 和 `default` 必须是从 `min` 起按 `step` 递增的可选值，且默认值在边界内。
+- `toggle`：`default` 为布尔值；`select`：`options` 有 1–64 个 `{ value, label }`，都是非空字符串，`value` 不重复，`default` 是其中一个 `value`。
+- 清单不合规则标记无效。存量状态若不符合当前字段声明，编辑器显示默认值，不会自动覆盖存量值。
+- 设置与插件组件共享同一个 `usePluginState` 键。例如组件用 `const [size] = usePluginState("size", 48)` 订阅，宿主编辑后可立即重新渲染。保持键和默认值一致，并校验读回的存量状态。`_examples/overlay-pet/` 提供完整示例。

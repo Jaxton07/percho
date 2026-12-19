@@ -83,18 +83,11 @@ async function reloadAll(): Promise<void> {
 	const retained = new Set<string>();
 	for (const name of Object.keys(useUiPluginRegistry.getState().cleanups)) {
 		const plugin = plugins.find((p) => p.name === name);
-		if (
-			config.enabled &&
-			plugin?.enabled &&
-			plugin.trusted &&
-			!plugin.invalidReason &&
-			!registeredNames.has(name)
-		)
+		if (plugin?.enabled && plugin.trusted && !plugin.invalidReason && !registeredNames.has(name))
 			retained.add(name);
 		else registeredNames.add(name);
 	}
 	for (const name of registeredNames) useUiPluginRegistry.getState().removePlugin(name);
-	if (!config.enabled) return;
 	for (const p of plugins) {
 		if (retained.has(p.name) || !p.enabled || !p.trusted || p.invalidReason || (p.buildError && !p.built))
 			continue;
@@ -113,7 +106,7 @@ async function reloadPlugin(name: string): Promise<void> {
 	await useUiPluginsStore.getState().loadAll();
 	const { config, plugins } = useUiPluginsStore.getState();
 	const p = plugins.find((x) => x.name === name);
-	if (!config.enabled || !p?.enabled || !p.trusted || p.invalidReason) {
+	if (!p?.enabled || !p.trusted || p.invalidReason) {
 		useUiPluginRegistry.getState().removePlugin(name);
 		return;
 	}
@@ -135,24 +128,19 @@ let subscribed = false;
  * 任何时刻只有一个重载操作在途。
  */
 let reloadChain: Promise<void> = Promise.resolve();
-function enqueueReload(fn: () => Promise<void>): void {
+function enqueueReload(fn: () => Promise<void>): Promise<void> {
 	reloadChain = reloadChain.then(fn, fn);
+	return reloadChain;
 }
 
-/**
- * 初始化 UI 插件加载链路（App 挂载时调用一次）：
- * 先拉真实配置（store 初始态不是磁盘配置），总开关关 → 只订阅事件；否则加载全部启用+信任+构建成功的插件。
- */
+/** 订阅更新并加载已启用且信任的插件，不用 store 初始态判断。 */
 export async function initUiPlugins(): Promise<void> {
 	if (!subscribed) {
 		subscribed = true;
 		getPi().onUiPluginsEvent((payload) => {
-			if (payload.kind === "config") enqueueReload(() => reloadAll());
-			else if (payload.kind === "changed") enqueueReload(() => reloadPlugin(payload.name));
+			if (payload.kind === "config") void enqueueReload(reloadAll);
+			else if (payload.kind === "changed") void enqueueReload(() => reloadPlugin(payload.name));
 		});
 	}
-	await useUiPluginsStore.getState().loadAll();
-	const { config } = useUiPluginsStore.getState();
-	if (!config.enabled) return;
-	await reloadAll();
+	await enqueueReload(reloadAll);
 }

@@ -40,6 +40,20 @@
 	flex-direction: column;
 }
 
+.plugin-range {
+	background:
+		linear-gradient(var(--color-ink) 0 0) left center no-repeat,
+		linear-gradient(var(--color-border-strong) 0 0) left center no-repeat;
+}
+
+.plugin-range::-webkit-slider-thumb {
+	appearance: none;
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	background: var(--color-ink);
+}
+
 .settings-dialog-toolbar {
 	position: absolute;
 	inset: 14px 15px auto auto;

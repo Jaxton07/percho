@@ -44,7 +44,6 @@ const plugin = {
 };
 let root: Root;
 let doc: Document;
-const config = { enabled: true, plugins: {}, assignments: {} };
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	resetPluginStateForTests();
@@ -57,7 +56,7 @@ beforeEach(() => {
 			innerHeight: 180,
 		}) as unknown as Window,
 	);
-	useUiPluginsStore.setState({ config, plugins: [plugin] });
+	useUiPluginsStore.setState({ plugins: [plugin] });
 	root = createRoot(document.createElement("div"));
 });
 afterEach(async () => {
@@ -119,7 +118,7 @@ it("在桌宠窗展示当前会话状态，区分轻点、拖回原点和失去�
 	expect(doc.body.textContent).toBe("working:1:rest");
 	expect(commands).toHaveBeenCalledWith({ kind: "cancel", token: "pet-test" });
 	expect(commands).toHaveBeenCalledWith({ kind: "hit", token: "pet-test", active: false });
-	await act(async () => useUiPluginsStore.setState({ config: { ...config, enabled: false } }));
+	await act(async () => useUiPluginsStore.setState({ plugins: [{ ...plugin, enabled: false }] }));
 	expect(commands).toHaveBeenLastCalledWith({ kind: "close", token: "pet-test" });
 	expect(doc.body.textContent).toBe("");
 });

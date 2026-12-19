@@ -1,4 +1,4 @@
-import { TASK_NOTIFICATION_COPY, UI_WORKBENCH_TRUST_COPY } from "@percho/shared";
+import { TASK_NOTIFICATION_COPY } from "@percho/shared";
 import type { Messages } from "./zh";
 
 /** English language pack (mirrors zh.ts shape) */
@@ -1894,28 +1894,26 @@ export const en: Messages = {
 			hidden: "Hidden",
 		},
 		uiPlugins: {
-			title: "UI Plugins",
-			masterHint: UI_WORKBENCH_TRUST_COPY.en.detail,
-			pluginCount: "{count} plugin(s)",
-			empty:
-				"No plugins yet. The plugin directory lives under ui-plugins in the user data directory (ask an agent to write one following the SPEC)",
-			agentHint:
-				"Ask percho (agent) to write a plugin per the SPEC, or drop one into the plugin directory and enable it here",
+			actions: "Actions for {name}",
+			edit: "Edit",
+			editorTitle: "Edit {name}",
+			register: "Register plugin",
+			remove: "Delete plugin",
+			registered: "Registered {name}. Enable it to start using it.",
+			registerFailed:
+				"Could not register plugin. Choose a folder with a valid plugin.json and check for a duplicate name.",
+			removeFailed: "Could not move the plugin to the trash. Check folder permissions and try again.",
+			trustHint: "Plugins can access local and remote projects and sessions. Only enable plugins you trust.",
+			enableToEdit: "Enable this plugin to adjust its settings.",
+			empty: "No plugins yet. Choose a local folder containing plugin.json to register a plugin.",
 			openDir: "Open folder",
-			enable: "Enable",
-			confirmEnable: "Enable? This plugin's code will run inside the app",
-			disable: "Disable",
 			rebuild: "Rebuild",
-			statusEnabled: "Enabled",
-			statusUntrusted: "Untrusted",
 			builtinBadge: "Built-in",
 			statusInvalid: "Invalid manifest",
 			statusBuildFailed: "Build failed",
 			statusLoadFailed: "Load failed",
-			slotsLabel: "Slots",
 			slotSubagentCard: "Subagent card",
 			slotTodoPanel: "Todo panel",
-			contributionsLabel: "Contributions",
 			regionAppBackground: "App background",
 			regionAppOverlay: "App overlay",
 			regionCornerTopLeft: "Chat top-left",
@@ -1932,8 +1930,8 @@ export const en: Messages = {
 				padding: "Pet {id}: pet.padding must be between 0 and 96.",
 				hitArea: "Pet {id}: pet.hitArea must be a simple polygon with 3–64 percentage points (0–100%).",
 			},
-			petSize: "{pet} size",
-			petSizeReset: "Restore default size",
+			petSize: "Size",
+			petSizeReset: "Reset size",
 			petUnsupported: "Desktop pets are not supported in this environment.",
 			assignmentTitle: "Slot assignment",
 			assignmentHint: "Multiple plugins declare this slot; pick which one takes effect",

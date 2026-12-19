@@ -74,6 +74,17 @@ declare module "@percho/plugin-api" {
 		"chat.todo-panel": Record<string, never>;
 	}
 
+	/** plugin.json 的可选 settings 条目（仅类型，无运行时导出）。详见 SPEC §12。 */
+	export type UiPluginSettingField = {
+		key: string;
+		label: string;
+		description?: string;
+	} & (
+		| { type: "range"; min: number; max: number; step: number; default: number }
+		| { type: "toggle"; default: boolean }
+		| { type: "select"; options: { value: string; label: string }[]; default: string }
+	);
+
 	/** desktop.pet 组件的呈现状态；位置、输入与比例由宿主管理。 */
 	export interface DesktopPetProps {
 		/** 活跃会话是否正在工作。 */
@@ -206,7 +217,8 @@ declare module "@percho/plugin-api" {
 		/**
 		 * 插件持久化状态（重启 Percho 后仍在），用法同 useState：
 		 * `const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 })`。
-		 * - 按宿主提供的插件名分区（并非安全沙箱）；主进程检查总开关以及单插件的启用和信任标记。
+		 * - 按宿主提供的插件名分区（并非安全沙箱）；只允许已启用且受信的有效插件读写。
+		 * - plugin.json 中 settings 条目的 key 与此 Hook 共享状态；组件应使用同一默认值并校验读回的旧值。
 		 * - key 以字母或数字开头、最长 64（`[A-Za-z0-9._-]`）；每个插件最多 64 个 key、整份 JSON 最多 64 KiB。
 		 * - 遵循 JSON 序列化语义；传入或返回 undefined（类型应包含 undefined）删除键，null 是值。不得存私密数据。
 		 * - renderer 按 microtask 批次提交，main 提供缓存读并按插件合并写入（300 ms）。

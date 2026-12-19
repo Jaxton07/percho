@@ -1,4 +1,4 @@
-import { useSessionsStore, useTranscriptStore } from "@percho/plugin-api";
+import { usePluginState, useSessionsStore, useTranscriptStore } from "@percho/plugin-api";
 import { memo } from "react";
 
 /**
@@ -23,16 +23,22 @@ export const Pet = memo(function Pet() {
 	const agentActive = useTranscriptStore((s) =>
 		activeSessionId ? (s.bySession[activeSessionId]?.agentActive ?? false) : false,
 	);
+	// The editor and this contribution share the keys declared in plugin.json.
+	const [size] = usePluginState<unknown>("size", 48);
+	const [breathe] = usePluginState<unknown>("breathe", true);
+	const [look] = usePluginState<unknown>("look", "paw");
+	const diameter = typeof size === "number" && size >= 32 && size <= 80 && size % 4 === 0 ? size : 48;
 	return (
 		<>
 			<style>{petCss}</style>
 			<div className="pointer-events-auto flex flex-col items-center gap-1.5">
 				<div
-					className={`flex h-12 w-12 items-center justify-center rounded-full border border-border bg-surface text-[20px] shadow-soft ${
-						agentActive ? "pet-breathe" : ""
+					style={{ width: diameter, height: diameter, fontSize: diameter * 0.42 }}
+					className={`flex items-center justify-center rounded-full border border-border bg-surface shadow-soft ${
+						agentActive && breathe !== false ? "pet-breathe" : ""
 					}`}
 				>
-					🐾
+					{look === "star" ? "⭐" : "🐾"}
 				</div>
 				<span className="rounded-full bg-surface px-2 py-0.5 text-[10px] text-ink-dim shadow-soft">
 					{agentActive ? "working…" : "idle"}

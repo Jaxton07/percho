@@ -1,5 +1,10 @@
 // @vitest-environment node
-import { type DesktopPetSpec, UI_REGIONS, type UiPluginContribution } from "@percho/shared";
+import {
+	type DesktopPetSpec,
+	UI_REGIONS,
+	type UiPluginContribution,
+	type UiPluginSettingField,
+} from "@percho/shared";
 import { describe, expect, it } from "vitest";
 import { filterContributions, validateManifest } from "./manifest";
 
@@ -91,6 +96,49 @@ describe("desktop.pet manifest", () => {
 		`${validPet.hitArea},`,
 	])("rejects malformed or degenerate hit contour: %s", (hitArea) => {
 		expect(validatePet({ ...validPet, hitArea })).toEqual({ id: "pet", field: "hitArea" });
+	});
+});
+
+describe("settings manifest", () => {
+	const range = { key: "size", label: "Size", type: "range", min: 0.2, max: 0.3, step: 0.1, default: 0.3 };
+	const toggle = { key: "animate", label: "Animate", type: "toggle", default: false };
+	const option = { value: "paw", label: "Paw" };
+	const select = { key: "style", label: "Style", type: "select", options: [option], default: "paw" };
+	const manifest = { name: "demo", perchoUi: 1, main: "src/index.tsx", headless: true };
+	const validate = (settings: unknown) =>
+		validateManifest("demo", { ...manifest, settings: settings as UiPluginSettingField[] });
+
+	it("accepts omitted, empty, and typed settings including a fractional range", () => {
+		expect(validate(undefined)).toBeNull();
+		expect(validate([])).toBeNull();
+		expect(validate([range, toggle, select])).toBeNull();
+		expect(validateManifest("demo", { ...manifest, headless: false, settings: [] })).not.toBeNull();
+	});
+
+	it.each([
+		["not an array", {}],
+		["null entry", [null]],
+		["unsupported type", [{ ...toggle, type: "text" }]],
+		["duplicate keys", [toggle, { ...range, key: toggle.key }]],
+		["invalid key", [{ ...toggle, key: "not a state key" }]],
+		["reserved size", [{ ...toggle, key: "pet-size.overlay" }]],
+		["reserved position", [{ ...toggle, key: "pet-position.overlay" }]],
+		["empty label", [{ ...toggle, label: " " }]],
+		["non-string description", [{ ...toggle, description: true }]],
+		["invalid range bounds", [{ ...range, min: 1 }]],
+		["invalid range step", [{ ...range, step: 0 }]],
+		["range without a second stop", [{ ...range, step: 1e8 }]],
+		["infinite range maximum", [{ ...range, max: Infinity }]],
+		["unaligned range maximum", [{ ...range, max: 0.35 }]],
+		["unaligned range default", [{ ...range, default: 0.25 }]],
+		["out-of-bounds range default", [{ ...range, default: 0.4 }]],
+		["non-boolean toggle default", [{ ...toggle, default: "false" }]],
+		["empty select", [{ ...select, options: [] }]],
+		["duplicate option values", [{ ...select, options: [option, option] }]],
+		["missing option label", [{ ...select, options: [{ value: "paw" }] }]],
+		["unknown select default", [{ ...select, default: "moon" }]],
+	])("rejects %s", (_name, settings) => {
+		expect(validate(settings)).toMatch(/^settings/);
 	});
 });
 

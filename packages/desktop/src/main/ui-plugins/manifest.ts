@@ -3,12 +3,15 @@ import { join } from "node:path";
 import { createLogger } from "@percho/backend";
 import {
 	type DesktopPetProblem,
+	isUiPluginSettingValue,
+	isValidUiPluginStateKey,
 	KNOWN_UI_REGIONS,
 	KNOWN_UI_SLOTS,
 	UI_PLUGIN_ANCHORS,
 	UI_REGIONS,
 	type UiPluginContribution,
 	type UiPluginManifest,
+	type UiPluginSettingField,
 } from "@percho/shared";
 
 const log = createLogger("ui-plugins");
@@ -93,7 +96,67 @@ function validatePet(c: UiPluginContribution): DesktopPetProblem | null {
 	return null;
 }
 
-/** manifest 校验（spec §5 + §16）：任一不满足 → 返回原因，插件标记 invalid 不参与加载 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNonEmptyText(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+function validateSettings(settings: unknown): string | null {
+	if (settings === undefined) return null;
+	if (!Array.isArray(settings) || settings.length > 64) return "settings 必须是数组（最多 64 个字段）";
+	const keys = new Set<string>();
+	for (const [index, field] of settings.entries()) {
+		const at = `settings[${index}]`;
+		if (!isRecord(field)) return `${at} 必须是对象`;
+		const { key, label, description, type } = field;
+		if (!isValidUiPluginStateKey(key) || key.startsWith("pet-size.") || key.startsWith("pet-position.")) {
+			return `${at}.key 非法或为宿主保留`;
+		}
+		if (keys.has(key)) return `${at}.key 重复：${key}`;
+		keys.add(key);
+		if (!isNonEmptyText(label)) return `${at}.label 必须是非空字符串`;
+		if (description !== undefined && typeof description !== "string") return `${at}.description 必须是字符串`;
+
+		if (type === "range") {
+			const { min, max, step } = field;
+			if (
+				typeof min !== "number" ||
+				!Number.isFinite(min) ||
+				typeof max !== "number" ||
+				!Number.isFinite(max) ||
+				min >= max ||
+				typeof step !== "number" ||
+				!Number.isFinite(step) ||
+				step <= 0 ||
+				!isUiPluginSettingValue({ key, label, type, min, max, step, default: min }, max)
+			) {
+				return `${at} 的 range 边界或步长非法`;
+			}
+		} else if (type === "select") {
+			if (!Array.isArray(field.options) || !field.options.length || field.options.length > 64) {
+				return `${at}.options 必须是包含 1–64 项的数组`;
+			}
+			const values = new Set<string>();
+			for (const option of field.options) {
+				if (!isRecord(option) || !isNonEmptyText(option.value) || !isNonEmptyText(option.label)) {
+					return `${at}.options 的 value 和 label 必须是非空字符串`;
+				}
+				if (values.has(option.value)) return `${at}.options 的 value 重复`;
+				values.add(option.value);
+			}
+		} else if (type !== "toggle") {
+			return `${at}.type 未知（支持 range、toggle、select）`;
+		}
+		// The discriminator and its parameters are now validated; the last check is the default.
+		if (!isUiPluginSettingValue(field as UiPluginSettingField, field.default)) return `${at}.default 非法`;
+	}
+	return null;
+}
+
+/** manifest 校验：任一不满足 → 返回原因，插件标记 invalid 不参与加载 */
 export function validateManifest(
 	dirName: string,
 	m: Partial<UiPluginManifest>,
@@ -147,7 +210,7 @@ export function validateManifest(
 			return `contribution ${c.id} 的 anchor 非法（须为九宫格枚举）`;
 		}
 	}
-	return null;
+	return validateSettings(m.settings);
 }
 
 /**

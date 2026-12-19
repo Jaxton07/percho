@@ -134,7 +134,7 @@ app.whenReady().then(async () => {
 			join(app.getPath("userData"), "lan-observer.json"),
 			join(app.getPath("userData"), "lan-audit.jsonl"),
 		);
-		uiPluginsManager = new UiPluginManager();
+		uiPluginsManager = new UiPluginManager(app.commandLine.hasSwitch("disable-ui-plugins"));
 		await uiPluginsManager.init();
 		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
