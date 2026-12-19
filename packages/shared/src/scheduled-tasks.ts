@@ -75,6 +75,7 @@ export interface ScheduleDraft {
  * Model answers and provider errors remain ordinary text. */
 export const SCHEDULE_ISSUES = [
 	"replaced",
+	"directoryChanged",
 	"directoryMissing",
 	"identityChanged",
 	"unsupportedLevel",

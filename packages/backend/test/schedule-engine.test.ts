@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	MEMORY_PLAN_ID,
@@ -379,7 +380,7 @@ test("change proposals reject extra fields, invalid patches and built-in plans",
 	expect(task.snapshot().proposals).toHaveLength(1);
 });
 
-test("confirming an update revalidates model and stored directory; a failed update leaves the draft pending", async () => {
+test("confirming an update revalidates model and project path, not the old directory inode", async () => {
 	const validate = vi.fn(async () => {});
 	const task = engine({ validate });
 	await task.start();
@@ -390,11 +391,18 @@ test("confirming an update revalidates model and stored directory; a failed upda
 	const confirm = { action: "confirmChange", proposalId: p.id } as const;
 	validate.mockRejectedValueOnce(new Error("model unavailable"));
 	await expect(task.command(confirm)).rejects.toThrow("model unavailable");
-	renameSync(cwd, join(dir, "old-project"));
-	mkdirSync(cwd);
-	await expect(task.command(confirm)).rejects.toThrow("SCHEDULE:replaced");
+	const moved = join(dir, "old-project");
+	renameSync(cwd, moved);
+	symlinkSync(moved, cwd, "junction");
+	await expect(task.command(confirm)).rejects.toThrow("SCHEDULE:directoryChanged");
 	expect(task.plan(plan.id)).toEqual(plan);
 	expect(task.snapshot().proposals).toHaveLength(1);
+
+	rmSync(cwd);
+	mkdirSync(cwd);
+	await task.command(confirm);
+	expect(task.plan(plan.id).prompt).toBe("New prompt");
+	expect(task.snapshot().proposals).toHaveLength(0);
 });
 
 test("only one scheduler can own a root, and stopping releases it", async () => {
@@ -600,22 +608,129 @@ test("archiving a fixed target pauses its plans, not an independent fresh plan o
 	expect(task.snapshot().runs).toMatchObject([{ status: "done" }, { status: "done" }]);
 });
 
-test("replacing the project at the same path pauses the task instead of dispatching into the replacement", async () => {
+test.each(["dedicated", "memory"] as const)(
+	"a %s task still runs on time after restart with a same-path directory replacement",
+	async (mode) => {
+		const task = engine();
+		await task.start();
+		if (mode === "memory") await task.syncMemory(cwd, true);
+		else await task.command({ action: "save", draft: draft({ mode }) });
+		const [plan] = task.snapshot().plans;
+		await task.stop();
+		renameSync(cwd, join(dir, "original"));
+		mkdirSync(cwd);
+
+		const reopened = engine();
+		await reopened.start();
+		expect(reopened.plan(plan.id)).toEqual(plan);
+		assert(plan.nextAt !== undefined);
+		now = plan.nextAt;
+		await reopened.resume();
+		await expect.poll(() => sent.length).toBe(1);
+		expect(sent[0]).toMatchObject([
+			{ id: plan.id, cwd },
+			{ trigger: "scheduled", dueAt: now },
+		]);
+	},
+);
+
+test.each(["directoryChanged", "directoryMissing"] as const)(
+	"a task does not dispatch when its project path is %s",
+	async (issue) => {
+		const task = engine();
+		await task.start();
+		const {
+			plans: [plan],
+		} = await task.command({ action: "save", draft: draft() });
+		const moved = join(dir, "original");
+		renameSync(cwd, moved);
+		if (issue === "directoryChanged") symlinkSync(moved, cwd, "junction");
+		await task.command({ action: "run", planId: plan.id });
+		expect(sent).toEqual([]);
+		expect(task.plan(plan.id)).toMatchObject({ status: "paused", problem: `SCHEDULE:${issue}` });
+		expect(task.snapshot().runs[0]).toMatchObject({ status: "failed", summary: `SCHEDULE:${issue}` });
+	},
+);
+
+test("startup clears the obsolete directory pause for a matching path without rerunning missed slots", async () => {
 	const task = engine();
+	await task.start();
+	await task.syncMemory(cwd, true);
+	const {
+		plans: [memory, manual],
+	} = await task.command({ action: "save", draft: draft() });
+	await task.command({ action: "pause", planId: manual.id });
+	const manualPause = task.plan(manual.id);
+	assert(memory.nextAt !== undefined);
+	now = memory.nextAt;
+	await task.resume();
+	await expect.poll(() => sent.length).toBe(1);
+	await task.patchRun(sent[0][1].id, { status: "done" });
+	const history = task.snapshot().runs;
+	await task.pauseForPlan(MEMORY_PLAN_ID, "SCHEDULE:replaced");
+	await task.stop();
+	renameSync(cwd, join(dir, "original"));
+	mkdirSync(cwd);
+	const day = 24 * 60 * 60_000;
+	now += 2 * day + 60_000;
+
+	const reopened = engine();
+	await reopened.start();
+	expect(reopened.plan(MEMORY_PLAN_ID)).toMatchObject({
+		status: "active",
+		nextAt: memory.nextAt + 3 * day,
+	});
+	expect(reopened.plan(MEMORY_PLAN_ID).problem).toBeUndefined();
+	expect(reopened.plan(manual.id)).toEqual(manualPause);
+	expect(reopened.snapshot().runs).toEqual(history);
+	expect(sent).toHaveLength(1);
+});
+
+test("startup does not resume a paused plan after a failed legacy manual run", async () => {
+	const validate = vi.fn(async () => {});
+	const task = engine({ validate });
 	await task.start();
 	const {
 		plans: [plan],
 	} = await task.command({ action: "save", draft: draft() });
-	renameSync(cwd, join(dir, "original"));
-	mkdirSync(cwd);
+	await task.command({ action: "pause", planId: plan.id });
+	validate.mockRejectedValueOnce(new Error("SCHEDULE:replaced"));
 	await task.command({ action: "run", planId: plan.id });
-	expect(sent).toEqual([]);
-	expect(task.snapshot().plans[0]).toMatchObject({
-		status: "paused",
-		problem: expect.stringContaining("replaced"),
-	});
-	expect(task.snapshot().runs[0]).toMatchObject({ status: "failed" });
+	await task.stop();
+
+	const reopened = engine();
+	await reopened.start();
+	expect(reopened.plan(plan.id).status).toBe("paused");
+	await reopened.command({ action: "resume", planId: plan.id });
+	expect(reopened.plan(plan.id).status).toBe("active");
+	expect(sent).toHaveLength(0);
 });
+
+test.each(["directoryChanged", "trustRequired"] as const)(
+	"startup keeps a legacy directory pause blocked when revalidation finds %s",
+	async (issue) => {
+		const task = engine();
+		await task.start();
+		const {
+			plans: [plan],
+		} = await task.command({ action: "save", draft: draft() });
+		await task.pauseForPlan(plan.id, "SCHEDULE:replaced");
+		await task.stop();
+		if (issue === "directoryChanged") {
+			const moved = join(dir, "original");
+			renameSync(cwd, moved);
+			symlinkSync(moved, cwd, "junction");
+		}
+		const reopened = engine({
+			validate: async () => {
+				throw new Error("SCHEDULE:trustRequired");
+			},
+		});
+		await reopened.start();
+		expect(reopened.plan(plan.id)).toMatchObject({ status: "paused", problem: `SCHEDULE:${issue}` });
+		expect(sent).toHaveLength(0);
+	},
+);
 
 test("an awake engine dispatches at the timer deadline without a command or power event", async () => {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

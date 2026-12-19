@@ -287,6 +287,7 @@ export const zh = {
 		next: "下次：{when}",
 		needsAttention: "需处理",
 		replaced: "项目目录已被替换。",
+		directoryChanged: "项目目录不再指向任务保存时的路径。",
 		directoryMissing: "项目目录不存在或无法访问。",
 		identityChanged: "会话或所属项目已变更。",
 		unsupportedLevel: "所选模型不支持这个推理强度。",

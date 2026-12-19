@@ -297,6 +297,7 @@ export const en: Messages = {
 		next: "Next: {when}",
 		needsAttention: "Needs attention",
 		replaced: "The project directory was replaced.",
+		directoryChanged: "The project directory no longer resolves to the path saved for this task.",
 		directoryMissing: "The project directory is unavailable.",
 		identityChanged: "The chat or its project has changed.",
 		unsupportedLevel: "This model does not support the selected reasoning level.",
