@@ -487,7 +487,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			await rm(outDir, { recursive: true, force: true });
 		}
 	});
-	it("ships the two built-in desktop pets and a working new example without replacing the overlay example", async () => {
+	it("ships the built-in desktop pets and a working desktop example without replacing the overlay example", async () => {
 		const root = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
 		const overlay = await readManifest(join(root, "examples", "overlay-pet"));
 		expect(filterContributions(overlay?.contributions)).toMatchObject([{ region: UI_REGIONS.AppOverlay }]);
@@ -498,6 +498,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			for (const [area, id] of [
 				["builtin", "ds-whale-maid"],
 				["builtin", "ds-whale-maid-q"],
+				["builtin", "eva-asuka"],
 				["examples", "desktop-pet"],
 			] as const) {
 				const plugin = join(root, area, id);
@@ -518,6 +519,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 							clickCount: number;
 							velocityX: number;
 							reducedMotion: boolean;
+							activity?: "thinking" | "waiting" | "retrying" | "done" | "error";
 						}>
 					>,
 				};
@@ -540,15 +542,34 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 				const working = renderToStaticMarkup(React.createElement(Pet, { ...props, working: true }));
 				expect(idle).toContain('role="img"');
 				expect(working).not.toBe(idle);
-				if (id === "ds-whale-maid") {
+				if (id === "eva-asuka") {
+					expect(idle).toContain('data-pose="salute"');
+					expect(working).toContain('data-pose="pilot"');
+					const states = {
+						thinking: "think",
+						waiting: "wait",
+						retrying: "headset",
+						done: "victory",
+						error: "angry",
+					};
+					for (const activity of Object.keys(states) as (keyof typeof states)[]) {
+						const html = renderToStaticMarkup(
+							React.createElement(Pet, { ...props, working: false, activity }),
+						);
+						expect(html).toContain(`data-pose="${states[activity]}"`);
+					}
+				}
+				if (id === "ds-whale-maid" || id === "eva-asuka") {
 					const still = renderToStaticMarkup(
 						React.createElement(Pet, { ...props, working: false, reducedMotion: true }),
 					);
 					const lifted = renderToStaticMarkup(
 						React.createElement(Pet, { ...props, working: true, dragging: true }),
 					);
-					expect(idle).toContain('data-pose="wave"');
-					expect(working).toContain('data-pose="type"');
+					if (id === "ds-whale-maid") {
+						expect(idle).toContain('data-pose="wave"');
+						expect(working).toContain('data-pose="type"');
+					}
 					expect(still).toContain('data-pose="idle"');
 					expect(still).toContain('data-still="true"');
 					expect(still).not.toContain('class="particles"');

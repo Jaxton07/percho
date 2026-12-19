@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../api", () => ({ getPi: () => api }));
 
 import { initUiPlugins } from "./loader";
+import { useUiPluginRegistry } from "./registry";
 
 it("without a master switch, startup and reload read code only for enabled, trusted plugins", async () => {
 	const active: UiPluginInfo = {
@@ -41,6 +42,40 @@ it("without a master switch, startup and reload read code only for enabled, trus
 			expect(api.uiPluginsReadCode.mock.calls).toEqual([[{ name: active.name }], [{ name: disabled.name }]]),
 		);
 	} finally {
+		warn.mockRestore();
+	}
+});
+
+it("启用其他插件时保留已挂载的内置桌宠，停用时正常移除", async () => {
+	const pet = {
+		name: "eva-asuka",
+		builtin: true,
+		enabled: true,
+		trusted: true,
+		built: true,
+		perchoUi: 1,
+		main: "src/index.tsx",
+		slots: {},
+		contributions: [{ id: "pet", region: "desktop.pet", export: "Pet" }],
+	};
+	const registry = useUiPluginRegistry.getState();
+	registry.applyPlugin(pet, { Pet: () => null }, []);
+	const current = () =>
+		useUiPluginRegistry.getState().contributions["desktop.pet"]?.find((c) => c.pluginName === pet.name);
+	const before = current();
+	expect(before).toBeDefined();
+	api.uiPluginsReadCode.mockClear();
+	api.uiPluginsList.mockResolvedValue([pet, { ...pet, name: "other" }]);
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		await initUiPlugins();
+		expect(api.uiPluginsReadCode.mock.calls).toEqual([[{ name: "other" }]]);
+		expect(current()).toBe(before);
+		api.uiPluginsList.mockResolvedValue([{ ...pet, enabled: false }]);
+		await initUiPlugins();
+		expect(current()).toBeUndefined();
+	} finally {
+		registry.removePlugin(pet.name);
 		warn.mockRestore();
 	}
 });

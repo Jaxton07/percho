@@ -1,5 +1,6 @@
 import {
 	KNOWN_UI_SLOTS,
+	UI_REGIONS,
 	type UiPluginInfo,
 	type UiPluginManifest,
 	type UiPluginsConfig,
@@ -64,7 +65,7 @@ async function loadPluginCode(
 	}
 }
 
-/** 卸载全部 override 后重新加载所有启用插件（config 事件的全量对齐，简单粗暴不错序） */
+/** 重新对齐启用状态与槽位指派，保留无需重挂的插件。 */
 async function reloadAll(): Promise<void> {
 	const store = useUiPluginsStore.getState();
 	await store.loadAll();
@@ -81,13 +82,30 @@ async function reloadAll(): Promise<void> {
 		for (const c of registeredContributions[region] ?? []) registeredNames.add(c.pluginName);
 	}
 	const retained = new Set<string>();
+	// 纯内置桌宠不参与槽位竞争。保留窗口，让新桌宠选位时能避开它，也不打断互动。
+	// 显式重建仍由 changed 事件走 reloadPlugin。
+	for (const plugin of plugins) {
+		if (
+			plugin.builtin &&
+			plugin.enabled &&
+			plugin.trusted &&
+			!plugin.invalidReason &&
+			registeredNames.has(plugin.name) &&
+			!plugin.headless &&
+			!Object.keys(plugin.slots).length &&
+			plugin.contributions.length &&
+			plugin.contributions.every((c) => c.region === UI_REGIONS.DesktopPet)
+		)
+			retained.add(plugin.name);
+	}
 	for (const name of Object.keys(useUiPluginRegistry.getState().cleanups)) {
 		const plugin = plugins.find((p) => p.name === name);
 		if (plugin?.enabled && plugin.trusted && !plugin.invalidReason && !registeredNames.has(name))
 			retained.add(name);
 		else registeredNames.add(name);
 	}
-	for (const name of registeredNames) useUiPluginRegistry.getState().removePlugin(name);
+	for (const name of registeredNames)
+		if (!retained.has(name)) useUiPluginRegistry.getState().removePlugin(name);
 	for (const p of plugins) {
 		if (retained.has(p.name) || !p.enabled || !p.trusted || p.invalidReason || (p.buildError && !p.built))
 			continue;
