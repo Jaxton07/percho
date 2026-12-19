@@ -28,9 +28,17 @@
 	border-radius: 14px;
 	background: var(--color-surface);
 }
-.scheduled-card:focus {
-	outline: 2px solid var(--color-accent);
-	outline-offset: 2px;
+.scheduled-card .scheduled-icon[data-saved] .schedule-success-mark {
+	animation: scheduled-card-saved 740ms linear both;
+}
+@keyframes scheduled-card-saved {
+	0%,
+	81% {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
 }
 .scheduled-icon,
 .scheduled-add,

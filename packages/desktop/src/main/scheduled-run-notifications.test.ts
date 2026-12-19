@@ -114,6 +114,14 @@ it("shows just the scheduled result for a shared chat turn, then delivers that e
 	});
 });
 
+it("notifies in the background with the exact unreported outcome, only if enabled for the task", async () => {
+	await publish("unreported", () => false);
+	expect(desktop.show).not.toHaveBeenCalled();
+
+	await publish("unreported");
+	expect(desktop.show).toHaveBeenCalledExactlyOnceWith("Replied · Result not reported", expect.any(Function));
+});
+
 it("still notifies for an independent manual answer later in the same busy interval", async () => {
 	const sessionId = "human-follow-up";
 	const events = [

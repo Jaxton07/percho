@@ -239,7 +239,7 @@ test("chat can query saved plans without exposing instructions in the list or ch
 test("chat changes stay pending until desktop confirmation and keep the original plan identity", async () => {
 	const plan = await create();
 	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
-	const patch = { rule: { type: "weekly", days: [5], time: "16:00" } };
+	const patch = { rule: { type: "weekly", days: [5], time: "16:00" }, requireResult: true };
 	const update = await scheduleTool(sessionId, { action: "update", planId: plan.id, patch });
 	expect(update).toMatchObject({
 		status: "pending_confirmation",
@@ -251,7 +251,7 @@ test("chat changes stay pending until desktop confirmation and keep the original
 		command: { action: "confirmChange", proposalId: update.proposalId },
 	});
 	expect(confirmed.plans).toEqual([
-		expect.objectContaining({ id: plan.id, prompt: plan.prompt, rule: patch.rule }),
+		expect.objectContaining({ id: plan.id, prompt: plan.prompt, rule: patch.rule, requireResult: true }),
 	]);
 	for (const [action, status] of [
 		["pause", "paused"],
@@ -788,14 +788,104 @@ test("only the active scheduled request receives reporting instructions and its 
 	);
 });
 
-test.each([false, true])(
-	"a verified inability is not a successful bad-news report (Code Mode only: %s)",
-	async (only) => {
+test("a check that only replies about a missing file is not recorded as complete", async () => {
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const result = await scheduleTool(sessionId, {
+		action: "create",
+		prompt: "文件不存在就报告本次检查无法完成。",
+		requireResult: true,
+		rule: { type: "interval", minutes: 10 },
+	});
+	expect(result).toMatchObject({ status: "pending_confirmation" });
+	const before = await api.getSchedule();
+	expect(before.plans).toEqual([]);
+	const [proposal] = before.proposals;
+	expect(proposal.draft.requireResult).toBe(true);
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({
+		command: {
+			action: "save",
+			proposalId: proposal.id,
+			draft: { ...proposal.draft, settings: draft.settings },
+		},
+	});
+	fake.stream.mockImplementationOnce(() => reply([{ type: "text", text: "文件不存在，本次检查无法完成。" }]));
+	await run(plan.id);
+	await wait(async () =>
+		expect((await api.getSchedule()).runs[0]).toMatchObject({
+			status: "unreported",
+			summary: "文件不存在，本次检查无法完成。",
+		}),
+	);
+	const { plans } = await api.getSchedule();
+	expect(plans[0]).toMatchObject({ status: "active", nextAt: plan.nextAt });
+});
+
+test("a check can record that it finished with bad news, but only for its admitted run", async () => {
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({ command: { action: "save", draft: { ...draft, requireResult: true } } });
+	invoke("report_schedule_success", { planId: plan.id, runId: "not-this-run" });
+	fake.stream.mockImplementationOnce(async () => {
+		const {
+			runs: [active],
+		} = await api.getSchedule();
+		return reply([
+			{
+				type: "toolCall",
+				name: "report_schedule_success",
+				id: "valid-success",
+				arguments: { planId: plan.id, runId: active.id },
+			},
+		]);
+	});
+	fake.stream.mockImplementationOnce(() =>
+		reply([{ type: "text", text: "CI is red, and I retrieved the status." }]),
+	);
+	await run(plan.id);
+	await wait(async () =>
+		expect((await api.getSchedule()).runs[0]).toMatchObject({
+			status: "done",
+			summary: "CI is red, and I retrieved the status.",
+		}),
+	);
+	const [first, second] = fake.stream.mock.calls;
+	expect(getCurrentTools(first[1].messages).map(({ name }) => name)).toContain("report_schedule_success");
+	expect(second[1].messages).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				role: "toolResult",
+				toolName: "report_schedule_success",
+				isError: true,
+			}),
+		]),
+	);
+	const {
+		runs: [finished],
+	} = await api.getSchedule();
+	assert(finished.session);
+	await api.prompt({ sessionId: finished.session.sessionId, text: "What happened?" });
+	await wait(() => expect(fake.stream).toHaveBeenCalledTimes(4));
+	expect(getCurrentTools(fake.stream.mock.calls[3][1].messages).map(({ name }) => name)).not.toContain(
+		"report_schedule_success",
+	);
+});
+
+test.each([
+	[false, false],
+	[false, true],
+	[true, true],
+])(
+	"an explicit failure is recorded (Code Mode only: %s; result required: %s)",
+	async (only, requireResult) => {
 		if (only) {
 			await api.setCodemodeEnabled({ enabled: true });
 			await api.setCodemodeOnly({ only: true });
 		}
-		const plan = await create();
+		const {
+			plans: [plan],
+		} = await api.scheduleCommand({ command: { action: "save", draft: { ...draft, requireResult } } });
 		invoke("report_schedule_failure", { planId: plan.id, reason: "Unable to access CI" });
 		fake.stream.mockImplementationOnce(() =>
 			reply([{ type: "text", text: "No access to CI, please reconnect." }]),
@@ -815,6 +905,7 @@ test.each([false, true])(
 			getCurrentTools(fake.stream.mock.calls[index]?.[1].messages).map(({ name }) => name);
 		expect(tools(0)).toContain("report_schedule_failure");
 		expect(tools(1)).toContain("report_schedule_failure");
+		expect(tools(0).includes("report_schedule_success")).toBe(requireResult);
 		if (only) expect(tools(0)).toContain("codemode");
 		const persisted = readFileSync(runSession.sessionFile, "utf8");
 		expect(persisted).toContain('"toolName":"report_schedule_failure"');

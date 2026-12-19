@@ -59,6 +59,8 @@ export interface ScheduleSession {
 export interface ScheduleDraft {
 	name?: string;
 	prompt: string;
+	/** The check must explicitly report its result; a reply alone is not completion. */
+	requireResult?: boolean;
 	/** Explicitly confirmed condition for a scheduled run to end this plan. */
 	stopCondition?: string;
 	cwd: string;
@@ -119,6 +121,7 @@ export type ScheduleRunStatus =
 	| "running"
 	| "approval"
 	| "done"
+	| "unreported"
 	| "failed"
 	| "missed"
 	| "stopped"
@@ -128,6 +131,8 @@ export interface ScheduleRun {
 	planId: string;
 	version: number;
 	trigger: "scheduled" | "manual";
+	/** Claimed with the plan; later edits do not change this run's result contract. */
+	requireResult?: true;
 	dueAt: number;
 	startedAt?: number;
 	endedAt?: number;
@@ -140,7 +145,10 @@ export interface ScheduleRun {
 	summary?: string;
 }
 export type ScheduleChange =
-	| { action: "update"; patch: Partial<Pick<ScheduleDraft, "name" | "prompt" | "rule" | "timeZone">> }
+	| {
+			action: "update";
+			patch: Partial<Pick<ScheduleDraft, "name" | "prompt" | "rule" | "timeZone" | "requireResult">>;
+	  }
 	| { action: "pause" | "resume" | "end" };
 
 const time = input.id;
@@ -160,6 +168,7 @@ const changeInput = input.union<ScheduleChange>(
 			prompt: input.optional(input.id),
 			timeZone: input.optional(input.id),
 			rule: input.optional(changeRule),
+			requireResult: input.optional(input.boolean),
 		}),
 	}),
 	input.object({ action: input.oneOf("pause", "resume", "end") }),

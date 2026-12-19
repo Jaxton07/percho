@@ -22,9 +22,16 @@ export function ScheduleChangeReview({
 	const { reviewTiming, formatTime } = useRuleCopy();
 	const copy = changeCopy[intent.action];
 	const showNext = (intent.action === "update" || intent.action === "resume") && previewNextAt !== undefined;
+	const reportingChanged = Boolean(draft.requireResult) !== Boolean(before.requireResult);
 	const differences: { label: MessageKey; previous: string; proposed: string }[] = [];
 	if (intent.action === "update") {
 		const { patch } = intent;
+		if (reportingChanged)
+			differences.push({
+				label: "scheduleForm.resultReporting",
+				previous: t(before.requireResult ? "scheduleForm.resultRequired" : "scheduleForm.resultNotRequired"),
+				proposed: t(draft.requireResult ? "scheduleForm.resultRequired" : "scheduleForm.resultNotRequired"),
+			});
 		if (patch.name !== undefined && draft.name !== before.name)
 			differences.push({
 				label: "scheduleForm.name",
@@ -91,6 +98,9 @@ export function ScheduleChangeReview({
 				</dl>
 			) : (
 				<p className="sf-hint sf-change-target">{t("scheduleForm.noVisibleChanges")}</p>
+			)}
+			{reportingChanged && draft.requireResult && (
+				<p className="sf-change-impact">{t("scheduleForm.resultReportingNote")}</p>
 			)}
 			{showNext && (
 				<p className="sf-change-impact">

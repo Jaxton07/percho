@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 
 async function fixture(
-	mode: "normal" | "damaged" | "ambiguous" | "withdrawn" | "truncated-answer" = "normal",
+	mode: "normal" | "damaged" | "ambiguous" | "withdrawn" | "truncated-answer" | "check-results" = "normal",
 ) {
 	dir = scheduleInstance();
 	const root = join(dir, "agent");
@@ -76,6 +76,7 @@ async function fixture(
 		rule: { type: "daily", time: "09:00" },
 		timeZone: "UTC",
 		notify: true,
+		...(mode === "check-results" && { requireResult: true }),
 	};
 	const runs = ["a", "b"].map((id) => ({
 		id,
@@ -84,6 +85,7 @@ async function fixture(
 		trigger: "manual",
 		dueAt: when,
 		status: "running",
+		...(mode === "check-results" && { requireResult: true }),
 		session,
 		entryId: id,
 	}));
@@ -114,16 +116,57 @@ async function fixture(
 		...(mode === "truncated-answer"
 			? [entry("human", "retry", { type: "message", message: { role: "user", timestamp: when + 1 } })]
 			: []),
-		entry("answer", mode === "withdrawn" ? "edit" : mode === "truncated-answer" ? "human" : "retry", {
-			type: "message",
-			message: {
-				role: "assistant",
-				provider: "fixture",
-				model: "answer",
-				stopReason: "stop",
-				content: [{ type: "text", text: "  first \n reply  " }],
+		...(mode === "check-results"
+			? [
+					entry("report-call", "retry", {
+						type: "message",
+						message: {
+							role: "assistant",
+							provider: "fixture",
+							model: "answer",
+							stopReason: "stop",
+							content: [
+								{
+									type: "toolCall",
+									id: "completion",
+									name: "report_schedule_success",
+									arguments: { planId: plan.id, runId: "a" },
+								},
+							],
+						},
+					}),
+					entry("report", "report-call", {
+						type: "message",
+						message: {
+							role: "toolResult",
+							toolCallId: "completion",
+							toolName: "report_schedule_success",
+							isError: false,
+							details: { planId: plan.id, runId: "a" },
+						},
+					}),
+				]
+			: []),
+		entry(
+			"answer",
+			mode === "withdrawn"
+				? "edit"
+				: mode === "truncated-answer"
+					? "human"
+					: mode === "check-results"
+						? "report"
+						: "retry",
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					provider: "fixture",
+					model: "answer",
+					stopReason: "stop",
+					content: [{ type: "text", text: "  first \n reply  " }],
+				},
 			},
-		}),
+		),
 		entry("other", "answer", { type: "thinking_level_change", thinkingLevel: "low" }),
 		...(mode === "ambiguous" ? [entry("fork", "b", { type: "label" })] : []),
 		entry("leaf", "before", { type: "model_change", provider: "fixture", modelId: "latest" }),
@@ -165,6 +208,15 @@ test("restart scans a large chat once for two runs and selects settings from the
 	expect(reads.whole).toBe(0);
 	// One startup replay scan, one independent cold settings scan after startup.
 	expect(reads.stream).toBe(2);
+});
+
+test("restart keeps the report with the exact run and does not complete the unreported check", async () => {
+	const { plans, runs } = await fixture("check-results");
+	expect(runs.map(({ id, status, summary }) => ({ id, status, summary }))).toEqual([
+		{ id: "a", status: "done", summary: "first reply" },
+		{ id: "b", status: "unreported", summary: "first reply" },
+	]);
+	expect(plans[0]?.problem).toBeUndefined();
 });
 
 test("a truncated transcript cannot prove completion or settings", async () => {

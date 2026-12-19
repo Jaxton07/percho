@@ -41,7 +41,8 @@ const publish = (...proposals: ScheduleProposal[]) =>
 	act(() => useScheduledTasksStore.setState({ ready: true, snapshot: { ...EMPTY_SCHEDULE, proposals } }));
 const activeChat = (id: string) => act(() => useSessionsStore.setState({ activeSessionId: id }));
 const dialog = () => document.querySelector<HTMLDialogElement>("dialog.sf-dialog[open]");
-const pill = () => document.querySelector<HTMLButtonElement>(".schedule-proposal-pill");
+const pill = () => document.querySelector<HTMLButtonElement>("button.schedule-proposal-pill");
+const confirmedPill = () => host.querySelector(".schedule-proposal-pill:has(.schedule-success-mark)");
 const initialSchedule = useScheduledTasksStore.getState();
 const initialSession = useSessionsStore.getState().activeSessionId;
 let host: HTMLElement;
@@ -62,7 +63,14 @@ function mount() {
 	act(() =>
 		root.render(
 			<StrictMode>
-				<ScheduledWorkspace>{(aboveInput) => <>{aboveInput}</>}</ScheduledWorkspace>
+				<ScheduledWorkspace>
+					{(aboveInput) => (
+						<>
+							{aboveInput}
+							<div data-composer-surface="" />
+						</>
+					)}
+				</ScheduledWorkspace>
 			</StrictMode>,
 		),
 	);
@@ -94,6 +102,7 @@ afterEach(() => {
 	if (animationDescriptor)
 		Object.defineProperty(HTMLButtonElement.prototype, "getAnimations", animationDescriptor);
 	else Reflect.deleteProperty(HTMLButtonElement.prototype, "getAnimations");
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -154,11 +163,47 @@ it.each([
 		command: expect.objectContaining({ action, proposalId: proposal.id }),
 	});
 	expect(dialog()).toBeNull();
+	expect(confirmedPill()).toBeNull();
 	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(1);
 	expect(pill()?.textContent).toContain(other.id);
 });
 
-it("links a successful save to its exact plan even when a newer refresh wins the snapshot race", async () => {
+it("keeps the confirmed capsule in place, shows a check, then retracts it without removing other drafts", async () => {
+	vi.useFakeTimers();
+	mount();
+	publish();
+	const other = draft("Other draft");
+	const proposal = draft("Morning brief");
+	proposal.draft.mode = "wake";
+	// Only the first new pill auto-opens. Open the draft in the second slot manually.
+	publish(other, proposal);
+	act(() => dialog()?.dispatchEvent(new Event("cancel", { cancelable: true })));
+	const pending = [...host.querySelectorAll<HTMLButtonElement>("button.schedule-proposal-pill")];
+	const label = pending[1]?.textContent;
+	act(() => pending[1]?.click());
+	const confirm = dialog()?.querySelector<HTMLButtonElement>("button[type=submit]");
+	assert(confirm);
+	const plan = planFor(proposal.draft, "created-plan");
+	scheduleCommand.mockResolvedValueOnce({
+		...EMPTY_SCHEDULE,
+		plans: [plan],
+		proposals: [other],
+		applied: { proposalId: proposal.id, planId: plan.id },
+	});
+	await act(async () => confirm.click());
+
+	expect(dialog()).toBeNull();
+	const receipt = confirmedPill();
+	expect(receipt).toBe(pending[1]);
+	expect([...host.querySelectorAll(".schedule-proposal-pill")]).toEqual(pending);
+	expect(receipt?.textContent).toBe(label);
+	expect(host.querySelector('[role="status"]')?.textContent).toBe("Task enabled · Morning brief");
+	act(() => vi.advanceTimersByTime(600));
+	expect(confirmedPill()).toBeNull();
+	expect(pill()).toBe(pending[0]);
+});
+
+it("holds the original capsule when a schedule refresh arrives ahead of the successful save receipt", async () => {
 	mount();
 	publish();
 	const proposal = draft("Morning brief");
@@ -177,50 +222,37 @@ it("links a successful save to its exact plan even when a newer refresh wins the
 		}),
 	);
 	publish(proposal);
+	const original = pill();
 	const confirm = dialog()?.querySelector<HTMLButtonElement>("button[type=submit]");
-	assert(confirm);
+	assert(confirm && original);
 	await act(async () => confirm.click());
-	expect(host.textContent).not.toContain("Task enabled");
+	expect(confirmedPill()).toBeNull();
 	const newerProjection = { ...after, plans: [other] };
-	getSchedule
-		.mockResolvedValueOnce(newerProjection)
-		.mockRejectedValueOnce(new Error("refresh unavailable"))
-		.mockResolvedValueOnce(after);
+	getSchedule.mockResolvedValueOnce(newerProjection);
 	await act(async () => refreshScheduledTasks());
+	expect(pill()).toBe(original);
+	expect(dialog()).not.toBeNull();
 	await act(async () => finish({ ...after, applied: { proposalId: proposal.id, planId: created.id } }));
 	expect(useScheduledTasksStore.getState().snapshot).toBe(newerProjection);
 	expect(dialog()).toBeNull();
-	expect(pill()).toBeNull();
-	expect(host.querySelector('[role="status"]')?.textContent).toContain("Task enabled · Saved morning brief");
-	const when = new Intl.DateTimeFormat("en", {
-		timeZone: "UTC",
-		dateStyle: "medium",
-		timeStyle: "short",
-	}).format(created.nextAt);
-	expect(host.querySelector('[role="status"]')?.textContent).toContain(`Next run: ${when}`);
+	expect(confirmedPill()).toBe(original);
+	expect(original.textContent).toContain("Morning brief");
+	expect(original.textContent).not.toContain("Saved morning brief");
+	expect(host.querySelector('[role="status"]')?.textContent).toBe("Task enabled · Saved morning brief");
 	expect(useScheduledTasksStore.getState().destination).toBeNull();
-	const view = [...host.querySelectorAll("button")].find((button) => button.textContent === "View task");
-	assert(view);
-	const sessions = useSessionsStore.getState().sessions;
-	const log = vi.spyOn(console, "error").mockImplementationOnce(() => {});
-	await act(async () => view.click());
-	log.mockRestore();
-	expect(useScheduledTasksStore.getState().destination).toBeNull();
-	expect(view.isConnected).toBe(true);
-	await act(async () => view.click());
-	expect(getSchedule).toHaveBeenCalledTimes(3);
-	expect(view.isConnected).toBe(false);
-	expect(useScheduledTasksStore.getState().destination).toEqual({ page: "plans", focusPlanId: created.id });
-	expect(document.activeElement?.textContent).toContain("Daily · 09:00");
-	expect(document.activeElement?.textContent).not.toContain("Daily · 10:00");
-	expect(useSessionsStore.getState().sessions).toBe(sessions);
-	expect(useSessionsStore.getState().activeSessionId).toBe("chat");
 });
 
-it("reviews exact update values without an edit path, and preserves the draft after command failure", async () => {
+it.each([
+	[true, "Not required", "Required"],
+	[false, "Required", "Not required"],
+])("reviews exact changes and keeps the draft on error (%s)", async (requireResult, previous, proposed) => {
 	const proposal = draft("update-proposal");
-	const before = planFor({ ...proposal.draft, name: "Morning brief" }, "existing-task");
+	const before = planFor(
+		{ ...proposal.draft, name: "Morning brief", requireResult: !requireResult },
+		"existing-task",
+	);
 	const patch = {
+		requireResult,
 		name: "Afternoon brief",
 		prompt: "Summarize the afternoon results",
 		rule: { type: "weekly" as const, days: [1, 3], time: "14:30" },
@@ -243,11 +275,14 @@ it("reviews exact update values without an edit path, and preserves the draft af
 		other,
 	);
 	const review = dialog();
-	assert(review);
-	expect(pill()?.textContent).toContain("Task change draft · Morning brief");
+	const original = pill();
+	assert(review && original);
+	expect(original.textContent).toContain("Task change draft · Morning brief");
 	expect(review.textContent).toContain("Review scheduled task change");
 	expect(review.textContent).toContain("/fixture");
 	const differences = review.querySelector(".sf-change-differences")?.textContent;
+	expect(differences).toContain(`Result reportingBefore${previous}After${proposed}`);
+	expect(review.textContent?.includes("Without a report")).toBe(requireResult);
 	expect(differences).toContain("BeforeMorning briefAfterAfternoon brief");
 	expect(differences).toContain("BeforeWrite a short briefAfterSummarize the afternoon results");
 	expect(review.textContent).toContain("14:30");
@@ -267,7 +302,13 @@ it("reviews exact update values without an edit path, and preserves the draft af
 	expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("backend unreachable");
 	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(2);
 
-	scheduleCommand.mockResolvedValueOnce({ ...EMPTY_SCHEDULE, proposals: [other] });
+	const saved = { ...before, ...patch };
+	scheduleCommand.mockResolvedValueOnce({
+		...EMPTY_SCHEDULE,
+		plans: [saved],
+		proposals: [other],
+		applied: { proposalId: proposal.id, planId: saved.id },
+	});
 	await act(async () => confirm.click());
 	expect(scheduleCommand.mock.calls).toEqual([
 		[{ command: { action: "confirmChange", proposalId: proposal.id } }],
@@ -275,8 +316,10 @@ it("reviews exact update values without an edit path, and preserves the draft af
 	]);
 	expect(ensureProjectTrust).not.toHaveBeenCalled();
 	expect(dialog()).toBeNull();
-	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(1);
-	expect(pill()?.textContent).toContain(other.id);
+	expect(confirmedPill()).toBe(original);
+	expect(original.textContent).toContain("Task change draft · Morning brief");
+	expect(host.querySelector('[role="status"]')?.textContent).toBe("Task updated · Afternoon brief");
+	expect(document.querySelectorAll(".schedule-proposal-pill")).toHaveLength(2);
 });
 
 it.each([
@@ -319,6 +362,40 @@ it.each([
 		expect(pill()).toBeNull();
 	},
 );
+
+it("shows feedback only on the saved task card after a successful list edit", async () => {
+	vi.useFakeTimers();
+	const plan = planFor({ ...draft("Morning brief").draft, mode: "wake" }, "first");
+	const other = { ...plan, id: "second", name: "Other" };
+	const before = { ...EMPTY_SCHEDULE, plans: [plan, other] };
+	mount();
+	act(() =>
+		useScheduledTasksStore.setState({ ready: true, snapshot: before, destination: { page: "plans" } }),
+	);
+	const card = host.querySelector('article[aria-label="Morning brief"]');
+	const more = card?.querySelector<HTMLButtonElement>('button[aria-label="More"]');
+	assert(card && more);
+	act(() => more.click());
+	const edit = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+		(item) => item.textContent === "Edit",
+	);
+	assert(edit);
+	act(() => edit.click());
+	const save = dialog()?.querySelector<HTMLButtonElement>("button[type=submit]");
+	assert(save);
+	scheduleCommand.mockRejectedValueOnce(new Error("unavailable"));
+	await act(async () => save.click());
+	expect(card.querySelector(".schedule-success-mark")).toBeNull();
+	expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe("unavailable");
+	scheduleCommand.mockResolvedValueOnce(before);
+	await act(async () => save.click());
+	expect(dialog()).toBeNull();
+	expect(host.querySelector(".schedule-success-mark")?.closest("article")).toBe(card);
+	expect(confirmedPill()).toBeNull();
+	act(() => vi.advanceTimersByTime(800));
+	expect(host.querySelector(".schedule-success-mark")).toBeNull();
+	expect(more.isConnected).toBe(true);
+});
 
 it("keeps restored and other-chat drafts manual, and cancels auto-open if you switch chats mid-entry", async () => {
 	const stored = draft("Stored");

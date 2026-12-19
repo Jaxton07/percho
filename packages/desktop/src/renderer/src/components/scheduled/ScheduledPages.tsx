@@ -1,5 +1,5 @@
 import type { ScheduleCommand, ScheduledPlan, ScheduleRun, ScheduleSession } from "@percho/shared";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type Translate, useI18nStore, useT } from "../../i18n";
 import { formatScheduledTime, scheduleDiagnostic, scheduledPlanName } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
@@ -9,6 +9,7 @@ import { pushToast } from "../../stores/toasts";
 import { ClockIcon, FilterIcon, MoreIcon, PlusIcon, SearchIcon } from "../icons";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import { Tooltip } from "../ui/Tooltip";
+import { ScheduleSuccessMark } from "./ScheduleSuccessMark";
 import "./scheduled-pages.css";
 
 function CardHint({
@@ -84,13 +85,13 @@ export function PlanCards({
 	onCommand,
 	availability,
 	unavailableModels,
-	focusPlanId,
+	savedPlanId,
 	allowCreate = true,
 }: {
 	plans: readonly ScheduledPlan[];
 	runs: readonly ScheduleRun[];
 	allowCreate?: boolean;
-	focusPlanId?: string;
+	savedPlanId?: string;
 	availability?: ReadonlyMap<string, ScheduledUnavailable | null>;
 	unavailableModels?: ReadonlySet<string>;
 	onAdd: () => void;
@@ -103,19 +104,7 @@ export function PlanCards({
 	const language = useI18nStore((s) => s.language);
 	const [search, setSearch] = useState("");
 	const scroll = useRef<HTMLDivElement>(null);
-	const focusCard = useRef<HTMLElement>(null);
 	useEdgeFade(scroll);
-	useLayoutEffect(() => {
-		const list = scroll.current;
-		const card = focusCard.current;
-		if (!focusPlanId || !list || !card) return;
-		// Scroll only the list, not the outer viewport that animates between lanes.
-		const bounds = list.getBoundingClientRect();
-		const target = card.getBoundingClientRect();
-		if (target.top < bounds.top || target.bottom > bounds.bottom)
-			list.scrollTop += target.top - bounds.top - 12;
-		card.focus({ preventScroll: true });
-	}, [focusPlanId]);
 	const [filter, setFilter] = useState<"all" | ScheduledPlan["status"]>("all");
 	const [sort, setSort] = useState<"sortNext" | "sortNewest" | "sortName">("sortNext");
 	const [menu, setMenu] = useState<{ element: HTMLElement; planId?: string }>();
@@ -240,13 +229,7 @@ export function PlanCards({
 					const rule = ruleText(plan, t, language);
 					const chatReason = reason ? t(`scheduledTasks.${reason}`) : undefined;
 					return (
-						<article
-							key={plan.id}
-							className="scheduled-card text-ui-14"
-							aria-label={name}
-							ref={plan.id === focusPlanId ? focusCard : undefined}
-							tabIndex={plan.id === focusPlanId ? -1 : undefined}
-						>
+						<article key={plan.id} className="scheduled-card text-ui-14" aria-label={name}>
 							<header className="flex min-w-0 items-center gap-2">
 								<ClockIcon size={16} className="shrink-0 text-ink-dim" />
 								<CardHint label={name} className="min-w-0 flex-1">
@@ -256,12 +239,17 @@ export function PlanCards({
 									<button
 										type="button"
 										className="scheduled-icon -mr-1.5"
+										data-saved={(savedPlanId === plan.id && menu?.planId !== plan.id) || undefined}
 										aria-label={t("scheduledTasks.more")}
 										aria-haspopup="menu"
 										aria-expanded={menu?.planId === plan.id}
 										onClick={(e) => setMenu({ element: e.currentTarget, planId: plan.id })}
 									>
-										<MoreIcon size={16} />
+										{savedPlanId === plan.id && menu?.planId !== plan.id ? (
+											<ScheduleSuccessMark />
+										) : (
+											<MoreIcon size={16} />
+										)}
 									</button>
 								)}
 							</header>

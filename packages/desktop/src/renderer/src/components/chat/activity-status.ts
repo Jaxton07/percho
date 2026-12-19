@@ -59,6 +59,7 @@ const kinds = [
 	"scheduleDraft",
 	"scheduleEnd",
 	"scheduleReportFailure",
+	"scheduleReportSuccess",
 	"thinking",
 	"working",
 	"test",
@@ -107,6 +108,7 @@ const scheduleTools: Record<string, ActivityStatusKind> = {
 	propose_schedule: "scheduleDraft",
 	end_schedule: "scheduleEnd",
 	report_schedule_failure: "scheduleReportFailure",
+	report_schedule_success: "scheduleReportSuccess",
 };
 
 const actions = new Map<string, ActivityStatusKind>([

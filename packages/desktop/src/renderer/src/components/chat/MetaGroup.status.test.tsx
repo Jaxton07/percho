@@ -83,6 +83,7 @@ it.each([
 	["propose_schedule", "", "正在拟定定时任务草案", "Drafting a scheduled task"],
 	["end_schedule", "{}", "正在查看或停止定时任务", "Looking up or stopping a scheduled task"],
 	["report_schedule_failure", "", "正在报告本次定时运行失败", "Reporting a scheduled run failure"],
+	["report_schedule_success", "", "正在报告本次检查完成", "Reporting a completed check"],
 	["mcp__server__tool", "", "server › tool", "server › tool"],
 	[
 		"bash",

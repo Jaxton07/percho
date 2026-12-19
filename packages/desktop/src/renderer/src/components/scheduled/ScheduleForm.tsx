@@ -35,6 +35,7 @@ type ScheduleFormProps = {
 	projects: string[];
 	models: AvailableModel[];
 	defaultModel?: SessionModelRef;
+	getEntryAnchor?: () => Element | null | undefined;
 	onClose: () => void;
 	onDiscard?: () => Promise<void>;
 } & (
@@ -119,6 +120,7 @@ export function ScheduleForm({
 	projects,
 	models,
 	defaultModel,
+	getEntryAnchor,
 	onSave,
 	onConfirmChange,
 	onClose,
@@ -215,13 +217,25 @@ export function ScheduleForm({
 
 	useLayoutEffect(() => {
 		const popup = dialog.current;
+		if (!popup) return;
 		const previous = document.activeElement;
-		popup?.showModal();
+		popup.showModal();
+		const origin = getEntryAnchor?.()?.getBoundingClientRect();
+		if (origin?.width && origin.height) {
+			const target = popup.getBoundingClientRect();
+			popup.style.setProperty(
+				"--sf-entry-x",
+				`${origin.left + origin.width / 2 - target.left - target.width / 2}px`,
+			);
+			popup.style.setProperty("--sf-entry-y", `${origin.bottom + 6 - target.bottom}px`);
+			popup.dataset.fromComposer = "";
+		}
 		return () => {
-			popup?.close();
+			delete popup.dataset.fromComposer;
+			popup.close();
 			if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
 		};
-	}, []);
+	}, [getEntryAnchor]);
 
 	useEffect(() => {
 		if (change) return;
@@ -351,6 +365,7 @@ export function ScheduleForm({
 					cwd,
 					mode,
 					notify,
+					...(initial?.requireResult !== undefined ? { requireResult: initial.requireResult } : {}),
 					rule,
 					timeZone: zone,
 					...(!wake && settings ? { settings } : {}),
@@ -448,6 +463,7 @@ export function ScheduleForm({
 							</div>
 							<p className="sf-prompt-summary">{prompt}</p>
 							{proposal?.draft.stopCondition && <StopCondition value={proposal.draft.stopCondition} />}
+							{initial?.requireResult && <p className="sf-hint">{t("scheduleForm.resultReportingNote")}</p>}
 							<dl className="sf-summary-grid">
 								{summary(
 									t("scheduleForm.timing"),

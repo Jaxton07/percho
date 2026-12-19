@@ -104,7 +104,7 @@ const paused = (plan: ScheduledPlan, problem?: string) => {
 };
 const terminal = (run: ScheduleRun) => !["queued", "running", "approval"].includes(run.status);
 const settled = (status: ScheduleRun["status"] | undefined) =>
-	status === "done" || status === "failed" || status === "stopped";
+	status === "done" || status === "unreported" || status === "failed" || status === "stopped";
 const sameSession = (a: ScheduleSession, b: ScheduleSession) =>
 	a.sessionId === b.sessionId && a.sessionFile === b.sessionFile;
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -125,6 +125,7 @@ function claim(
 		id: randomUUID(),
 		planId: plan.id,
 		version: plan.version,
+		...(plan.requireResult && { requireResult: true }),
 		trigger,
 		dueAt,
 		status: "queued",
@@ -202,6 +203,12 @@ function settingsFields(settings: Partial<ScheduleSettings> | undefined): Schedu
 	return { provider, modelId, thinkingLevel, permission };
 }
 
+function resultField(requireResult: unknown): Pick<ScheduleDraft, "requireResult"> {
+	if (requireResult === undefined) return {};
+	if (typeof requireResult !== "boolean") throw new Error("Invalid scheduled result requirement");
+	return { requireResult };
+}
+
 function draftFields(draft: ScheduleDraft): ScheduleDraft {
 	if (!draft || typeof draft.prompt !== "string" || !draft.prompt.trim())
 		throw new Error("Task instructions are required");
@@ -217,6 +224,7 @@ function draftFields(draft: ScheduleDraft): ScheduleDraft {
 	return {
 		name: name?.trim(),
 		prompt: prompt.trim(),
+		...resultField(draft.requireResult),
 		...(stopCondition !== undefined && { stopCondition: stopCondition.trim() }),
 		cwd,
 		timeZone,
@@ -353,9 +361,19 @@ function parseState(raw: string): State {
 			run.version > plan.version ||
 			!["manual", "scheduled"].includes(run.trigger) ||
 			!instant(run.dueAt) ||
-			!["queued", "running", "approval", "done", "failed", "missed", "stopped", "unknown"].includes(
-				run.status,
-			) ||
+			![
+				"queued",
+				"running",
+				"approval",
+				"done",
+				"unreported",
+				"failed",
+				"missed",
+				"stopped",
+				"unknown",
+			].includes(run.status) ||
+			(run.requireResult !== undefined && run.requireResult !== true) ||
+			(run.status === "unreported" && !run.requireResult) ||
 			(terminal(run) ? !instant(run.endedAt) : run.endedAt !== undefined) ||
 			(run.startedAt !== undefined && !instant(run.startedAt)) ||
 			(run.messageTimestamp !== undefined && !instant(run.messageTimestamp)) ||
@@ -388,6 +406,7 @@ function parseState(raw: string): State {
 			claim.id !== plan.id ||
 			claim.version !== run.version ||
 			claim.mode !== plan.mode ||
+			Boolean(claim.requireResult) !== Boolean(run.requireResult) ||
 			(claim.target !== undefined && (!plan.target || !sameSession(claim.target, plan.target)))
 		)
 			invalid("orphaned or inconsistent claim");
@@ -920,6 +939,7 @@ export class ScheduleEngine {
 				draft: {
 					name,
 					prompt,
+					...resultField(draft.requireResult),
 					...(stopCondition !== undefined && { stopCondition: stopCondition.trim() }),
 					cwd,
 					timeZone,
@@ -1003,6 +1023,7 @@ export class ScheduleEngine {
 		// Only the reviewed proposal can grant auto-stop; ordinary save payloads cannot grant or alter it.
 		const draft = draftFields({
 			...command.draft,
+			requireResult: proposal?.draft.requireResult ?? command.draft.requireResult ?? previous?.requireResult,
 			stopCondition: proposal?.draft.stopCondition ?? previous?.stopCondition,
 		});
 		const target = previous?.target ?? (draft.mode === "wake" ? proposal?.source : undefined);

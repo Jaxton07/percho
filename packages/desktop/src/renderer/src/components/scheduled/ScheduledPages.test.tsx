@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { ScheduledPlan, ScheduleRun } from "@percho/shared";
+import { type ScheduledPlan, type ScheduleRun, scheduleIssue } from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, assert, expect, it, vi } from "vitest";
@@ -42,6 +42,48 @@ vi.mock("../../environment-api", async (original) => ({
 	...(await original<typeof import("../../environment-api")>()),
 	getExecutionApi: () => execution,
 }));
+
+it("keeps an unreported check reply as a readable history link without marking it complete or failed", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	useI18nStore.setState({ language: "en" });
+	const run: ScheduleRun = {
+		id: "unreported-check",
+		planId: plan.id,
+		version: 1,
+		trigger: "scheduled",
+		dueAt: plan.anchorAt,
+		status: "unreported",
+		// Even a reply resembling an internal diagnostic is a verbatim excerpt.
+		summary: scheduleIssue("trustRequired"),
+		session: { sessionId: "chat", sessionFile: "/fixture.jsonl" },
+		entryId: "turn",
+	};
+	const onRun = vi.fn();
+	const host = document.createElement("div");
+	document.body.append(host);
+	const root = createRoot(host);
+	try {
+		await act(() =>
+			root.render(
+				<RunHistory plan={{ ...plan, requireResult: true }} now={plan.anchorAt} runs={[run]} onRun={onRun} />,
+			),
+		);
+		const link = host.querySelector<HTMLButtonElement>(".scheduled-run-row");
+		assert(link);
+		expect(link.textContent).toContain(run.summary);
+		expect(link.querySelector('[data-status="unreported"]')?.textContent).toBe(
+			"Replied · Result not reported",
+		);
+		expect(
+			link.querySelector('[data-status="done"], [data-status="failed"], [data-status="unknown"]'),
+		).toBeNull();
+		act(() => link.click());
+		expect(onRun).toHaveBeenCalledExactlyOnceWith(plan.id, run.id, link);
+	} finally {
+		await act(() => root.unmount());
+		host.remove();
+	}
+});
 
 it("pre-delivery failures explain the missing turn without opening a chat from history or notifications", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

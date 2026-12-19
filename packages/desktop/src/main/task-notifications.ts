@@ -100,15 +100,15 @@ export function captureScheduledRunNotification({
 	status: ScheduleRun["status"];
 	taskEnabled: () => boolean;
 }): (() => Promise<void>) | undefined {
-	const kinds = { done: "completed", failed: "failed", unknown: "unknown" } as const;
-	if (status !== "done" && status !== "failed" && status !== "unknown") return;
+	const kind = status === "done" ? "completed" : status;
+	if (kind !== "completed" && kind !== "failed" && kind !== "unreported" && kind !== "unknown") return;
 	const eligible = () => taskEnabled() && nativeNotifications.enabled && isBackground();
 	if (!eligible()) return;
 	return async () => {
 		if (!eligible()) return;
 		await nativeNotifications.ready;
 		if (!eligible()) return;
-		await nativeNotifications.send(kinds[status], () =>
+		await nativeNotifications.send(kind, () =>
 			// Use history's access checks and fallback even if the result no longer has a session.
 			taskNotificationNavigation.click({ planId, runId }, () => true),
 		);

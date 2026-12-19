@@ -39,7 +39,13 @@ export function querySchedules(snapshot: Pick<ScheduleSnapshot, "plans" | "runs"
 		const latest = snapshot.runs.findLast((run) => run.planId === plan.id);
 		return {
 			status: "read" as const,
-			plan: { ...summary(plan, latest), prompt: plan.prompt, mode: plan.mode, notify: plan.notify },
+			plan: {
+				...summary(plan, latest),
+				prompt: plan.prompt,
+				mode: plan.mode,
+				notify: plan.notify,
+				requireResult: Boolean(plan.requireResult),
+			},
 		};
 	}
 	const name = args.name && normalized(args.name);

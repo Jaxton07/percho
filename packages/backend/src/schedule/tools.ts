@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { SCHEDULE_SKILL } from "../agent-docs";
 import type { ToolDefinition } from "../pi-backend";
 import type { WritableRegisteredSession } from "../session/registry";
-import { SCHEDULE_FAILURE_TOOL } from "./results";
+import { SCHEDULE_FAILURE_TOOL, SCHEDULE_SUCCESS_TOOL } from "./results";
 import type { ScheduledSessions } from "./sessions";
 import { querySchedules, scheduleError } from "./tool-query";
 
@@ -51,12 +51,19 @@ const schedule = Type.Object(
 					prompt: Type.Optional(Type.String({ minLength: 1 })),
 					timeZone: Type.Optional(Type.String({ minLength: 1 })),
 					rule: Type.Optional(rule),
+					requireResult: Type.Optional(Type.Boolean()),
 				},
 				{ additionalProperties: false },
 			),
 		),
 		prompt: Type.Optional(
 			Type.String({ minLength: 1, description: "Self-contained instructions for create." }),
+		),
+		requireResult: Type.Optional(
+			Type.Boolean({
+				description:
+					"Set true for checks that must record whether the required work was completed. Omit for replies or reminders.",
+			}),
 		),
 		stopCondition: Type.Optional(
 			Type.String({
@@ -82,7 +89,7 @@ const schedule = Type.Object(
 const actionFields = {
 	list: ["name", "status", "project", "limit", "offset"],
 	get: ["planId"],
-	create: ["prompt", "name", "timeZone", "mode", "rule", "stopCondition"],
+	create: ["prompt", "name", "timeZone", "mode", "rule", "stopCondition", "requireResult"],
 	update: ["planId", "patch"],
 	pause: ["planId"],
 	resume: ["planId"],
@@ -94,6 +101,10 @@ function scheduleReply<T>(result: T) {
 	return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result };
 }
 
+const success = Type.Object({
+	planId: Type.String({ minLength: 1 }),
+	runId: Type.String({ minLength: 1 }),
+});
 const failure = Type.Object({
 	planId: Type.String({ minLength: 1 }),
 	runId: Type.Optional(Type.String({ minLength: 1 })),
@@ -220,6 +231,7 @@ export function scheduleTools(
 					cwd,
 					name: params.name,
 					prompt,
+					requireResult: params.requireResult,
 					...(stopCondition && { stopCondition }),
 					mode: params.mode ?? "dedicated",
 					rule: params.rule ?? { type: "daily", time: "09:00" },
@@ -257,12 +269,32 @@ export function scheduleTools(
 			execute: async (_id, { planId, runId, reason }, _signal, _update, ctx) => {
 				const id = ctx.sessionManager.getSessionId();
 				owner(id);
-				const reportedRunId = schedules.turns.fail(id, planId, reason, runId);
+				const summary = reason.trim();
+				const reportedRunId = schedules.turns.report(id, planId, runId, { status: "failed", summary });
 				return {
 					content: [{ type: "text", text: "Recorded for this run. Future triggers are unchanged." }],
-					details: { planId, runId: reportedRunId, reason: reason.trim() },
+					details: { planId, runId: reportedRunId, reason: summary },
 				};
 			},
 		} satisfies ToolDefinition<typeof failure>,
+		{
+			name: SCHEDULE_SUCCESS_TOOL,
+			exposure: "model-only",
+			label: "Record a completed scheduled check",
+			description:
+				"Confirm that the required scheduled check was completed. Bad news or no change can be a completed check. If the check could not be completed, report failure instead. Use the planId and runId from the active scheduled input.",
+			parameters: success,
+			execute: async (_id, { planId, runId }, _signal, _update, ctx) => {
+				const id = ctx.sessionManager.getSessionId();
+				owner(id);
+				schedules.turns.report(id, planId, runId, { status: "done" });
+				return {
+					content: [
+						{ type: "text", text: "Recorded as completed for this run. Future triggers are unchanged." },
+					],
+					details: { planId, runId },
+				};
+			},
+		} satisfies ToolDefinition<typeof success>,
 	];
 }
