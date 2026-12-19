@@ -229,7 +229,9 @@ export function isValidUiPluginStateKey(key: unknown): key is string {
 }
 
 /** main → renderer 事件载荷 */
-export type UiPluginsEventPayload = { kind: "changed"; name: string } | { kind: "config" };
+export type UiPluginsEventPayload =
+	| { kind: "changed"; name: string }
+	| { kind: "config"; deactivated?: string };
 
 export const UI_WORKBENCH_TRUST_COPY: Record<
 	"zh" | "en",

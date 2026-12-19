@@ -10,6 +10,10 @@ import { useUiPluginsStore } from "../stores/ui-plugins";
 import { useUiPluginRegistry } from "./registry";
 import type { SlotName } from "./slots";
 
+let revokeRevision = 0;
+const revokedAt = new Map<string, number>();
+const revokedSince = (name: string, revision: number) => (revokedAt.get(name) ?? 0) > revision;
+
 /**
  * 计算一个插件实际指派的槽位（spec §7.3：manifest.slots + config.assignments 过滤）：
  * - 槽位有指派（assignments[slot]）：只有指派给本插件才生效；
@@ -42,11 +46,14 @@ async function loadPluginCode(
 	manifest: UiPluginManifest,
 	code: string,
 	assignedSlots: SlotName[],
+	revision: number,
 ): Promise<void> {
+	if (revokedSince(manifest.name, revision)) return;
 	const blob = new Blob([code], { type: "text/javascript" });
 	const url = URL.createObjectURL(blob);
 	try {
 		const module = await import(/* @vite-ignore */ url);
+		if (revokedSince(manifest.name, revision)) return;
 		// 热重载语义：先卸旧版（removePlugin 清 override + 崩溃计数）再注册新版
 		useUiPluginRegistry.getState().removePlugin(manifest.name);
 		const res = useUiPluginRegistry
@@ -67,6 +74,7 @@ async function loadPluginCode(
 
 /** 重新对齐启用状态与槽位指派，保留无需重挂的插件。 */
 async function reloadAll(): Promise<void> {
+	const revision = revokeRevision;
 	const store = useUiPluginsStore.getState();
 	await store.loadAll();
 	const { config, plugins } = useUiPluginsStore.getState();
@@ -107,6 +115,7 @@ async function reloadAll(): Promise<void> {
 	for (const name of registeredNames)
 		if (!retained.has(name)) useUiPluginRegistry.getState().removePlugin(name);
 	for (const p of plugins) {
+		if (revokedSince(p.name, revision)) continue;
 		if (retained.has(p.name) || !p.enabled || !p.trusted || p.invalidReason || (p.buildError && !p.built))
 			continue;
 		const res = await getPi().uiPluginsReadCode({ name: p.name });
@@ -115,13 +124,20 @@ async function reloadAll(): Promise<void> {
 			store.setLoadError(p.name, res.error);
 			continue;
 		}
-		await loadPluginCode(res.manifest, res.code, computeAssignedSlots(res.manifest, plugins, config));
+		await loadPluginCode(
+			res.manifest,
+			res.code,
+			computeAssignedSlots(res.manifest, plugins, config),
+			revision,
+		);
 	}
 }
 
 /** 重载单个插件（changed 事件；Phase 2 fs.watch 热重载的来源）。先刷新列表再判断，防陈旧状态 */
 async function reloadPlugin(name: string): Promise<void> {
+	const revision = revokeRevision;
 	await useUiPluginsStore.getState().loadAll();
+	if (revokedSince(name, revision)) return;
 	const { config, plugins } = useUiPluginsStore.getState();
 	const p = plugins.find((x) => x.name === name);
 	if (!p?.enabled || !p.trusted || p.invalidReason) {
@@ -135,7 +151,7 @@ async function reloadPlugin(name: string): Promise<void> {
 		useUiPluginsStore.getState().setLoadError(name, res.error);
 		return;
 	}
-	await loadPluginCode(res.manifest, res.code, computeAssignedSlots(res.manifest, plugins, config));
+	await loadPluginCode(res.manifest, res.code, computeAssignedSlots(res.manifest, plugins, config), revision);
 }
 
 let subscribed = false;
@@ -156,8 +172,14 @@ export async function initUiPlugins(): Promise<void> {
 	if (!subscribed) {
 		subscribed = true;
 		getPi().onUiPluginsEvent((payload) => {
-			if (payload.kind === "config") void enqueueReload(reloadAll);
-			else if (payload.kind === "changed") void enqueueReload(() => reloadPlugin(payload.name));
+			if (payload.kind === "config") {
+				if (payload.deactivated) {
+					// Revocation takes effect on receipt, not after a queued build or Blob import.
+					revokedAt.set(payload.deactivated, ++revokeRevision);
+					useUiPluginRegistry.getState().removePlugin(payload.deactivated);
+				}
+				void enqueueReload(reloadAll);
+			} else if (payload.kind === "changed") void enqueueReload(() => reloadPlugin(payload.name));
 		});
 	}
 	await enqueueReload(reloadAll);

@@ -3,11 +3,15 @@
 import { resolve } from "node:path";
 import {
 	type EnvironmentRef,
+	emptyTranscript,
 	environmentEntityKey,
+	type SessionBaseline,
 	type SessionEvent,
 	type SessionEventEnvelope,
 	type SessionMeta,
 	type SessionStats,
+	type UiPluginInfo,
+	type UiPluginsEventPayload,
 } from "@percho/shared";
 import { act, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -20,9 +24,15 @@ import {
 	forgetSessionBoundary,
 } from "../stores/session-event-boundary";
 import { clearSessionHistory } from "../stores/session-history";
-import { useSessionsStore } from "../stores/sessions";
+import {
+	invalidateEnvironmentSessions,
+	synchronizeEnvironmentSessions,
+	useSessionsStore,
+} from "../stores/sessions";
 import { type SessionUsageResult, useHostData } from "./host-data";
+import { initUiPlugins } from "./loader";
 import { PluginNameContext } from "./plugin-state";
+import { useUiPluginRegistry } from "./registry";
 
 const sshA = { kind: "ssh", connectionId: "a", environmentId: "host-a" } as const;
 const sshB = { kind: "ssh", connectionId: "b", environmentId: "host-b" } as const;
@@ -36,6 +46,13 @@ function route() {
 	const listeners = new Set<(payload: SessionEventEnvelope) => void>();
 	return {
 		getStats,
+		getLoadedSessions: vi.fn(async () => []),
+		getPendingInteractions: vi.fn(async () => ({ revision: 0, permissions: [], dialogs: [], trust: [] })),
+		setViewedSubagent: vi.fn(async () => {}),
+		verifySessionCatalog: vi.fn(),
+		openSession: vi.fn(),
+		getSessionBaseline: vi.fn(),
+		markSessionHistoryReady: vi.fn(async () => {}),
 		listeners,
 		onEvent: (fn: typeof listeners extends Set<infer F> ? F : never) => {
 			listeners.add(fn);
@@ -66,6 +83,13 @@ let a: ReturnType<typeof route>;
 let b: ReturnType<typeof route>;
 let attached: Array<() => void>;
 let observed: Record<string, SessionUsageResult[]>;
+const fixturePlugins = ["usage", "second", "session-usage", "constructor"];
+
+function registerFixturePlugin(name: string) {
+	useUiPluginRegistry
+		.getState()
+		.applyPlugin({ name, perchoUi: 1, version: "0.0.0", main: "index.ts" }, {}, []);
+}
 const results = (name = "usage") => observed[name] ?? [];
 const latest = (name?: string) => results(name).at(-1);
 
@@ -93,6 +117,7 @@ beforeEach(() => {
 	local = route();
 	a = route();
 	b = route();
+	for (const name of fixturePlugins) registerFixturePlugin(name);
 	window.pi = {
 		forEnvironment: (ref: EnvironmentRef) =>
 			ref.kind === "local" ? local : ref.connectionId === "a" ? a : b,
@@ -102,7 +127,7 @@ beforeEach(() => {
 		sessions: [meta(localId), meta(remoteA), meta(remoteB)],
 	});
 	attached = [registerEnvironment(sshA), registerEnvironment(sshB)];
-	observed = {};
+	observed = Object.create(null);
 	host = document.createElement("div");
 	root = createRoot(host);
 });
@@ -111,7 +136,8 @@ afterEach(() => {
 	act(() => root.unmount());
 	for (const off of attached) off();
 	useSessionsStore.setState({ activeSessionId: null, sessions: [] });
-	forgetSessionBoundary(remoteA);
+	clearSessionHistory(remoteA);
+	for (const name of fixturePlugins) useUiPluginRegistry.getState().removePlugin(name);
 });
 
 it("shares a single current-session read across plugins, preserving real zero and gating callers outside a plugin", async () => {
@@ -273,6 +299,98 @@ it("resets usage and event sequence when a selected session is reopened in place
 	await act(async () => a.emit(settled, localId, 2));
 	expect(latest()).toMatchObject({ status: "ready", data: { inputTokens: 71 } });
 	expect(a.getStats).toHaveBeenCalledTimes(4);
+});
+
+it("queries once when the real SSH recovery reopens the cached active session and loads its history", async () => {
+	const initial = deferred<SessionStats>();
+	const file = "/fixture/chat.jsonl";
+	const cached = { ...meta(remoteA), sessionFile: environmentEntityKey(sshA, file) };
+	const restored = { ...meta(localId), sessionFile: file };
+	const historyRequested = deferred<void>();
+	const historyLoaded = deferred<SessionBaseline>();
+	const reopenedStats = deferred<SessionStats>();
+	a.getStats.mockReturnValueOnce(initial.promise).mockReturnValue(reopenedStats.promise);
+	a.verifySessionCatalog.mockResolvedValue([
+		{ reference: { sessionFile: file }, status: "present", meta: restored },
+	]);
+	a.openSession.mockResolvedValue(restored);
+	a.getSessionBaseline.mockImplementation(() => {
+		historyRequested.resolve();
+		return historyLoaded.promise;
+	});
+	useSessionsStore.setState({ activeSessionId: remoteA, sessions: [cached] });
+	await render("usage");
+	expect(a.getStats).toHaveBeenCalledTimes(1);
+
+	let recoveryGeneration!: number;
+	await act(async () => {
+		recoveryGeneration = invalidateEnvironmentSessions(sshA, "offline");
+	});
+	expect(latest()).toEqual({ status: "unavailable" });
+	let recovering!: Promise<void>;
+	await act(async () => {
+		recovering = synchronizeEnvironmentSessions(sshA, recoveryGeneration);
+		await Promise.race([recovering, historyRequested.promise]);
+	});
+	expect(a.openSession).toHaveBeenCalledExactlyOnceWith({ filePath: file });
+	expect(a.getSessionBaseline).toHaveBeenCalledTimes(1);
+	expect(a.getStats).toHaveBeenCalledTimes(2);
+	await act(async () => {
+		historyLoaded.resolve({
+			sequence: 1,
+			meta: restored,
+			permissionMode: "default",
+			transcript: emptyTranscript(),
+			hydrationToken: "reopened",
+		});
+		await recovering;
+		reopenedStats.resolve({ ...zero, inputTokens: 42 });
+		initial.resolve({ ...zero, inputTokens: 9 });
+	});
+	expect(latest()).toMatchObject({ status: "ready", data: { inputTokens: 42 } });
+	expect(a.getStats).toHaveBeenCalledTimes(2);
+});
+
+it("stops a disabled plugin's usage before a delayed config reload or component unmount", async () => {
+	let onPluginEvent!: (event: UiPluginsEventPayload) => void;
+	const list = deferred<UiPluginInfo[]>();
+	window.pi = {
+		...window.pi,
+		onUiPluginsEvent: (callback) => {
+			onPluginEvent = callback;
+			return () => {};
+		},
+		uiPluginsGetConfig: async () => ({ plugins: {}, assignments: {} }),
+		uiPluginsList: vi
+			.fn<() => Promise<UiPluginInfo[]>>()
+			.mockResolvedValueOnce([])
+			.mockReturnValue(list.promise),
+	};
+	await initUiPlugins();
+	const pending = deferred<SessionStats>();
+	local.getStats.mockReturnValueOnce(pending.promise);
+	useSessionsStore.setState({ activeSessionId: localId });
+	const name = "constructor"; // Valid plugin names need not be absent from Object.prototype.
+	await render(name);
+	expect(latest(name)).toEqual({ status: "loading" });
+
+	await act(async () => {
+		onPluginEvent({ kind: "config", deactivated: name });
+		pending.resolve({ ...zero, inputTokens: 81 });
+		local.emit(settled);
+	});
+	expect(latest(name)).toEqual({ status: "unavailable" });
+	expect(local.getStats).toHaveBeenCalledTimes(1);
+	expect(local.listeners.size).toBe(0);
+	list.resolve([]);
+	await initUiPlugins();
+	await act(async () => registerFixturePlugin(name));
+	expect(latest(name)).toEqual({ status: "unavailable" });
+	expect(local.getStats).toHaveBeenCalledTimes(1);
+	await render(null);
+	local.getStats.mockResolvedValueOnce({ ...zero, inputTokens: 82 });
+	await render(name);
+	expect(latest(name)).toMatchObject({ status: "ready", data: { inputTokens: 82 } });
 });
 
 it("collapses completions during an in-flight read into one follow-up and never presents its superseded numbers", async () => {

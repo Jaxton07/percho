@@ -9,7 +9,7 @@ const CONFIG_VERSION = 1;
 type StoredConfig = Partial<UiPluginsConfig> & {
 	version?: number;
 	enabled?: boolean;
-	feedInstallations?: Record<string, string>;
+	feedInstallations?: unknown;
 };
 const FEED_INSTALLATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
@@ -79,22 +79,34 @@ export async function loadUiPluginsConfig(): Promise<UiPluginsConfig> {
 	return normalize(parsed ?? {});
 }
 
+function feedInstallationMap(value: unknown): Record<string, unknown> | undefined {
+	if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+}
+
+function savedFeedInstallation(value: unknown, name: string): string | undefined {
+	if (value === undefined) return;
+	const installations = feedInstallationMap(value);
+	if (!installations) throw new Error("Invalid plugin feed installation map");
+	if (!Object.hasOwn(installations, name)) return;
+	const id = installations[name];
+	if (typeof id !== "string" || !FEED_INSTALLATION_ID.test(id)) {
+		throw new Error("Invalid plugin feed installation ID");
+	}
+	return id;
+}
+
 /** Directory identity belongs to the managed installation, not to every enable or hot reload. */
 export async function ensureUiPluginFeedInstallation(name: string): Promise<string> {
 	const store = configStore();
-	const saved = (draft: StoredConfig | null) => {
-		const id = draft?.feedInstallations?.[name];
-		return typeof id === "string" && FEED_INSTALLATION_ID.test(id) ? id : undefined;
-	};
-	const existing = saved(await store.readStrict());
+	const existing = savedFeedInstallation((await store.readStrict())?.feedInstallations, name);
 	if (existing) return existing;
 	let id: string = randomUUID();
 	await store.update((draft) => {
-		id = saved(draft) ?? id;
+		id = savedFeedInstallation(draft?.feedInstallations, name) ?? id;
 		return {
 			...normalize(draft ?? {}),
 			version: CONFIG_VERSION,
-			feedInstallations: { ...draft?.feedInstallations, [name]: id },
+			feedInstallations: { ...feedInstallationMap(draft?.feedInstallations), [name]: id },
 		};
 	});
 	return id;
@@ -116,7 +128,7 @@ export async function updateUiPluginsConfig(command: UiPluginsConfigCommand): Pr
 	try {
 		await configStore().update((draft) => {
 			const config = normalize(draft ?? {});
-			const feedInstallations = { ...draft?.feedInstallations };
+			let feedInstallations = draft?.feedInstallations;
 			switch (command.kind) {
 				case "trust-workbench":
 					for (const name of command.names)
@@ -141,19 +153,20 @@ export async function updateUiPluginsConfig(command: UiPluginsConfigCommand): Pr
 					if (command.pluginName === null) delete config.assignments[command.slot];
 					else config.assignments[command.slot] = command.pluginName;
 					break;
-				case "forget-plugin":
+				case "forget-plugin": {
 					delete config.plugins[command.name];
-					delete feedInstallations[command.name];
+					const map = feedInstallationMap(feedInstallations);
+					if (map && Object.hasOwn(map, command.name)) {
+						delete map[command.name];
+						feedInstallations = Object.keys(map).length ? map : undefined;
+					}
 					for (const [slot, name] of Object.entries(config.assignments)) {
 						if (name === command.name) delete config.assignments[slot];
 					}
 					break;
+				}
 			}
-			return {
-				...config,
-				version: CONFIG_VERSION,
-				...(Object.keys(feedInstallations).length > 0 && { feedInstallations }),
-			};
+			return { ...config, version: CONFIG_VERSION, feedInstallations };
 		});
 	} catch (err) {
 		log.error("ui-plugins config save failed", err);

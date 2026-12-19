@@ -1,5 +1,5 @@
 import { environmentEntityRef, sameEnvironment } from "@percho/shared";
-import { useContext, useSyncExternalStore } from "react";
+import { useCallback, useContext, useState, useSyncExternalStore } from "react";
 import { environmentSupports, getExecutionApi } from "../environment-api";
 import { getAttachedEnvironments, onAttachedEnvironmentsChanged } from "../environment-registry";
 import { RemoteOperationBlocked } from "../lib/remote-operation-feedback";
@@ -11,6 +11,7 @@ import {
 } from "../stores/session-event-boundary";
 import { useSessionsStore } from "../stores/sessions";
 import { PluginNameContext } from "./plugin-state";
+import { useUiPluginRegistry } from "./registry";
 
 export type SessionUsage = Readonly<{
 	inputTokens: number;
@@ -45,7 +46,6 @@ function activeTarget(): string | undefined {
 
 type UsageEntry = {
 	sessionId: string;
-	baseline: number | undefined;
 	result: SessionUsageResult;
 	reading: boolean;
 	dirty: boolean;
@@ -111,17 +111,16 @@ function clearEntry(): void {
 	previous?.offEvents?.();
 }
 
-function synchronize(reset = false): void {
+function synchronize(): void {
 	if (reopening !== useSessionsStore.getState().activeSessionId) reopening = undefined;
 	const active = activeTarget();
 	const target = active === reopening ? undefined : active;
-	if (!reset && target === entry?.sessionId) return;
+	if (target === entry?.sessionId) return;
 	clearEntry();
 	if (target) {
 		const supported = environmentSupports(target, "getStats");
 		const current: UsageEntry = {
 			sessionId: target,
-			baseline: sessionBaselineToken(target),
 			result: supported ? LOADING : UNAVAILABLE,
 			reading: false,
 			dirty: false,
@@ -161,13 +160,13 @@ function subscribe(listener: () => void): () => void {
 			useRemoteConnectionStore.subscribe(() => synchronize()),
 			onSessionBoundaryReset((sessionId) => {
 				if (sessionId !== useSessionsStore.getState().activeSessionId) return;
-				const baseline = sessionBaselineToken(sessionId);
-				// Forget may precede reopening the same backend ID. Fence immediately, but
-				// don't query the unloaded instance. Beginning the new baseline allows a
-				// fresh read and sequence; finishing that same baseline doesn't refresh again.
-				if (baseline !== undefined && baseline === entry?.baseline) return;
-				reopening = baseline === undefined ? sessionId : undefined;
-				synchronize(true);
+				// Forget fences the old backend instance, even if the same ID stays selected.
+				// A new transcript baseline releases that fence, but subsequent history
+				// baselines can be installed without changing the attached backend instance.
+				if (sessionBaselineToken(sessionId) === undefined) reopening = sessionId;
+				else if (reopening === sessionId) reopening = undefined;
+				else return;
+				synchronize();
 			}),
 		];
 		stopObserving = () => {
@@ -191,11 +190,33 @@ function getSnapshot(): SessionUsageResult {
 	return entry?.sessionId === target ? entry.result : LOADING;
 }
 
-const noSubscription = () => () => {};
-const noData = () => UNAVAILABLE;
-
 /** Read only the active session of the current workbench, from inside a mounted UI plugin. */
 export function useHostData(source: "sessionUsage"): SessionUsageResult {
-	const enabled = useContext(PluginNameContext) !== null && source === "sessionUsage";
-	return useSyncExternalStore(enabled ? subscribe : noSubscription, enabled ? getSnapshot : noData);
+	const name = useContext(PluginNameContext);
+	const [load] = useState(() => (name ? useUiPluginRegistry.getState().activeLoads.get(name) : undefined));
+	const eligible = useCallback(
+		() =>
+			name !== null && load !== undefined && useUiPluginRegistry.getState().activeLoads.get(name) === load,
+		[name, load],
+	);
+	const subscribePlugin = useCallback(
+		(listener: () => void) => {
+			if (source !== "sessionUsage" || !eligible()) return () => {};
+			const stopUsage = subscribe(listener);
+			const stopRegistry = useUiPluginRegistry.subscribe(() => {
+				if (eligible()) return;
+				stopRegistry();
+				stopUsage();
+				listener();
+			});
+			return () => {
+				stopRegistry();
+				stopUsage();
+			};
+		},
+		[eligible, source],
+	);
+	return useSyncExternalStore(subscribePlugin, () =>
+		source === "sessionUsage" && eligible() ? getSnapshot() : UNAVAILABLE,
+	);
 }

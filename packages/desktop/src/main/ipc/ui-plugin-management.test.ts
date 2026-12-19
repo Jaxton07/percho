@@ -190,6 +190,34 @@ it("recovers an initial feed directory failure without remounting the plugin", a
 	await expect.poll(latest).toEqual({ subscriptionId, snapshot: { status: "waiting" } });
 });
 
+it.each([{ value: null }, { value: [] }, { value: { demo: "broken" } }])(
+	"preserves a malformed feed directory record instead of assigning a new directory: $value",
+	async ({ value: feedInstallations }) => {
+		const dir = await plugin(managed("demo"));
+		await writeFile(
+			join(dir, "plugin.json"),
+			JSON.stringify({
+				name: "demo",
+				main: "src/index.ts",
+				perchoUi: 1,
+				slots: { [slot]: "demo" },
+				feeds: ["build"],
+			}),
+		);
+		await manager.scanAll();
+		await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+		const config = join(host.root, "ui-plugins.json");
+		const stored = JSON.parse(await readFile(config, "utf8"));
+		const original = JSON.stringify({ ...stored, feedInstallations });
+		await writeFile(config, original);
+
+		await expect(invoke("uiPluginsOpenFeedDir", { name: "demo" })).resolves.toBe(false);
+		expect(await readFile(config, "utf8")).toBe(original);
+		await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: false });
+		expect(JSON.parse(await readFile(config, "utf8")).feedInstallations).toEqual(feedInstallations);
+	},
+);
+
 it("runs only bundled code without prompting, including when remote content is exposed", async () => {
 	await writeFile(join(managed("system"), "src/index.ts"), "export const replaced = true;");
 	await mkdir(join(managed("system"), "dist"));
@@ -307,7 +335,7 @@ it("trashes only the confirmed managed copy, clears configuration, and requires 
 	const config = await loadUiPluginsConfig();
 	expect(config.plugins.demo).toBeUndefined();
 	expect(config.assignments[slot]).toBeUndefined();
-	expect(host.send).toHaveBeenCalledWith("uiPlugins:event", { kind: "config" });
+	expect(host.send).toHaveBeenCalledWith("uiPlugins:event", { kind: "config", deactivated: "demo" });
 	await register();
 	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
 	expect(trustPrompt).toHaveBeenCalledTimes(2);

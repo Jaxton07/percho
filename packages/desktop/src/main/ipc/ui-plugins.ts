@@ -76,7 +76,7 @@ export function registerUiPluginManagementIpc(
 						},
 						() => {
 							forget(name);
-							pushConfigEvent();
+							pushConfigEvent(name);
 						},
 					),
 				);
@@ -86,9 +86,12 @@ export function registerUiPluginManagementIpc(
 }
 
 /** 配置类变更（启用/指派）→ 通知 renderer 全量对齐 */
-function pushConfigEvent(): void {
+function pushConfigEvent(deactivated?: string): void {
 	closeDisabledPets();
-	sendToRenderer(IpcChannels.UiPluginsEvent, { kind: "config" });
+	sendToRenderer(
+		IpcChannels.UiPluginsEvent,
+		deactivated ? { kind: "config", deactivated } : { kind: "config" },
+	);
 }
 
 /**
@@ -178,7 +181,7 @@ export function registerUiPluginsIpc(
 				},
 			);
 			if (!changed) return;
-			pushConfigEvent();
+			pushConfigEvent(enabled ? undefined : name);
 		},
 		uiPluginsAssignSlot: async ({ slot, pluginName }) => {
 			if (typeof slot !== "string" || !KNOWN_UI_SLOTS.includes(slot)) return;

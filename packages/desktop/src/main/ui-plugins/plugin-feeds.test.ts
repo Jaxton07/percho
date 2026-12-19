@@ -168,6 +168,24 @@ describe("PluginFeedWatchers", () => {
 		},
 	);
 
+	it("recovers when a moved directory leaves a quiet watcher attached to the old directory", async () => {
+		controlledWatchers();
+		const directory = await watchers.openDirectory(installationId);
+		await replace(directory, '{"progress":1}');
+		const status = collect(directory);
+		await vi.waitFor(() => expect(status.latest()).toMatchObject({ status: "ready", data: { progress: 1 } }));
+
+		await fs.rename(directory, `${directory}-moved`);
+		await fs.mkdir(directory);
+		await replace(directory, '{"progress":2}');
+		// A directory move need not emit any event on the old native watcher.
+		await vi.waitFor(
+			() => expect(status.latest()).toMatchObject({ status: "ready", data: { progress: 2 } }),
+			{ timeout: 4500 },
+		);
+		expect(status.values).toContainEqual(watchUnavailable);
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"does not open symbolic links, FIFOs or multiply linked files",
 		async () => {

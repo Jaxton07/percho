@@ -8,6 +8,7 @@ import { directoryIdentity, physicalDirectory } from "./local-directory";
 const MAX_BYTES = 64 * 1024;
 const MAX_DEPTH = 32;
 const WINDOW_MS = 300;
+const WATCH_CHECK_MS = 2000;
 const MAX_RETRY_MS = 5000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const WAITING = { status: "waiting" } as const;
@@ -33,7 +34,11 @@ type Feed = {
 	reading: boolean;
 	pending: boolean;
 };
-type WatchRun = { watcher?: ReturnType<Watch>; identity?: DirectoryIdentity };
+type WatchRun = {
+	watcher?: ReturnType<Watch>;
+	identity?: DirectoryIdentity;
+	check?: NodeJS.Timeout;
+};
 type Directory = {
 	path: string;
 	feeds: Map<string, Feed>;
@@ -237,6 +242,18 @@ export class PluginFeedWatchers {
 			return;
 		}
 		for (const [filename, feed] of directory.feeds) void this.refresh(directory, run, filename, feed);
+		this.checkWatchDirectory(directory, run);
+	}
+
+	/** A native watch can stay quiet when its directory moves (notably on Windows). */
+	private checkWatchDirectory(directory: Directory, run: WatchRun): void {
+		if (directory.run !== run) return;
+		run.check = setTimeout(() => {
+			void verifyDirectory(directory.path, run.identity).then(
+				() => this.checkWatchDirectory(directory, run),
+				() => this.invalidate(directory, run),
+			);
+		}, WATCH_CHECK_MS).unref();
 	}
 
 	private invalidate(directory: Directory, run: WatchRun): void {
@@ -252,9 +269,10 @@ export class PluginFeedWatchers {
 	}
 
 	private stop(directory: Directory): void {
-		const watcher = directory.run?.watcher;
+		const run = directory.run;
 		directory.run = undefined;
-		watcher?.close();
+		clearTimeout(run?.check);
+		run?.watcher?.close();
 		clearTimeout(directory.retry);
 		directory.retry = undefined;
 		for (const feed of directory.feeds.values()) {
