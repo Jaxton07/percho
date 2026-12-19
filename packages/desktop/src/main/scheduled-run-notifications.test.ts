@@ -29,19 +29,6 @@ const desktop = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({
 	app: { isPackaged: false },
-	BrowserWindow: {
-		getAllWindows: () => [
-			{
-				isDestroyed: () => false,
-				isFocused: () => desktop.isFocused,
-				isMinimized: () => false,
-				isVisible: () => true,
-				show: () => {},
-				focus: desktop.focus,
-				webContents: { send: desktop.deliver },
-			},
-		],
-	},
 	Notification: class extends EventEmitter {
 		static isSupported = () => true;
 		constructor(private readonly options: { body: string }) {
@@ -55,6 +42,18 @@ vi.mock("electron", () => ({
 			this.emit("close");
 		}
 	},
+}));
+
+vi.mock("./workbench-window", () => ({
+	getWorkbenchWindow: () => ({
+		isDestroyed: () => false,
+		isFocused: () => desktop.isFocused,
+		isMinimized: () => false,
+		isVisible: () => true,
+		show: () => {},
+		focus: desktop.focus,
+		webContents: { send: desktop.deliver, isDestroyed: () => false },
+	}),
 }));
 
 import { nativeNotifications } from "./native-notifications";

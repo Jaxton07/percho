@@ -1,14 +1,17 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { KNOWN_UI_SLOTS, UI_SLOTS } from "@percho/shared";
+import { fileURLToPath } from "node:url";
+import { KNOWN_UI_SLOTS, UI_REGIONS, UI_SLOTS } from "@percho/shared";
 import { transform } from "esbuild";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import * as ReactDOM from "react-dom";
+import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { buildPlugin } from "./build";
+import { filterContributions, readManifest, validateManifest } from "./manifest";
 
 const parse = (text: string) => ts.createSourceFile("contract.ts", text, ts.ScriptTarget.Latest, true);
 const source = async (relative: string) => parse(await readFile(new URL(relative, import.meta.url), "utf8"));
@@ -248,8 +251,17 @@ function typeTokens(type: ts.TypeNode) {
 	return tokens;
 }
 function fields(root: ts.Node, id: string) {
-	return interfaceNode(root, id)
-		.members.map((member) => {
+	const declaration = required(
+		find(
+			root,
+			(node): node is ts.InterfaceDeclaration | ts.TypeAliasDeclaration =>
+				ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node),
+		).find((node) => node.name.text === id),
+	);
+	const shape = ts.isInterfaceDeclaration(declaration) ? declaration : declaration.type;
+	if (!ts.isInterfaceDeclaration(shape) && !ts.isTypeLiteralNode(shape)) throw Error(`Unsupported DTO ${id}`);
+	return shape.members
+		.map((member) => {
 			if (!ts.isPropertySignature(member) || !member.type) throw Error(`Unsupported DTO member ${id}`);
 			let key: string;
 			if (member.name && ts.isComputedPropertyName(member.name)) {
@@ -365,6 +377,9 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 		const summary = await source("../../../../shared/src/subagent.ts");
 		expect(fields(summary, "SubagentRunSummary")).toEqual(fields(data.declaration, "SubagentRunSummary"));
 		expect(fields(summary, "SubagentRunSummary")).toEqual(fields(snippets, "SubagentRunSummary"));
+		const pets = await source("../../renderer/src/plugins/DesktopPets.tsx");
+		expect(fields(data.declaration, "DesktopPetProps")).toEqual(fields(pets, "PetProps"));
+		expect(fields(data.declaration, "DesktopPetProps")).toEqual(fields(snippets, "DesktopPetProps"));
 		const assets = objectVariable(data.build, "ASSET_LOADERS")
 			.properties.map((prop) => name(prop.name))
 			.sort();
@@ -390,7 +405,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 				.map(([key, path], index) => `const alias${index}: typeof A.${path.join(".")} = A.${key};`);
 			await writeFile(
 				fixture,
-				`import * as A from "@percho/plugin-api";\n${aliases.join("\n")}\n${assetChecks.join("\n")}\ndeclare const run: A.SubagentRunUi;\nconst thinking: string | undefined = run.thinkingLevel; const store: unknown = A.useProjectsStore;`,
+				`import * as A from "@percho/plugin-api";\n${aliases.join("\n")}\n${assetChecks.join("\n")}\ndeclare const run: A.SubagentRunUi;\nconst thinking: string | undefined = run.thinkingLevel; const store: unknown = A.useProjectsStore;\nconst pet: A.DesktopPetProps = { working: false, dragging: false, clickCount: 0, velocityX: 0 };`,
 			);
 			const declaration = new URL("../../../resources/ui-plugins/percho-ui.d.ts", import.meta.url).pathname;
 			const program = ts.createProgram([fixture, declaration], {
@@ -423,6 +438,57 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			await rm(dir, { recursive: true, force: true });
 		}
 	}, 20000);
+	it("ships the two built-in desktop pets and a working new example without replacing the overlay example", async () => {
+		const root = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
+		const overlay = await readManifest(join(root, "examples", "overlay-pet"));
+		expect(filterContributions(overlay?.contributions)).toMatchObject([{ region: UI_REGIONS.AppOverlay }]);
+		const dir = await mkdtemp(join(tmpdir(), "plugin-desktop-pet-"));
+		try {
+			for (const [area, id] of [
+				["builtin", "ds-whale-maid"],
+				["builtin", "ds-whale-maid-q"],
+				["examples", "desktop-pet"],
+			] as const) {
+				const plugin = join(root, area, id);
+				const manifest = required((await readManifest(plugin)) ?? undefined);
+				expect(validateManifest(id, manifest)).toBeNull();
+				const contributions = filterContributions(manifest.contributions);
+				expect(contributions).toMatchObject([{ id: "pet", region: UI_REGIONS.DesktopPet }]);
+				const outDir = join(dir, id);
+				expect(await buildPlugin(plugin, required(manifest.main), { outDir })).toEqual({ ok: true });
+				const built = await readFile(join(outDir, "index.js"), "utf8");
+				const { code } = await transform(built, { format: "cjs" });
+				const module = {
+					exports: {} as Record<
+						string,
+						React.ComponentType<{
+							working: boolean;
+							dragging: boolean;
+							clickCount: number;
+							velocityX: number;
+						}>
+					>,
+				};
+				const host = {
+					React,
+					jsxRuntime,
+					components: {},
+					stores: {},
+					helpers: {},
+					hooks: { useLanguage: () => "en" },
+				};
+				new Function("window", "module", "exports", code)({ PerchoUI: host }, module, module.exports);
+				const Pet = required(module.exports[required(contributions[0]).export]);
+				const props = { dragging: false, clickCount: 0, velocityX: 0 };
+				const idle = renderToStaticMarkup(React.createElement(Pet, { ...props, working: false }));
+				const working = renderToStaticMarkup(React.createElement(Pet, { ...props, working: true }));
+				expect(idle).toContain('role="img"');
+				expect(working).not.toBe(idle);
+			}
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 	it("builds real all-specifier shims and every asset, and checks every export's actual identity", async () => {
 		const data = await contracts();
 		const host: Record<string, any> = { version: 1, React, jsxRuntime, ReactDOM };

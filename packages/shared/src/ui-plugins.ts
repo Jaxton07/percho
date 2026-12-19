@@ -14,6 +14,7 @@ export const KNOWN_UI_SLOTS: string[] = Object.values(UI_SLOTS);
 export const UI_REGIONS = {
 	AppBackground: "app.background",
 	AppOverlay: "app.overlay",
+	DesktopPet: "desktop.pet",
 	CornerTopLeft: "chat.corner.top-left",
 	CornerTopRight: "chat.corner.top-right",
 	CornerBottomLeft: "chat.corner.bottom-left",
@@ -39,6 +40,31 @@ export const UI_PLUGIN_ANCHORS = [
 ] as const;
 export type UiPluginAnchor = (typeof UI_PLUGIN_ANCHORS)[number];
 
+export const PET_SCALE = { min: 50, max: 150, step: 5, default: 100 } as const;
+
+export function isPetScale(percent: unknown): percent is number {
+	return (
+		typeof percent === "number" &&
+		percent >= PET_SCALE.min &&
+		percent <= PET_SCALE.max &&
+		(percent - PET_SCALE.min) % PET_SCALE.step === 0
+	);
+}
+
+export interface DesktopPetSpec {
+	width: number;
+	height: number;
+	padding: number;
+	/** CSS polygon 的百分比顶点（不含外层 polygon）。 */
+	hitArea: string;
+}
+
+export type DesktopPetCommand =
+	| { kind: "prepare"; name: string; id: string; percent: number }
+	| { kind: "resize"; token: string; percent: number; commit: boolean }
+	| { kind: "hit"; token: string; active: boolean }
+	| { kind: "show" | "close" | "start" | "move" | "drop" | "cancel"; token: string };
+
 /** 一条区域贡献声明（spec §16）：id 必填 slug（插件内唯一）；region 必须是已知区域 */
 export interface UiPluginContribution {
 	/** 必填：/^[a-z0-9][a-z0-9-]*$/，插件内唯一 */
@@ -49,6 +75,7 @@ export interface UiPluginContribution {
 	export: string;
 	/** 仅 app.overlay 有意义：九宫格锚点，缺省 bottom-right；其他区域忽略 */
 	anchor?: UiPluginAnchor;
+	pet?: DesktopPetSpec;
 	/** 可选展示名（settings.panel 用作分类标题） */
 	title?: string;
 }
@@ -96,6 +123,7 @@ export interface UiPluginInfo {
 	built: boolean;
 	/** 内置插件（随包分发于 resources/ui-plugins/builtin/，源码只读，产物构建到 userData 版本化缓存）；userData 同名插件会遮蔽它 */
 	builtin?: boolean;
+	desktopPetUnsupported?: boolean;
 }
 
 /** 持久化配置（userData/ui-plugins.json） */

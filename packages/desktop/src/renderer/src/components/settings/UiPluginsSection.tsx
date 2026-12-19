@@ -1,6 +1,8 @@
-import { KNOWN_UI_REGIONS, KNOWN_UI_SLOTS, type UiPluginInfo } from "@percho/shared";
-import { useEffect, useMemo, useState } from "react";
+import { KNOWN_UI_REGIONS, KNOWN_UI_SLOTS, UI_REGIONS, type UiPluginInfo } from "@percho/shared";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type MessageKey, useT } from "../../i18n";
+import { PET_SCALE, usePetScale } from "../../plugins/pet-scale";
+import { PluginNameContext } from "../../plugins/plugin-state";
 import { useUiPluginsStore } from "../../stores/ui-plugins";
 import { FolderIcon, RefreshIcon } from "../icons";
 import { Dropdown } from "../ui/Dropdown";
@@ -17,6 +19,7 @@ const SLOT_KEYS: Record<string, MessageKey> = {
 const REGION_KEYS: Record<string, MessageKey> = {
 	"app.background": "settings.uiPlugins.regionAppBackground",
 	"app.overlay": "settings.uiPlugins.regionAppOverlay",
+	[UI_REGIONS.DesktopPet]: "settings.uiPlugins.regionDesktopPet",
 	"chat.corner.top-left": "settings.uiPlugins.regionCornerTopLeft",
 	"chat.corner.top-right": "settings.uiPlugins.regionCornerTopRight",
 	"chat.corner.bottom-left": "settings.uiPlugins.regionCornerBottomLeft",
@@ -38,6 +41,86 @@ function EnableButton({ plugin }: { plugin: UiPluginInfo }) {
 		>
 			{t("settings.uiPlugins.enable")}
 		</button>
+	);
+}
+
+function PetSizeControl({ name, id, title }: { name: string; id: string; title: string }) {
+	const t = useT();
+	const { percent, ready, preview, commit } = usePetScale(name, id);
+	const drag = useRef<{ pointerId: number; initial: number; latest: number } | null>(null);
+
+	useEffect(() => {
+		// A range drag may end outside the control. Do not interfere with native slider behavior.
+		function finish(event: PointerEvent) {
+			const active = drag.current;
+			if (!active || active.pointerId !== event.pointerId) return;
+			if (event.type === "pointercancel") {
+				cancel();
+				return;
+			}
+			drag.current = null;
+			if (active.latest !== active.initial) commit(active.latest);
+		}
+		function cancel() {
+			const active = drag.current;
+			if (!active) return;
+			drag.current = null;
+			preview(active.initial);
+		}
+		window.addEventListener("pointerup", finish, true);
+		window.addEventListener("pointercancel", finish, true);
+		window.addEventListener("blur", cancel);
+		return () => {
+			window.removeEventListener("pointerup", finish, true);
+			window.removeEventListener("pointercancel", finish, true);
+			window.removeEventListener("blur", cancel);
+		};
+	}, [commit, preview]);
+
+	const label = t("settings.uiPlugins.petSize", { pet: title });
+	return (
+		<div className="ml-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui-12 text-ink-2">
+			<label className="flex min-w-32 flex-1 items-center gap-2">
+				<span className="truncate" title={label}>
+					{label}
+				</span>
+				<input
+					type="range"
+					min={PET_SCALE.min}
+					max={PET_SCALE.max}
+					step={PET_SCALE.step}
+					value={percent}
+					aria-valuetext={`${percent}%`}
+					disabled={!ready}
+					className="h-1 min-w-16 flex-1 accent-accent"
+					onPointerDown={(event) => {
+						if (event.isPrimary && event.button === 0) {
+							drag.current = { pointerId: event.pointerId, initial: percent, latest: percent };
+						}
+					}}
+					onInput={(event) => {
+						const next = event.currentTarget.valueAsNumber;
+						if (drag.current) {
+							drag.current.latest = next;
+							preview(next);
+						} else {
+							commit(next);
+						}
+					}}
+				/>
+			</label>
+			<span aria-hidden="true" className="w-10 text-right tabular-nums">
+				{percent}%
+			</span>
+			<button
+				type="button"
+				disabled={!ready}
+				className="rounded-lg px-2 py-1 transition-colors hover:bg-hover disabled:opacity-50"
+				onClick={() => commit(PET_SCALE.default)}
+			>
+				{t("settings.uiPlugins.petSizeReset")}
+			</button>
+		</div>
 	);
 }
 
@@ -130,6 +213,18 @@ function PluginRow({ plugin }: { plugin: UiPluginInfo }) {
 				{slotNames ? ` · ${t("settings.uiPlugins.slotsLabel")} ${slotNames}` : ""}
 				{contributionNames ? ` · ${t("settings.uiPlugins.contributionsLabel")} ${contributionNames}` : ""}
 			</div>
+			{plugin.desktopPetUnsupported && (
+				<p className="ml-4 mt-2 text-ui-11 text-ink-dim">{t("settings.uiPlugins.petUnsupported")}</p>
+			)}
+			{plugin.enabled && plugin.trusted && !errorText && !plugin.desktopPetUnsupported && (
+				<PluginNameContext.Provider value={plugin.name}>
+					{plugin.contributions.map((c) =>
+						c.region === UI_REGIONS.DesktopPet ? (
+							<PetSizeControl key={c.id} name={plugin.name} id={c.id} title={c.title ?? c.id} />
+						) : null,
+					)}
+				</PluginNameContext.Provider>
+			)}
 			{errorText && (
 				<div className="ml-4 mt-2 rounded-lg bg-hover px-2.5 py-1.5 font-mono text-ui-11 leading-relaxed break-words whitespace-pre-wrap text-ink-dim select-text">
 					<div className="font-sans text-err">{errorLabel}</div>

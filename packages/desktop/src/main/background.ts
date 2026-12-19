@@ -12,12 +12,12 @@ export function backgroundsDir(): string {
 }
 
 /** 弹图选框 → 拷贝进 userData/backgrounds/（同时清理旧背景，只留当前一张）→ 返回文件名；取消/失败返回 null */
-export async function pickBackgroundImage(window: BrowserWindow | undefined): Promise<string | null> {
+export async function pickBackgroundImage(window: BrowserWindow): Promise<string | null> {
 	const options: Electron.OpenDialogOptions = {
 		properties: ["openFile"],
 		filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }],
 	};
-	const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+	const result = await dialog.showOpenDialog(window, options);
 	const source = result.canceled ? null : result.filePaths[0];
 	if (!source) return null;
 	try {

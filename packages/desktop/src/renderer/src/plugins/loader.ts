@@ -80,7 +80,9 @@ async function reloadAll(): Promise<void> {
 	for (const region of Object.keys(registeredContributions)) {
 		for (const c of registeredContributions[region] ?? []) registeredNames.add(c.pluginName);
 	}
+	for (const name of Object.keys(useUiPluginRegistry.getState().cleanups)) registeredNames.add(name);
 	for (const name of registeredNames) useUiPluginRegistry.getState().removePlugin(name);
+	if (!config.enabled) return;
 	for (const p of plugins) {
 		if (!p.enabled || !p.trusted || p.invalidReason || p.buildError) continue;
 		const res = await getPi().uiPluginsReadCode({ name: p.name });
@@ -98,7 +100,11 @@ async function reloadPlugin(name: string): Promise<void> {
 	await useUiPluginsStore.getState().loadAll();
 	const { config, plugins } = useUiPluginsStore.getState();
 	const p = plugins.find((x) => x.name === name);
-	if (!p?.enabled || !p.trusted || p.invalidReason || p.buildError) return;
+	if (!config.enabled || !p?.enabled || !p.trusted || p.invalidReason) {
+		useUiPluginRegistry.getState().removePlugin(name);
+		return;
+	}
+	if (p.buildError) return;
 	const res = await getPi().uiPluginsReadCode({ name });
 	if ("error" in res) {
 		console.warn(`[ui-plugins] ${name} 读代码失败:`, res.error);

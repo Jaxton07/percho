@@ -255,7 +255,7 @@ export class UiPluginManager {
 					const name = rel[0];
 					if (!name || !NAME_RE.test(name)) return;
 					const rest = rel.slice(1);
-					if (rest.length === 0 || rest[0] === "dist") return; // 目录事件/构建产物忽略
+					if (rest[0] === "dist" || (rest.length === 0 && !this.infos.has(name))) return;
 					this.scheduleRebuild(name, onChange);
 				}),
 			);
@@ -264,7 +264,7 @@ export class UiPluginManager {
 		}
 	}
 
-	/** 300ms 防抖：连续保存只重建一次；插件已删除则 scanAll 清理后不再通知 */
+	/** 300ms 防抖：连续保存只重建一次；删除时也通知工作台卸载贡献，避免残留桌宠窗口 */
 	private scheduleRebuild(name: string, onChange: (name: string) => void): void {
 		clearTimeout(this.rebuildTimers.get(name));
 		this.rebuildTimers.set(
@@ -273,8 +273,7 @@ export class UiPluginManager {
 				this.rebuildTimers.delete(name);
 				void (async () => {
 					await this.scanAll(); // 可能插件被删/改名/plugin.json 变更
-					if (!this.infos.has(name)) return; // 插件没了：scanAll 已清缓存，无需通知
-					await this.ensureBuilt(name); // 失败时 buildError 已更新（旧产物继续生效）
+					if (this.infos.has(name)) await this.ensureBuilt(name); // 失败时 buildError 已更新（旧产物继续生效）
 					onChange(name);
 				})();
 			}, 300),

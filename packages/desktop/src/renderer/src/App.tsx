@@ -22,6 +22,7 @@ import { useSessionEventBridge } from "./hooks/use-session-event-bridge";
 import { useI18nStore } from "./i18n";
 import { initDailyDir } from "./lib/daily";
 import { useSessionGc } from "./lib/use-session-gc";
+import { DesktopPets } from "./plugins/DesktopPets";
 import { initUiPlugins } from "./plugins/loader";
 import { RegionHost } from "./plugins/RegionHost";
 import { UI_REGIONS } from "./plugins/slots";
@@ -224,6 +225,7 @@ export default function App() {
 			</div>
 			{/* 悬浮贡献层：内容列之后、设置弹窗之前（z-20 < z-40，插件层永在弹窗之下） */}
 			<RegionHost region={UI_REGIONS.AppOverlay} />
+			<DesktopPets />
 			<SettingsDialog />
 			<SessionMediaMaintenanceDialog />
 			<RemoteAttentionBanner />

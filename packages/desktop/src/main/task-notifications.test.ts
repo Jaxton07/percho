@@ -13,20 +13,18 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({
 	app: {},
-	BrowserWindow: {
-		getAllWindows: () => [
-			{
-				isDestroyed: () => false,
-				isFocused: () => fixture.focused,
-				isVisible: () => fixture.visible,
-				isMinimized: () => fixture.minimized,
-				restore: fixture.restore,
-				show: fixture.show,
-				focus: fixture.focus,
-				webContents: { send: fixture.deliver },
-			},
-		],
-	},
+}));
+vi.mock("./workbench-window", () => ({
+	getWorkbenchWindow: () => ({
+		isDestroyed: () => false,
+		isFocused: () => fixture.focused,
+		isVisible: () => fixture.visible,
+		isMinimized: () => fixture.minimized,
+		restore: fixture.restore,
+		show: fixture.show,
+		focus: fixture.focus,
+		webContents: { send: fixture.deliver, isDestroyed: () => false },
+	}),
 }));
 vi.mock("./native-notifications", () => ({
 	nativeNotifications: { enabled: true, ready: Promise.resolve(), send: fixture.send },

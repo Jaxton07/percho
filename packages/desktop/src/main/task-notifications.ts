@@ -7,15 +7,16 @@ import {
 	type SessionMeta,
 	type TaskNotificationClick,
 } from "@percho/shared";
-import { app, BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, type IpcMainInvokeEvent } from "electron";
+import { sendToWindow } from "./ipc/send";
 import { nativeNotifications } from "./native-notifications";
 import { TaskNotificationObserver } from "./task-notification-observer";
 import { windowLifecycle } from "./window-lifecycle";
+import { getWorkbenchWindow, isWorkbenchMainFrame } from "./workbench-window";
 
-const getWindow = () => BrowserWindow.getAllWindows().find((window) => !window.isDestroyed());
 const isBackground = () => {
 	if (windowLifecycle.isQuitting) return false;
-	const window = getWindow();
+	const window = getWorkbenchWindow();
 	return !!window && (!window.isFocused() || !window.isVisible() || window.isMinimized());
 };
 type NavigationTarget = NonNullable<TaskNotificationClick["target"]>;
@@ -50,15 +51,11 @@ export class TaskNotificationNavigation {
 }
 export const taskNotificationNavigation = new TaskNotificationNavigation(
 	() => {
-		if (windowLifecycle.isQuitting) return;
-		const window = getWindow();
-		if (!window) return;
-		if (window.isMinimized()) window.restore();
-		window.show();
-		window.focus();
+		windowLifecycle.showMainWindow();
 	},
 	(click) => {
-		if (!windowLifecycle.isQuitting) getWindow()?.webContents.send(IpcChannels.TaskNotificationClick, click);
+		const window = getWorkbenchWindow();
+		if (window && !windowLifecycle.isQuitting) sendToWindow(window, IpcChannels.TaskNotificationClick, click);
 	},
 );
 export const taskNotificationObserver = new TaskNotificationObserver({
@@ -118,14 +115,7 @@ export function setTaskNotificationNavigationReady(
 	{ ready }: { ready: boolean },
 	event?: IpcMainInvokeEvent,
 ) {
-	const window = getWindow();
-	if (
-		!window ||
-		!event ||
-		event.sender !== window.webContents ||
-		event.senderFrame !== event.sender.mainFrame ||
-		typeof ready !== "boolean"
-	)
+	if (!isWorkbenchMainFrame(event) || typeof ready !== "boolean")
 		throw new Error("Invalid notification navigation source");
 	taskNotificationNavigation.setReady(ready);
 }

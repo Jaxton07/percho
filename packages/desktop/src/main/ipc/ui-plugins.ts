@@ -1,13 +1,16 @@
-import { IpcChannels, KNOWN_UI_SLOTS, UI_PLUGINS_CHANNELS } from "@percho/shared";
+import { IpcChannels, KNOWN_UI_SLOTS, UI_PLUGINS_CHANNELS, UI_REGIONS } from "@percho/shared";
 import { shell } from "electron";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
 import type { UiPluginManager } from "../ui-plugins/manager";
+import { closeDisabledPets, desktopPetsUnsupported, petCommand } from "../ui-plugins/pet-windows";
 import type { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
+import { getWorkbenchWindow, isWorkbenchMainFrame } from "../workbench-window";
 import { registerInvokeHandlers } from "./invoke";
 import { sendToRenderer } from "./send";
 
 /** 配置类变更（总开关/启用/指派）→ 通知 renderer 全量对齐 */
 function pushConfigEvent(): void {
+	closeDisabledPets();
 	sendToRenderer(IpcChannels.UiPluginsEvent, { kind: "config" });
 }
 
@@ -28,7 +31,21 @@ export function registerUiPluginsIpc(
 			await manager.updateConfig({ kind: "set-enabled", enabled });
 			pushConfigEvent();
 		},
-		uiPluginsList: () => manager.list(),
+		uiPluginsList: () =>
+			desktopPetsUnsupported()
+				? manager
+						.list()
+						.map((plugin) =>
+							plugin.contributions.some((c) => c.region === UI_REGIONS.DesktopPet)
+								? { ...plugin, desktopPetUnsupported: true }
+								: plugin,
+						)
+				: manager.list(),
+		uiPluginsPet: (command, event) => {
+			const owner = getWorkbenchWindow();
+			if (!owner || !isWorkbenchMainFrame(event)) return Promise.resolve(null);
+			return petCommand(owner, manager, command);
+		},
 		// readCode/openDir 只接受 manager 白名单内的合法插件名（禁路径，spec §9）
 		uiPluginsReadCode: async ({ name }) => {
 			if (typeof name !== "string" || name.length === 0) return { error: "参数非法" };

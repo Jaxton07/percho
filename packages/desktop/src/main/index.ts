@@ -154,7 +154,7 @@ app.whenReady().then(async () => {
 
 		app.on("activate", () => {
 			if (windowLifecycle.isQuitting || windowLifecycle.showMainWindow()) return;
-			createWindow(resolveTheme(uiState?.theme), initialBounds);
+			createWindow(resolveTheme(nativeTheme.themeSource), initialBounds);
 		});
 	} catch (error) {
 		storage.failWorkbench(error);
@@ -162,7 +162,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") app.quit();
+	if (process.platform !== "darwin" && !windowLifecycle.isQuitting) app.quit();
 });
 
 installAppShutdown(app, async () => {

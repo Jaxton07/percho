@@ -170,7 +170,7 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 
 ## 8. 完整示例
 
-`_examples/token-meter/` 与 `_examples/overlay-pet/` 随包分发（下划线开头不被当插件扫描），演示状态订阅、语义样式和区域贡献。工具卡使用内置展示，不提供替换槽位；未知槽位使整个清单无效，不部分加载，也不改写用户插件文件。
+`_examples/token-meter/`、`_examples/overlay-pet/` 与 `_examples/desktop-pet/` 随包分发（下划线开头不被当插件扫描），演示状态订阅、语义样式和区域贡献。工具卡使用内置展示，不提供替换槽位；未知槽位使整个清单无效，不部分加载，也不改写用户插件文件。
 
 ## 9. 交付闭环（agent 标准流程）
 
@@ -182,19 +182,20 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 
 ## 10. Region/Contribution：往页面加挂新组件（Phase 3）
 
-Slot 是「替换」，Region/Contribution 是「新增」：插件可以在宿主界面的固定「区域」加挂组件（桌宠 / token 仪表盘 / 氛围光效 / 插件自带设置页）。一个区域可挂 N 个贡献（堆叠），同一插件可同时声明 `slots` 与 `contributions`。贡献**无 props**，数据一律从 `window.PerchoUI.stores` / `hooks` 自取（store 连接型）。
+Slot 是「替换」，Region/Contribution 是「新增」：插件可以在宿主界面的固定区域加挂组件，或声明独立的桌面桌宠。一个区域可挂多个贡献，同一插件可同时声明 `slots` 与 `contributions`。应用内贡献无 props，从 `window.PerchoUI.stores` / `hooks` 取数据；`desktop.pet` 的 props 见 §10.5。
 
 ### 10.1 区域目录 v1 与 manifest
 
 | 区域 | 挂载点 | 定位语义 | 典型用途 |
 |---|---|---|---|
 | `app.background` | App 根、内容列之前 | 绝对填充 z-0 | 动态背景 |
-| `app.overlay` | App 根、内容列之后、弹窗之前 | 每贡献一个 `fixed inset-0 z-20` 容器 + anchor 九宫格对齐 | 桌宠、悬浮物 |
+| `app.overlay` | App 根、内容列之后、弹窗之前 | 每贡献一个 `fixed inset-0 z-20` 容器 + anchor 九宫格对齐 | 应用内悬浮物 |
+| `desktop.pet` | 独立透明桌面窗口 | 宿主管理命中、拖放、缩放与位置记忆 | 系统桌面上的桌宠 |
 | `chat.corner.top-left` / `top-right` / `bottom-left` / `bottom-right` | 聊天区 main 内 | `absolute z-20` 同角纵向堆叠（顺序=启用先后） | 小部件 |
 | `composer.footer` | 输入框底部工具行（ContextRing 旁） | 行内横向排列（宿主 flex 行内，不包定位容器） | 额度圆环等行内小部件 |
 | `settings.panel` | 设置弹窗 | 独立分类页（分类标题 = `title`） | 插件配置页 |
 
-z 序：背景 0 < 内容 10 < overlay 20 < 设置弹窗 40 < 信任弹窗/全屏预览 50。**插件层永在弹窗之下**。
+应用内 z 序：背景 0 < 内容 10 < overlay 20 < 设置弹窗 40 < 信任弹窗/全屏预览 50。**应用内插件层永在弹窗之下**。
 
 ```json
 {
@@ -212,7 +213,8 @@ z 序：背景 0 < 内容 10 < overlay 20 < 设置弹窗 40 < 信任弹窗/全�
 - `region`：必填，∈ 上表区域；未知区域由宿主告警并忽略该条（不判无效）；
 - `export`：必填，入口 bundle 的具名导出名；
 - `anchor`：仅 `app.overlay` 有意义，九宫格枚举 `top-left/top-center/top-right/center-left/center/center-right/bottom-left/bottom-center/bottom-right`，缺省 `bottom-right`；其他区域忽略该字段；
-- `title`：可选展示名（`settings.panel` 用作设置分类标题）。
+- `title`：可选展示名（`settings.panel` 用作设置分类标题，`desktop.pet` 用于区分桌宠）；
+- `pet`：仅 `desktop.pet` 必填，其他区域忽略。
 
 ### 10.2 三条硬纪律
 
@@ -232,7 +234,51 @@ z 序：背景 0 < 内容 10 < overlay 20 < 设置弹窗 40 < 信任弹窗/全�
 
 ### 10.4 示例
 
-`_examples/overlay-pet/`（桌宠：跟 `useTranscriptStore` 的 agentActive 呼吸，CSS transform 动画 + reduced-motion 退化）与 `_examples/token-meter/`（迷你仪表盘：`useContextUsage` + `chat.corner.top-right`）。要试用示例，复制到插件根下的新目录，并让清单 `name` 与目录名一致，再按 §9 启用。
+`_examples/overlay-pet/` 演示应用内悬浮物，`_examples/desktop-pet/` 演示系统桌面桌宠，`_examples/token-meter/` 演示 `useContextUsage` + `chat.corner.top-right`。要试用示例，复制到插件根下的新目录，并让清单 `name` 与目录名一致，再按 §9 启用。
+
+### 10.5 桌面桌宠
+
+`desktop.pet` 不在工作台中重复显示，也不回退到 `app.overlay`。每个获授权且启用的贡献对应一个不抢焦点的透明小窗；宿主管理拖拽、点击、穿透、缩放、跨屏和位置记忆。用户可在「设置 → 外观 → UI 插件」调整大小；无法可靠放置桌宠的平台会在该条目提示。
+
+```json
+{
+	"name": "desktop-pet",
+	"perchoUi": 1,
+	"main": "src/index.tsx",
+	"contributions": [
+		{
+			"id": "pet",
+			"region": "desktop.pet",
+			"export": "Pet",
+			"title": "小菱",
+			"pet": {
+				"width": 72,
+				"height": 72,
+				"padding": 16,
+				"hitArea": "50% 0%, 100% 50%, 50% 100%, 0% 50%"
+			}
+		}
+	]
+}
+```
+
+- `id` 最长 48 字符；位置和尺寸按插件及贡献 ID 记忆，请保持 ID 稳定。
+- `width`、`height` 是角色在默认比例下的逻辑宽高，均为 32–640 的整数。`padding` 是四边等宽的动画留白，数值 0–96；不计入角色宽高或交互区。
+- `hitArea` 是角色矩形内的百分比坐标对，以逗号分隔，不写外层 `polygon(...)`。须有 3–64 个不同顶点，各坐标在 0–100% 内，不能自交、重叠或退化。按角色稳定轮廓取点，装饰和透明留白不应拦截输入。
+- `export` 指向具名 React 组件。可从 `@percho/plugin-api` 导入其 props 类型：
+
+```ts
+export interface DesktopPetProps {
+	working: boolean;
+	dragging: boolean;
+	clickCount: number;
+	velocityX: number;
+}
+```
+
+`working` 表示工作台当前活跃会话正在工作；没有活跃会话时为 `false`。`dragging` 表示手势已越过 5 DIP 的轻点阈值。`clickCount` 初始为 0，每次轻点加 1，拖动结束不会计作轻点。`velocityX` 是逐次指针移动的水平 DIP 增量（向右为正），手势结束归 0。
+
+组件使用宿主提供的相对定位容器（默认角色宽高），用 `width: 100%` / `height: 100%` 填充；宿主统一缩放角色与留白。组件通过 React portal 挂载到独立窗口，用内联 style 或命名隔离的 `<style>`；不要依赖 Tailwind、工作台全局样式或 CSS 变量。可以用 `useLanguage()`，工作状态直接消费 props。宿主捕获所有指针，呈现子树是 `pointer-events: none`；不要开启子树指针事件、自行监听输入、定位系统窗口或记录桌宠位置。动画应尊重 `prefers-reduced-motion`。
 
 ## 11. 无头插件（Phase 4）：不渲染任何组件的常驻副作用
 

@@ -74,6 +74,18 @@ declare module "@percho/plugin-api" {
 		"chat.todo-panel": Record<string, never>;
 	}
 
+	/** desktop.pet 组件的呈现状态；位置、输入与比例由宿主管理。 */
+	export interface DesktopPetProps {
+		/** 活跃会话是否正在工作。 */
+		working: boolean;
+		/** 是否已跨过轻点阈值，进入拖动。 */
+		dragging: boolean;
+		/** 从 0 开始，每次轻点加一。 */
+		clickCount: number;
+		/** 每次指针移动的水平逻辑像素增量；手势结束时为 0。 */
+		velocityX: number;
+	}
+
 	/** 上下文使用量（useContextUsage 返回值；percent/tokens 为 null 表示未知） */
 	export interface ContextUsageInfo {
 		tokens: number | null;

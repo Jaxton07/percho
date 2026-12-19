@@ -1,4 +1,4 @@
-import type { UiPluginAnchor, UiPluginManifest } from "@percho/shared";
+import type { DesktopPetSpec, UiPluginAnchor, UiPluginManifest } from "@percho/shared";
 import type { ComponentType } from "react";
 import { create } from "zustand";
 import type { SlotName } from "./slots";
@@ -45,6 +45,7 @@ export interface Contribution {
 	component: ComponentType<Record<string, never>>;
 	/** 仅 app.overlay 有意义（RegionHost 转容器对齐类） */
 	anchor?: UiPluginAnchor;
+	pet?: DesktopPetSpec;
 	/** 展示名（settings.panel 用作设置分类标题） */
 	title?: string;
 }
@@ -146,6 +147,7 @@ export const useUiPluginRegistry = create<UiPluginRegistryState>((set, get) => (
 					exportName: c.export,
 					component: exported as ComponentType<Record<string, never>>,
 					anchor: c.anchor,
+					pet: c.pet,
 					title: c.title,
 				},
 			];

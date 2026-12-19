@@ -1,7 +1,8 @@
 import type { PiBackend } from "@percho/backend";
 import { createLogger } from "@percho/backend";
-import { app, BrowserWindow, dialog } from "electron";
+import { app, dialog } from "electron";
 import { consoleDedupLogLine, consoleSignature, createConsoleDeduper } from "./console-dedup";
+import { onWorkbenchWindow } from "./workbench-window";
 
 /**
  * renderer 进程看护（从 main/index.ts 抽出，index 回归纯装配）：
@@ -36,10 +37,6 @@ function summarizeProcesses(metrics: ReturnType<typeof app.getAppMetrics>) {
 		.map((m) => ({ type: m.type, memoryMb: Math.round(m.memory.workingSetSize / 1024) }));
 }
 
-/**
- * 接线看护（backend 就绪后、窗口创建前调用）。
- * backend 经惰性 getter 引用（崩溃早于 backend 初始化时同原行为：窗口在 backend 之后才创建）。
- */
 /** console 错误签名去重（事故实录：monaco 一天 1005 条近似重复）：首次全量、重复计数、阈值/周期汇总 */
 const consoleDedup = createConsoleDeduper();
 
@@ -59,7 +56,8 @@ export function attachRendererWatchdog(backend: PiBackend): void {
 		uptimeMs: Math.round(process.uptime() * 1000),
 	});
 
-	app.on("web-contents-created", (_e, contents) => {
+	onWorkbenchWindow((window) => {
+		const contents = window.webContents;
 		contents.on("render-process-gone", (_event, details) => {
 			log.error("render process gone", details);
 			// clean-exit：reload/quit 等正常退出也触发本事件，不是崩溃
@@ -74,7 +72,6 @@ export function attachRendererWatchdog(backend: PiBackend): void {
 					windowMs: RELOAD_WINDOW_MS,
 					count: crashReloads.length,
 				});
-				const win = BrowserWindow.fromWebContents(contents);
 				const options: Electron.MessageBoxOptions = {
 					type: "error",
 					title: "Percho",
@@ -84,16 +81,16 @@ export function attachRendererWatchdog(backend: PiBackend): void {
 					defaultId: 0,
 					noLink: true,
 				};
-				void (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)).then(
-					({ response }) => {
-						if (response === 0) {
-							crashReloads.length = 0;
-							contents.reload();
-						} else {
-							app.quit();
-						}
-					},
-				);
+				if (window.isDestroyed()) return;
+				void dialog.showMessageBox(window, options).then(({ response }) => {
+					if (window.isDestroyed()) return;
+					if (response === 0) {
+						crashReloads.length = 0;
+						contents.reload();
+					} else {
+						app.quit();
+					}
+				});
 				return;
 			}
 			crashReloads.push(now);

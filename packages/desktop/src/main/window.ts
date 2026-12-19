@@ -4,6 +4,7 @@ import { BrowserWindow, nativeTheme, shell } from "electron";
 import { attachComposerEditMenu } from "./composer-edit-menu";
 import { attachLoginCallbacks } from "./login-callback-desktop";
 import { taskNotificationNavigation } from "./task-notifications";
+import { petPopup } from "./ui-plugins/pet-windows";
 import { saveUiState, saveUiStateSync } from "./ui-state";
 import {
 	BOUNDS_SAVE_DEBOUNCE_MS,
@@ -14,48 +15,9 @@ import {
 } from "./window-bounds";
 import { windowLifecycle } from "./window-lifecycle";
 import { lockWindowZoom } from "./window-zoom";
+import { getWorkbenchWindow, registerWorkbenchWindow } from "./workbench-window";
 
 const __dirname = import.meta.dirname;
-
-/* ---------------- 窗口位置/尺寸持久化（spec layout-freedom §5.1/§5.2） ---------------- */
-
-/** 防抖计时：拖动/缩放途中 resize+move 连绵不断，不能每帧写盘 */
-let boundsTimer: NodeJS.Timeout | undefined;
-/** 最后一次动过的窗口（退出兕底用；多窗口场景取最后一个即可，本应用实际只会开一个） */
-let boundsWindow: BrowserWindow | null = null;
-
-/** 真正落盘：**必须 `getNormalBounds()`** —— `getBounds()` 在最大化/全屏时返回的是最大化尺寸，
- *  写进文件后下次启动会还愿成「超出屏幕的普通窗口」（spec §8 事实 1） */
-function persistBounds(window: BrowserWindow | null): void {
-	if (!window || window.isDestroyed()) return;
-	void saveUiState({ windowBounds: window.getNormalBounds() }).catch(() => {
-		/* saveUiState 已记日志（UiStateSave 是 handle 调用），这里只是不把 rejection 抛到 unhandled */
-	});
-}
-
-/** 防抖调度：多次变化只写最后一次 */
-function scheduleBoundsPersist(window: BrowserWindow): void {
-	boundsWindow = window;
-	if (boundsTimer) clearTimeout(boundsTimer);
-	boundsTimer = setTimeout(() => {
-		boundsTimer = undefined;
-		persistBounds(boundsWindow);
-	}, BOUNDS_SAVE_DEBOUNCE_MS);
-}
-
-/**
- * 退出兜底：清掉待写的计时器并**同步**写一次。
- * 为什么必须有：防抖窗口内关闭或退出时异步写可能来不及落盘；
- * `updateSync` 不走异步写盘队列（spec §8 事实 5），能在 `close` 回调里真写完。
- */
-function flushBounds(): void {
-	if (!boundsTimer) return;
-	clearTimeout(boundsTimer);
-	boundsTimer = undefined;
-	const window = boundsWindow;
-	if (!window || window.isDestroyed()) return;
-	saveUiStateSync({ windowBounds: window.getNormalBounds() });
-}
 
 /** 窗口启动底色跟随主题，避免深色模式下启动白闪（也是开屏动画的底色）。与 renderer bg-canvas 同色 */
 function windowBackground(theme: "dark" | "light"): string {
@@ -81,11 +43,11 @@ function titleBarOverlay(theme: "dark" | "light"): Electron.TitleBarOverlay {
 
 /** 主题切换后同步窗口底色与 Windows 窗口按钮覆盖层（macOS 红绿灯由系统绘制，无需处理） */
 export function applyChromeTheme(mode: ThemeMode): void {
+	const window = getWorkbenchWindow();
+	if (!window) return;
 	const resolved = resolveTheme(mode);
-	for (const win of BrowserWindow.getAllWindows()) {
-		win.setBackgroundColor(windowBackground(resolved));
-		if (process.platform === "win32") win.setTitleBarOverlay(titleBarOverlay(resolved));
-	}
+	window.setBackgroundColor(windowBackground(resolved));
+	if (process.platform === "win32") window.setTitleBarOverlay(titleBarOverlay(resolved));
 }
 
 export function createWindow(
@@ -121,6 +83,7 @@ export function createWindow(
 		},
 	});
 
+	registerWorkbenchWindow(window);
 	windowLifecycle.bind(window);
 	lockWindowZoom(window);
 	attachComposerEditMenu(window);
@@ -136,19 +99,30 @@ export function createWindow(
 		}
 	});
 
-	// 位置/尺寸记忆：拖动、缩放都走这两条事件（**不要**依赖 `resized`/`moved` —— 实测 macOS 上
-	// `window.resizeTo` 只来 `resize`，`resized`/`moved` 一次都不来，见 IMPL-NOTES 阶段 1）
-	window.on("resize", () => {
-		if (!startup?.isPreparing()) scheduleBoundsPersist(window);
-	});
-	window.on("move", () => {
-		if (!startup?.isPreparing()) scheduleBoundsPersist(window);
-	});
+	// 只记住工作台的普通尺寸（而不是最大化、全屏时的 getBounds()）。
+	// 拖动和缩放期间防抖；macOS 的 window.resizeTo 不触发 resized/moved。
+	let boundsTimer: NodeJS.Timeout | undefined;
+	const scheduleBoundsPersist = () => {
+		if (startup?.isPreparing()) return;
+		clearTimeout(boundsTimer);
+		boundsTimer = setTimeout(() => {
+			boundsTimer = undefined;
+			void saveUiState({ windowBounds: window.getNormalBounds() }).catch(() => {
+				// saveUiState 已记录错误，不抛出未处理的 rejection。
+			});
+		}, BOUNDS_SAVE_DEBOUNCE_MS);
+	};
+	window.on("resize", scheduleBoundsPersist);
+	window.on("move", scheduleBoundsPersist);
 
 	// 新文档开始加载（重载/HMR）→ 旧 guard 失效，等 renderer 重新挂载后再接管
 	window.webContents.on("did-start-loading", () => {
 		taskNotificationNavigation.setReady(false);
 		windowLifecycle.setQuitGuard(false);
+	});
+	window.once("closed", () => {
+		clearTimeout(boundsTimer);
+		taskNotificationNavigation.setReady(false);
 	});
 
 	// 询问可能被系统取消；只有真正结束会话时才进入不可逆退出状态。
@@ -162,8 +136,12 @@ export function createWindow(
 			startup.onClose();
 			return;
 		}
-		// 隐藏也保存普通尺寸；未完成存储准备时不写导航/窗口偏好。
-		if (!startup?.isPreparing()) flushBounds();
+		// 隐藏或退出前同步补存最后一次变动；未完成存储准备时不写窗口偏好。
+		if (!startup?.isPreparing() && boundsTimer) {
+			clearTimeout(boundsTimer);
+			boundsTimer = undefined;
+			saveUiStateSync({ windowBounds: window.getNormalBounds() });
+		}
 		windowLifecycle.handleClose(event);
 	});
 
@@ -171,6 +149,8 @@ export function createWindow(
 	// will-navigate 仅针对页面发起的导航，不拦启动时的 loadURL/loadFile。
 	window.webContents.on("will-navigate", (event) => event.preventDefault());
 	window.webContents.setWindowOpenHandler((details) => {
+		const popup = petPopup(window, details.url, details.frameName);
+		if (popup) return popup;
 		// 新窗口也不交给 Electron 内嵌打开；仅安全的网页协议交给系统浏览器。
 		if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url);
 		return { action: "deny" };

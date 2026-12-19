@@ -5,6 +5,7 @@ import {
 	KNOWN_UI_REGIONS,
 	KNOWN_UI_SLOTS,
 	UI_PLUGIN_ANCHORS,
+	UI_REGIONS,
 	type UiPluginContribution,
 	type UiPluginManifest,
 } from "@percho/shared";
@@ -14,6 +15,82 @@ const log = createLogger("ui-plugins");
 export const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const MAIN_RE = /\.(ts|tsx|js|jsx)$/;
 const CONTRIBUTION_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const PERCENT = "([0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)%";
+const POLYGON_POINT = new RegExp(`^[\\t\\n\\f\\r ]*${PERCENT}[\\t\\n\\f\\r ]+${PERCENT}[\\t\\n\\f\\r ]*$`);
+
+type Point = readonly [x: number, y: number];
+const turn = ([ax, ay]: Point, [bx, by]: Point, [cx, cy]: Point) =>
+	Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+const within = (a: number, b: number, v: number) => v >= Math.min(a, b) && v <= Math.max(a, b);
+const onSegment = ([ax, ay]: Point, [bx, by]: Point, [x, y]: Point) => within(ax, bx, x) && within(ay, by, y);
+
+function intersects(a: Point, b: Point, c: Point, d: Point): boolean {
+	const abc = turn(a, b, c),
+		abd = turn(a, b, d),
+		cda = turn(c, d, a),
+		cdb = turn(c, d, b);
+	return (
+		(abc * abd < 0 && cda * cdb < 0) ||
+		(abc === 0 && onSegment(a, b, c)) ||
+		(abd === 0 && onSegment(a, b, d)) ||
+		(cda === 0 && onSegment(c, d, a)) ||
+		(cdb === 0 && onSegment(c, d, b))
+	);
+}
+
+function isHitPolygon(value: unknown): boolean {
+	if (typeof value !== "string") return false;
+	const pairs = value.split(",", 65);
+	if (pairs.length < 3 || pairs.length > 64) return false;
+	const points: Point[] = [];
+	const seen = new Set<string>();
+	for (const pair of pairs) {
+		const match = POLYGON_POINT.exec(pair);
+		if (!match) return false;
+		const x = Number(match[1]),
+			y = Number(match[2]);
+		if (x > 100 || y > 100) return false;
+		const key = `${x},${y}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		points.push([x, y]);
+	}
+	let twiceArea = 0;
+	for (const [i, a] of points.entries()) {
+		// The modulo indices stay within this dense array.
+		const b = points[(i + 1) % points.length] as Point;
+		const c = points[(i + 2) % points.length] as Point;
+		// Adjacent edges may continue straight, but must not fold back over one another.
+		if (turn(a, b, c) === 0 && !onSegment(a, c, b)) return false;
+		twiceArea += a[0] * b[1] - a[1] * b[0];
+		for (let j = i + 2; j < points.length; j++) {
+			if (i === 0 && j === points.length - 1) continue; // first and last edges are also adjacent
+			if (intersects(a, b, points[j] as Point, points[(j + 1) % points.length] as Point)) return false;
+		}
+	}
+	return twiceArea !== 0;
+}
+
+function validatePet(c: UiPluginContribution): string | null {
+	const { id, pet } = c;
+	if (id.length > 48) return `contribution ${id} 的桌宠 id 最长 48 个字符`;
+	if (!pet || typeof pet !== "object" || Array.isArray(pet)) {
+		return `contribution ${id} 缺少 pet 桌宠配置`;
+	}
+	for (const key of ["width", "height"] as const) {
+		const size = pet[key];
+		if (!Number.isInteger(size) || size < 32 || size > 640) {
+			return `contribution ${id} 的 pet.${key} 须为 32–640 的整数`;
+		}
+	}
+	if (!Number.isFinite(pet.padding) || pet.padding < 0 || pet.padding > 96) {
+		return `contribution ${id} 的 pet.padding 须为 0–96 的数值`;
+	}
+	if (!isHitPolygon(pet.hitArea)) {
+		return `contribution ${id} 的 pet.hitArea 须为 3–64 个 0–100% 坐标组成的简单多边形`;
+	}
+	return null;
+}
 
 /** manifest 校验（spec §5 + §16）：任一不满足 → 返回原因，插件标记 invalid 不参与加载 */
 export function validateManifest(dirName: string, m: Partial<UiPluginManifest>): string | null {
@@ -50,6 +127,10 @@ export function validateManifest(dirName: string, m: Partial<UiPluginManifest>):
 		if (typeof c.id !== "string" || !CONTRIBUTION_ID_RE.test(c.id)) {
 			return `contribution ${String(c.id)} 的 id 非法（须匹配 ${CONTRIBUTION_ID_RE.source}）`;
 		}
+		if (c.region === UI_REGIONS.DesktopPet) {
+			const error = validatePet(c);
+			if (error) return error;
+		}
 		if (seenIds.has(c.id)) return `contribution id 重复：${c.id}`;
 		seenIds.add(c.id);
 		if (typeof c.export !== "string" || c.export.length === 0) {
@@ -67,7 +148,7 @@ export function validateManifest(dirName: string, m: Partial<UiPluginManifest>):
 
 /**
  * 过滤 contributions：剔除未知 region 条目（scanAll 合成 info 与 readCode 返回的 manifest 都用这份），
- * 并把非 app.overlay 区域的 anchor 剥离（anchor 仅对 overlay 有意义）。
+ * 并忽略区域专用字段：anchor 仅对 app.overlay 有意义，pet 仅对 desktop.pet 有意义。
  * 非数组输入（坏插件可能给任意形状）一律空，防上层 for...of/条目访问抛错。
  */
 export function filterContributions(
@@ -77,7 +158,10 @@ export function filterContributions(
 	const out: UiPluginContribution[] = [];
 	for (const c of contributions) {
 		if (!c || typeof c.region !== "string" || !KNOWN_UI_REGIONS.includes(c.region)) continue;
-		out.push(c.region === "app.overlay" ? c : { ...c, anchor: undefined });
+		const { anchor, pet, ...base } = c;
+		if (c.region === UI_REGIONS.DesktopPet) out.push({ ...base, pet });
+		else if (c.region === UI_REGIONS.AppOverlay) out.push(pet === undefined ? c : { ...base, anchor });
+		else out.push({ ...base, anchor: undefined });
 	}
 	return out;
 }
