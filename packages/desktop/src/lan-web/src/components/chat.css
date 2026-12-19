@@ -1,0 +1,217 @@
+.lan-chat {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+
+.lan-chat .chat-scroll {
+	min-width: 0;
+	/* The reader owns anchoring on every browser, including when React replaces the baseline. */
+	overflow-anchor: none;
+	overflow-x: clip;
+	overscroll-behavior-y: contain;
+	scrollbar-gutter: stable both-edges;
+}
+
+.lan-chat .chat-content {
+	width: 100%;
+	max-width: 760px;
+	margin-inline: auto;
+	padding-inline: var(--lan-gutter, 18px);
+	overflow-wrap: anywhere;
+}
+
+.lan-chat-row {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.lan-chat .m-user {
+	max-width: 85%;
+	border-radius: 16px 16px 6px 16px;
+	padding: 10px 16px;
+	color: var(--ink);
+	background: #f0f0f2;
+	font-size: 15px;
+	line-height: 1.7;
+}
+
+[data-theme="dark"] .lan-chat .m-user {
+	background: #38383f;
+}
+
+.lan-chat .markdown-body {
+	font-size: 15px;
+	line-height: 1.7;
+}
+
+.lan-chat .markdown-body .table-node,
+.lan-chat .markdown-body .code-block-container,
+.lan-chat .markdown-body pre {
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.lan-chat .markdown-body img {
+	max-width: 100%;
+	height: auto;
+}
+
+.lan-chat .m-sys {
+	align-self: stretch;
+	max-width: none;
+	color: var(--ink-2);
+	font-size: 12px;
+}
+
+.lan-chat .m-sys::before,
+.lan-chat .m-sys::after {
+	flex: 1 1 12px;
+	min-width: 12px;
+}
+
+.lan-chat .compact-summary {
+	text-align: center;
+}
+
+.lan-chat .compact-summary > summary {
+	min-height: 44px;
+	align-content: center;
+	cursor: pointer;
+}
+
+.lan-chat .perm-head > div {
+	min-width: 0;
+}
+
+.lan-chat-latest {
+	position: absolute;
+	inset: auto auto 22px 50%;
+	transform: translateX(-50%);
+	z-index: 1;
+	min-height: 44px;
+	padding-inline: 16px;
+	color: var(--ink);
+	background: var(--surface);
+	border: 1px solid var(--hairline-strong);
+	border-radius: 22px;
+	box-shadow: var(--float-shadow);
+	font: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.lan-meta-head {
+	display: flex;
+	width: 100%;
+	min-height: 44px;
+	align-items: stretch;
+	justify-content: center;
+	flex-direction: column;
+	padding: 5px 0;
+	border: 0;
+	background: transparent;
+	color: var(--ink-2);
+	font: inherit;
+	text-align: start;
+	user-select: none;
+	cursor: pointer;
+}
+
+.lan-meta-head:disabled {
+	cursor: default;
+}
+
+.lan-meta-line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	min-height: 24px;
+}
+
+.lan-meta-avatar {
+	width: 20px;
+	height: 20px;
+	flex: none;
+}
+
+.lan-meta-label {
+	min-width: 0;
+	font-size: 14px;
+	line-height: 20px;
+	font-weight: 500;
+}
+
+.lan-meta-label[data-working] {
+	color: var(--ink);
+	font-weight: 650;
+}
+
+.lan-meta-dots {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding: 2px 0;
+}
+
+.lan-meta-head[aria-expanded="true"] .lan-meta-dots {
+	visibility: hidden;
+}
+
+.lan-meta-dots i {
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--ink-2);
+}
+
+.lan-meta-dots [data-state="running"] {
+	background: transparent;
+	border: 1px solid var(--ink-2);
+}
+
+.lan-meta-dots [data-state="error"] {
+	background: var(--amber);
+}
+
+.lan-meta-body {
+	padding-inline-start: 12px;
+}
+
+.lan-chat .tool-summary,
+.lan-chat .msg-thinking > summary,
+.lan-chat .meta-thinking > summary {
+	min-height: 44px;
+	color: var(--ink-2);
+}
+
+.lan-chat .tool-arrow {
+	display: none;
+}
+
+.lan-chat .tool-name {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--ink-2);
+}
+
+.lan-chat .tool-name.running {
+	background: none;
+	animation: none;
+	-webkit-text-fill-color: currentColor;
+}
+
+.lan-chat :is(button, summary):focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+	border-radius: 6px;
+}

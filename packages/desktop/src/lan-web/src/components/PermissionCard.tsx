@@ -19,11 +19,16 @@ export function PermissionCard({
 	onRespond?: (requestId: string, answer: "allowOnce" | "deny") => Promise<boolean>;
 }) {
 	const [sending, setSending] = useState(false);
+	const [failed, setFailed] = useState(false);
 	const respond = async (answer: "allowOnce" | "deny") => {
 		if (!onRespond || sending) return;
 		setSending(true);
-		await onRespond(request.id, answer);
-		setSending(false);
+		setFailed(false);
+		try {
+			setFailed(!(await onRespond(request.id, answer)));
+		} finally {
+			setSending(false);
+		}
 	};
 	return (
 		<div className="perm-card2">
@@ -41,7 +46,7 @@ export function PermissionCard({
 			{remoteControl && onRespond ? (
 				<div className="perm-btns">
 					<button type="button" className="pbtn" disabled={sending} onClick={() => void respond("deny")}>
-						{t("perm.deny")}
+						<span>{t("perm.deny")}</span>
 					</button>
 					<button
 						type="button"
@@ -49,11 +54,16 @@ export function PermissionCard({
 						disabled={sending}
 						onClick={() => void respond("allowOnce")}
 					>
-						{t("perm.allowOnce")}
+						<span>{t("perm.allowOnce")}</span>
 					</button>
 				</div>
 			) : (
 				<div className="perm-waiting">{t("perm.waiting")}</div>
+			)}
+			{failed && (
+				<p className="perm-waiting" role="status">
+					{t("perm.failed")}
+				</p>
 			)}
 		</div>
 	);

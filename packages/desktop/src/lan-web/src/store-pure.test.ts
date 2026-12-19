@@ -210,7 +210,7 @@ describe("lan-web store pure functions", () => {
 		expect(state.transcripts.s1?.messages).toHaveLength(2);
 	});
 
-	it("selected survives re-seed when session still exists, resets otherwise", () => {
+	it("a partial directory snapshot does not invalidate the selected session", () => {
 		const seeded = {
 			...initialLanState,
 			...seedSessions({ ...initialLanState, selected: "s1" }, snapshot()),
@@ -222,7 +222,7 @@ describe("lan-web store pure functions", () => {
 			views: [],
 			transcripts: [],
 		});
-		expect(gone.selected).toBeNull();
+		expect(gone.selected).toBe("s1");
 	});
 
 	it("seedTranscript seeds history session on demand, never overwrites existing", () => {

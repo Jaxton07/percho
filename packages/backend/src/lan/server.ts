@@ -1,7 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type {
+	CreateSessionOptions,
 	LanPendingPermission,
+	LanPromptDisposition,
 	LanSessionBrief,
 	LanSessionView,
 	LanSnapshot,
@@ -22,6 +25,12 @@ import type {
 import { LanAuditLog } from "./audit";
 import type { LanConfigService } from "./config";
 import {
+	isLocalNavigationSession,
+	LanNavigationDirectory,
+	type LocalLanNavigationSource,
+	matchNavigationRoute,
+} from "./navigation";
+import {
 	applyEvent,
 	applyPermissionRequest,
 	applyPermissionResolved,
@@ -31,6 +40,9 @@ import {
 	seedProjection,
 } from "./projector";
 import { sanitizeSessionEvent, sanitizeSessionMessage } from "./sanitize";
+import { LanSubagentHttp, matchSubagentRoute } from "./subagent-http";
+import type { LanSubagentBackendSource } from "./subagent-source";
+import { isSubmissionId, LanSubmissions, LanWriteDenied } from "./submissions";
 
 const CLIENT_LIMIT = 5;
 const CLIENT_QUEUE_LIMIT = 256;
@@ -50,7 +62,7 @@ const TRANSCRIPT_TAIL_LIMIT = 100;
 const PROMPT_MAX_BYTES = 8 * 1024;
 const BODY_MAX_BYTES = 16 * 1024;
 
-type WriteRoute = { action: "prompt" | "abort"; id: string } | { action: "perm"; id: string };
+type WriteRoute = { action: "prompt" | "abort" | "perm" | "firstPrompt"; id: string };
 
 /** 写端点路由匹配：/api/sessions/:id/prompt|abort、/api/permissions/:id/respond */
 function matchWriteRoute(pathname: string): WriteRoute | null {
@@ -58,9 +70,31 @@ function matchWriteRoute(pathname: string): WriteRoute | null {
 	if (session?.[1] && (session[2] === "prompt" || session[2] === "abort")) {
 		return { action: session[2], id: decodeURIComponent(session[1]) };
 	}
+	const project = /^\/api\/projects\/([\w-]{1,128})\/prompt$/.exec(pathname);
+	if (project?.[1]) return { action: "firstPrompt", id: project[1] };
 	const perm = /^\/api\/permissions\/([^/]+)\/respond$/.exec(pathname);
 	if (perm?.[1]) return { action: "perm", id: decodeURIComponent(perm[1]) };
 	return null;
+}
+
+async function hasNotPersisted(file: string): Promise<boolean> {
+	try {
+		await lstat(file);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT";
+	}
+}
+
+function lanPermission({
+	id,
+	sessionId,
+	title,
+	message,
+	kind,
+	revision,
+}: PermissionRequest): PermissionRequest {
+	return { id, sessionId, title, message, kind, revision };
 }
 
 function bearerToken(req: IncomingMessage): string | null {
@@ -109,6 +143,7 @@ function readJsonBody(
 
 /** LAN server 所需的 PiBackend 只读/订阅面；方便无 SDK 的单测替身。 */
 export interface LanObserverBackend {
+	readonly lanSubagentSource?: LanSubagentBackendSource;
 	querySessionCatalog(query: SessionCatalogQuery): Promise<SessionCatalogPage>;
 	verifySessionCatalog(references: SessionCatalogReference[]): Promise<SessionCatalogVerification[]>;
 	getLoadedSessions(): LoadedSessionSummary[];
@@ -128,6 +163,22 @@ export interface LanObserverBackend {
 	/** M2 写端点前置检查（registry 直查，无磁盘 IO）。 */
 	checkSessionWritable(sessionId: string): "ok" | "not_found" | "read_only";
 	prompt(sessionId: string, text: string): Promise<void>;
+	submitLanPrompt?(sessionId: string, text: string, assertAllowed: () => void): Promise<LanPromptDisposition>;
+	resumeLanPrompt?(
+		meta: SessionMeta,
+		text: string,
+		assertAllowed: () => void,
+		seed: (id: string) => Promise<void>,
+	): Promise<LanPromptDisposition>;
+	firstLanPrompt?(
+		options: CreateSessionOptions,
+		text: string,
+		allocated: string | undefined,
+		record: (id: string) => void,
+		checkTarget: () => Promise<void>,
+		assertAllowed: () => void,
+		seed: (id: string) => Promise<void>,
+	): Promise<{ sessionId: string; disposition: LanPromptDisposition }>;
 	abort(sessionId: string): Promise<void>;
 	respondPermission(requestId: string, answer: "allow" | "deny"): void;
 }
@@ -140,6 +191,8 @@ interface SseClient {
 
 export interface LanObserverServerOptions {
 	pageHtml: string;
+	navigation?: LocalLanNavigationSource;
+	newSessionDefaults?: () => Promise<Omit<CreateSessionOptions, "cwd" | "channelProjectRoot">>;
 	/** PWA manifest JSON（无鉴权、no-store）。 */
 	pwaManifest?: string;
 	/** PWA 图标 PNG 二进制（无鉴权、no-store）。 */
@@ -163,6 +216,10 @@ export class LanObserverServer {
 	/** 未出现在最近一次快照的 session（典型为 sessions-subagents）；reconcile 时清空以允许重试。 */
 	private readonly unseedableSessions = new Set<string>();
 	private readonly clients = new Set<SseClient>();
+	private readonly submissions = new LanSubmissions();
+	/** Only server-allocated first-send sessions may have a live baseline before a file exists. */
+	private readonly awaitingFirstPersist = new Map<string, { cwd: string; sessionFile?: string }>();
+	private controlVersion = 0;
 	/** 每会话待合并的 delta 事件（text/thinking/toolcall delta 50ms 微批）。 */
 	private readonly deltaBatches = new Map<string, { event: SessionEvent; timer: NodeJS.Timeout }>();
 	private list: LanSessionBrief[] = [];
@@ -174,6 +231,8 @@ export class LanObserverServer {
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
 	private reconcileTimer: ReturnType<typeof setInterval> | null = null;
 	private readonly auditLog: LanAuditLog | null;
+	private readonly navigationDirectory?: LanNavigationDirectory;
+	private readonly subagentHttp?: LanSubagentHttp;
 
 	constructor(
 		private readonly backend: LanObserverBackend,
@@ -181,6 +240,13 @@ export class LanObserverServer {
 		private readonly options: LanObserverServerOptions,
 	) {
 		this.auditLog = options.auditPath ? new LanAuditLog(options.auditPath) : null;
+		if (backend.lanSubagentSource)
+			this.subagentHttp = new LanSubagentHttp(
+				backend.lanSubagentSource,
+				async (id) => (await backend.verifySessionCatalog([{ sessionId: id }]))[0],
+			);
+		if (options.navigation)
+			this.navigationDirectory = new LanNavigationDirectory(backend, options.navigation);
 	}
 
 	async start(): Promise<void> {
@@ -188,7 +254,13 @@ export class LanObserverServer {
 		const config = await this.config.load();
 		if (!config.token) throw new Error("LAN observer token is not configured");
 
-		const server = createServer((req, res) => void this.handleRequest(req, res));
+		const server = createServer((req, res) => {
+			void this.handleRequest(req, res).catch((error: unknown) => {
+				if (res.destroyed) return;
+				if (res.headersSent) res.destroy();
+				else this.sendJson(res, error instanceof URIError ? 400 : 503, { error: "request unavailable" });
+			});
+		});
 		const port = await listenWithRetry(server, config.port);
 		this.server = server;
 		this.port = port;
@@ -197,6 +269,22 @@ export class LanObserverServer {
 			this.backend.onEvent((sessionId, event) => this.handleEvent(sessionId, event)),
 			this.backend.onPermissionRequest((req) => this.handlePermissionRequest(req)),
 			this.backend.onPermissionResolved((result) => this.handlePermissionResolved(result)),
+			this.config.onChanged(({ current, previous }) => {
+				if (current.token !== previous.token) {
+					this.broadcast({ event: "access_revoked", data: null });
+					for (const { res } of this.clients) res.end();
+					this.clients.clear();
+					this.subagentHttp?.close();
+					this.submissions.clear();
+				}
+				if (current.remoteControl !== previous.remoteControl) {
+					this.controlVersion++;
+					this.broadcast({
+						event: "control",
+						data: { remoteControl: current.remoteControl, seq: ++this.seq },
+					});
+				}
+			}),
 		];
 		this.dirtyTimer = setInterval(() => this.flushDirty(), DIRTY_FLUSH_MS);
 		// 心跳必须是命名事件帧（注释帧 `: ping` 不触发 EventSource 任何 JS 事件），
@@ -216,8 +304,11 @@ export class LanObserverServer {
 		this.dirtyTimer = null;
 		this.pingTimer = null;
 		this.reconcileTimer = null;
+		this.subagentHttp?.close();
 		for (const client of this.clients) client.res.end();
 		this.clients.clear();
+		this.submissions.clear();
+		this.awaitingFirstPersist.clear();
 		for (const batch of this.deltaBatches.values()) clearTimeout(batch.timer);
 		this.deltaBatches.clear();
 		const server = this.server;
@@ -229,6 +320,7 @@ export class LanObserverServer {
 		this.seedInFlight.clear();
 		this.unseedableSessions.clear();
 		this.list = [];
+		this.navigationDirectory?.clear();
 		server?.closeAllConnections?.();
 		if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -265,19 +357,33 @@ export class LanObserverServer {
 			res.end(this.options.iconPng);
 			return;
 		}
+		const navigationRoute = req.method === "GET" ? matchNavigationRoute(path) : undefined;
+		const subagentRoute = req.method === "GET" ? matchSubagentRoute(path) : undefined;
 		const isGetApi =
 			req.method === "GET" &&
-			(path === "/api/snapshot" ||
+			(navigationRoute !== undefined ||
+				subagentRoute !== undefined ||
+				path === "/api/snapshot" ||
 				path === "/api/stream" ||
 				path === "/api/sessions" ||
 				matchTranscriptRoute(path) !== null);
 		const writeRoute = req.method === "POST" ? matchWriteRoute(path) : null;
-		if (!isGetApi && !writeRoute) return this.sendJson(res, 404, { error: "not found" });
-		// 鉴权：POST 优先 Authorization: Bearer，回落 ?t=（无 cookie/ambient auth → CSRF 天然免疫）
-		const token =
-			req.method === "POST" ? (bearerToken(req) ?? url.searchParams.get("t")) : url.searchParams.get("t");
+		const receiptId = req.method === "GET" && /^\/api\/submissions\/([0-9a-f]{32})$/.exec(path)?.[1];
+		if (!isGetApi && !writeRoute && !receiptId) return this.sendJson(res, 404, { error: "not found" });
+		// Bearer or an explicit token; the LAN service never authenticates using cookies.
+		const token = bearerToken(req) ?? url.searchParams.get("t");
 		if (!(await this.authorized(token))) {
 			return this.sendJson(res, 401, { error: "invalid token" });
+		}
+		if (subagentRoute) {
+			if (!this.subagentHttp) return this.sendJson(res, 404, { error: "not found" });
+			return this.subagentHttp.respond(subagentRoute, res, () => this.authorized(token));
+		}
+		if (navigationRoute) {
+			if (!this.navigationDirectory) return this.sendJson(res, 503, { error: "catalog unavailable" });
+			const { status, body } = await this.navigationDirectory.respond(navigationRoute, url.searchParams);
+			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
+			return this.sendJson(res, status, body);
 		}
 		if (path === "/api/sessions") {
 			try {
@@ -287,6 +393,7 @@ export class LanObserverServer {
 					limit: 100,
 					cursor: url.searchParams.get("cursor") ?? undefined,
 				});
+				if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 				return this.sendJson(res, 200, {
 					list: page.sessions.map(toBrief),
 					nextCursor: page.nextCursor,
@@ -296,8 +403,15 @@ export class LanObserverServer {
 				return this.sendJson(res, 400, { error: "invalid cursor or catalog unavailable" });
 			}
 		}
+		if (receiptId) {
+			const outcome = this.submissions.get(receiptId);
+			return outcome
+				? this.sendJson(res, 200, outcome)
+				: this.sendJson(res, 404, { error: "unknown submission" });
+		}
 		if (path === "/api/snapshot") {
 			await this.pruneProjections();
+			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 			// 先冲刷待合并 delta 再记录序号：客户端丢弃 seq ≤ snapshotSeq 的 event 帧（效果已含在快照内）。
 			// seq 边界与消息收集须对事件投递原子（getSessionMessages 全链路同步，仅微任务让出，事件在
 			// macrotask 投递插不进来）；稳定性双重校验是保险：若未来链条里混入真实 await，重试一轮取一致快照。
@@ -318,7 +432,8 @@ export class LanObserverServer {
 				transcripts,
 				pendingPermissions: this.backend
 					.getPendingPermissionRequests()
-					.filter((request) => this.projections.has(request.sessionId)),
+					.filter((request) => this.projections.has(request.sessionId))
+					.map(lanPermission),
 				remoteControl: this.config.cached()?.remoteControl ?? false,
 				snapshotSeq,
 			};
@@ -327,18 +442,36 @@ export class LanObserverServer {
 		}
 		if (path === "/api/stream") {
 			await this.pruneProjections();
+			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 			this.openStream(req, res);
 			return;
 		}
 		// 历史会话按需拉取（M1 补：快照只带活跃会话 transcript；点历史会话时单独拉）
 		const transcriptId = matchTranscriptRoute(path);
 		if (transcriptId) {
-			if (!(await this.verifyPresent(transcriptId)))
+			const found = await this.lookupSession(transcriptId);
+			if (found.status === "unavailable") return this.sendJson(res, 503, { error: "catalog unavailable" });
+			if (found.status !== "present" || found.meta.readOnly)
 				return this.sendJson(res, 404, { error: "session not found" });
+			const { meta } = found;
 			const messages = await this.backend.peekSessionMessages(transcriptId);
-			if (!messages) return this.sendJson(res, 404, { error: "session not found" });
+			const current = await this.lookupSession(transcriptId);
+			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
+			if (current.status === "missing") return this.sendJson(res, 404, { error: "session not found" });
+			if (!messages || current.status === "unavailable")
+				return this.sendJson(res, 503, { error: "history unavailable" });
+			if (
+				current.status !== "present" ||
+				current.meta.readOnly ||
+				current.meta.sessionFile !== meta.sessionFile
+			)
+				return this.sendJson(res, 404, { error: "session not found" });
 			const transcript: LanTranscriptHistory = {
 				sessionId: transcriptId,
+				readOnly: meta.readOnly ?? false,
+				canContinue: Boolean(
+					this.backend.resumeLanPrompt && meta.sessionFile && isLocalNavigationSession(meta),
+				),
 				messages: messages.slice(-TRANSCRIPT_TAIL_LIMIT).map(sanitizeSessionMessage),
 				truncated: messages.length > TRANSCRIPT_TAIL_LIMIT,
 			};
@@ -349,7 +482,30 @@ export class LanObserverServer {
 			this.audit(req, writeRoute?.action ?? "unknown", writeRoute?.id ?? "", "denied: remote_control_off");
 			return this.sendJson(res, 403, { error: "remote control disabled" });
 		}
-		if (writeRoute) return this.handleWrite(req, res, writeRoute);
+		if (writeRoute) {
+			const server = this.server;
+			const controlVersion = this.controlVersion;
+			const assertAllowed = () => {
+				if (!server || this.server !== server || this.config.cached()?.token !== token)
+					throw new LanWriteDenied(401, "invalid token");
+				if (!this.config.cached()?.remoteControl || this.controlVersion !== controlVersion)
+					throw new LanWriteDenied(403, "remote control disabled");
+			};
+			try {
+				await this.handleWrite(req, res, writeRoute, assertAllowed);
+			} catch (error) {
+				const denied = error instanceof LanWriteDenied ? error : new LanWriteDenied(400, "write failed");
+				const auditReason =
+					denied.status === 404
+						? "not_found"
+						: denied.message === "only allowOnce/deny allowed remotely"
+							? "bad_answer"
+							: denied.message;
+				this.audit(req, writeRoute.action, writeRoute.id, `denied: ${auditReason}`);
+				this.sendJson(res, denied.status, { error: denied.message });
+			}
+			return;
+		}
 		this.sendJson(res, 404, { error: "not found" });
 	}
 
@@ -366,66 +522,131 @@ export class LanObserverServer {
 		res.end(JSON.stringify(body));
 	}
 
-	/** M2 写端点处理（均已通过 token + remoteControl 双闸门）。 */
-	private async handleWrite(req: IncomingMessage, res: ServerResponse, route: WriteRoute): Promise<void> {
-		if (route.action === "prompt" || route.action === "abort") {
-			if (!(await this.verifyPresent(route.id))) {
-				this.audit(req, route.action, route.id, "denied: not_found");
-				return this.sendJson(res, 404, { error: "session not found" });
-			}
-			const writable = this.backend.checkSessionWritable(route.id);
-			if (writable === "not_found") {
-				this.audit(req, route.action, route.id, "denied: not_found");
-				return this.sendJson(res, 404, { error: "session not found" });
-			}
-			if (writable === "read_only") {
-				this.audit(req, route.action, route.id, "denied: read_only");
-				return this.sendJson(res, 403, { error: "read-only session" });
-			}
-		}
+	private async writableTarget(id: string) {
+		const found = await this.lookupSession(id);
+		if (found.status === "unavailable") throw new LanWriteDenied(503, "catalog unavailable");
+		if (found.status !== "present" || found.meta.sessionId !== id)
+			throw new LanWriteDenied(404, "session not found");
+		const { meta } = found;
+		const writable = this.backend.checkSessionWritable(id);
+		if (meta.readOnly || writable === "read_only") throw new LanWriteDenied(403, "read-only session");
+		if (!isLocalNavigationSession(meta)) throw new LanWriteDenied(404, "session not found");
+		return { meta, loaded: writable === "ok" };
+	}
+
+	private async assertWritable(id: string) {
+		if (!(await this.writableTarget(id)).loaded) throw new LanWriteDenied(404, "session not found");
+	}
+
+	private async handleWrite(
+		req: IncomingMessage,
+		res: ServerResponse,
+		route: WriteRoute,
+		assertAllowed: () => void,
+	): Promise<void> {
 		if (route.action === "abort") {
+			await this.assertWritable(route.id);
+			assertAllowed();
 			await this.backend.abort(route.id);
 			this.audit(req, "abort", route.id, "ok");
 			return this.sendJson(res, 200, { ok: true });
 		}
 		const body = await readJsonBody(req);
-		if (!body.ok) {
-			this.audit(req, route.action, route.id, "denied: bad_body");
-			return this.sendJson(res, 400, { error: body.error });
-		}
-		if (route.action === "prompt") {
+		if (!body.ok) throw new LanWriteDenied(400, body.error);
+		assertAllowed();
+		if (route.action === "prompt" || route.action === "firstPrompt") {
 			const text = typeof body.data.text === "string" ? body.data.text.trim() : "";
-			if (!text) {
-				this.audit(req, "prompt", route.id, "denied: empty");
-				return this.sendJson(res, 400, { error: "empty prompt" });
+			if (!text) throw new LanWriteDenied(400, "empty prompt");
+			if (Buffer.byteLength(text, "utf8") > PROMPT_MAX_BYTES)
+				throw new LanWriteDenied(400, "prompt too long");
+			const id = body.data.submissionId;
+			if (id !== undefined && !isSubmissionId(id)) throw new LanWriteDenied(400, "invalid submission");
+			if (route.action === "firstPrompt") {
+				const draftId = body.data.draftId;
+				if (!id || !isSubmissionId(draftId)) throw new LanWriteDenied(400, "invalid draft or submission");
+				const directory = this.navigationDirectory;
+				const create = this.backend.firstLanPrompt?.bind(this.backend);
+				if (!directory || !create) throw new LanWriteDenied(404, "project not found");
+				const receipt = await this.submissions.run(id, `project:${route.id}:${draftId}`, text, () =>
+					this.submissions.firstPrompt(draftId, route.id, async (allocated, record, bindTarget) => {
+						const target = await directory.resolveWritableTarget(route.id);
+						if (!target) throw new LanWriteDenied(404, "project not found");
+						bindTarget(target.directoryIdentity);
+						const checkAdmission = () => {
+							assertAllowed();
+							if (!target.isCurrent()) throw new LanWriteDenied(409, "project selection changed");
+						};
+						const checkTarget = async () => {
+							if (
+								(await directory.resolveWritableTarget(route.id))?.directoryIdentity !==
+								target.directoryIdentity
+							)
+								throw new LanWriteDenied(404, "project not found");
+							checkAdmission();
+						};
+						const defaults = await this.options.newSessionDefaults?.();
+						const outcome = await create(
+							{ ...defaults, cwd: target.cwd },
+							text,
+							allocated,
+							record,
+							checkTarget,
+							checkAdmission,
+							(id) => this.prepareFirstLive(id),
+						);
+						return {
+							state: "accepted",
+							sessionId: outcome.sessionId,
+							queued: outcome.disposition === "queued",
+						};
+					}),
+				);
+				this.audit(
+					req,
+					route.action,
+					route.id,
+					receipt.state === "accepted" ? "ok" : `denied: ${receipt.error}`,
+				);
+				return this.sendJson(res, receipt.state === "accepted" ? 200 : 400, receipt);
 			}
-			if (Buffer.byteLength(text, "utf8") > PROMPT_MAX_BYTES) {
-				this.audit(req, "prompt", route.id, "denied: too_long");
-				return this.sendJson(res, 400, { error: "prompt too long" });
-			}
-			try {
-				await this.backend.prompt(route.id, text);
-			} catch (error) {
-				const message = error instanceof Error ? error.message.split("\n")[0] : "prompt failed";
-				this.audit(req, "prompt", route.id, `error: ${message}`);
-				return this.sendJson(res, 400, { error: message });
-			}
-			this.audit(req, "prompt", route.id, "ok");
-			return this.sendJson(res, 200, { ok: true });
+			const submit = async () => {
+				const { meta, loaded } = await this.writableTarget(route.id);
+				assertAllowed();
+				let result: LanPromptDisposition | void;
+				if (!loaded) {
+					if (!id || !meta.sessionFile || !this.backend.resumeLanPrompt)
+						throw new LanWriteDenied(404, "session not found");
+					result = await this.backend.resumeLanPrompt(meta, text, assertAllowed, (id) =>
+						this.prepareLive(id),
+					);
+				} else {
+					await this.prepareLive(route.id);
+					assertAllowed();
+					result = this.backend.submitLanPrompt
+						? await this.backend.submitLanPrompt(route.id, text, assertAllowed)
+						: await this.backend.prompt(route.id, text);
+				}
+				return { state: "accepted" as const, sessionId: route.id, queued: result === "queued" };
+			};
+			const receipt = id
+				? await this.submissions.run(id, `session:${route.id}`, text, submit)
+				: await submit();
+			this.audit(req, "prompt", route.id, receipt.state === "accepted" ? "ok" : `denied: ${receipt.error}`);
+			return this.sendJson(res, receipt.state === "accepted" ? 200 : 400, id ? receipt : { ok: true });
 		}
-		// perm respond：远程只允许「允许一次/拒绝」（D6/D7：不改项目持久信任）
-		const answer = (body.data as { answer?: unknown }).answer;
-		if (answer !== "allowOnce" && answer !== "deny") {
-			this.audit(req, "perm", route.id, "denied: bad_answer");
-			return this.sendJson(res, 403, { error: "only allowOnce/deny allowed remotely" });
-		}
+		const answer = body.data.answer;
+		if (answer !== "allowOnce" && answer !== "deny")
+			throw new LanWriteDenied(403, "only allowOnce/deny allowed remotely");
 		const pending = this.backend.getPendingPermissionRequests().find((r) => r.id === route.id);
-		if (!pending) {
-			this.audit(req, "perm", route.id, "denied: not_found");
-			return this.sendJson(res, 404, { error: "request not found" });
-		}
-		if (!(await this.verifyPresent(pending.sessionId)))
-			return this.sendJson(res, 404, { error: "session not found" });
+		if (!pending) throw new LanWriteDenied(404, "request not found");
+		await this.assertWritable(pending.sessionId);
+		assertAllowed();
+		if (
+			!this.backend
+				.getPendingPermissionRequests()
+				.some((r) => r.id === pending.id && r.sessionId === pending.sessionId)
+		)
+			throw new LanWriteDenied(404, "request not found");
 		this.backend.respondPermission(route.id, answer === "allowOnce" ? "allow" : "deny");
 		this.audit(req, "perm", route.id, `ok: ${answer}`);
 		return this.sendJson(res, 200, { ok: true });
@@ -544,7 +765,10 @@ export class LanObserverServer {
 		// perm 帧即时转发（M2 远程应答依赖 requestId；快照种子也从 gate 快照补）
 		const projection = this.projections.get(req.sessionId);
 		if (projection)
-			this.broadcast({ event: "perm", data: { sessionId: req.sessionId, request: req, seq: ++this.seq } });
+			this.broadcast({
+				event: "perm",
+				data: { sessionId: req.sessionId, request: lanPermission(req), seq: ++this.seq },
+			});
 		if (projection) {
 			this.projections.set(req.sessionId, applyPermissionRequest(projection, req));
 			this.dirty.add(req.sessionId);
@@ -577,8 +801,25 @@ export class LanObserverServer {
 		this.list = nextList;
 		const activeIds = new Set(this.backend.getLoadedSessions().map((session) => session.meta.sessionId));
 		for (const id of this.projections.keys()) if (!activeIds.has(id)) this.projections.delete(id);
+		for (const id of this.awaitingFirstPersist.keys())
+			if (!activeIds.has(id)) this.awaitingFirstPersist.delete(id);
 		await Promise.all([...activeIds].map((sessionId) => this.seedSession(sessionId)));
 		if (listChanged) this.broadcast(this.listFrame());
+	}
+
+	private prepareFirstLive(sessionId: string): Promise<void> {
+		const meta = this.backend
+			.getLoadedSessions()
+			.find((session) => session.meta.sessionId === sessionId)?.meta;
+		if (meta && isLocalNavigationSession(meta))
+			this.awaitingFirstPersist.set(sessionId, { cwd: meta.cwd, sessionFile: meta.sessionFile });
+		return this.prepareLive(sessionId);
+	}
+
+	private prepareLive(sessionId: string): Promise<void> {
+		// Earlier unknown events may have probed this id before the session registered.
+		this.unseedableSessions.delete(sessionId);
+		return this.seedSession(sessionId);
 	}
 
 	private seedSession(sessionId: string): Promise<void> {
@@ -591,42 +832,79 @@ export class LanObserverServer {
 	}
 
 	private async pruneProjections(): Promise<void> {
-		const loaded = new Set(this.backend.getLoadedSessions().map((item) => item.meta.sessionId));
+		const loaded = new Map(this.backend.getLoadedSessions().map(({ meta }) => [meta.sessionId, meta]));
 		await Promise.all(
 			[...this.projections.keys()].map(async (id) => {
 				if (!loaded.has(id)) {
 					this.projections.delete(id);
+					this.awaitingFirstPersist.delete(id);
 					return;
 				}
-				try {
-					const [result] = await this.backend.verifySessionCatalog([{ sessionId: id }]);
-					if (result?.status === "missing" || result?.status === "archived") this.projections.delete(id);
-				} catch {
-					// An unavailable catalog is not evidence that an active session disappeared.
-				}
+				if ((await this.lookupSession(id, loaded.get(id))).status === "missing") this.projections.delete(id);
 			}),
 		);
 	}
 
-	private async verifyPresent(sessionId: string): Promise<SessionMeta | undefined> {
+	private firstLiveMeta(sessionId: string, meta: SessionMeta | undefined): SessionMeta | undefined {
+		const target = this.awaitingFirstPersist.get(sessionId);
+		if (!target) return;
+		if (
+			meta &&
+			meta.cwd === target.cwd &&
+			meta.sessionFile === target.sessionFile &&
+			isLocalNavigationSession(meta)
+		)
+			return meta;
+	}
+
+	private async lookupSession(
+		sessionId: string,
+		loaded = this.backend.getLoadedSessions().find(({ meta }) => meta.sessionId === sessionId)?.meta,
+	): Promise<{ status: "present"; meta: SessionMeta } | { status: "missing" | "unavailable" }> {
 		try {
-			const [result] = await this.backend.verifySessionCatalog([{ sessionId }]);
-			return result?.status === "present" ? result.meta : undefined;
+			// An exact host-owned source can be verified before the by-ID index has caught up.
+			const [result] = await this.backend.verifySessionCatalog([
+				{ sessionId, ...(loaded?.sessionFile ? { sessionFile: loaded.sessionFile } : {}) },
+			]);
+			if (result?.status === "present" || result?.status === "archived") {
+				this.awaitingFirstPersist.delete(sessionId);
+				return result.status === "present" && result.meta
+					? { status: "present", meta: result.meta }
+					: { status: "missing" };
+			}
+			if (result?.status === "ambiguous") return { status: "missing" };
+			const fresh = this.firstLiveMeta(sessionId, loaded);
+			// A new session has no file until its first conversational message is written.
+			// Only this server's allocated, archive-checked generation may seed in that gap.
+			if (
+				fresh &&
+				(result?.status === "missing" || (fresh.sessionFile && (await hasNotPersisted(fresh.sessionFile))))
+			)
+				return { status: "present", meta: fresh };
+			return { status: result?.status === "missing" ? "missing" : "unavailable" };
 		} catch {
-			return undefined;
+			return { status: "unavailable" };
 		}
+	}
+
+	private async verifyPresent(sessionId: string): Promise<SessionMeta | undefined> {
+		const found = await this.lookupSession(sessionId);
+		return found.status === "present" ? found.meta : undefined;
 	}
 
 	private async seedSessionImpl(sessionId: string): Promise<void> {
 		if (this.projections.has(sessionId)) return;
 		const meta = await this.verifyPresent(sessionId);
-		if (!meta || !this.backend.getLoadedSessions().some((session) => session.meta.sessionId === sessionId)) {
+		if (
+			!meta ||
+			meta.readOnly ||
+			!this.backend.getLoadedSessions().some((session) => session.meta.sessionId === sessionId)
+		) {
 			this.pendingEvents.delete(sessionId);
 			this.markUnseedable(sessionId);
 			return;
 		}
 		const runtime = this.backend.listActiveSessionRuntime().find((item) => item.sessionId === sessionId);
-		const pending = this.pendingPermission(sessionId);
 		const [todos, stats, messages] = await Promise.all([
 			this.backend.getTodos(sessionId).catch(() => []),
 			this.backend.getStats(sessionId).catch(() => null),
@@ -650,7 +928,7 @@ export class LanObserverServer {
 			todos,
 			stats,
 			messages.slice(-TRANSCRIPT_TAIL_LIMIT).map(sanitizeSessionMessage),
-			pending,
+			this.pendingPermission(sessionId),
 		);
 		for (const event of this.pendingEvents.get(sessionId) ?? []) {
 			const sanitized = sanitizeSessionEvent(event);

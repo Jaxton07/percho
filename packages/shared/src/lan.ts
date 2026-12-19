@@ -106,6 +106,8 @@ export interface LanSsePingFrame {
 
 /** 局域网观察服务的所有 SSE 数据帧。 */
 export type LanSseFrame =
+	| { event: "control"; data: { remoteControl: boolean; seq: number } }
+	| { event: "access_revoked"; data: null }
 	| LanSseHelloFrame
 	| LanSseViewFrame
 	| LanSseListFrame
@@ -128,6 +130,8 @@ export interface LanTranscriptProjection {
 /** GET /api/sessions/:id/transcript 响应：历史会话按需拉取（无活跃投影，客户端 messagesToUIMessages 种子）。 */
 export interface LanTranscriptHistory {
 	sessionId: string;
+	readOnly?: boolean;
+	canContinue?: boolean;
 	/** sanitize 后的历史消息，尾部 cap 100 条。 */
 	messages: SessionMessage[];
 	/** 被 cap 截断 = true（客户端显示「仅显示最近消息」）。 */
@@ -147,10 +151,32 @@ export interface LanSnapshot {
 	snapshotSeq: number;
 }
 
+/** Read-only child lookup. The reference is meaningful only under the selected parent and short ID. */
+export interface LanSubagentReference {
+	shortId: string;
+	ref: string;
+}
+
+/** Every inspection stream starts with a full, redacted baseline; later frames replace it in order. */
+export interface LanSubagentInspection {
+	ref: string;
+	status: import("./subagent").SubagentRunStatus;
+	state: SessionTranscriptState;
+	truncated: boolean;
+}
+
 /** M2 POST /api/sessions/:id/prompt 请求体。 */
 export interface LanPromptBody {
 	text: string;
+	submissionId?: string;
 }
+
+export type LanPromptDisposition = "started" | "queued" | "handled";
+
+export type LanSubmissionReceipt =
+	| { state: "pending" }
+	| { state: "accepted"; sessionId: string; queued: boolean }
+	| { state: "rejected"; error: string };
 
 /** M2 POST /api/permissions/:id/respond 请求体（远程只允许允许一次/拒绝）。 */
 export interface LanRespondBody {

@@ -1,19 +1,17 @@
 import {
-	type ActivityEntry,
+	categoryOf,
 	dotsFromItems,
-	type MetaDot,
 	type MetaItem,
 	type SummarySegment,
 	summarizeCategories,
 } from "@percho/shared";
-import { useMemo } from "react";
+import { useEffect, useId, useState } from "react";
+import { ThinkingOrb } from "thinking-orbs";
 import { t } from "../i18n";
-import { ChevronRightIcon } from "./icons";
-import { TailMarquee } from "./TailMarquee";
+import { chatCopy } from "./chat-copy";
 import { ToolCard } from "./ToolCard";
 import { useShownWorking } from "./use-shown-working";
 
-/** 汇总段文案（lan-web 迷你字典；mcp 段按 server 归并成 `blender ×3`，other 段显示 原名 ×N） */
 function summaryLabel(seg: SummarySegment): string {
 	switch (seg.category) {
 		case "read":
@@ -35,112 +33,124 @@ function summaryLabel(seg: SummarySegment): string {
 	}
 }
 
-/** 最新一条活动的预览文本（working 期滚动行数据源） */
-function latestActivityText(items: MetaItem[]): string {
-	const latest = latestActivity(items);
-	if (!latest) return "";
-	return latest.kind === "thinking" ? latest.text : `${latest.name} ${latest.args}`;
+function toolActivity(name: string): string {
+	const category = categoryOf(name);
+	if (category === "read" || category === "explore" || category === "search" || name === "find")
+		return chatCopy.inspect;
+	if (category === "edit") return chatCopy.edit;
+	if (category === "bash" || name === "codemode") return chatCopy.command;
+	if (name === "webfetch" || name === "web_search") return chatCopy.web;
+	if (name === "subagent") return chatCopy.subagent;
+	return t("meta.working");
 }
 
-/** 最新一条活动条目 */
-function latestActivity(items: MetaItem[]): ActivityEntry | undefined {
+/** Only use the sanitized event kind and known tool names, never inspect activity text or args. */
+function activityLabel(items: MetaItem[], subagentActive: boolean): string {
 	for (let i = items.length - 1; i >= 0; i--) {
-		const activity = items[i]?.activity;
-		if (activity && activity.length > 0) return activity[activity.length - 1];
+		const item = items[i];
+		if (!item) continue;
+		// An execution start can arrive without a matching streaming toolcall_start.
+		const running = item.tools.findLast((tool) => tool.state === "running");
+		if (running) return toolActivity(running.name);
+		const latest = item.activity?.at(-1);
+		if (latest) {
+			if (latest.kind === "tool") return toolActivity(latest.name);
+			return subagentActive ? chatCopy.subagent : chatCopy.thinking;
+		}
 	}
-	return undefined;
+	return subagentActive ? chatCopy.subagent : t("meta.working");
 }
 
-/** 思考过程行（内层折叠） */
-function ThinkingRow({ thinking }: { thinking: string }) {
+function WorkingAvatar({ isDark }: { isDark: boolean }) {
+	// Percho's patched thinking-orbs takes pause ownership out of the library.
+	const [paused, setPaused] = useState(() => document.hidden);
+	useEffect(() => {
+		const update = () => setPaused(document.hidden);
+		document.addEventListener("visibilitychange", update);
+		update();
+		return () => document.removeEventListener("visibilitychange", update);
+	}, []);
 	return (
-		<details className="drawer-details meta-thinking">
-			<summary>
-				{t("meta.thinking")}
-				<ChevronRightIcon size={12} className="meta-caret" />
-			</summary>
-			<div className="meta-thinking-body">{thinking}</div>
-		</details>
+		<ThinkingOrb
+			state="connecting"
+			size={20}
+			theme={isDark ? "dark" : "light"}
+			paused={paused}
+			aria-hidden="true"
+		/>
 	);
 }
 
-/**
- * 折叠组（与桌面 MetaGroup 同一语义，渲染壳为移动端重写）：
- * 标题行 working 期 = 呼吸点 + Working/思考中 + 贴尾滚动预览；worked 期 = 圆点串 + 分类统计
- * （读取/编辑/探索/搜索/执行命令/子代理 ×N）。展开区为完整思考行/工具卡。
- * 单条已结束项直接裸行展示（不套外壳）；流式/子代理锚点始终成组。
- */
 export function MetaGroup({
 	items,
 	working,
 	endImmediately,
 	subagentCount,
-	isDark: _isDark,
+	subagentActive,
+	isDark,
 }: {
 	items: MetaItem[];
 	working: boolean;
 	endImmediately: boolean;
 	subagentCount: number;
+	subagentActive: boolean;
 	isDark: boolean;
 }) {
-	const count = items.reduce((n, item) => n + (item.thinking ? 1 : 0) + item.tools.length, 0);
-	const dots = useMemo(() => dotsFromItems(items), [items]);
-	const segments = useMemo(() => summarizeCategories(items, subagentCount), [items, subagentCount]);
+	const [expanded, setExpanded] = useState(false);
+	const detailsId = useId();
+	const dots = dotsFromItems(items);
 	const shownWorking = useShownWorking(working, endImmediately);
-	const preview = useMemo(() => latestActivityText(items), [items]);
-	const isThinking = useMemo(() => latestActivity(items)?.kind !== "tool", [items]);
-
-	const rows = items.flatMap((item, i) => [
-		// biome-ignore lint/suspicious/noArrayIndexKey: 折叠组内项无独立 id，列表顺序稳定
-		item.thinking ? <ThinkingRow key={`thinking-${i}`} thinking={item.thinking} /> : null,
-		...item.tools.map((tool) => <ToolCard key={tool.key} tool={tool} />),
-	]);
-
-	const showWrapper = count >= 2 || shownWorking || subagentCount > 0;
-	if (!showWrapper) {
-		return <div className="meta-bare">{rows}</div>;
-	}
+	const hasDetails = items.some((item) => item.thinking || item.tools.length);
+	const open = expanded && hasDetails;
+	const label = shownWorking
+		? activityLabel(items, subagentActive)
+		: summarizeCategories(items, subagentCount).map(summaryLabel).join(" · ") || t("meta.worked");
 
 	return (
-		<details className="meta-group drawer-details">
-			{/* 与桌面端同构两行布局：第一行 = 状态行（working 波浪+预览 / worked 分类统计）+ caret；
-			    第二行 = 圆点串（working 期实时追加，worked 后冻结；flex-wrap 换行不挤占状态行；
-			    展开组时隐藏——展开区已有完整工具卡） */}
-			<summary className="meta-head meta-head-col">
-				<div className="meta-head-row">
-					{shownWorking ? (
-						<>
-							<span className="wave">
-								<i />
-								<i />
-								<i />
-							</span>
-							<span className="meta-live-label">
-								{isThinking ? t("meta.thinkingLabel") : t("meta.working")}
-							</span>
-							{preview && <TailMarquee text={preview} />}
-						</>
-					) : (
-						<span className="meta-sum">
-							{segments.length > 0 ? segments.map(summaryLabel).join(" · ") : t("meta.worked")}
-						</span>
-					)}
-					<ChevronRightIcon size={13} className="meta-caret" />
-				</div>
-				{/* 圆点行：与桌面端同构——working 期实时追加（run 空心呼吸→done 实心），
-				    结束后随 items 冻结；展开组时隐藏（展开区已有完整工具卡，CSS 控制） */}
+		<div className="lan-meta">
+			<button
+				type="button"
+				className="lan-meta-head"
+				data-chat-disclosure=""
+				aria-expanded={hasDetails ? open : undefined}
+				aria-controls={hasDetails ? detailsId : undefined}
+				disabled={!hasDetails}
+				onClick={() => setExpanded(!open)}
+			>
+				<span className="lan-meta-line">
+					<span className="lan-meta-avatar" aria-hidden="true">
+						{shownWorking && <WorkingAvatar isDark={isDark} />}
+					</span>
+					<span className="lan-meta-label" data-working={shownWorking || undefined}>
+						{label}
+					</span>
+				</span>
 				{dots.length > 0 && (
-					<span className="meta-dots">
-						{dots.map((dot: MetaDot) => (
-							<i
-								key={dot.key}
-								className={dot.state === "error" ? "err" : dot.state === "running" ? "run" : ""}
-							/>
+					<span className="lan-meta-dots" aria-hidden="true">
+						{dots.map((dot) => (
+							<i key={dot.key} data-state={dot.state} />
 						))}
 					</span>
 				)}
-			</summary>
-			<div className="meta-body">{rows}</div>
-		</details>
+			</button>
+			{hasDetails && (
+				<div id={detailsId} className="lan-meta-body" hidden={!open}>
+					{open &&
+						items.map((item, i) => (
+							<div key={item.sourceId ?? item.tools[0]?.key ?? i}>
+								{item.thinking && (
+									<details className="meta-thinking">
+										<summary>{t("meta.thinking")}</summary>
+										<div className="meta-thinking-body">{item.thinking}</div>
+									</details>
+								)}
+								{item.tools.map((tool) => (
+									<ToolCard key={tool.key} tool={tool} />
+								))}
+							</div>
+						))}
+				</div>
+			)}
+		</div>
 	);
 }

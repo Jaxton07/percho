@@ -182,6 +182,68 @@ async function fixture(
 	};
 }
 
+it.each(["input", "before_agent_start"] as const)(
+	"checks host authorization again after a delayed %s hook",
+	async (hook) => {
+		let authorize = true;
+		let entered!: () => void;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const check = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { session, requests } = await fixture({
+			path: "guarded-admission",
+			factory: (pi) => {
+				const wait = async () => {
+					entered();
+					await check;
+				};
+				if (hook === "input") pi.on("input", wait);
+				else pi.on("before_agent_start", wait);
+			},
+		});
+		const preflightResult = vi.fn();
+		const pending = session.prompt("before revoke", {
+			preflightResult,
+			assertHostAdmission: () => {
+				if (!authorize) throw new Error("access revoked");
+			},
+		});
+		await held;
+		authorize = false;
+		release();
+		await expect(pending).rejects.toThrow("access revoked");
+		expect(preflightResult).not.toHaveBeenCalled();
+		expect(requests).toHaveLength(0);
+		expect(session.messages.filter(({ role }) => role === "user")).toHaveLength(0);
+		expect(session.isIdle).toBe(true);
+	},
+);
+
+it("does not defer a guarded prompt with an unobservable receipt while the run settles", async () => {
+	let target!: AgentSession;
+	let rejection: unknown;
+	const { session, requests } = await fixture({
+		path: "guarded-settlement",
+		factory: (pi) => {
+			pi.on("agent_settled", async () => {
+				try {
+					await target.prompt("do not defer", { assertHostAdmission: () => {} });
+				} catch (error) {
+					rejection = error;
+				}
+			});
+		},
+	});
+	target = session;
+	await session.prompt("normal turn");
+	expect(rejection).toEqual(new Error("Session is settling; retry the message"));
+	expect(requests).toHaveLength(1);
+});
+
 function productionChartExtension(): InlineExtension {
 	const backend = new PiBackend({ projectTrust: false, permissionGates: false, webFetch: false });
 	backends.push(backend);
