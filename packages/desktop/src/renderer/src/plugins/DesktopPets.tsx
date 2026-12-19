@@ -1,9 +1,18 @@
 import { type DesktopPetCommand, type DesktopPetSpec, UI_REGIONS } from "@percho/shared";
-import { type ComponentType, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+	type ComponentType,
+	type PointerEvent,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { getPi } from "../api";
+import { useT } from "../i18n";
 import { useSessionsStore } from "../stores/sessions";
-import { useTranscriptStore } from "../stores/transcript";
+import { type SessionEntry, useTranscriptStore } from "../stores/transcript";
 import { useUiPluginsStore } from "../stores/ui-plugins";
 import { PluginBoundary } from "./PluginBoundary";
 import { usePetScale } from "./pet-scale";
@@ -15,9 +24,54 @@ type PetProps = {
 	dragging: boolean;
 	clickCount: number;
 	velocityX: number;
+	cursor?: { x: number; y: number };
+	lastClick?: { x: number; y: number };
+	activity?: "idle" | "thinking" | "typing" | "waiting" | "retrying" | "done" | "error";
+	setMenu?: (items: { label: string; run: () => void }[]) => void;
 };
 type Popup = { token: string; view: Window };
 type Drag = { pointer: number; x: number; y: number; lastX: number; moved: boolean };
+
+function relativePoint(e: PointerEvent<HTMLButtonElement>) {
+	const box = e.currentTarget.getBoundingClientRect();
+	if (!box.width || !box.height) return;
+	const unit = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+	return { x: unit((e.clientX - box.left) / box.width), y: unit((e.clientY - box.top) / box.height) };
+}
+
+function activityOf(entry?: SessionEntry): NonNullable<PetProps["activity"]> {
+	if (!entry) return "idle";
+	if (entry.pendingPermissions.length || entry.pendingDialogs.length || entry.phase === "awaiting_permission")
+		return "waiting";
+	if (entry.retrying || entry.summarizationRetry) return "retrying";
+	if (entry.compacting) return "thinking";
+	if (entry.agentActive) {
+		const stream = entry.streaming;
+		return stream?.thinking && !stream.text && !stream.tools.length ? "thinking" : "typing";
+	}
+	const last = entry.messages.at(-1);
+	if (!entry.runEndedAt) return "idle";
+	if (last?.kind === "error") return "error";
+	return last?.kind === "assistant" && last.text.trim() ? "done" : "idle";
+}
+
+// History and switching tabs must not replay an old completion.
+function usePetActivity(active: string | null, working: boolean) {
+	const phase = useTranscriptStore((s) => activityOf(active ? s.bySession[active] : undefined));
+	const previous = useRef({ active, working });
+	const [notice, setNotice] = useState<{ session: string | null; phase: typeof phase }>();
+	useEffect(() => {
+		const before = previous.current;
+		previous.current = { active, working };
+		if (before.active === active && before.working && !working && (phase === "done" || phase === "error")) {
+			setNotice({ session: active, phase });
+			const timer = setTimeout(() => setNotice(undefined), 2400);
+			return () => clearTimeout(timer);
+		}
+		setNotice(undefined);
+	}, [active, phase, working]);
+	return phase === "done" || phase === "error" ? (notice?.session === active ? notice.phase : "idle") : phase;
+}
 
 function send(command: DesktopPetCommand) {
 	return getPi()
@@ -36,8 +90,22 @@ function PetSurface({
 	Character: ComponentType<PetProps>;
 }) {
 	const { token, view } = popup;
+	const t = useT();
 	const active = useSessionsStore((s) => s.activeSessionId);
 	const working = useTranscriptStore((s) => (active ? (s.bySession[active]?.agentActive ?? false) : false));
+	const activity = usePetActivity(active, working);
+	const [cursor, setCursor] = useState<PetProps["cursor"]>();
+	const [lastClick, setLastClick] = useState<PetProps["lastClick"]>();
+	const menu = useRef<Parameters<NonNullable<PetProps["setMenu"]>>[0]>([]);
+	const setMenu = useCallback<NonNullable<PetProps["setMenu"]>>((items) => {
+		menu.current = items;
+	}, []);
+	useEffect(
+		() => () => {
+			menu.current = [];
+		},
+		[],
+	);
 	const [motionPreference] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)"));
 	const [reducedMotion, setReducedMotion] = useState(motionPreference.matches);
 	useEffect(() => {
@@ -79,6 +147,7 @@ function PetSurface({
 		d.lastX = e.screenX;
 		if (!d.moved && Math.hypot(e.screenX - d.x, e.screenY - d.y) < 5) return;
 		d.moved = true;
+		setCursor(undefined);
 		setDragging(true);
 		setVelocity(delta);
 		void send({ kind: "move", token, x: e.screenX, y: e.screenY });
@@ -90,7 +159,10 @@ function PetSurface({
 		drag.current = null;
 		setDragging(false);
 		setVelocity(0);
-		if (!cancel && !d.moved) setClicks((n) => n + 1);
+		if (!cancel && !d.moved) {
+			setLastClick(relativePoint(e));
+			setClicks((n) => n + 1);
+		}
 		void send(
 			!cancel && d.moved ? { kind: "drop", token, x: e.screenX, y: e.screenY } : { kind: "cancel", token },
 		);
@@ -109,13 +181,41 @@ function PetSurface({
 			}}
 		>
 			<div style={{ pointerEvents: "none", width: "100%", height: "100%" }}>
-				<Character {...{ working, dragging, clickCount, velocityX, reducedMotion }} />
+				<Character
+					{...{
+						working,
+						dragging,
+						clickCount,
+						velocityX,
+						reducedMotion,
+						cursor,
+						lastClick,
+						activity,
+						setMenu,
+					}}
+				/>
 			</div>
 			<button
 				type="button"
 				aria-label={view.document.title}
 				onClick={(e) => {
-					if (e.detail === 0) setClicks((n) => n + 1);
+					if (e.detail === 0) {
+						setLastClick(undefined);
+						setClicks((n) => n + 1);
+					}
+				}}
+				onContextMenu={async (e) => {
+					e.preventDefault();
+					const items = menu.current;
+					if (drag.current || !items.length) return;
+					setCursor(undefined);
+					const index = await send({
+						kind: "menu",
+						token,
+						backLabel: t("desktopPetBack"),
+						labels: items.map((item) => item.label),
+					});
+					if (index !== null && hit.current) items[Number(index)]?.run();
 				}}
 				ref={hit}
 				style={{
@@ -130,7 +230,10 @@ function PetSurface({
 				}}
 				onMouseMove={() => setHit(true)}
 				onMouseEnter={() => setHit(true)}
-				onMouseLeave={() => setHit(false)}
+				onMouseLeave={() => {
+					setCursor(undefined);
+					setHit(false);
+				}}
 				onPointerDown={(e) => {
 					if (e.button !== 0 || drag.current) return;
 					e.preventDefault();
@@ -138,7 +241,11 @@ function PetSurface({
 					drag.current = { pointer: e.pointerId, x: e.screenX, y: e.screenY, lastX: e.screenX, moved: false };
 					void send({ kind: "start", token, x: e.screenX, y: e.screenY });
 				}}
-				onPointerMove={move}
+				onPointerMove={(e) => {
+					if (drag.current) return move(e);
+					const point = relativePoint(e);
+					setCursor((old) => (old?.x === point?.x && old?.y === point?.y ? old : point));
+				}}
 				onPointerUp={(e) => finish(e, false)}
 				onPointerCancel={(e) => finish(e, true)}
 				onLostPointerCapture={(e) => finish(e, true)}

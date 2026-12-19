@@ -68,6 +68,7 @@ export type DesktopPetCommand =
 	| { kind: "prepare"; name: string; id: string; percent: number }
 	| { kind: "resize"; token: string; percent: number; commit: boolean }
 	| { kind: "hit"; token: string; active: boolean }
+	| { kind: "menu"; token: string; labels: string[]; backLabel: string }
 	| { kind: "start" | "move" | "drop"; token: string; x: number; y: number }
 	| { kind: "show" | "close" | "cancel"; token: string };
 

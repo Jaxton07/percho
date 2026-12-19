@@ -274,11 +274,17 @@ export interface DesktopPetProps {
 	dragging: boolean;
 	clickCount: number;
 	velocityX: number;
+	cursor?: { x: number; y: number };
+	lastClick?: { x: number; y: number };
+	activity?: "idle" | "thinking" | "typing" | "waiting" | "retrying" | "done" | "error";
+	setMenu?: (items: { label: string; run: () => void }[]) => void;
 	reducedMotion: boolean;
 }
 ```
 
 `reducedMotion` 跟随系统减少动态效果的偏好。`working` 表示工作台当前活跃会话正在工作；没有活跃会话时为 `false`。`dragging` 表示手势已越过 5 DIP 的轻点阈值。`clickCount` 初始为 0，每次轻点加 1，拖动结束不会计作轻点。`velocityX` 是逐次指针移动的水平 DIP 增量（向右为正），手势结束归 0。
+
+可选字段兼容旧插件。`cursor` 是角色内的悬停位置，离开或开始拖动后清空。`lastClick` 随轻点计数更新，键盘触发时为空。两者均以角色左上角为原点，宽高归一化到 0–1，与缩放无关。`activity` 仅提供当前会话的状态，不含消息内容，完成与出错短暂呈现。用 effect 调用 `setMenu` 注册最多 12 个右键动作，每项标签限 80 字符，传空数组可撤销。宿主只将标签交给系统菜单。
 
 组件使用宿主提供的相对定位容器（默认角色宽高），用 `width: 100%` / `height: 100%` 填充；宿主统一缩放角色与留白。组件通过 React portal 挂载到独立窗口，用内联 style 或命名隔离的 `<style>`；不要依赖 Tailwind、工作台全局样式或 CSS 变量。可以用 `useLanguage()`，工作状态直接消费 props。宿主捕获所有指针，呈现子树是 `pointer-events: none`；不要开启子树指针事件、自行监听输入、定位系统窗口或记录桌宠位置。动画应尊重 `prefers-reduced-motion`。
 

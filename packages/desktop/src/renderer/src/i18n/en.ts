@@ -3,6 +3,28 @@ import type { Messages } from "./zh";
 
 /** English language pack (mirrors zh.ts shape) */
 export const en: Messages = {
+	desktopPetBack: "Back to Percho",
+	whalePet: {
+		name: "Whale maid companion",
+		snack: "Feed taiyaki",
+		tea: "Have tea",
+		read: "Read a book",
+		music: "Put on headphones",
+		unmute: "Take off headphones",
+		play: "Pop bubbles",
+		stop: "End game",
+		sleep: "Nap with whale",
+		wake: "Wake up",
+		wave: "Wave hello",
+		quiet: "Quiet mode",
+		resume: "Resume activity",
+		waiting: "Needs you",
+		retrying: "Retrying",
+		done: "Turn ended",
+		error: "Error",
+		game: "Pop 3 bubbles",
+		hint: "Right-click to play",
+	},
 	memory: {
 		source: "View original message",
 		user: "User",

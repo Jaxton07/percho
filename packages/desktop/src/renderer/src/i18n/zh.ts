@@ -1,6 +1,28 @@
 import { TASK_NOTIFICATION_COPY } from "@percho/shared";
 /** 中文语言包（作为 key 的结构定义，en.ts 与之同形） */
 export const zh = {
+	desktopPetBack: "回到 Percho",
+	whalePet: {
+		name: "鲸鱼娘桌宠",
+		snack: "喂鲷鱼烧",
+		tea: "喝杯茶",
+		read: "读一会儿书",
+		music: "戴上耳机",
+		unmute: "摘下耳机",
+		play: "玩戳泡泡",
+		stop: "结束游戏",
+		sleep: "抱鲸鱼睡觉",
+		wake: "叫醒她",
+		wave: "挥手打招呼",
+		quiet: "安静陪伴",
+		resume: "恢复日常活动",
+		waiting: "等你确认",
+		retrying: "重试中",
+		done: "本轮结束",
+		error: "出了点状况",
+		game: "点破三个泡泡",
+		hint: "右键和我玩",
+	},
 	memory: {
 		source: "查看原消息",
 		user: "用户",

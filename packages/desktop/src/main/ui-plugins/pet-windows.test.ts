@@ -5,6 +5,8 @@ import type { UiPluginManager } from "./manager";
 import { closeDisabledPets, petCommand, petPopup } from "./pet-windows";
 
 const desktop = vi.hoisted(() => ({
+	items: [] as { label?: string; click?: () => void }[],
+	popup: vi.fn<(options: { callback: () => void }) => void>(),
 	cursor: { x: 600, y: 400 },
 	windows: [] as (NativeWindow & { options: unknown })[],
 }));
@@ -12,6 +14,12 @@ vi.mock("electron", async () => {
 	const { EventEmitter } = await import("node:events");
 	const area = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 800 } };
 	return {
+		Menu: {
+			buildFromTemplate(items: typeof desktop.items) {
+				desktop.items = items;
+				return { popup: desktop.popup, closePopup: vi.fn() };
+			},
+		},
 		app: { commandLine: { getSwitchValue: () => "x11" } },
 		screen: Object.assign(new EventEmitter(), {
 			getAllDisplays: () => [area],
@@ -62,6 +70,7 @@ beforeEach(() => {
 	state = {};
 	allowed = true;
 	apply.mockClear();
+	desktop.popup.mockClear();
 	desktop.cursor = { x: 600, y: 400 };
 });
 afterEach(() => {
@@ -82,6 +91,28 @@ async function open(name = "demo", percent = 100) {
 	await petCommand(owner, manager, { kind: "show", token });
 	return { win, token };
 }
+
+it("拒绝无效和重复菜单，仅把仍获授权的选择返回桌宠", async () => {
+	const { token } = await open();
+	const show = (labels = ["读书", "喝茶"]) =>
+		petCommand(owner, manager, { kind: "menu", token, labels, backLabel: "回到 Percho" });
+	expect(await show(["a\nb"])).toBeNull();
+	expect(await show(Array(13).fill("x"))).toBeNull();
+	await petCommand(owner, manager, { kind: "start", token, x: 600, y: 400 });
+	expect(await show()).toBeNull();
+	await petCommand(owner, manager, { kind: "cancel", token });
+	expect(desktop.popup).not.toHaveBeenCalled();
+	const result = show();
+	expect(await show()).toBeNull();
+	expect(desktop.items.map((item) => item.label)).toEqual(["读书", "喝茶", undefined, "回到 Percho"]);
+	desktop.popup.mock.calls[0]?.[0].callback();
+	desktop.items[1]?.click?.();
+	expect(await result).toBe("1");
+	const revoked = show();
+	allowed = false;
+	desktop.items[0]?.click?.();
+	expect(await revoked).toBeNull();
+});
 
 it("仅许可授权的桌宠创建一次空白窗，拖放持久化，关闭后旧令牌失效", async () => {
 	allowed = false;

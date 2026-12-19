@@ -527,7 +527,11 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 					components: {},
 					stores: {},
 					helpers: {},
-					hooks: { useLanguage: () => "en" },
+					hooks: {
+						useLanguage: () => "en",
+						useT: () => (key: string) => key,
+						usePluginState: (_key: string, value: unknown) => [value, () => {}, true],
+					},
 				};
 				new Function("window", "module", "exports", code)({ PerchoUI: host }, module, module.exports);
 				const Pet = required(module.exports[required(contributions[0]).export]);
@@ -536,6 +540,20 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 				const working = renderToStaticMarkup(React.createElement(Pet, { ...props, working: true }));
 				expect(idle).toContain('role="img"');
 				expect(working).not.toBe(idle);
+				if (id === "ds-whale-maid") {
+					const still = renderToStaticMarkup(
+						React.createElement(Pet, { ...props, working: false, reducedMotion: true }),
+					);
+					const lifted = renderToStaticMarkup(
+						React.createElement(Pet, { ...props, working: true, dragging: true }),
+					);
+					expect(idle).toContain('data-pose="wave"');
+					expect(working).toContain('data-pose="type"');
+					expect(still).toContain('data-pose="idle"');
+					expect(still).toContain('data-still="true"');
+					expect(still).not.toContain('class="particles"');
+					expect(lifted).toContain('data-pose="lift"');
+				}
 			}
 		} finally {
 			await rm(dir, { recursive: true, force: true });

@@ -95,6 +95,10 @@ declare module "@percho/plugin-api" {
 		clickCount: number;
 		/** 每次指针移动的水平逻辑像素增量；手势结束时为 0。 */
 		velocityX: number;
+		cursor?: { x: number; y: number };
+		lastClick?: { x: number; y: number };
+		activity?: "idle" | "thinking" | "typing" | "waiting" | "retrying" | "done" | "error";
+		setMenu?: (items: { label: string; run: () => void }[]) => void;
 		/** 系统偏好减少动态效果，随偏好更新。 */
 		reducedMotion: boolean;
 	}

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type DesktopPetCommand, type DesktopPetSpec, isPetScale, UI_REGIONS } from "@percho/shared";
-import { app, BrowserWindow, screen, type WindowOpenHandlerResponse } from "electron";
+import { app, BrowserWindow, Menu, screen, type WindowOpenHandlerResponse } from "electron";
 import type { UiPluginManager } from "./manager";
 import {
 	type Placement,
@@ -63,6 +63,7 @@ class PetWindow {
 	private size: Size;
 	private placement: Placement;
 	private grab?: Point;
+	private menu?: Menu;
 	private timer?: NodeJS.Timeout;
 	private hitTimer?: NodeJS.Timeout;
 	private previewOrigin?: Bounds;
@@ -150,6 +151,7 @@ class PetWindow {
 	}
 	close = () => {
 		if (!pets.delete(this.token)) return;
+		if (this.window && !this.window.isDestroyed()) this.menu?.closePopup(this.window);
 		clearTimeout(this.timer);
 		clearInterval(this.hitTimer);
 		this.owner.webContents.off("did-start-loading", this.close);
@@ -232,7 +234,52 @@ class PetWindow {
 			}
 		}, 32);
 	}
-	async handle(command: Exclude<DesktopPetCommand, { kind: "prepare" }>) {
+	// Only labels cross IPC. Commands stay in the originating React tree.
+	popupMenu(labels: string[], backLabel: string): Promise<string | null> | null {
+		const window = this.window;
+		if (
+			!window ||
+			this.menu ||
+			this.grab ||
+			!Array.isArray(labels) ||
+			!labels.length ||
+			labels.length > 12 ||
+			[...labels, backLabel].some(
+				(label) => typeof label !== "string" || !label.trim() || label.length > 80 || /[\r\n\0]/.test(label),
+			)
+		)
+			return null;
+		return new Promise((resolve) => {
+			const menu = Menu.buildFromTemplate([
+				...labels.map((label, index) => ({
+					label,
+					click: () =>
+						resolve(pets.has(this.token) && this.manager.canUseState(this.name) ? String(index) : null),
+				})),
+				{ type: "separator" },
+				{
+					label: backLabel,
+					click: () => {
+						if (pets.has(this.token) && !this.owner.isDestroyed()) {
+							this.owner.show();
+							this.owner.focus();
+						}
+						resolve(null);
+					},
+				},
+			]);
+			this.menu = menu;
+			menu.popup({
+				window,
+				callback: () => {
+					this.menu = undefined;
+					// Cocoa can close the menu just before dispatching the item click.
+					setTimeout(() => resolve(null), 100);
+				},
+			});
+		});
+	}
+	async handle(command: Exclude<DesktopPetCommand, { kind: "prepare" | "menu" }>) {
 		const win = this.window;
 		if (!win) return;
 		switch (command.kind) {
@@ -343,6 +390,7 @@ export async function petCommand(
 	const pet = pets.get(command.token);
 	if (!pet || pet.owner !== owner) return null;
 	if (command.kind === "close" || !manager.canUseState(pet.name)) pet.close();
+	else if (command.kind === "menu") return pet.popupMenu(command.labels, command.backLabel);
 	else await pet.handle(command);
 	return null;
 }
