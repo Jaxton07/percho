@@ -159,6 +159,9 @@ export interface SessionStats {
 	/** 累计 token 用量 */
 	inputTokens: number;
 	outputTokens: number;
+	/** 旧版执行端可能尚未返回缓存用量。 */
+	cacheReadTokens?: number;
+	cacheWriteTokens?: number;
 	/** 累计费用（美元） */
 	cost: number;
 }

@@ -3869,6 +3869,8 @@ export class PiBackend {
 		return {
 			inputTokens: stats.tokens.input,
 			outputTokens: stats.tokens.output,
+			cacheReadTokens: stats.tokens.cacheRead,
+			cacheWriteTokens: stats.tokens.cacheWrite,
 			cost: stats.cost,
 		};
 	}

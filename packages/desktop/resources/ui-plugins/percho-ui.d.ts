@@ -220,6 +220,21 @@ declare module "@percho/plugin-api" {
 		  }>
 		| Readonly<{ status: "error"; reason: "readFailed" | "tooLarge" | "invalidJson" }>;
 
+	export interface SessionUsage {
+		readonly inputTokens: number;
+		readonly outputTokens: number;
+		/** null means the current backend does not provide the field. */
+		readonly cacheReadTokens: number | null;
+		readonly cacheWriteTokens: number | null;
+		/** Estimated cost recorded in the session, in USD. */
+		readonly cost: number;
+	}
+	export type SessionUsageResult =
+		| Readonly<{ status: "loading" }>
+		| Readonly<{ status: "ready"; data: SessionUsage; updatedAt: number; refreshing?: boolean }>
+		| Readonly<{ status: "unavailable" }>
+		| Readonly<{ status: "error" }>;
+
 	export const hooks: {
 		useT(): (key: string, params?: Record<string, string | number>) => string;
 		/** 上下文使用量（事件驱动刷新；sessionId 为 null/draft 时返回 null）——token 仪表盘用 */
@@ -243,6 +258,8 @@ declare module "@percho/plugin-api" {
 		usePluginState<T>(key: string, fallback: T): [T, (next: T | ((prev: T) => T)) => void, boolean];
 		/** Read a declared JSON feed for the enclosing plugin component. updatedAt is file write time in ms. */
 		usePluginFeed(feed: string): UiPluginFeedSnapshot;
+		/** Read the active session only, routed to its actual execution environment. */
+		useHostData(source: "sessionUsage"): SessionUsageResult;
 	};
 	export const stores: {
 		useTranscriptStore: unknown;
@@ -267,6 +284,7 @@ declare module "@percho/plugin-api" {
 	export const useLanguage: typeof hooks.useLanguage;
 	export const usePluginState: typeof hooks.usePluginState;
 	export const usePluginFeed: typeof hooks.usePluginFeed;
+	export const useHostData: typeof hooks.useHostData;
 	// store hooks 顶层便捷导出（与 shim 解构一致，例：import { useSessionsStore } from "@percho/plugin-api"）
 	export const useTranscriptStore: unknown;
 	export const useSessionsStore: unknown;

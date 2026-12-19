@@ -489,6 +489,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 	});
 	it.each([
 		["external-agents", "Waiting for data"],
+		["session-usage", "Session usage unavailable"],
 	])("ships a working %s example through the public bundle bridge", async (id, emptyText) => {
 		const resources = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
 		const plugin = join(resources, "examples", id);
@@ -503,6 +504,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			const { code } = await transform(built, { format: "cjs" });
 			const module = { exports: {} as Record<string, React.ComponentType> };
 			const usePluginFeed = vi.fn(() => ({ status: "waiting" }));
+			const useHostData = vi.fn(() => ({ status: "unavailable" }));
 			new Function("window", "module", "exports", code)(
 				{
 					PerchoUI: {
@@ -511,7 +513,7 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 						components: {},
 						helpers: {},
 						stores: {},
-						hooks: { useLanguage: () => "en", usePluginFeed },
+						hooks: { useLanguage: () => "en", usePluginFeed, useHostData },
 					},
 				},
 				module,
@@ -519,7 +521,8 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			);
 			const View = required(module.exports[required(manifest.contributions?.[0]).export]);
 			expect(renderToStaticMarkup(React.createElement(View))).toContain(emptyText);
-			expect(usePluginFeed).toHaveBeenCalledExactlyOnceWith("agents");
+			if (id === "external-agents") expect(usePluginFeed).toHaveBeenCalledExactlyOnceWith("agents");
+			else expect(useHostData).toHaveBeenCalledExactlyOnceWith("sessionUsage");
 		} finally {
 			await rm(outDir, { recursive: true, force: true });
 		}
