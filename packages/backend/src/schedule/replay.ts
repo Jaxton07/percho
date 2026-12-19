@@ -3,7 +3,13 @@ import { type ScheduleRun, scheduleIssue } from "@percho/shared";
 import type { SessionEntry } from "../pi-backend";
 import { catalogFingerprint } from "../session/catalog-summary";
 import { scheduledRunId } from "./admission";
-import { resultOf } from "./results";
+import {
+	resultOf,
+	SCHEDULE_FAILURE_TOOL,
+	SCHEDULE_SUCCESS_TOOL,
+	type ScheduledReport,
+	settleScheduledResult,
+} from "./results";
 
 type Thinking = Extract<SessionEntry, { type: "thinking_level_change" }>["thinkingLevel"];
 type Settings = { model?: { provider: string; modelId: string }; thinkingLevel: Thinking };
@@ -41,7 +47,7 @@ interface Evidence {
 	time: number;
 	inputAt?: number;
 	edit?: { target: string; withdrawn: boolean };
-	failure?: { planId: string; reason: string };
+	report?: { planId: string; runId?: string; value: ScheduledReport };
 	assistant?: { result: ReturnType<typeof resultOf> };
 }
 
@@ -68,21 +74,26 @@ class RecoveryIndex {
 			// A JS substring can retain the entire original body (including large tool output).
 			if (result?.summary) result.summary = result.summary.split("").join("");
 			step.assistant = { result };
-		} else if (
-			message.role === "toolResult" &&
-			!message.isError &&
-			message.toolName === "report_schedule_failure"
-		) {
-			const details = message.details as { planId?: unknown; reason?: unknown } | undefined;
-			if (typeof details?.planId === "string" && typeof details.reason === "string")
-				step.failure = { planId: details.planId, reason: details.reason.slice(0, 300) };
+		} else if (message.role === "toolResult" && !message.isError) {
+			const details = message.details as { planId?: unknown; runId?: unknown; reason?: unknown } | undefined;
+			if (typeof details?.planId !== "string") return;
+			const runId = typeof details.runId === "string" ? details.runId : undefined;
+			if (message.toolName === SCHEDULE_FAILURE_TOOL && typeof details.reason === "string") {
+				step.report = {
+					planId: details.planId,
+					runId,
+					value: { status: "failed", summary: details.reason.slice(0, 300) },
+				};
+			} else if (message.toolName === SCHEDULE_SUCCESS_TOOL && runId) {
+				step.report = { planId: details.planId, runId, value: { status: "done" } };
+			}
 		}
 	}
 
 	recover(run: ScheduleRun): Partial<ScheduleRun> | undefined {
 		const user = this.inputs.get(run.id);
 		if (!user || (run.entryId && user.id !== run.entryId) || !Number.isFinite(user.inputAt)) return;
-		let failure: string | undefined;
+		let report: ScheduledReport | undefined;
 		let assistantSeen = false;
 		let pending: Partial<ScheduleRun> | undefined;
 		let step = user.next;
@@ -93,17 +104,25 @@ class RecoveryIndex {
 				return { status: "stopped", endedAt: step.time };
 			}
 			if (step.inputAt !== undefined && assistantSeen) return pending;
-			if (step.failure?.planId === run.planId) failure = step.failure.reason;
+			if (
+				step.report?.planId === run.planId &&
+				(step.report.runId === undefined || step.report.runId === run.id)
+			)
+				report = step.report.value;
 			if (!step.assistant) continue;
 			assistantSeen = true;
 			pending = undefined;
 			const { result } = step.assistant;
 			if (!result) continue;
 			if (!Number.isFinite(step.time)) return;
-			pending = { ...result, endedAt: step.time, entryId: user.id, messageTimestamp: user.inputAt };
-			// A failure might still be retried, but never by a new user input.
+			pending = {
+				...settleScheduledResult(result, Boolean(run.requireResult), report),
+				endedAt: step.time,
+				entryId: user.id,
+				messageTimestamp: user.inputAt,
+			};
+			// A provider failure might still be retried, but never by a new user input.
 			if (result.status === "failed") continue;
-			if (failure && result.status === "done") return { ...pending, status: "failed", summary: failure };
 			return pending;
 		}
 		return step === null ? undefined : pending;

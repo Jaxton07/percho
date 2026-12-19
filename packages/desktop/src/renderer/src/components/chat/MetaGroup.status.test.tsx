@@ -80,6 +80,10 @@ it.each([
 	["channel_subscribe", "", "订阅频道", "Subscribing to a channel"],
 	["channel_unsubscribe", "", "退订频道", "Unsubscribing from a channel"],
 	["channel_list", "", "查看频道列表", "Listing channels"],
+	["propose_schedule", "", "正在拟定定时任务草案", "Drafting a scheduled task"],
+	["end_schedule", "{}", "正在查看或停止定时任务", "Looking up or stopping a scheduled task"],
+	["report_schedule_failure", "", "正在报告本次定时运行失败", "Reporting a scheduled run failure"],
+	["report_schedule_success", "", "正在报告本次检查完成", "Reporting a completed check"],
 	["mcp__server__tool", "", "server › tool", "server › tool"],
 	[
 		"bash",
@@ -244,6 +248,150 @@ it.each([
 		);
 		expect(required(container.querySelector("summary")).textContent).toBe(expected);
 	}
+});
+
+it.each([
+	["list", "read", "正在查询定时任务", "查询定时任务"],
+	["get", "read", "正在查看定时任务详情", "查看定时任务详情"],
+	["create", "pending_confirmation", "正在拟定定时任务草案", "拟定定时任务草案 · 待确认"],
+	["update", "pending_confirmation", "正在拟定任务修改", "修改定时任务 · 待确认"],
+	["pause", "pending_confirmation", "正在拟定任务暂停", "暂停定时任务 · 待确认"],
+	["resume", "error", "正在拟定任务恢复", "恢复定时任务 · 失败"],
+	["end", "applied", "正在处理任务结束", "结束定时任务 · 已生效"],
+] as const)(
+	"schedule %s uses its action and actual result in the status and tool card",
+	async (action, status, running, finished) => {
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		locale.language = "zh";
+		container = document.createElement("div");
+		document.body.append(container);
+		root = createRoot(container);
+		let state = emptyTranscript();
+		const send = (type: string, fields: object = {}) => {
+			state = reduceEvent(state, { type, ...fields } as AgentSessionEvent);
+		};
+		const args = { action };
+		const toolCall = { type: "toolCall", id: "schedule-1", name: "schedule", arguments: args };
+		send("agent_start");
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, partial: { content: [toolCall] } },
+		});
+		send("message_update", { assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall } });
+		send("tool_execution_start", { toolCallId: toolCall.id, toolName: toolCall.name, args });
+		const render = async () => {
+			const row = buildChatRows(state, "session").find((r) => r.kind === "metaGroup");
+			if (row?.kind !== "metaGroup") throw new Error("Missing projected group");
+			await act(() =>
+				required(root).render(<MetaGroup items={row.items} working={row.working} endImmediately />),
+			);
+			return required(required(container).querySelector("summary")).textContent;
+		};
+		expect(await render()).toBe(running);
+		send("tool_execution_end", {
+			toolCallId: toolCall.id,
+			toolName: toolCall.name,
+			isError: false,
+			result: { details: { status }, content: [] },
+		});
+		expect(await render()).toBe(finished);
+		send("agent_end", { messages: [] });
+		expect(await render()).toContain(finished);
+	},
+);
+
+it.each([
+	[
+		"zh",
+		"propose_schedule",
+		{ prompt: "Daily brief" },
+		"正在拟定定时任务草案",
+		"拟定定时任务草案",
+		"组合执行",
+		undefined,
+	],
+	[
+		"en",
+		"propose_schedule",
+		{ prompt: "Daily brief" },
+		"Drafting a scheduled task",
+		"Draft a scheduled task",
+		"Run script",
+		undefined,
+	],
+	[
+		"zh",
+		"schedule",
+		{ action: "pause" },
+		"正在拟定任务暂停",
+		"暂停定时任务 · 待确认",
+		"组合执行",
+		"pending_confirmation",
+	],
+	[
+		"en",
+		"schedule",
+		{ action: "end" },
+		"Handling the end of a scheduled task",
+		"End scheduled task · Applied",
+		"Run script",
+		"applied",
+	],
+] as const)("%s：%s 在组合执行中的文案", async (language, tool, args, running, name, script, status) => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	locale.language = language;
+	container = document.createElement("div");
+	document.body.append(container);
+	root = createRoot(container);
+	let state = emptyTranscript();
+	const send = (type: string, fields: object = {}) => {
+		state = reduceEvent(state, { type, ...fields } as AgentSessionEvent);
+	};
+	const content: object[] = [];
+	const startTool = (id: string, toolName: string, index: number, args: object) => {
+		const toolCall = { type: "toolCall", id, name: toolName, arguments: args };
+		content.push(toolCall);
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: index, partial: { content } },
+		});
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_end", contentIndex: index, toolCall },
+		});
+		send("tool_execution_start", { toolCallId: id, toolName, args });
+	};
+	const endTool = (toolCallId: string, toolName: string) => {
+		send("tool_execution_end", {
+			toolCallId,
+			toolName,
+			isError: false,
+			result: { content: [], ...(toolName === tool && { details: { status } }) },
+		});
+	};
+	const summary = async () => {
+		const row = buildChatRows(state, "session").find((r) => r.kind === "metaGroup");
+		if (row?.kind !== "metaGroup") throw new Error("Missing projected group");
+		await act(() =>
+			required(root).render(<MetaGroup items={row.items} working={row.working} endImmediately />),
+		);
+		return required(container?.querySelector("summary")).textContent;
+	};
+	send("agent_start");
+	startTool("root", "codemode", 0, {});
+	send("tool_execution_start", {
+		toolCallId: "root/1",
+		parentToolCallId: "root",
+		toolName: tool,
+		args,
+	});
+	expect(await summary()).toBe(running);
+	endTool("root/1", tool);
+	if (status) expect(await summary()).toBe(name);
+	endTool("root", "codemode");
+	startTool("direct", tool, 1, args);
+	expect(await summary()).toBe(running);
+	endTool("direct", tool);
+	expect(await summary()).toBe(name);
+	send("agent_end", { messages: [] });
+	expect(await summary()).toBe(`${script} ×1 · ${name} ×1`);
 });
 
 it("正文后的图片状态不能借用正文前工具摘要", async () => {

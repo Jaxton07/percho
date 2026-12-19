@@ -146,18 +146,19 @@ const scheduleCases = {
 	"invalid-duration": "schema rejected",
 } as const;
 
-it("手册的八种时间规则、边界和反例通过真实提案 Schema 与时间计算核对", () => {
-	const input = examples(manual("schedule"));
+it("定时 Skill 的八种时间规则、边界和反例通过真实工具 Schema 与时间计算核对", () => {
+	const reference = new URL("../skills/percho-schedule/time-rules.md", import.meta.url);
+	const input = examples(readFileSync(reference, "utf8"));
 	expect([...input.keys()].sort()).toEqual(Object.keys(scheduleCases).sort());
 	// Only inspect the production schema: no schedule is persisted or dispatched.
-	const proposal = scheduleTools({} as Parameters<typeof scheduleTools>[0], () => {
+	const tool = scheduleTools({} as Parameters<typeof scheduleTools>[0], () => {
 		throw new Error("Unexpected session access");
-	}).find((tool) => tool.name === "propose_schedule");
-	assert(proposal);
-	const schema = proposal.parameters;
+	}).find((tool) => tool.name === "schedule");
+	assert(tool);
 	for (const [id, expected] of Object.entries(scheduleCases)) {
 		const request = input.get(id);
-		const accepted = Value.Check(schema, request);
+		expect(request, id).toMatchObject({ action: "create", prompt: expect.any(String) });
+		const accepted = Value.Check(tool.parameters, request);
 		expect(accepted, id).toBe(expected !== "schema rejected");
 		if (!accepted) continue;
 		const { rule, timeZone } = request as { rule: ScheduleRule; timeZone: string };

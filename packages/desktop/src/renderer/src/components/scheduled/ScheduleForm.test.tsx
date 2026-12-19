@@ -223,7 +223,7 @@ it("can choose a local folder without a previously added project", async () => {
 	expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ cwd: project }));
 });
 
-it("reviews a wake draft with its original chat settings, then saves no independent settings", async () => {
+it("reviews a wake draft with its original stop condition and chat settings, without sending either as overrides", async () => {
 	const proposal: ScheduleProposal = {
 		id: "draft",
 		source: { sessionId: "chat", sessionFile: "/isolated/chat.jsonl" },
@@ -231,6 +231,7 @@ it("reviews a wake draft with its original chat settings, then saves no independ
 			mode: "wake",
 			cwd: project,
 			prompt: "Remind me to check the report",
+			stopCondition: "The final report is published",
 			notify: true,
 			timeZone: "Asia/Shanghai",
 			rule: { type: "daily", time: "09:00" },
@@ -239,20 +240,62 @@ it("reviews a wake draft with its original chat settings, then saves no independ
 	};
 	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
 	act(() => root.render(<ScheduleForm {...defaults} proposal={proposal} onSave={onSave} />));
+	const { stopCondition, ...draft } = proposal.draft;
 	const receipt = required(document.querySelector("article"));
+	expect(receipt.textContent).toContain("Allow the task to end itself once this condition is met:");
+	expect(receipt.textContent).toContain(stopCondition);
+	expect(receipt.textContent).not.toContain("Without a report");
 	expect(receipt.textContent).toContain("Asia/Shanghai");
-	expect(receipt.textContent).toContain("Brief");
-	expect(receipt.textContent).toContain("High");
+	expect(receipt.textContent).toContain("Wake this chat");
 	expect(receipt.textContent).toContain("Full access");
+	expect(receipt.textContent).not.toContain("Brief");
+	const details = required(document.querySelector<HTMLDetailsElement>("dialog details.sf-advanced"));
+	expect(details.open).toBe(false);
+	const summary = required(details.querySelector("summary"));
+	expect(summary.textContent).toContain("Run settings");
+	act(() => summary.click());
+	expect(details.open).toBe(true);
+	expect(details.textContent).toContain("Brief");
+	expect(details.textContent).toContain("High");
 	act(() => button("Edit").click());
 	instructions("Remind me about the report and send a short summary");
 	await act(async () => button("Review changes").click());
 	expect(onSave).not.toHaveBeenCalled();
+	expect(document.querySelector("article .sf-stop-condition")?.textContent).toContain(stopCondition);
+	expect(document.querySelector<HTMLDetailsElement>("dialog details.sf-advanced")?.open).toBe(false);
 	await act(async () => button("Confirm and enable").click());
 	expect(onSave).toHaveBeenCalledExactlyOnceWith({
-		...proposal.draft,
+		...draft,
 		prompt: "Remind me about the report and send a short summary",
 	});
+});
+
+it("explains the result requirement in the check draft confirmation and preserves it through edits", async () => {
+	const proposal: ScheduleProposal = {
+		id: "check-draft",
+		source: { sessionId: "chat", sessionFile: "/isolated/chat.jsonl" },
+		draft: {
+			mode: "wake",
+			cwd: project,
+			prompt: "Check the report",
+			requireResult: true,
+			notify: true,
+			timeZone: "UTC",
+			rule: { type: "daily", time: "09:00" },
+		},
+	};
+	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
+	act(() => root.render(<ScheduleForm {...defaults} proposal={proposal} onSave={onSave} />));
+	const note =
+		"Report the result whether the check completes or cannot be completed. Without a report, it does not count as complete.";
+	expect(required(document.querySelector("article")).textContent).toContain(note);
+	act(() => button("Edit").click());
+	instructions("Check the latest report");
+	await act(async () => button("Review changes").click());
+	expect(required(document.querySelector("article")).textContent).toContain(note);
+	expect(onSave).not.toHaveBeenCalled();
+	await act(async () => button("Confirm and enable").click());
+	expect(onSave).toHaveBeenCalledExactlyOnceWith({ ...proposal.draft, prompt: "Check the latest report" });
 });
 
 it("lets an existing task clear its explicit reasoning override with Model default", async () => {
@@ -265,6 +308,8 @@ it("lets an existing task clear its explicit reasoning override with Model defau
 		mode: "dedicated",
 		cwd: project,
 		prompt: "Write the daily brief",
+		stopCondition: "The project has shipped",
+		requireResult: false,
 		notify: true,
 		timeZone: "UTC",
 		rule: { type: "daily", time: "09:00" },
@@ -272,14 +317,21 @@ it("lets an existing task clear its explicit reasoning override with Model defau
 	};
 	const onSave = vi.fn<(draft: ScheduleDraft) => Promise<void>>().mockResolvedValue(undefined);
 	act(() => root.render(<ScheduleForm {...defaults} plan={plan} onSave={onSave} />));
+	const condition = required(document.querySelector(".sf-stop-condition"));
+	expect(condition.textContent).toContain(plan.stopCondition);
+	expect(condition.querySelector("input, textarea, [contenteditable]")).toBeNull();
 	openAdvanced();
 	act(() => picker("Reasoning effort").click());
 	act(() => button("Model default").click());
 	await act(async () => button("Save changes").click());
 	expect(onSave).toHaveBeenCalledWith(
-		expect.objectContaining({ settings: { provider: "test", modelId: "brief", permission: "default" } }),
+		expect.objectContaining({
+			requireResult: false,
+			settings: { provider: "test", modelId: "brief", permission: "default" },
+		}),
 	);
 	expect(onSave.mock.lastCall?.[0].settings).not.toHaveProperty("thinkingLevel");
+	expect(onSave.mock.lastCall?.[0]).not.toHaveProperty("stopCondition");
 });
 
 it("filters history with a month grid and clears with an empty date, without a time selector", () => {

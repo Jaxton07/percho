@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
 	MEMORY_PLAN_ID,
 	previousScheduleTime,
+	type ScheduleChange,
 	type ScheduleCommand,
 	type ScheduleDraft,
 	type ScheduledPlan,
@@ -16,6 +17,7 @@ import {
 	type ScheduleSnapshot,
 	scheduleIssue,
 	scheduleTimes,
+	validateScheduleChange,
 } from "@percho/shared";
 import { JsonStore } from "../json-store";
 import { createLogger } from "../log";
@@ -48,7 +50,7 @@ interface DirectoryIdentity {
 	birth: string;
 }
 
-type State = ScheduleSnapshot & {
+type State = Omit<ScheduleSnapshot, "applied"> & {
 	schema: 1;
 	directories: Record<string, DirectoryIdentity>;
 	/** A persisted claim not yet handed off; removed before entering the SDK. */
@@ -77,6 +79,22 @@ function afterClaims(state: State, planId: string, from: number): number {
 	return from;
 }
 
+function draftTiming(state: State, previous: ScheduledPlan | undefined, draft: ScheduleDraft, now: number) {
+	const sameRule = previous && isDeepStrictEqual(previous.rule, draft.rule);
+	// Metadata-only edits preserve the interval/delay anchor and next trigger.
+	const anchorAt = previous && sameRule ? previous.anchorAt : now;
+	const from = previous ? afterClaims(state, previous.id, now) : now;
+	const future = scheduleTimes(draft.rule, draft.timeZone, from, anchorAt)[0];
+	const status = previous?.status ?? "active";
+	const nextAt =
+		status !== "active"
+			? undefined
+			: sameRule && previous?.timeZone === draft.timeZone
+				? previous.nextAt
+				: future;
+	return { anchorAt, status, nextAt };
+}
+
 const waiting = (state: State, planId: string) =>
 	state.runs.some((run) => run.planId === planId && run.status === "approval");
 const paused = (plan: ScheduledPlan, problem?: string) => {
@@ -86,7 +104,7 @@ const paused = (plan: ScheduledPlan, problem?: string) => {
 };
 const terminal = (run: ScheduleRun) => !["queued", "running", "approval"].includes(run.status);
 const settled = (status: ScheduleRun["status"] | undefined) =>
-	status === "done" || status === "failed" || status === "stopped";
+	status === "done" || status === "unreported" || status === "failed" || status === "stopped";
 const sameSession = (a: ScheduleSession, b: ScheduleSession) =>
 	a.sessionId === b.sessionId && a.sessionFile === b.sessionFile;
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -107,6 +125,7 @@ function claim(
 		id: randomUUID(),
 		planId: plan.id,
 		version: plan.version,
+		...(plan.requireResult && { requireResult: true }),
 		trigger,
 		dueAt,
 		status: "queued",
@@ -184,6 +203,12 @@ function settingsFields(settings: Partial<ScheduleSettings> | undefined): Schedu
 	return { provider, modelId, thinkingLevel, permission };
 }
 
+function resultField(requireResult: unknown): Pick<ScheduleDraft, "requireResult"> {
+	if (requireResult === undefined) return {};
+	if (typeof requireResult !== "boolean") throw new Error("Invalid scheduled result requirement");
+	return { requireResult };
+}
+
 function draftFields(draft: ScheduleDraft): ScheduleDraft {
 	if (!draft || typeof draft.prompt !== "string" || !draft.prompt.trim())
 		throw new Error("Task instructions are required");
@@ -193,10 +218,14 @@ function draftFields(draft: ScheduleDraft): ScheduleDraft {
 	if (typeof draft.timeZone !== "string" || !draft.timeZone || typeof draft.notify !== "boolean") {
 		throw new Error("Invalid scheduled task settings");
 	}
-	const { name, prompt, cwd, timeZone, rule, mode, settings, notify } = draft;
+	const { name, prompt, cwd, timeZone, rule, mode, settings, notify, stopCondition } = draft;
+	if (stopCondition !== undefined && (!nonEmpty(stopCondition) || stopCondition.length > 1000))
+		throw new Error("Invalid automatic stop condition");
 	return {
 		name: name?.trim(),
 		prompt: prompt.trim(),
+		...resultField(draft.requireResult),
+		...(stopCondition !== undefined && { stopCondition: stopCondition.trim() }),
 		cwd,
 		timeZone,
 		rule,
@@ -204,6 +233,47 @@ function draftFields(draft: ScheduleDraft): ScheduleDraft {
 		notify,
 		settings: mode === "wake" ? undefined : settingsFields(settings),
 	};
+}
+
+function canChange(plan: ScheduledPlan, action: ScheduleChange["action"]): boolean {
+	if (action === "pause") return plan.status === "active";
+	if (action === "resume") return plan.status === "paused";
+	return plan.status === "active" || plan.status === "paused";
+}
+
+function changeDraft(plan: ScheduledPlan, intent: ScheduleChange): ScheduleDraft {
+	const draft = draftFields(intent.action === "update" ? { ...plan, ...intent.patch } : plan);
+	if (intent.action === "update") scheduleTimes(draft.rule, draft.timeZone, plan.anchorAt, plan.anchorAt, 0);
+	return draft;
+}
+
+function reviewNextAt(
+	state: State,
+	plan: ScheduledPlan,
+	intent: ScheduleChange,
+	draft: ScheduleDraft,
+	now: number,
+) {
+	if (intent.action === "resume") return nextTime(plan, afterClaims(state, plan.id, now)) ?? null;
+	if (intent.action !== "update" || plan.status !== "active") return;
+	const ruleChanged = !isDeepStrictEqual(plan.rule, draft.rule);
+	if (!ruleChanged && plan.timeZone === draft.timeZone) return;
+	// A changed relative rule starts at confirmation. Don't promise an absolute preview for it.
+	if (ruleChanged && (draft.rule.type === "delay" || draft.rule.type === "interval")) return;
+	return draftTiming(state, plan, draft, now).nextAt ?? null;
+}
+
+const comparablePlan = ({
+	nextAt: _nextAt,
+	target: _target,
+	currentSettings: _currentSettings,
+	...plan
+}: ScheduledPlan) => plan;
+function matchesReview(plan: ScheduledPlan, before: ScheduledPlan): boolean {
+	return (
+		isDeepStrictEqual(comparablePlan(plan), comparablePlan(before)) &&
+		((plan.mode === "dedicated" && !before.target) || isDeepStrictEqual(plan.target, before.target))
+	);
 }
 
 const nonEmpty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
@@ -240,6 +310,7 @@ function parseState(raw: string): State {
 			!nonEmpty(plan.id) ||
 			!nonEmpty(plan.name) ||
 			!version(plan.version) ||
+			(plan.statusRevision !== undefined && !version(plan.statusRevision)) ||
 			!instant(plan.anchorAt) ||
 			!["active", "paused", "ended", "deleted"].includes(plan.status) ||
 			(plan.status === "active" ? !instant(plan.nextAt) : plan.nextAt !== undefined) ||
@@ -290,9 +361,19 @@ function parseState(raw: string): State {
 			run.version > plan.version ||
 			!["manual", "scheduled"].includes(run.trigger) ||
 			!instant(run.dueAt) ||
-			!["queued", "running", "approval", "done", "failed", "missed", "stopped", "unknown"].includes(
-				run.status,
-			) ||
+			![
+				"queued",
+				"running",
+				"approval",
+				"done",
+				"unreported",
+				"failed",
+				"missed",
+				"stopped",
+				"unknown",
+			].includes(run.status) ||
+			(run.requireResult !== undefined && run.requireResult !== true) ||
+			(run.status === "unreported" && !run.requireResult) ||
 			(terminal(run) ? !instant(run.endedAt) : run.endedAt !== undefined) ||
 			(run.startedAt !== undefined && !instant(run.startedAt)) ||
 			(run.messageTimestamp !== undefined && !instant(run.messageTimestamp)) ||
@@ -325,6 +406,7 @@ function parseState(raw: string): State {
 			claim.id !== plan.id ||
 			claim.version !== run.version ||
 			claim.mode !== plan.mode ||
+			Boolean(claim.requireResult) !== Boolean(run.requireResult) ||
 			(claim.target !== undefined && (!plan.target || !sameSession(claim.target, plan.target)))
 		)
 			invalid("orphaned or inconsistent claim");
@@ -342,6 +424,29 @@ function parseState(raw: string): State {
 			!record(proposal.draft)
 		) {
 			invalid("proposal");
+		}
+		if (proposal.change !== undefined) {
+			if (
+				!record(proposal.change) ||
+				Object.keys(proposal.change).some(
+					(field) => !["planId", "before", "intent", "previewNextAt"].includes(field),
+				)
+			)
+				invalid("change proposal");
+			const { planId, before, intent, previewNextAt } = proposal.change;
+			validateScheduleChange(intent);
+			checkPlan(before);
+			if (
+				before.id !== planId ||
+				planId === MEMORY_PLAN_ID ||
+				!plans.has(planId) ||
+				!canChange(before, intent.action) ||
+				(previewNextAt !== undefined &&
+					((intent.action !== "resume" && intent.action !== "update") ||
+						(previewNextAt !== null && !instant(previewNextAt)))) ||
+				!isDeepStrictEqual(proposal.draft, JSON.parse(JSON.stringify(changeDraft(before, intent))))
+			)
+				invalid("change proposal");
 		}
 		proposals.add(proposal.id);
 	}
@@ -429,6 +534,12 @@ export class ScheduleEngine {
 		return structuredClone({ plans, runs, proposals });
 	}
 
+	querySnapshot(): Pick<ScheduleSnapshot, "plans" | "runs"> {
+		this.requireOwner();
+		if (this.closing) throw new Error("Schedule engine is stopping");
+		return structuredClone({ plans: this.state.plans, runs: this.state.runs });
+	}
+
 	private serial<T>(operation: () => Promise<T>): Promise<T> {
 		const result = this.tail.then(operation);
 		this.tail = result.then(
@@ -450,6 +561,16 @@ export class ScheduleEngine {
 
 	private async commit(next: State): Promise<void> {
 		try {
+			// Track lifecycle changes across every commit, including recovery and natural completion.
+			// Do not invalidate claims/settings leases or bump for target binding and slot progression.
+			const previous = new Map(this.state.plans.map((plan) => [plan.id, plan]));
+			for (const plan of next.plans) {
+				const before = previous.get(plan.id);
+				if (!before) continue;
+				if (before.status !== plan.status || before.problem !== plan.problem)
+					plan.statusRevision = (before.statusRevision ?? 0) + 1;
+				else if (before.statusRevision !== undefined) plan.statusRevision = before.statusRevision;
+			}
 			// Compare JSON values, not the transient undefined properties of the working state.
 			const persisted = JSON.parse(JSON.stringify(next)) as State;
 			await this.store.update((current) => {
@@ -794,24 +915,32 @@ export class ScheduleEngine {
 		});
 	}
 
+	private checkProposal(id: string, source: ScheduleSession): void {
+		this.requireOwner();
+		if (this.closing) throw new Error("Schedule engine is stopping");
+		if (!nonEmpty(id) || !sessionRef(source)) throw new Error("A proposal must identify its original chat");
+		if (this.state.proposals.some((proposal) => proposal.id === id))
+			throw new Error("Schedule proposal already exists");
+	}
+
 	propose(input: ScheduleProposal): Promise<void> {
-		const { id, source, draft } = structuredClone(input);
+		const { id, source, draft, change } = structuredClone(input);
 		return this.serial(async () => {
-			this.requireOwner();
-			if (this.closing) throw new Error("Schedule engine is stopping");
-			if (!id || !source?.sessionId || !isAbsolute(source.sessionFile))
-				throw new Error("A proposal must identify its original chat");
+			this.checkProposal(id, source);
+			if (change !== undefined) throw new Error("Use proposeChange to review a task change");
 			const next = structuredClone(this.state);
-			if (next.proposals.some((proposal) => proposal.id === id))
-				throw new Error("Schedule proposal already exists");
 			// Preserve incomplete proposals for the form to fix, but never carry over full access.
-			const { name, prompt, cwd, timeZone, rule, mode, settings, notify } = draft;
+			const { name, prompt, cwd, timeZone, rule, mode, settings, notify, stopCondition } = draft;
+			if (stopCondition !== undefined && (!nonEmpty(stopCondition) || stopCondition.length > 1000))
+				throw new Error("Invalid automatic stop condition");
 			next.proposals.push({
 				id,
 				source: { sessionId: source.sessionId, sessionFile: source.sessionFile },
 				draft: {
 					name,
 					prompt,
+					...resultField(draft.requireResult),
+					...(stopCondition !== undefined && { stopCondition: stopCondition.trim() }),
 					cwd,
 					timeZone,
 					rule,
@@ -824,14 +953,79 @@ export class ScheduleEngine {
 		});
 	}
 
-	private async save(next: State, command: Extract<ScheduleCommand, { action: "save" }>): Promise<void> {
-		const draft = draftFields(command.draft);
+	proposeChange(input: {
+		id: string;
+		source: ScheduleSession;
+		planId: string;
+		intent: ScheduleChange;
+	}): Promise<ScheduleProposal> {
+		const { id, source, planId, intent } = structuredClone(input);
+		return this.serial(async () => {
+			this.checkProposal(id, source);
+			validateScheduleChange(intent);
+			if (planId === MEMORY_PLAN_ID) throw new Error("Built-in memory plan");
+			const before = structuredClone(requirePlan(this.state, planId));
+			if (before.status === "deleted") throw new Error(scheduleIssue("notFound"));
+			if (!canChange(before, intent.action))
+				throw new Error("This change is not available in the task's current state");
+			const draft = changeDraft(before, intent);
+			const previewNextAt = reviewNextAt(this.state, before, intent, draft, this.now());
+			if (intent.action === "update" && previewNextAt === null) throw new Error(scheduleIssue("noFuture"));
+			const proposal: ScheduleProposal = {
+				id,
+				source: { sessionId: source.sessionId, sessionFile: source.sessionFile },
+				draft,
+				change: { planId, before, intent, ...(previewNextAt !== undefined && { previewNextAt }) },
+			};
+			const next = structuredClone(this.state);
+			next.proposals.push(proposal);
+			await this.commit(next);
+			return structuredClone(proposal);
+		});
+	}
+
+	private async confirmChange(next: State, proposalId: string): Promise<string> {
+		const index = next.proposals.findIndex((proposal) => proposal.id === proposalId);
+		const change = next.proposals[index]?.change;
+		if (!change) throw new Error(scheduleIssue("notFound"));
+		const { planId, before, intent, previewNextAt } = change;
+		const plan = requirePlan(next, planId);
+		if (!matchesReview(plan, before)) throw new Error(scheduleIssue("changeConflict"));
+		const draft = changeDraft(plan, intent);
+		const now = this.now();
+		if (previewNextAt !== undefined && reviewNextAt(next, plan, intent, draft, now) !== previewNextAt)
+			throw new Error(scheduleIssue("changeConflict"));
+		if (intent.action === "update") {
+			// A review cannot adopt a replacement directory, even before the first dedicated run.
+			this.assertDirectory(plan);
+			await this.save(next, { action: "save", planId, draft }, now);
+		} else {
+			await this.transition(next, plan, intent.action, false, now);
+		}
+		if (previewNextAt != null && previewNextAt <= this.now())
+			throw new Error(scheduleIssue("changeConflict"));
+		next.proposals.splice(index, 1);
+		return planId;
+	}
+
+	private async save(
+		next: State,
+		command: Extract<ScheduleCommand, { action: "save" }>,
+		now = this.now(),
+	): Promise<string> {
 		if (command.planId && command.proposalId) throw new Error("A proposal cannot overwrite an existing task");
 		const previous = command.planId ? requirePlan(next, command.planId) : undefined;
 		const proposal = command.proposalId
 			? next.proposals.find((item) => item.id === command.proposalId)
 			: undefined;
 		if (command.proposalId && !proposal) throw new Error(scheduleIssue("notFound"));
+		if (proposal?.change) throw new Error("A change proposal requires explicit confirmation");
+		// Only the reviewed proposal can grant auto-stop; ordinary save payloads cannot grant or alter it.
+		const draft = draftFields({
+			...command.draft,
+			requireResult: proposal?.draft.requireResult ?? command.draft.requireResult ?? previous?.requireResult,
+			stopCondition: proposal?.draft.stopCondition ?? previous?.stopCondition,
+		});
 		const target = previous?.target ?? (draft.mode === "wake" ? proposal?.source : undefined);
 		if (previous?.status === "deleted") throw new Error(scheduleIssue("notFound"));
 		const identity = directoryIdentity(draft.cwd);
@@ -848,15 +1042,7 @@ export class ScheduleEngine {
 				throw new Error("A wake-up must use the original chat's project directory");
 			}
 		}
-		const now = this.now();
-		const sameRule = previous && isDeepStrictEqual(previous.rule, draft.rule);
-		const timingChanged = !sameRule || previous?.timeZone !== draft.timeZone;
-		// Changing only a name, prompt or model does not reset an interval/delay anchor.
-		const anchorAt = previous && sameRule ? previous.anchorAt : now;
-		const from = previous ? afterClaims(next, previous.id, now) : now;
-		const future = scheduleTimes(draft.rule, draft.timeZone, from, anchorAt)[0];
-		const status = previous?.status ?? "active";
-		const nextAt = status === "active" ? (timingChanged ? future : previous?.nextAt) : undefined;
+		const { anchorAt, status, nextAt } = draftTiming(next, previous, draft, now);
 		if (status === "active" && nextAt === undefined) throw new Error(scheduleIssue("noFuture"));
 		await this.options.validate(draft, target);
 		if (!sameDirectory(identity, directoryIdentity(draft.cwd))) throw new Error(scheduleIssue("replaced"));
@@ -878,6 +1064,7 @@ export class ScheduleEngine {
 		else next.plans.push(plan);
 		next.directories[id] = identity;
 		if (proposal) next.proposals.splice(next.proposals.indexOf(proposal), 1);
+		return id;
 	}
 
 	syncMemory(directory: string, enabled: boolean, time?: string) {
@@ -921,6 +1108,73 @@ export class ScheduleEngine {
 			await this.commit(next);
 		});
 	}
+	private async transition(
+		next: State,
+		plan: ScheduledPlan,
+		action: "pause" | "resume" | "end" | "delete",
+		fromEditor = false,
+		now = this.now(),
+	): Promise<boolean> {
+		if (plan.status === "deleted") throw new Error(scheduleIssue("notFound"));
+		switch (action) {
+			case "pause":
+				if (plan.status !== "active") return false;
+				paused(plan);
+				break;
+			case "resume":
+				if (plan.status !== "paused") return false;
+				try {
+					this.assertDirectory(plan);
+					await this.options.validate(plan, plan.target);
+					this.assertDirectory(plan);
+				} catch (error) {
+					if (fromEditor) {
+						plan.problem = reason(error);
+						await this.commit(next);
+					}
+					throw error;
+				}
+				plan.nextAt = nextTime(plan, afterClaims(next, plan.id, now));
+				if (!fromEditor && plan.nextAt === undefined) throw new Error(scheduleIssue("noFuture"));
+				plan.status = plan.nextAt === undefined ? "ended" : "active";
+				plan.problem = undefined;
+				break;
+			case "end":
+			case "delete":
+				// Reconcile interrupted downgrades from earlier versions before ownership ends.
+				if (action === "delete" && plan.settings?.permission === "default") await this.revokeGrants(plan);
+				plan.status = action === "end" ? "ended" : "deleted";
+				plan.nextAt = undefined;
+				plan.problem = undefined;
+				break;
+		}
+		return true;
+	}
+
+	/** The tool supplies IDs from the current SDK request, never from model parameters. */
+	async endAuthorizedRun(planId: string, requestRunIds: readonly string[]): Promise<ScheduledPlan> {
+		return this.serial(async () => {
+			this.requireOwner();
+			if (this.closing) throw new Error("Schedule engine is stopping");
+			const next = structuredClone(this.state);
+			const plan = requirePlan(next, planId);
+			const authorized =
+				plan.status === "active" &&
+				!!plan.stopCondition &&
+				next.runs.some(
+					(run) =>
+						requestRunIds.includes(run.id) &&
+						run.planId === plan.id &&
+						run.version === plan.version &&
+						!terminal(run),
+				);
+			if (!authorized) throw new Error("This run has no current authorization to end the plan");
+			await this.transition(next, plan, "end");
+			await this.commit(next);
+			return structuredClone(plan);
+		});
+	}
+
 	async command(input: ScheduleCommand): Promise<ScheduleSnapshot> {
 		if (
 			"planId" in input &&
@@ -942,52 +1196,26 @@ export class ScheduleEngine {
 				return { runId: id };
 			}
 			const next = structuredClone(this.state);
-			if (command.action === "save") await this.save(next, command);
-			else if (command.action === "reject") {
+			let applied: ScheduleSnapshot["applied"];
+			if (command.action === "save") {
+				const planId = await this.save(next, command);
+				if (command.proposalId) applied = { proposalId: command.proposalId, planId };
+			} else if (command.action === "confirmChange") {
+				const planId = await this.confirmChange(next, command.proposalId);
+				applied = { proposalId: command.proposalId, planId };
+			} else if (command.action === "reject") {
 				next.proposals = next.proposals.filter((proposal) => proposal.id !== command.proposalId);
-			} else {
-				const plan = requirePlan(next, command.planId);
-				if (plan.status === "deleted") throw new Error(scheduleIssue("notFound"));
-				switch (command.action) {
-					case "pause":
-						if (plan.status !== "active") return {};
-						paused(plan);
-						break;
-					case "resume":
-						if (plan.status !== "paused") return {};
-						try {
-							this.assertDirectory(plan);
-							await this.options.validate(plan, plan.target);
-							this.assertDirectory(plan);
-						} catch (error) {
-							plan.problem = reason(error);
-							await this.commit(next);
-							throw error;
-						}
-						plan.nextAt = nextTime(plan, afterClaims(next, plan.id, this.now()));
-						plan.status = plan.nextAt === undefined ? "ended" : "active";
-						plan.problem = undefined;
-						break;
-					case "end":
-					case "delete":
-						// Reconcile interrupted downgrades from earlier versions before ownership ends.
-						if (command.action === "delete" && plan.settings?.permission === "default")
-							await this.revokeGrants(plan);
-						plan.status = command.action === "end" ? "ended" : "deleted";
-						plan.nextAt = undefined;
-						plan.problem = undefined;
-						break;
-					default:
-						throw new Error("Unsupported schedule command");
-				}
+			} else if (!(await this.transition(next, requirePlan(next, command.planId), command.action, true))) {
+				return {};
 			}
 			await this.commit(next);
-			return {};
+			return { applied };
 		});
 		if (result.runId) {
 			await this.deliveries.get(result.runId);
 			if (this.fault) throw this.fault;
 		}
-		return this.snapshot();
+		const snapshot = this.snapshot();
+		return result.applied ? { ...snapshot, applied: result.applied } : snapshot;
 	}
 }

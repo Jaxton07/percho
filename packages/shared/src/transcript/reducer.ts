@@ -5,6 +5,7 @@ import { readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
 import { readMemoryTaskId } from "../memory";
 import { modelGenerationStats } from "../model-generation";
+import { scheduleToolStatus } from "../scheduled-tasks";
 import { type ImageInput, readLegacyCompactionPause, type SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
 import { extractSubagentRuns, subagentUiStatus } from "../subagent";
@@ -83,7 +84,7 @@ function reuseAskUser(tool: UIToolCall, receipt: AskUserReceipt | null): AskUser
 	return tool.askUser && JSON.stringify(tool.askUser) === JSON.stringify(receipt) ? tool.askUser : receipt;
 }
 
-/** 结构化展示结果（图表 / 问答回执）随 toolResult 写回流式工具：断线重放与 turn_end 结果补齐同一入口 */
+/** 结构化展示结果随 toolResult 写回流式工具：断线重放与 turn_end 结果补齐同一入口 */
 function applyDisplayToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
 	if (!result || typeof result !== "object") return state;
 	const raw = result as { toolCallId?: unknown; isError?: unknown; details?: unknown };
@@ -101,6 +102,15 @@ function applyDisplayToolResult(state: SessionTranscriptState, result: unknown):
 				changed = true;
 				const { askUser: _previous, ...rest } = tool;
 				return { ...rest, state: nextState, ...(askUser ? { askUser } : {}) };
+			}
+			if (tool.name === "schedule") {
+				const scheduleStatus = raw.isError
+					? "error"
+					: (scheduleToolStatus(raw.details) ?? tool.scheduleStatus);
+				const nextState = raw.isError ? "error" : "done";
+				if (tool.scheduleStatus === scheduleStatus && tool.state === nextState) return tool;
+				changed = true;
+				return { ...tool, state: nextState, scheduleStatus };
 			}
 			if (tool.name !== "show_chart") return tool;
 			const nextChart = reuseChart(tool, chart ?? undefined);
@@ -598,7 +608,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 							id: event.toolCallId,
 							name: event.toolName,
 							startedAt: Date.now(),
-							args: event.toolName === "bash" ? parseArgs({ command: event.args?.command }) : undefined,
+							args:
+								event.toolName === "bash"
+									? parseArgs({ command: event.args?.command })
+									: event.toolName === "schedule"
+										? parseArgs({ action: event.args?.action })
+										: undefined,
 						};
 						streaming = { ...streaming, nestedActivities: [...active, activity] };
 					}
@@ -764,9 +779,16 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 					...state,
 					streaming: {
 						...state.streaming,
-						nestedActivities: state.streaming.nestedActivities?.filter(
-							(a) => a.rootId !== event.toolCallId && a.id !== event.toolCallId,
-						),
+						nestedActivities: state.streaming.nestedActivities?.flatMap((activity) => {
+							if (activity.rootId === event.toolCallId) return [];
+							if (activity.id !== event.toolCallId) return [activity];
+							const outcome =
+								activity.name === "schedule" &&
+								(event.isError
+									? "error"
+									: scheduleToolStatus((event.result as { details?: unknown } | undefined)?.details));
+							return outcome ? [{ ...activity, scheduleStatus: outcome }] : [];
+						}),
 						finishedToolCallIds: [...(state.streaming.finishedToolCallIds ?? []), event.toolCallId],
 					},
 				};
@@ -855,6 +877,9 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				// 执行结束时刻（轮次计时 deriveTurnTimings 的结束分量）
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
+				...(event.toolName === "schedule"
+					? { scheduleStatus: event.isError ? "error" : (scheduleToolStatus(details) ?? t.scheduleStatus) }
+					: {}),
 				...(event.toolName === "show_chart" ? { chart: reuseChart(t, chart ?? undefined) } : {}),
 				...(memoryTaskId ? { memoryTaskId } : {}),
 				...(receipt ? { askUser: reuseAskUser(t, receipt) } : {}),

@@ -132,7 +132,10 @@ export async function ensureScheduledProjectTrust(cwd: string) {
 
 export async function commandScheduledTask(command: ScheduleCommand) {
 	const request = ++revision;
-	accept(await api().scheduleCommand({ command }), request);
+	const { applied, ...snapshot } = await api().scheduleCommand({ command });
+	accept(snapshot, request);
+	// Return the command receipt even if a newer refresh already supplied the rendered snapshot.
+	return { ...snapshot, applied };
 }
 
 let ownNavigation = { activation: -1, intent: -1 };

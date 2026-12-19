@@ -131,8 +131,9 @@ export function RunHistory({
 									<>
 										<span className="min-w-0 flex-1">
 											<span className="block break-words text-ui-14 font-medium text-ink">
-												{(run.status === "done" ? run.summary : scheduleDiagnostic(t, run.summary)) ||
-													t(`scheduledTasks.${run.trigger}`)}
+												{(run.status === "done" || run.status === "unreported"
+													? run.summary
+													: scheduleDiagnostic(t, run.summary)) || t(`scheduledTasks.${run.trigger}`)}
 											</span>
 											<span className="mt-1 block text-ui-12 text-ink-dim">
 												{t(run.trigger === "manual" ? "scheduledTasks.requested" : "scheduledTasks.due", {

@@ -89,6 +89,9 @@ describe("工具名称中文投影", () => {
 		["show_chart", "显示图表", "Show chart"],
 		["web_search", "搜索网页", "Web search"],
 		["search_pi_packages", "搜索扩展包", "Search packages"],
+		["propose_schedule", "拟定定时任务草案", "Draft a scheduled task"],
+		["end_schedule", "查看或停止定时任务", "Look up or stop a scheduled task"],
+		["report_schedule_failure", "报告本次定时运行失败", "Report a scheduled run failure"],
 	])("%s 在卡片、摘要和插件 API 中均有翻译", (name, chinese, english) => {
 		for (const [language, label] of [
 			["zh", chinese],

@@ -1,4 +1,4 @@
-import { ASK_USER_TOOL_NAME } from "@percho/shared";
+import { ASK_USER_TOOL_NAME, scheduleToolAction } from "@percho/shared";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { UIToolCall } from "../../stores/transcript";
@@ -6,6 +6,7 @@ import { ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { MemoryReceipt } from "./MemoryReceipt";
+import { scheduleToolLabel } from "./schedule-tool-label";
 import { displayName } from "./tool-label";
 
 export { displayName } from "./tool-label";
@@ -124,7 +125,15 @@ export function summarizeAskUserArgs(args: string, t: ReturnType<typeof useT>): 
 export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolCall }) {
 	const t = useT();
 	const memory = tool.name === "memory_save" || tool.name === "memory_query";
-	const name = displayName(tool.name, t);
+	const name =
+		tool.name === "schedule"
+			? scheduleToolLabel(
+					t,
+					scheduleToolAction(tool.args),
+					tool.state === "running",
+					tool.scheduleStatus ?? (tool.state === "error" ? "error" : undefined),
+				)
+			: displayName(tool.name, t);
 	const summary = useMemo(
 		() => (tool.name === ASK_USER_TOOL_NAME ? summarizeAskUserArgs(tool.args, t) : summarizeArgs(tool.args)),
 		[tool.args, tool.name, t],

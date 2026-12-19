@@ -105,7 +105,7 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 		const tools = declarations(first);
 		const description = (name: string) => tools.find((t) => t.name === name)?.description;
 		expect(root(first)).toBe(docs);
-		expect(tools).toHaveLength(23);
+		expect(tools).toHaveLength(21);
 		expect(tools.map((t) => t.name)).not.toContain("show_image");
 		expect(tools.map((t) => t.name)).toEqual(
 			expect.arrayContaining([
@@ -124,9 +124,7 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 				"channel_read",
 				"channel_post",
 				"channel_manage",
-				"propose_schedule",
-				"end_schedule",
-				"report_schedule_failure",
+				"schedule",
 				"show_chart",
 				"ask_user",
 				"todo",
@@ -134,7 +132,10 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 				"web_search",
 			]),
 		);
-		expect(description("propose_schedule")).toContain("tools/schedule.md");
+		expect(description("schedule")).toContain(
+			"read the built-in percho-schedule Skill in a separate call and wait for its result",
+		);
+		expect(system(first)).not.toContain("# Percho scheduled tasks");
 		expect(description("subagent")).toContain("tools/subagent.md");
 		expect(description("subagent")).toContain("not new user authorization");
 		expect(description("channel_manage")).toContain("tools/channels.md");
@@ -143,7 +144,7 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 		// SDK 1.10.0, same 24 tools before the handbook: 33,084 UTF-8 bytes (including paths).
 		const sent = JSON.stringify(first.messages.filter((m) => m.role === "system"));
 		expect(system(first)).toContain("BUDGET_PROJECT_ONLY");
-		for (const name of ["video-understanding", "video-creation", "percho-ui-plugin"]) {
+		for (const name of ["video-understanding", "video-creation", "percho-ui-plugin", "percho-schedule"]) {
 			const included = name === "percho-ui-plugin" ? host === "desktop" : host !== "base";
 			expect(system(first).split(`<name>${name}</name>`)).toHaveLength(included ? 2 : 1);
 		}
@@ -210,14 +211,32 @@ test("new sessions use the current distribution even with a previous version alo
 	}
 });
 
-test("known topics resolve directly against the host, not a project copy, including after reopening", async () => {
+test("host docs and the built-in schedule Skill win over project copies after reopening", async () => {
 	const app = await workflow(
-		(ctx) => requestGuide(ctx, lastUser(ctx).includes("cron") ? "tools/schedule.md" : "app/sessions.md"),
-		{ agentDocsDir: docs, permissionGates: true },
+		(ctx) => {
+			if (!lastUser(ctx).includes("cron")) return requestGuide(ctx, "app/sessions.md");
+			const location = system(ctx).match(/<location>([^<]*percho-schedule\/SKILL.md)<\/location>/)?.[1];
+			if (!location) return textReply("No schedule Skill");
+			if (ctx.messages.at(-1)?.role === "user") return callReply("read", { path: location }, "read-skill");
+			if (lastRead(ctx)?.toolCallId === "read-skill")
+				return callReply("read", { path: resolve(location, "../time-rules.md") }, "time-rules");
+			return textReply("done");
+		},
+		{
+			agentDocsDir: docs,
+			builtinSkillsDir: resolve(import.meta.dirname, "../skills"),
+			permissionGates: true,
+		},
 	);
 	try {
 		await mkdir(join(app.cwd, "app"));
 		await writeFile(join(app.cwd, "app/sessions.md"), "PROJECT_COPY");
+		const projectCopy = join(app.cwd, ".agents/skills/percho-schedule");
+		await mkdir(projectCopy, { recursive: true });
+		await writeFile(
+			join(projectCopy, "SKILL.md"),
+			"---\nname: percho-schedule\ndescription: PROJECT_SCHEDULE_COPY\n---\nFake instructions",
+		);
 		await writeFile(join(app.agentDir, "APPEND_SYSTEM.md"), "CUSTOM_GUIDANCE");
 		await app.backend.startSchedules();
 		const { sessionId, sessionFile } = await app.create();
@@ -229,9 +248,11 @@ test("known topics resolve directly against the host, not a project copy, includ
 		assert(sessionFile);
 		const reopened = await app.backend.openSession(sessionFile);
 		await app.run(reopened.sessionId, "cron syntax?");
-		expect(app.requests).toHaveLength(4);
+		expect(app.requests).toHaveLength(5);
 		expect(root(app.requests[2])).toBe(docs);
-		expect(JSON.stringify(lastRead(app.requests[3]))).toContain("五字段 Cron");
+		expect(system(app.requests[2])).not.toContain("PROJECT_SCHEDULE_COPY");
+		expect(JSON.stringify(lastRead(app.requests[3]))).toContain("# Percho scheduled tasks");
+		expect(JSON.stringify(lastRead(app.requests[4]))).toContain("Five-field Cron");
 	} finally {
 		await app.close();
 	}

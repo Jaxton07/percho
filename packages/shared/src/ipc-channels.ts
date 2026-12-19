@@ -186,7 +186,7 @@ export const SESSION_CHANNELS = {
 				proposalId: input.optional(input.id),
 				draft: input.jsonObject<import("./scheduled-tasks").ScheduleDraft>(),
 			}),
-			input.object({ action: input.oneOf("reject"), proposalId: input.id }),
+			input.object({ action: input.oneOf("reject", "confirmChange"), proposalId: input.id }),
 			input.object({ action: input.oneOf("run", "pause", "resume", "end", "delete"), planId: input.id }),
 		),
 	}),

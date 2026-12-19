@@ -1,5 +1,6 @@
 import type { SummarySegment } from "@percho/shared";
 import type { useT } from "../../i18n";
+import { scheduleToolLabel } from "./schedule-tool-label";
 import { displayName } from "./tool-label";
 
 /** en 复数单位（zh 模板不含 {unit} 占位，参数传入即被忽略） */
@@ -28,6 +29,6 @@ export function summaryLabel(t: ReturnType<typeof useT>, seg: SummarySegment): s
 				unit: pluralUnit(seg.count, "subagent", "subagents"),
 			});
 		default:
-			return `${displayName(seg.name, t)} ×${seg.count}`;
+			return `${seg.schedule ? scheduleToolLabel(t, seg.schedule.action, false, seg.schedule.status) : displayName(seg.name, t)} ×${seg.count}`;
 	}
 }

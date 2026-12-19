@@ -2,17 +2,19 @@ import { readLegacyCompactionPause } from "./session";
 import { isLlmErrorRound } from "./transcript/llm-errors";
 
 /** Fixed native notification copy; never include conversation-derived content. */
-export type NativeTaskNotificationKind = "completed" | "failed" | "unknown" | "test";
+export type NativeTaskNotificationKind = "completed" | "failed" | "unreported" | "unknown" | "test";
 export const TASK_NOTIFICATION_COPY: Record<"zh" | "en", Record<NativeTaskNotificationKind, string>> = {
 	zh: {
 		completed: "任务已完成",
 		failed: "任务失败",
+		unreported: "已回复 · 结果未报告",
 		unknown: "定时任务结果未知",
 		test: "这是一条测试通知",
 	},
 	en: {
 		completed: "Task completed",
 		failed: "Task failed",
+		unreported: "Replied · Result not reported",
 		unknown: "Scheduled task outcome unknown",
 		test: "This is a test notification",
 	},

@@ -8,7 +8,7 @@ import {
 	type ScheduleProposal,
 	type ScheduleSession,
 } from "@percho/shared";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { scheduleDiagnostic } from "../../lib/scheduled-display";
@@ -36,6 +36,8 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { historyCalendar, RunHistory } from "./RunHistory";
 import { PlanCards, targetForPlan } from "./ScheduledPages";
 import { ScheduleForm } from "./ScheduleForm";
+import { ScheduleSuccessMark } from "./ScheduleSuccessMark";
+import "./schedule-proposal.css";
 
 const localKey = environmentKey(LOCAL_ENVIRONMENT);
 const localDirectory = (cwd: string | null | undefined) => {
@@ -46,6 +48,76 @@ const localDirectory = (cwd: string | null | undefined) => {
 const EMPTY_AVAILABILITY: ReadonlyMap<string, ScheduledUnavailable | null> = new Map();
 
 type Editor = { kind: "add" } | { kind: "edit"; planId: string } | { kind: "proposal"; proposalId: string };
+type ProposalFeedback = { proposal: ScheduleProposal; position: number; savedName?: string };
+type ProposalConfirmation = Extract<ScheduleCommand, { action: "save" | "confirmChange" }>;
+
+// Match the lifetime of the two feedback animations. Reduced motion uses the same dwell without movement.
+const PROPOSAL_FEEDBACK_MS = 530;
+const CARD_FEEDBACK_MS = 740;
+
+function ScheduleProposalBar({
+	proposals,
+	autoOpenId,
+	onOpen,
+	confirmedId,
+}: {
+	proposals: readonly ScheduleProposal[];
+	autoOpenId?: string;
+	onOpen: (id: string, automatic?: boolean) => void;
+	confirmedId?: string;
+}) {
+	const t = useT();
+	const pendingPill = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		const pill = pendingPill.current;
+		if (!autoOpenId || !pill) return;
+		const entrance = pill
+			.getAnimations?.()
+			.find(
+				(animation) =>
+					"animationName" in animation && animation.animationName === "schedule-proposal-slide-in",
+			);
+		if (!entrance) {
+			onOpen(autoOpenId, true);
+			return;
+		}
+		const open = () => {
+			if (pendingPill.current === pill && pill.isConnected) onOpen(autoOpenId, true);
+		};
+		// If reduced motion changes mid-entrance, the animation cancels but the pill is still present.
+		void entrance.finished.then(open, open);
+	}, [autoOpenId, onOpen]);
+
+	return (
+		<div className="schedule-proposal-bar">
+			{proposals.map(({ id, draft, change }) => {
+				const confirmed = id === confirmedId;
+				return (
+					<div key={id} className="schedule-proposal-item" data-confirmed={confirmed || undefined}>
+						<button
+							ref={id === autoOpenId ? pendingPill : undefined}
+							type="button"
+							aria-haspopup={confirmed ? undefined : "dialog"}
+							disabled={confirmed}
+							className="schedule-proposal-pill text-ui-12"
+							onClick={() => onOpen(id)}
+						>
+							<span className="schedule-proposal-glyph">
+								<ClockIcon size={14} className="schedule-proposal-clock" />
+								{confirmed && <ScheduleSuccessMark />}
+							</span>
+							<span className="truncate">
+								{change
+									? `${t("scheduleForm.changeProposal")} · ${change.before.name}`
+									: `${t("scheduledTasks.proposal")} · ${draft.name || draft.prompt.slice(0, 64)}`}
+							</span>
+						</button>
+					</div>
+				);
+			})}
+		</div>
+	);
+}
 
 export function ScheduledBackButton() {
 	const t = useT();
@@ -60,6 +132,14 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 	const failed = useScheduledTasksStore((s) => s.failed);
 	const unavailable = useScheduledTasksStore((s) => s.unavailable);
 	const [editor, setEditor] = useState<Editor>();
+	const [proposalFeedback, setProposalFeedback] = useState<ProposalFeedback>();
+	const [editedPlan, setEditedPlan] = useState<Pick<ScheduledPlan, "id" | "name">>();
+	const chatPanel = useRef<HTMLDivElement>(null);
+	const getEntryAnchor = useCallback(() => chatPanel.current?.querySelector("[data-composer-surface]"), []);
+	const [autoOpenId, setAutoOpenId] = useState<string>();
+	const previousProposals = useRef<{ sessionId: string | null; proposals: readonly ScheduleProposal[] }>(
+		null,
+	);
 	const [listVersion, updateListVersion] = useState(0);
 	const [confirmation, setConfirmation] = useState<{ action: "end" | "delete"; planId: string }>();
 	const [lastHistory, keepHistory] = useState<string>();
@@ -80,11 +160,15 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 		keepChatFromHistory(chatFromHistory);
 	const chatVisible = !destination || destination.page === "chat";
 	const activeSession = useSessionsStore((s) => s.activeSessionId);
+	const inChannel = useChannelNavigation((s) => s.content === "channel" && Boolean(s.target));
 	// biome-ignore lint/correctness/useExhaustiveDependencies: navigation discards in-progress overlays
 	useEffect(() => {
 		setEditor(undefined);
+		setProposalFeedback(undefined);
+		setEditedPlan(undefined);
 		setConfirmation(undefined);
-	}, [destination, activeSession]);
+		setAutoOpenId(undefined);
+	}, [destination, activeSession, inChannel]);
 	const cwd = useSessionsStore(selectActiveCwd);
 	const selectedProject = useProjectsStore((s) => s.selectedCwd);
 	const remoteChannel = useChannelNavigation(
@@ -95,15 +179,66 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 	const hiddenProjects = useProjectVisibilityStore((s) => s.hiddenProjects);
 	const defaultCwd = project && !isProjectHidden(project, hiddenProjects) ? project : undefined;
 	const allowCreate = !remoteChannel && (!activeProject || Boolean(project));
-	const availableProposals =
-		chatVisible && !remoteChannel
-			? snapshot.proposals.filter((item) => item.source.sessionId === activeSession)
-			: [];
+	const proposalSession = chatVisible && (!inChannel || destination?.page === "chat") ? activeSession : null;
+	const visibleFeedback =
+		proposalFeedback?.proposal.source.sessionId === proposalSession ? proposalFeedback : undefined;
+	const confirmedId = visibleFeedback?.savedName !== undefined ? visibleFeedback.proposal.id : undefined;
+	const availableProposals = proposalSession
+		? snapshot.proposals.filter((item) => item.source.sessionId === proposalSession)
+		: [];
+	if (visibleFeedback && !availableProposals.some((item) => item.id === visibleFeedback.proposal.id))
+		availableProposals.splice(visibleFeedback.position, 0, visibleFeedback.proposal);
+	useEffect(() => {
+		if (proposalFeedback?.savedName === undefined) return;
+		const timer = window.setTimeout(() => setProposalFeedback(undefined), PROPOSAL_FEEDBACK_MS);
+		return () => window.clearTimeout(timer);
+	}, [proposalFeedback]);
+	useEffect(() => {
+		if (!editedPlan) return;
+		const timer = window.setTimeout(() => setEditedPlan(undefined), CARD_FEEDBACK_MS);
+		return () => window.clearTimeout(timer);
+	}, [editedPlan]);
+	useEffect(() => {
+		if (!ready) return;
+		const before = previousProposals.current;
+		previousProposals.current = { sessionId: proposalSession, proposals: snapshot.proposals };
+		if (!proposalSession || before?.sessionId !== proposalSession || before.proposals === snapshot.proposals)
+			return;
+		const next = snapshot.proposals.find(
+			(item) =>
+				item.source.sessionId === proposalSession && !before.proposals.some((known) => known.id === item.id),
+		);
+		if (next) setAutoOpenId(next.id);
+	}, [ready, snapshot.proposals, proposalSession]);
+	const openProposal = useCallback((id: string, automatic = false) => {
+		setAutoOpenId(undefined);
+		// A newly completed tool should not replace another modal the user is reviewing.
+		if (automatic && document.querySelector("dialog[open], [role='dialog'][aria-modal='true']")) return;
+		setEditor((current) => (automatic && current ? current : { kind: "proposal", proposalId: id }));
+	}, []);
 	const plan = editor?.kind === "edit" ? snapshot.plans.find((item) => item.id === editor.planId) : undefined;
 	const proposal =
 		editor?.kind === "proposal"
-			? snapshot.proposals.find((item) => item.id === editor.proposalId)
+			? availableProposals.find((item) => item.id === editor.proposalId)
 			: undefined;
+
+	async function confirmProposal(proposal: ScheduleProposal, command: ProposalConfirmation) {
+		const feedback = { proposal, position: availableProposals.indexOf(proposal) };
+		// A schedule-change broadcast can remove the draft before this command's receipt arrives.
+		// Keep its original capsule in place until we know whether and how the save succeeded.
+		setProposalFeedback(feedback);
+		try {
+			const { applied, plans } = await commandScheduledTask(command);
+			const saved =
+				applied?.proposalId === proposal.id ? plans.find((plan) => plan.id === applied.planId) : undefined;
+			setProposalFeedback((current) =>
+				current === feedback ? (saved ? { ...feedback, savedName: saved.name } : undefined) : current,
+			);
+		} catch (error) {
+			setProposalFeedback((current) => (current === feedback ? undefined : current));
+			throw error;
+		}
+	}
 
 	const localModels = useSessionsStore((s) => s.modelsByEnvironment[localKey]);
 	const unavailableModels = useMemo(
@@ -167,21 +302,12 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 			pushToast("error", "scheduledTasks.commandFailed", scheduleDiagnostic(t, String(error))),
 		);
 	const proposalBar = availableProposals.length > 0 && (
-		<div className="mx-auto mb-2 flex w-full max-w-[760px] shrink-0 flex-wrap gap-2 px-6">
-			{availableProposals.map((item) => (
-				<button
-					key={item.id}
-					type="button"
-					className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui-13 text-ink-2 hover:bg-hover hover:text-ink"
-					onClick={() => setEditor({ kind: "proposal", proposalId: item.id })}
-				>
-					<ClockIcon size={15} />
-					<span>
-						{t("scheduledTasks.proposal")} · {item.draft.name || item.draft.prompt.slice(0, 64)}
-					</span>
-				</button>
-			))}
-		</div>
+		<ScheduleProposalBar
+			proposals={availableProposals}
+			autoOpenId={availableProposals.some((item) => item.id === autoOpenId) ? autoOpenId : undefined}
+			onOpen={openProposal}
+			confirmedId={confirmedId}
+		/>
 	);
 	return (
 		<div
@@ -189,6 +315,13 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 			data-ordinary={!destination || undefined}
 			data-no-slide={(destination?.page === "chat" && destination.fromNotification) || undefined}
 		>
+			<div role="status" className="sr-only">
+				{visibleFeedback?.savedName !== undefined
+					? t(visibleFeedback.proposal.change ? "scheduledTasks.taskUpdated" : "scheduledTasks.taskEnabled", {
+							name: visibleFeedback.savedName,
+						})
+					: showPlanList && editedPlan && t("scheduledTasks.taskUpdated", { name: editedPlan.name })}
+			</div>
 			<div
 				className="scheduled-track"
 				data-step={showPlanList || !destination ? 0 : showHistory || !chatFromHistory ? 1 : 2}
@@ -202,8 +335,12 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 							availability={availability}
 							unavailableModels={unavailableModels}
 							allowCreate={allowCreate}
+							savedPlanId={showPlanList ? editedPlan?.id : undefined}
 							onAdd={() => setEditor({ kind: "add" })}
-							onEdit={(item) => setEditor({ kind: "edit", planId: item.id })}
+							onEdit={(item) => {
+								setEditedPlan(undefined);
+								setEditor({ kind: "edit", planId: item.id });
+							}}
 							onChat={(id, target, trigger) => void openScheduledPlanChat(id, target, trigger)}
 							onHistory={openScheduledHistory}
 							onCommand={(command) =>
@@ -253,6 +390,7 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 					</main>
 				)}
 				<div
+					ref={chatPanel}
 					className="scheduled-panel flex min-h-0 min-w-0 flex-col"
 					data-lane={!destination ? 0 : chatFromHistory ? 2 : 1}
 					inert={!chatVisible}
@@ -269,8 +407,13 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 						plan={plan}
 						proposal={proposal}
 						defaultCwd={defaultCwd}
-						onClose={() => setEditor(undefined)}
+						getEntryAnchor={getEntryAnchor}
+						onClose={() => setEditor((current) => (current === editor ? undefined : current))}
 						onCreated={() => updateListVersion((count) => count + 1)}
+						onEdited={(saved) => {
+							if (useScheduledTasksStore.getState().destination === destination) setEditedPlan(saved);
+						}}
+						onConfirmProposal={confirmProposal}
 					/>
 				)}
 			{confirmation && showPlanList && (
@@ -297,14 +440,20 @@ function ScheduledEditor({
 	plan,
 	proposal,
 	defaultCwd,
+	getEntryAnchor,
 	onClose,
 	onCreated,
+	onEdited,
+	onConfirmProposal,
 }: {
 	plan?: ScheduledPlan;
 	proposal?: ScheduleProposal;
 	defaultCwd?: string;
+	getEntryAnchor: () => Element | null | undefined;
 	onClose: () => void;
 	onCreated: () => void;
+	onEdited: (plan: Pick<ScheduledPlan, "id" | "name">) => void;
+	onConfirmProposal: (proposal: ScheduleProposal, command: ProposalConfirmation) => Promise<void>;
 }) {
 	const t = useT();
 	const models = useSessionsStore((s) => selectEnvironmentModels(s, LOCAL_ENVIRONMENT));
@@ -337,6 +486,30 @@ function ScheduledEditor({
 		inherited && proposal && !proposal.currentSettings
 			? { ...proposal, currentSettings: inherited }
 			: proposal;
+	const onDiscard = proposal
+		? async () => {
+				await commandScheduledTask({ action: "reject", proposalId: proposal.id });
+				onClose();
+			}
+		: undefined;
+	if (effectiveProposal?.change) {
+		return (
+			<ScheduleForm
+				proposal={{ ...effectiveProposal, change: effectiveProposal.change }}
+				projects={[]}
+				models={[]}
+				getEntryAnchor={getEntryAnchor}
+				onConfirmChange={async () => {
+					const command = { action: "confirmChange", proposalId: effectiveProposal.id } as const;
+					if (proposal?.change?.intent.action === "update") await onConfirmProposal(proposal, command);
+					else await commandScheduledTask(command);
+					onClose();
+				}}
+				onClose={onClose}
+				onDiscard={onDiscard}
+			/>
+		);
+	}
 	const projects = [
 		...new Set(
 			[
@@ -358,6 +531,7 @@ function ScheduledEditor({
 		<ScheduleForm
 			plan={effectivePlan}
 			proposal={effectiveProposal}
+			getEntryAnchor={proposal ? getEntryAnchor : undefined}
 			defaultCwd={defaultCwd}
 			projects={projects}
 			models={models}
@@ -373,22 +547,22 @@ function ScheduledEditor({
 				if (!localDirectory(draft.cwd)) throw new Error(t("scheduledTasks.trustRequired"));
 				if (!(await ensureScheduledProjectTrust(draft.cwd)))
 					throw new Error(t("scheduledTasks.trustRequired"));
-				await commandScheduledTask({
+				const command = {
 					action: "save",
 					draft: draft.mode === "wake" ? { ...draft, settings: undefined } : draft,
 					planId: plan?.id,
 					proposalId: proposal?.id,
-				});
-				if (!plan && !proposal) onCreated();
+				} as const;
+				if (proposal) await onConfirmProposal(proposal, command);
+				else {
+					const { plans } = await commandScheduledTask(command);
+					if (plan) onEdited(plans.find((item) => item.id === plan.id) ?? plan);
+					else onCreated();
+				}
 				onClose();
 			}}
-			onClose={() => {
-				onClose();
-				if (proposal)
-					void commandScheduledTask({ action: "reject", proposalId: proposal.id }).catch((error) =>
-						pushToast("error", "scheduledTasks.commandFailed", scheduleDiagnostic(t, String(error))),
-					);
-			}}
+			onClose={onClose}
+			onDiscard={onDiscard}
 		/>
 	);
 }

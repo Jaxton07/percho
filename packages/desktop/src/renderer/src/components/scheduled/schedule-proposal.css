@@ -1,0 +1,127 @@
+.schedule-proposal-bar {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 7px;
+}
+.schedule-proposal-item {
+	display: flex;
+	min-width: 0;
+	max-width: 100%;
+}
+.schedule-proposal-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 29px;
+	min-width: 0;
+	max-width: 100%;
+	padding: 3px 11px;
+	border: 0;
+	border-radius: 999px;
+	background: black;
+	color: white;
+	font-weight: 500;
+}
+.schedule-proposal-pill:not(:disabled) {
+	cursor: pointer;
+}
+.schedule-proposal-pill:hover:not(:disabled) {
+	background: color-mix(in srgb, black 84%, white);
+}
+.schedule-proposal-pill:focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 2px;
+}
+.schedule-proposal-glyph {
+	position: relative;
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 14px;
+	height: 14px;
+}
+.schedule-proposal-glyph .schedule-success-mark {
+	position: absolute;
+	inset: 0;
+}
+.schedule-proposal-item[data-confirmed] {
+	pointer-events: none;
+}
+.schedule-proposal-item[data-confirmed] .schedule-proposal-clock {
+	opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.schedule-proposal-pill:not(:disabled) {
+		animation: schedule-proposal-slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.schedule-proposal-item[data-confirmed] {
+		/* Give the moving pill room to fade across its own left edge, without moving its layout slot. */
+		margin-inline-start: -30px;
+		padding-inline-start: 30px;
+		max-width: calc(100% + 30px);
+		mask-image: linear-gradient(to right, transparent 8px, black 30px);
+	}
+	.schedule-proposal-item[data-confirmed] .schedule-proposal-pill {
+		animation: schedule-proposal-exit 240ms cubic-bezier(0.22, 0.68, 0.27, 1) 290ms both;
+	}
+	.schedule-proposal-item[data-confirmed] .schedule-proposal-clock {
+		animation: schedule-proposal-clock-out 105ms ease-out both;
+	}
+	.schedule-proposal-item[data-confirmed] .schedule-success-mark {
+		animation: schedule-proposal-check-pop 280ms both;
+	}
+	.schedule-proposal-item[data-confirmed] .schedule-success-mark path {
+		stroke-dasharray: 1;
+		animation: schedule-proposal-check-draw 217ms cubic-bezier(0.24, 0.71, 0.26, 1) 53ms both;
+	}
+}
+@keyframes schedule-proposal-check-pop {
+	0% {
+		opacity: 0;
+		transform: scale(0.45) rotate(-14deg);
+	}
+	24% {
+		opacity: 1;
+	}
+	63% {
+		transform: scale(1.14) rotate(4deg);
+	}
+	100% {
+		opacity: 1;
+		transform: scale(1) rotate(0);
+	}
+}
+@keyframes schedule-proposal-check-draw {
+	from {
+		stroke-dashoffset: 1;
+	}
+	to {
+		stroke-dashoffset: 0;
+	}
+}
+@keyframes schedule-proposal-clock-out {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+		transform: scale(0.7);
+	}
+}
+@keyframes schedule-proposal-exit {
+	from {
+		opacity: 1;
+		transform: translateX(0);
+	}
+	to {
+		opacity: 0;
+		transform: translateX(-64px);
+	}
+}
+@keyframes schedule-proposal-slide-in {
+	from {
+		opacity: 0;
+		transform: translate(-12px, -5px);
+	}
+}
