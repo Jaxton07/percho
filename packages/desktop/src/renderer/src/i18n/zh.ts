@@ -1251,6 +1251,9 @@ export const zh = {
 		revealExplorer: "在文件资源管理器中显示",
 		revealFolder: "在文件夹中显示",
 		copyPath: "复制路径",
+		networkShareTitle: "打开网络共享？",
+		networkShareDescription: "Windows 将连接这台服务器。请仅在信任该服务器时打开此路径。",
+		networkShareOpen: "打开",
 	},
 	mediaMaintenance: {
 		working: "后台处理中…",

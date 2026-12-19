@@ -1290,6 +1290,10 @@ export const en: Messages = {
 		revealExplorer: "Show in File Explorer",
 		revealFolder: "Show in Folder",
 		copyPath: "Copy Path",
+		networkShareTitle: "Open a network share?",
+		networkShareDescription:
+			"Windows will connect to this server. Open the path only if you trust the server.",
+		networkShareOpen: "Open",
 	},
 	mediaMaintenance: {
 		working: "Processing in background…",

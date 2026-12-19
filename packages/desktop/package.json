@@ -49,6 +49,7 @@
 		"happy-dom": "^21.0.4",
 		"katex": "^0.16.47",
 		"lexical": "0.52.0",
+		"markdown-it-ts": "^1.0.10",
 		"markstream-react": "^0.0.55",
 		"mermaid": "^11.17.2",
 		"monaco-editor": "^0.55.1",
