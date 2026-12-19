@@ -2,11 +2,18 @@ import { existsSync, type FSWatcher, watch } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "@percho/backend";
-import type { UiPluginInfo, UiPluginManifest, UiPluginsConfig } from "@percho/shared";
+import {
+	isUiPluginFeedId,
+	type UiPluginFeedSnapshot,
+	type UiPluginInfo,
+	type UiPluginManifest,
+	type UiPluginsConfig,
+} from "@percho/shared";
 import { app } from "electron";
 import { buildPlugin } from "./build";
 import {
 	defaultUiPluginsConfig,
+	ensureUiPluginFeedInstallation,
 	loadUiPluginsConfig,
 	migrateUiPluginsConfig,
 	type UiPluginsConfigCommand,
@@ -18,6 +25,7 @@ const log = createLogger("ui-plugins");
 
 import { newestMtime } from "./fs-tree";
 import { filterContributions, NAME_RE, readManifest, validateManifest } from "./manifest";
+import { PluginFeedWatchers } from "./plugin-feeds";
 import { PluginStateStore } from "./plugin-state";
 import { builtinPluginsDir, pluginsDir, seedDocs } from "./seeder";
 
@@ -25,8 +33,17 @@ import { builtinPluginsDir, pluginsDir, seedDocs } from "./seeder";
 export { filterContributions } from "./manifest";
 export { uiPluginsResourcesDir } from "./seeder";
 
+type FeedReader = {
+	name: string;
+	feed: string;
+	publish: (snapshot: UiPluginFeedSnapshot) => void;
+	cancel: () => void;
+};
+
 export class UiPluginManager {
 	readonly pluginState = new PluginStateStore(join(app.getPath("userData"), "ui-plugin-state"));
+	private readonly pluginFeeds = new PluginFeedWatchers(app.getPath("userData"));
+	private readonly feedReaders = new Set<FeedReader>();
 	/** name → 扫描信息（scanAll 合成；buildError 是内存态，保留在 Map 里跨扫描存活） */
 	private infos = new Map<string, UiPluginInfo>();
 	/** name → 插件目录绝对路径（白名单：readCode/openDir 只接受扫描到的合法名） */
@@ -113,13 +130,14 @@ export class UiPluginManager {
 					throw new Error("插件目录在确认期间已变动，请重试");
 				}
 				await trash(target);
+				this.infos.delete(name);
+				this.pruneFeedReaders();
 				clearTimeout(this.rebuildTimers.get(name));
 				this.rebuildTimers.delete(name);
 				try {
 					await updateUiPluginsConfig({ kind: "forget-plugin", name });
 				} finally {
 					// The move is irreversible here, even if saving the new configuration failed.
-					this.infos.delete(name);
 					this.dirNames.delete(name);
 					try {
 						await this.scanAllInner();
@@ -162,6 +180,7 @@ export class UiPluginManager {
 			contributions: filterContributions(manifest?.contributions),
 			headless: manifest?.headless === true ? true : undefined,
 			settings: invalidReason ? undefined : manifest?.settings,
+			feeds: invalidReason || this.safeMode ? undefined : manifest?.feeds,
 			enabled: enabled && (builtin || !!saved?.trusted),
 			trusted: builtin || !!saved?.trusted,
 			invalidReason: invalidReason ?? undefined,
@@ -230,6 +249,7 @@ export class UiPluginManager {
 		for (const stale of [...this.dirNames.keys()]) {
 			if (!seen.has(stale)) this.dirNames.delete(stale);
 		}
+		this.pruneFeedReaders();
 		return out;
 	}
 
@@ -247,6 +267,72 @@ export class UiPluginManager {
 	canUseState(name: string): boolean {
 		const info = this.info(name);
 		return !this.safeMode && Boolean(info?.enabled && info.trusted && !info.invalidReason);
+	}
+
+	private feedDenial(name: string, feed: string): "inactive" | "undeclared" | undefined {
+		if (!this.canUseState(name)) return "inactive";
+		if (!isUiPluginFeedId(feed) || !this.info(name)?.feeds?.includes(feed)) return "undeclared";
+	}
+
+	feedDirectory(name: string): Promise<string | null> {
+		return this.enqueueConfigWork(async () => {
+			if (!this.canUseState(name) || !this.info(name)?.feeds?.length) return null;
+			const id = await ensureUiPluginFeedInstallation(name);
+			return this.pluginFeeds.openDirectory(id);
+		});
+	}
+
+	watchFeed(name: string, feed: string, publish: FeedReader["publish"]): () => void {
+		const denied = this.feedDenial(name, feed);
+		if (denied) {
+			publish({ status: "unavailable", reason: denied });
+			return () => {};
+		}
+		let stopFileWatch: (() => void) | undefined;
+		let retry: NodeJS.Timeout | undefined;
+		let retryDelay = 300;
+		const reader: FeedReader = {
+			name,
+			feed,
+			publish,
+			cancel: () => {
+				this.feedReaders.delete(reader);
+				clearTimeout(retry);
+				stopFileWatch?.();
+			},
+		};
+		this.feedReaders.add(reader);
+		const connect = async () => {
+			if (!this.feedReaders.has(reader)) return;
+			try {
+				const directory = await this.feedDirectory(name);
+				if (!this.feedReaders.has(reader)) return;
+				if (!directory) {
+					reader.cancel();
+					publish({ status: "unavailable", reason: "inactive" });
+					return;
+				}
+				stopFileWatch = this.pluginFeeds.subscribe(directory, feed, (snapshot) => {
+					if (this.feedReaders.has(reader)) publish(snapshot);
+				});
+			} catch {
+				if (!this.feedReaders.has(reader)) return;
+				if (retryDelay === 300) publish({ status: "unavailable", reason: "watchUnavailable" });
+				retry = setTimeout(() => void connect(), retryDelay).unref();
+				retryDelay = Math.min(retryDelay * 2, 5000);
+			}
+		};
+		void connect();
+		return reader.cancel;
+	}
+
+	private pruneFeedReaders(): void {
+		for (const reader of this.feedReaders) {
+			const reason = this.feedDenial(reader.name, reader.feed);
+			if (!reason) continue;
+			reader.cancel();
+			reader.publish({ status: "unavailable", reason });
+		}
 	}
 
 	/**
@@ -404,6 +490,8 @@ export class UiPluginManager {
 		this.rebuildTimers.clear();
 		for (const w of this.watchers) w.close();
 		this.watchers = [];
+		for (const reader of this.feedReaders) reader.cancel();
+		this.pluginFeeds.dispose();
 	}
 
 	/** 提交配置意图并刷新扫描缓存；两步与其他扫描整体串行。 */

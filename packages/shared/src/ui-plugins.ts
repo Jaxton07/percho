@@ -124,6 +124,28 @@ export function isUiPluginSettingValue(
 	}
 }
 
+export const UI_PLUGIN_MAX_FEEDS = 16;
+
+export function isUiPluginFeedId(value: unknown): value is string {
+	return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(value);
+}
+
+export function uiPluginFeedFilename(feed: string): string {
+	return `feed-${feed}.json`;
+}
+
+export type UiPluginFeedSnapshot =
+	| { status: "loading" }
+	| { status: "waiting" }
+	| { status: "ready"; data: Record<string, unknown>; updatedAt: number }
+	| { status: "unavailable"; reason: "undeclared" | "inactive" | "watchUnavailable" | "subscriptionLimit" }
+	| { status: "error"; reason: "readFailed" | "tooLarge" | "invalidJson" };
+
+export interface UiPluginFeedEvent {
+	subscriptionId: string;
+	snapshot: UiPluginFeedSnapshot;
+}
+
 /** 插件清单（userData/ui-plugins/<name>/plugin.json） */
 export interface UiPluginManifest {
 	/** 必填：/^[a-z0-9][a-z0-9-]*$/ 且必须与目录名一致 */
@@ -140,6 +162,8 @@ export interface UiPluginManifest {
 	headless?: boolean;
 	/** 非空时提供宿主渲染的编辑字段。 */
 	settings?: UiPluginSettingField[];
+	/** 可由组件读取的独立外部 JSON feed 名单。 */
+	feeds?: string[];
 	/** 仅随包内置插件可声明默认开启，用户的显式选择优先。 */
 	defaultEnabled?: boolean;
 	/** 可选展示字段 */
@@ -163,6 +187,7 @@ export interface UiPluginInfo {
 	headless?: boolean;
 	/** 校验通过的编辑字段。 */
 	settings?: UiPluginSettingField[];
+	feeds?: string[];
 	enabled: boolean;
 	trusted: boolean;
 	/** manifest 校验失败原因（invalid 时不参与加载） */

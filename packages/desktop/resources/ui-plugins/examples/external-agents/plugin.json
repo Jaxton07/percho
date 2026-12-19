@@ -1,0 +1,17 @@
+{
+	"name": "external-agents",
+	"version": "0.1.0",
+	"displayName": "外部 Agent 角标 · External Agents",
+	"description": "显示本机外部 Agent 的 JSON 状态快照 / Show local external agent status from JSON snapshots.",
+	"perchoUi": 1,
+	"main": "src/index.tsx",
+	"feeds": ["agents"],
+	"contributions": [
+		{
+			"id": "badge",
+			"region": "chat.corner.top-left",
+			"export": "ExternalAgents",
+			"title": "外部 Agent · External agents"
+		}
+	]
+}

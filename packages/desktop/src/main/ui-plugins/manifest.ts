@@ -3,11 +3,13 @@ import { join } from "node:path";
 import { createLogger } from "@percho/backend";
 import {
 	type DesktopPetProblem,
+	isUiPluginFeedId,
 	isUiPluginSettingValue,
 	isValidUiPluginStateKey,
 	KNOWN_UI_REGIONS,
 	KNOWN_UI_SLOTS,
 	UI_PLUGIN_ANCHORS,
+	UI_PLUGIN_MAX_FEEDS,
 	UI_REGIONS,
 	type UiPluginContribution,
 	type UiPluginManifest,
@@ -209,6 +211,15 @@ export function validateManifest(
 		) {
 			return `contribution ${c.id} 的 anchor 非法（须为九宫格枚举）`;
 		}
+	}
+	if (
+		m.feeds !== undefined &&
+		(!Array.isArray(m.feeds) ||
+			m.feeds.length > UI_PLUGIN_MAX_FEEDS ||
+			!m.feeds.every(isUiPluginFeedId) ||
+			new Set(m.feeds).size !== m.feeds.length)
+	) {
+		return `feeds 必须是最多 ${UI_PLUGIN_MAX_FEEDS} 个互不重复的小写 feed 名`;
 	}
 	return validateSettings(m.settings);
 }

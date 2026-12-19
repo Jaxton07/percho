@@ -107,6 +107,7 @@ import type { StorageStartupAction, StorageStartupState } from "./storage-startu
 import type { TodoItem } from "./todo";
 import type {
 	DesktopPetCommand,
+	UiPluginFeedEvent,
 	UiPluginInfo,
 	UiPluginManifest,
 	UiPluginStateChange,
@@ -1160,6 +1161,12 @@ export const UI_PLUGINS_CHANNELS = {
 	>(),
 	/** 打开插件目录（不传 name 开根目录；shell.openPath） */
 	uiPluginsOpenDir: ch("uiPlugins:openDir", "desktop")<{ name?: string }, void>(),
+	uiPluginsOpenFeedDir: ch("uiPlugins:openFeedDir", "desktop")<{ name: string }, boolean>(),
+	uiPluginsWatchFeed: ch("uiPlugins:watchFeed", "desktop")<
+		{ name: string; feed: string; subscriptionId: string },
+		void
+	>(),
+	uiPluginsUnwatchFeed: ch("uiPlugins:unwatchFeed", "desktop")<{ subscriptionId: string }, void>(),
 	/** 读指定插件最新已接收的整份状态；未启用、未信任时读空。 */
 	uiPluginsReadState: ch("uiPlugins:readState", "desktop")<{ name: string }, Record<string, unknown>>(),
 	/** 批量提交小状态修改；成功表示主进程已接收，磁盘写入另行合批。 */
@@ -1419,6 +1426,10 @@ export const SUBSCRIPTION_TABLE = {
 	onUiPluginsEvent: subscription<UiPluginsEventPayload, "desktop">("desktop")(
 		"UiPluginsEvent",
 		"uiPlugins:event",
+	),
+	onUiPluginFeedChanged: subscription<UiPluginFeedEvent, "desktop">("desktop")(
+		"UiPluginFeedChanged",
+		"uiPlugins:feedChanged",
 	),
 	onQuitRequested: subscription<{ requestId: string | null }, "desktop">("desktop")(
 		"QuitRequested",

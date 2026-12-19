@@ -10,6 +10,7 @@ const pi = vi.hoisted(() => ({
 	uiPluginsList: vi.fn(),
 	uiPluginsRegister: vi.fn(),
 	uiPluginsRemove: vi.fn(),
+	uiPluginsOpenFeedDir: vi.fn(),
 	uiPluginsSetPluginEnabled: vi.fn(),
 	uiPluginsReadState: vi.fn(),
 	uiPluginsWriteState: vi.fn(),
@@ -173,6 +174,54 @@ async function clickCard(name: string) {
 	await act(async () => button.click());
 	return button;
 }
+
+it("opens the data folder from a feed-only plugin's editor and shows the expected filenames", async () => {
+	pi.uiPluginsOpenFeedDir.mockResolvedValue(true);
+	await render(pet("external-agents", { contributions: [], feeds: ["agents", "progress"] }));
+	const edit = (await openMenu("external-agents")).find((b) => b.textContent === "Edit");
+	expect(edit).toBeDefined();
+	await act(async () => edit?.click());
+	const dialog = document.querySelector('[role="dialog"]');
+	expect([...(dialog?.querySelectorAll("code") ?? [])].map((code) => code.textContent)).toEqual([
+		"feed-agents.json",
+		"feed-progress.json",
+	]);
+	const open = feedFolderButton();
+	expect(open).toBeDefined();
+	await act(async () => open?.click());
+	expect(pi.uiPluginsOpenFeedDir).toHaveBeenCalledExactlyOnceWith({ name: "external-agents" });
+});
+
+function feedFolderButton() {
+	return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+		(button) => button.textContent === "Open data folder",
+	);
+}
+
+it.each<Partial<UiPluginInfo>>([
+	{ enabled: false },
+	{ trusted: false },
+	{ invalidReason: "Invalid" },
+	{ feeds: [] },
+])(
+	"does not expose feed files or the data folder action for an ineligible plugin (%j)",
+	async (overrides) => {
+		await render(pet("external-agents", { contributions: [], feeds: ["agents"], ...overrides }));
+		await clickCard("external-agents");
+		expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("feed-agents.json");
+		expect(feedFolderButton()).toBeUndefined();
+	},
+);
+
+it("explains when the host cannot open a data folder and allows another attempt", async () => {
+	pi.uiPluginsOpenFeedDir.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+	await render(pet("external-agents", { contributions: [], feeds: ["agents"] }));
+	await clickCard("external-agents");
+	await act(async () => feedFolderButton()?.click());
+	expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not open the data folder.");
+	await act(async () => feedFolderButton()?.click());
+	expect(document.querySelector('[role="alert"]')).toBeNull();
+});
 
 it("opens the card editor directly and keeps the per-plugin actions independent", async () => {
 	await render(pet("one", { builtin: true }));

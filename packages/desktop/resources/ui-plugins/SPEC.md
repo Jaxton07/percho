@@ -130,6 +130,7 @@ export const hooks: {
 	useLanguage(): "zh" | "en";       // 插件自有文案跟随中英
 	// 持久化小状态（按插件名分区），用法同 useState
 	usePluginState<T>(key: string, fallback: T): [T, (next: T | ((prev: T) => T)) => void, boolean /* ready */];
+	usePluginFeed(feed: string): UiPluginFeedSnapshot;       // 当前插件声明的本机外部 JSON
 };
 export const stores: {                      // 宿主 zustand store（与宿主同一实例）
 	useTranscriptStore; useSessionsStore; useUiStore; useProjectsStore; useSettingsStore;
@@ -152,6 +153,13 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 - setter 乐观更新本地状态，渲染进程按 microtask 批次提交写入；主进程按插件缓存状态供读取，各插件的写入在 300 ms 内合并。应用正常退出时等待主进程已接收的写入；强制退出或写入尚未送达主进程时，不保证保存。
 - `ready` 表示初始读取已结束，不是保存回执。读回缺失或读取失败时使用 fallback；不要把读回的旧值直接当成当前类型，应校验后再使用。保存失败时，当前页面可继续显示乐观值；手动修改状态文件要重启后才会重新读取。
 - 只能在插件组件中调用（无头插件的 `activate()` 里不可用）。状态文件是明文 JSON，不得存密钥、会话内容或其他私密数据。
+
+### `usePluginFeed`：显示外部程序状态
+
+- 在 `plugin.json` 的 `feeds` 数组声明名称，例如 `["agents"]`。最多 16 个，不重复，名称匹配 `[a-z0-9][a-z0-9_-]{0,47}`。用 `usePluginFeed("agents")` 在组件内订阅，不传路径；无头插件不可用。
+- 启用并授权后，插件卡片「编辑 → 外部数据 → 打开数据目录」显示宿主管理的**本机**目录及预期文件名（如 `feed-agents.json`）。不是源码目录，不跨 SSH。停用再启用、重启和热重载保留路径；删除后同名重装分配新目录，外部写入方需重新选路径，旧文件不会被删除。
+- 外部程序应在同目录写临时文件，再重命名覆盖目标，发布一份完整 UTF-8 JSON **对象**（最大 64 KiB，嵌套深度不超过 32），不是事件队列。宿主只读预期的普通文件，不跟随链接，合并短时间内的更新；连续写入时仍会推进，不触发插件重建。业务字段由插件校验，外来文本不要当 HTML、代码或指令执行。
+- `loading` 表示宿主正在核验订阅和读取初始快照；`waiting` 表示已确认没有文件；`ready` 带 `data` 和 `updatedAt`（文件最近写入时间，Unix 毫秒）；`unavailable` 带不可用原因（未声明、未启用/授权、监听异常或订阅达到上限）；`error` 带读失败、文件过大或 JSON 无效原因。只有 `ready` 带数据。有效快照恢复后自动更新；是否过期由插件按时间判断，别把空值或过期快照显示成「空闲」。参见 `_examples/external-agents/` 的角标和写入脚本。
 
 ## 5. 样式纪律（强制）
 

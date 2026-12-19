@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createLogger, JsonStore } from "@percho/backend";
 import type { UiPluginsConfig } from "@percho/shared";
@@ -5,7 +6,12 @@ import { app } from "electron";
 
 const log = createLogger("ui-plugins-config");
 const CONFIG_VERSION = 1;
-type StoredConfig = Partial<UiPluginsConfig> & { version?: number; enabled?: boolean };
+type StoredConfig = Partial<UiPluginsConfig> & {
+	version?: number;
+	enabled?: boolean;
+	feedInstallations?: Record<string, string>;
+};
+const FEED_INSTALLATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 /** 配置损坏/缺失时默认不启用任何插件。 */
 export function defaultUiPluginsConfig(): UiPluginsConfig {
@@ -57,7 +63,11 @@ export async function migrateUiPluginsConfig(): Promise<void> {
 	const parsed = await store.read();
 	if (!parsed || typeof parsed !== "object" || parsed.version === CONFIG_VERSION) return;
 	try {
-		await store.update((draft) => ({ ...normalize(draft ?? {}), version: CONFIG_VERSION }));
+		await store.update((draft) => ({
+			...normalize(draft ?? {}),
+			version: CONFIG_VERSION,
+			feedInstallations: draft?.feedInstallations,
+		}));
 	} catch (err) {
 		log.error("ui-plugins config migration failed", err);
 	}
@@ -67,6 +77,27 @@ export async function migrateUiPluginsConfig(): Promise<void> {
 export async function loadUiPluginsConfig(): Promise<UiPluginsConfig> {
 	const parsed = await configStore().read();
 	return normalize(parsed ?? {});
+}
+
+/** Directory identity belongs to the managed installation, not to every enable or hot reload. */
+export async function ensureUiPluginFeedInstallation(name: string): Promise<string> {
+	const store = configStore();
+	const saved = (draft: StoredConfig | null) => {
+		const id = draft?.feedInstallations?.[name];
+		return typeof id === "string" && FEED_INSTALLATION_ID.test(id) ? id : undefined;
+	};
+	const existing = saved(await store.readStrict());
+	if (existing) return existing;
+	let id: string = randomUUID();
+	await store.update((draft) => {
+		id = saved(draft) ?? id;
+		return {
+			...normalize(draft ?? {}),
+			version: CONFIG_VERSION,
+			feedInstallations: { ...draft?.feedInstallations, [name]: id },
+		};
+	});
+	return id;
 }
 
 export type UiPluginsConfigCommand =
@@ -85,6 +116,7 @@ export async function updateUiPluginsConfig(command: UiPluginsConfigCommand): Pr
 	try {
 		await configStore().update((draft) => {
 			const config = normalize(draft ?? {});
+			const feedInstallations = { ...draft?.feedInstallations };
 			switch (command.kind) {
 				case "trust-workbench":
 					for (const name of command.names)
@@ -111,12 +143,17 @@ export async function updateUiPluginsConfig(command: UiPluginsConfigCommand): Pr
 					break;
 				case "forget-plugin":
 					delete config.plugins[command.name];
+					delete feedInstallations[command.name];
 					for (const [slot, name] of Object.entries(config.assignments)) {
 						if (name === command.name) delete config.assignments[slot];
 					}
 					break;
 			}
-			return { ...config, version: CONFIG_VERSION };
+			return {
+				...config,
+				version: CONFIG_VERSION,
+				...(Object.keys(feedInstallations).length > 0 && { feedInstallations }),
+			};
 		});
 	} catch (err) {
 		log.error("ui-plugins config save failed", err);

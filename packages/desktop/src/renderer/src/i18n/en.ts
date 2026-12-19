@@ -1944,6 +1944,12 @@ export const en: Messages = {
 			actions: "Actions for {name}",
 			edit: "Edit",
 			editorTitle: "Edit {name}",
+			feedTitle: "External data",
+			feedHint:
+				"Have the external program write JSON snapshots to the local data folder using these filenames:",
+			openFeedDir: "Open data folder",
+			openFeedDirFailed:
+				"Could not open the data folder. Make sure the plugin is still enabled and trusted, then try again.",
 			register: "Register plugin",
 			remove: "Delete plugin",
 			registered: "Registered {name}. Enable it to start using it.",

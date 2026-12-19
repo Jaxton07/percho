@@ -210,6 +210,16 @@ declare module "@percho/plugin-api" {
 		summarizeArgs(args: string): string;
 		displayToolName(name: string): string;
 	};
+	export type UiPluginFeedSnapshot =
+		| Readonly<{ status: "loading" }>
+		| Readonly<{ status: "waiting" }>
+		| Readonly<{ status: "ready"; data: Readonly<Record<string, unknown>>; updatedAt: number }>
+		| Readonly<{
+				status: "unavailable";
+				reason: "undeclared" | "inactive" | "watchUnavailable" | "subscriptionLimit";
+		  }>
+		| Readonly<{ status: "error"; reason: "readFailed" | "tooLarge" | "invalidJson" }>;
+
 	export const hooks: {
 		useT(): (key: string, params?: Record<string, string | number>) => string;
 		/** 上下文使用量（事件驱动刷新；sessionId 为 null/draft 时返回 null）——token 仪表盘用 */
@@ -231,6 +241,8 @@ declare module "@percho/plugin-api" {
 		 * - 只能在插件组件中调用（无头插件的 activate() 里不可用）。
 		 */
 		usePluginState<T>(key: string, fallback: T): [T, (next: T | ((prev: T) => T)) => void, boolean];
+		/** Read a declared JSON feed for the enclosing plugin component. updatedAt is file write time in ms. */
+		usePluginFeed(feed: string): UiPluginFeedSnapshot;
 	};
 	export const stores: {
 		useTranscriptStore: unknown;
@@ -254,6 +266,7 @@ declare module "@percho/plugin-api" {
 	export const useQuota: typeof hooks.useQuota;
 	export const useLanguage: typeof hooks.useLanguage;
 	export const usePluginState: typeof hooks.usePluginState;
+	export const usePluginFeed: typeof hooks.usePluginFeed;
 	// store hooks 顶层便捷导出（与 shim 解构一致，例：import { useSessionsStore } from "@percho/plugin-api"）
 	export const useTranscriptStore: unknown;
 	export const useSessionsStore: unknown;

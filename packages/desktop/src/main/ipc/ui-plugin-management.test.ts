@@ -1,5 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	symlink,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
@@ -10,19 +22,21 @@ const host = vi.hoisted(() => ({
 	open: vi.fn(),
 	confirm: vi.fn(),
 	trash: vi.fn(),
+	openPath: vi.fn<(path: string) => Promise<string>>(),
 	send: vi.fn(),
+	sendToWindow: vi.fn(),
 	handlers: {} as Record<string, (args: unknown, event?: IpcMainInvokeEvent) => Promise<unknown>>,
 }));
 vi.mock("electron", () => ({
 	app: { getPath: () => host.root, getLocale: () => "en" },
 	dialog: { showOpenDialog: host.open, showMessageBox: host.confirm },
-	shell: { trashItem: host.trash },
+	shell: { trashItem: host.trash, openPath: host.openPath },
 }));
 vi.mock("./invoke", () => ({
 	registerInvokeHandlers: (_: unknown, handlers: typeof host.handlers) =>
 		Object.assign(host.handlers, handlers),
 }));
-vi.mock("./send", () => ({ sendToRenderer: host.send }));
+vi.mock("./send", () => ({ sendToRenderer: host.send, sendToWindow: host.sendToWindow }));
 vi.mock("../ui-plugins/seeder", () => ({
 	pluginsDir: () => join(host.root, "ui-plugins"),
 	builtinPluginsDir: () => join(host.root, "builtin"),
@@ -67,9 +81,10 @@ beforeEach(async () => {
 	await plugin(managed("system"), "system");
 	host.confirm.mockResolvedValue({ response: 1 });
 	host.trash.mockImplementation((path: string) => rename(path, join(host.root, "trash", "copy")));
+	host.openPath.mockResolvedValue("");
 	window = Object.assign(new EventEmitter(), {
 		isDestroyed: () => false,
-		webContents: { mainFrame: {} },
+		webContents: Object.assign(new EventEmitter(), { mainFrame: {} }),
 	});
 	const owner = window as unknown as BrowserWindow;
 	workbench = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame } as IpcMainInvokeEvent;
@@ -88,8 +103,91 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	window.emit("closed");
+	manager.disposeWatcher();
 	await manager.pluginState.shutdown();
 	await rm(host.root, { recursive: true, force: true });
+});
+
+it("keeps the feed directory through disable and restart but never gives a new installation its old feed", async () => {
+	const source = await plugin(join(host.root, "external-feed"));
+	await writeFile(
+		join(source, "plugin.json"),
+		JSON.stringify({
+			name: "demo",
+			main: "src/index.ts",
+			perchoUi: 1,
+			slots: { [slot]: "demo" },
+			feeds: ["build"],
+		}),
+	);
+	choose(source);
+	await expect(register()).resolves.toBe("demo");
+	await expect(invoke("uiPluginsOpenFeedDir", { name: "demo" })).resolves.toBe(false);
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	const openFeed = async () => {
+		await expect(invoke("uiPluginsOpenFeedDir", { name: "demo" })).resolves.toBe(true);
+		return host.openPath.mock.lastCall?.[0] ?? "";
+	};
+	const watch = async (feed = "build") => {
+		const subscriptionId = randomUUID();
+		await invoke("uiPluginsWatchFeed", { name: "demo", feed, subscriptionId });
+		return subscriptionId;
+	};
+	const waitFor = (subscriptionId: string, snapshot: object) =>
+		expect
+			.poll(() => host.sendToWindow.mock.calls.map((call) => call[2]))
+			.toContainEqual({
+				subscriptionId,
+				snapshot: expect.objectContaining(snapshot),
+			});
+	const original = await openFeed();
+	const file = join(original, "feed-build.json");
+	await writeFile(file, JSON.stringify({ task: "original" }));
+	const initial = await watch();
+	await waitFor(initial, { status: "ready", data: { task: "original" } });
+	await waitFor(await watch("missing"), { status: "unavailable", reason: "undeclared" });
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: false });
+	await waitFor(initial, { status: "unavailable", reason: "inactive" });
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	expect(await openFeed()).toBe(original);
+	const restarted = new UiPluginManager();
+	await restarted.scanAll();
+	registerUiPluginsIpc(restarted, trust);
+	expect(await openFeed()).toBe(original);
+	registerUiPluginsIpc(manager, trust);
+	await expect(remove("demo")).resolves.toBe(true);
+	await expect(register()).resolves.toBe("demo");
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	const next = await openFeed();
+	expect(next).not.toBe(original);
+	expect(await readFile(file, "utf8")).toContain("original");
+	await waitFor(await watch(), { status: "waiting" });
+});
+
+it("recovers an initial feed directory failure without remounting the plugin", async () => {
+	const dir = await plugin(managed("demo"));
+	await writeFile(
+		join(dir, "plugin.json"),
+		JSON.stringify({
+			name: "demo",
+			main: "src/index.ts",
+			perchoUi: 1,
+			slots: { [slot]: "demo" },
+			feeds: ["build"],
+		}),
+	);
+	await manager.scanAll();
+	await invoke("uiPluginsSetPluginEnabled", { name: "demo", enabled: true });
+	const blocker = join(host.root, "ui-plugin-feeds");
+	await writeFile(blocker, "not a directory");
+	const subscriptionId = randomUUID();
+	await invoke("uiPluginsWatchFeed", { name: "demo", feed: "build", subscriptionId });
+	const latest = () => host.sendToWindow.mock.lastCall?.[2];
+	await expect
+		.poll(latest)
+		.toEqual({ subscriptionId, snapshot: { status: "unavailable", reason: "watchUnavailable" } });
+	await unlink(blocker);
+	await expect.poll(latest).toEqual({ subscriptionId, snapshot: { status: "waiting" } });
 });
 
 it("runs only bundled code without prompting, including when remote content is exposed", async () => {

@@ -14,6 +14,7 @@ import type { useSettingsStore } from "../stores/settings";
 import type { useTranscriptStore } from "../stores/transcript";
 import type { useUiStore } from "../stores/ui";
 import type { useUiPreferencesStore } from "../stores/ui-preferences";
+import type { usePluginFeed } from "./plugin-feed";
 import type { usePluginState } from "./plugin-state";
 
 /** window.PerchoUI 的类型（插件与宿主自身代码共用；与 host-api.ts 的挂载内容一一对应） */
@@ -40,6 +41,7 @@ export interface PerchoUiApi {
 		useQuota: typeof useQuota;
 		useLanguage: typeof useLanguage;
 		usePluginState: typeof usePluginState;
+		usePluginFeed: typeof usePluginFeed;
 	};
 	stores: {
 		useTranscriptStore: typeof useTranscriptStore;

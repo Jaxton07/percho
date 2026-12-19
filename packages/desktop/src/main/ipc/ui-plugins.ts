@@ -1,14 +1,22 @@
-import { IpcChannels, KNOWN_UI_SLOTS, UI_PLUGINS_CHANNELS, UI_REGIONS } from "@percho/shared";
-import { app, dialog, type IpcMainInvokeEvent, shell } from "electron";
+import {
+	IpcChannels,
+	KNOWN_UI_SLOTS,
+	UI_PLUGINS_CHANNELS,
+	UI_REGIONS,
+	type UiPluginFeedSnapshot,
+} from "@percho/shared";
+import { app, type BrowserWindow, dialog, type IpcMainInvokeEvent, shell } from "electron";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
 import type { UiPluginManager } from "../ui-plugins/manager";
 import { closeDisabledPets, desktopPetsUnsupported, petCommand } from "../ui-plugins/pet-windows";
 import type { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
 import { getWorkbenchWindow, isWorkbenchMainFrame } from "../workbench-window";
 import { registerInvokeHandlers } from "./invoke";
-import { sendToRenderer } from "./send";
+import { sendToRenderer, sendToWindow } from "./send";
 
 const { uiPluginsRegister, uiPluginsRemove, ...pluginChannels } = UI_PLUGINS_CHANNELS;
+const feedSubscriptionId = /^[A-Za-z0-9-]{1,64}$/;
+const MAX_FEED_SUBSCRIPTIONS = 256;
 
 function requireWorkbench(event?: IpcMainInvokeEvent) {
 	const owner = getWorkbenchWindow();
@@ -92,6 +100,39 @@ export function registerUiPluginsIpc(
 	manager: UiPluginManager,
 	trust: Pick<UiWorkbenchTrust, "configurePlugin" | "serve">,
 ): void {
+	const feedSubscriptions = new Map<string, { cancel: () => void }>();
+	let feedOwner: BrowserWindow | undefined;
+	let detachFeedOwner: (() => void) | undefined;
+	const cancelFeed = (id: string) => {
+		const subscription = feedSubscriptions.get(id);
+		feedSubscriptions.delete(id);
+		subscription?.cancel();
+	};
+	const clearFeeds = () => {
+		for (const id of feedSubscriptions.keys()) cancelFeed(id);
+	};
+	const bindFeedOwner = (owner: BrowserWindow) => {
+		if (feedOwner === owner) return;
+		detachFeedOwner?.();
+		feedOwner = owner;
+		const contents = owner.webContents;
+		const navigation = (_event: Electron.Event, _url: string, inPlace: boolean, mainFrame: boolean) => {
+			if (mainFrame && !inPlace) clearFeeds();
+		};
+		const detach = () => {
+			clearFeeds();
+			feedOwner = undefined;
+			detachFeedOwner = undefined;
+			owner.off("closed", detach);
+			contents.off("did-start-navigation", navigation);
+			contents.off("render-process-gone", clearFeeds);
+		};
+		detachFeedOwner = detach;
+		owner.once("closed", detach);
+		contents.on("did-start-navigation", navigation);
+		contents.on("render-process-gone", clearFeeds);
+	};
+
 	registerInvokeHandlers(pluginChannels, {
 		uiPluginsGetConfig: () => loadUiPluginsConfig(),
 		uiPluginsList: () =>
@@ -162,6 +203,69 @@ export function registerUiPluginsIpc(
 			const dir = typeof name === "string" ? manager.pluginDirOf(name) : manager.rootDir();
 			if (!dir) return;
 			void shell.openPath(dir);
+		},
+		uiPluginsOpenFeedDir: async (args, event) => {
+			const name = pluginStateTarget(args);
+			if (!name || !isWorkbenchMainFrame(event) || !manager.info(name)?.feeds?.length) return false;
+			try {
+				return await trust.serve(
+					name,
+					async () => {
+						const dir = await manager.feedDirectory(name);
+						return Boolean(dir && isWorkbenchMainFrame(event) && (await shell.openPath(dir)) === "");
+					},
+					() => isWorkbenchMainFrame(event) && manager.canUseState(name),
+				);
+			} catch {
+				return false;
+			}
+		},
+		uiPluginsWatchFeed: async (args, event) => {
+			const owner = requireWorkbench(event);
+			const { name, feed, subscriptionId } = args ?? {};
+			if (
+				typeof name !== "string" ||
+				typeof feed !== "string" ||
+				typeof subscriptionId !== "string" ||
+				!feedSubscriptionId.test(subscriptionId)
+			)
+				throw new Error("Invalid plugin feed subscription");
+			bindFeedOwner(owner);
+			cancelFeed(subscriptionId);
+			// Bound both subscribed feeds and requests still queued for workbench authorization.
+			if (feedSubscriptions.size >= MAX_FEED_SUBSCRIPTIONS) {
+				sendToWindow(owner, IpcChannels.UiPluginFeedChanged, {
+					subscriptionId,
+					snapshot: { status: "unavailable", reason: "subscriptionLimit" },
+				});
+				return;
+			}
+			const subscription = { cancel: () => {} };
+			feedSubscriptions.set(subscriptionId, subscription);
+			const current = () =>
+				feedSubscriptions.get(subscriptionId) === subscription && isWorkbenchMainFrame(event);
+			const publish = (snapshot: UiPluginFeedSnapshot) => {
+				if (!current()) return;
+				sendToWindow(owner, IpcChannels.UiPluginFeedChanged, { subscriptionId, snapshot });
+				if (snapshot.status === "unavailable" && snapshot.reason !== "watchUnavailable") {
+					cancelFeed(subscriptionId);
+				}
+			};
+			try {
+				await trust.serve(
+					name,
+					async () => {
+						if (current()) subscription.cancel = manager.watchFeed(name, feed, publish);
+					},
+					() => current() && manager.canUseState(name),
+				);
+			} catch {
+				publish({ status: "unavailable", reason: "inactive" });
+			}
+		},
+		uiPluginsUnwatchFeed: (args, event) => {
+			const owner = requireWorkbench(event);
+			if (feedOwner === owner && typeof args?.subscriptionId === "string") cancelFeed(args.subscriptionId);
 		},
 		uiPluginsReadState: async (args) => {
 			const name = pluginStateTarget(args);

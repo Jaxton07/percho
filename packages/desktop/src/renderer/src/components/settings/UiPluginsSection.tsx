@@ -1,4 +1,10 @@
-import { KNOWN_UI_REGIONS, KNOWN_UI_SLOTS, UI_REGIONS, type UiPluginInfo } from "@percho/shared";
+import {
+	KNOWN_UI_REGIONS,
+	KNOWN_UI_SLOTS,
+	UI_REGIONS,
+	type UiPluginInfo,
+	uiPluginFeedFilename,
+} from "@percho/shared";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { type MessageKey, useT } from "../../i18n";
@@ -117,6 +123,52 @@ function PetSizeControl({ name, id, title }: { name: string; id: string; title?:
 	);
 }
 
+function PluginFeedSettings({ name, feeds }: { name: string; feeds: string[] }) {
+	const t = useT();
+	const [opening, setOpening] = useState(false);
+	const [failed, setFailed] = useState(false);
+
+	async function open() {
+		setOpening(true);
+		setFailed(false);
+		try {
+			setFailed(!(await getPi().uiPluginsOpenFeedDir({ name })));
+		} catch {
+			setFailed(true);
+		} finally {
+			setOpening(false);
+		}
+	}
+
+	return (
+		<section className="space-y-2">
+			<h3 className="text-ui-13 font-medium text-ink">{t("settings.uiPlugins.feedTitle")}</h3>
+			<p className="text-ink-dim">{t("settings.uiPlugins.feedHint")}</p>
+			<ul className="space-y-1">
+				{feeds.map((feed) => (
+					<li key={feed}>
+						<code className="break-all select-text">{uiPluginFeedFilename(feed)}</code>
+					</li>
+				))}
+			</ul>
+			<button
+				type="button"
+				disabled={opening}
+				className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-ink hover:bg-hover disabled:opacity-50"
+				onClick={() => void open()}
+			>
+				<FolderIcon />
+				{t("settings.uiPlugins.openFeedDir")}
+			</button>
+			{failed && (
+				<p role="alert" className="text-err">
+					{t("settings.uiPlugins.openFeedDirFailed")}
+				</p>
+			)}
+		</section>
+	);
+}
+
 function PluginCard({ plugin, onRemove }: { plugin: UiPluginInfo; onRemove: (name: string) => void }) {
 	const t = useT();
 	const setPluginEnabled = useUiPluginsStore((s) => s.setPluginEnabled);
@@ -136,9 +188,13 @@ function PluginCard({ plugin, onRemove }: { plugin: UiPluginInfo; onRemove: (nam
 	);
 	const panels = settingsPanels?.filter((c) => c.pluginName === plugin.name);
 	const hasFields = !!plugin.settings?.length;
+	const feeds = plugin.feeds;
 	const hasSettings =
-		hasFields || pets.length > 0 || plugin.contributions.some((c) => c.region === UI_REGIONS.SettingsPanel);
-	const canEdit = active && (hasFields || pets.length > 0 || !!panels?.length);
+		!!feeds?.length ||
+		hasFields ||
+		pets.length > 0 ||
+		plugin.contributions.some((c) => c.region === UI_REGIONS.SettingsPanel);
+	const canEdit = active && (!!feeds?.length || hasFields || pets.length > 0 || !!panels?.length);
 
 	const slotNames = Object.keys(plugin.slots)
 		.map((slot) => t((SLOT_KEYS[slot] ?? slot) as MessageKey))
@@ -296,6 +352,7 @@ function PluginCard({ plugin, onRemove }: { plugin: UiPluginInfo; onRemove: (nam
 									/>
 								))}
 								{hasFields && <PluginSettingsFields plugin={plugin} />}
+								{!!feeds?.length && <PluginFeedSettings name={plugin.name} feeds={feeds} />}
 								{panels?.map((panel) => (
 									<PluginBoundary key={`${panel.id}:${nonce}`} pluginName={plugin.name} label={panel.id}>
 										<panel.component />

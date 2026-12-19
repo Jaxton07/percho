@@ -487,6 +487,43 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 			await rm(outDir, { recursive: true, force: true });
 		}
 	});
+	it.each([
+		["external-agents", "Waiting for data"],
+	])("ships a working %s example through the public bundle bridge", async (id, emptyText) => {
+		const resources = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
+		const plugin = join(resources, "examples", id);
+		const manifest = required((await readManifest(plugin)) ?? undefined);
+		expect(validateManifest(id, manifest)).toBeNull();
+		const task = resolve(resources, "../../../../.local/tmp/plugin-data-examples");
+		await mkdir(task, { recursive: true });
+		const outDir = await mkdtemp(join(task, "case-"));
+		try {
+			expect(await buildPlugin(plugin, required(manifest.main), { outDir })).toEqual({ ok: true });
+			const built = await readFile(join(outDir, "index.js"), "utf8");
+			const { code } = await transform(built, { format: "cjs" });
+			const module = { exports: {} as Record<string, React.ComponentType> };
+			const usePluginFeed = vi.fn(() => ({ status: "waiting" }));
+			new Function("window", "module", "exports", code)(
+				{
+					PerchoUI: {
+						React,
+						jsxRuntime,
+						components: {},
+						helpers: {},
+						stores: {},
+						hooks: { useLanguage: () => "en", usePluginFeed },
+					},
+				},
+				module,
+				module.exports,
+			);
+			const View = required(module.exports[required(manifest.contributions?.[0]).export]);
+			expect(renderToStaticMarkup(React.createElement(View))).toContain(emptyText);
+			expect(usePluginFeed).toHaveBeenCalledExactlyOnceWith("agents");
+		} finally {
+			await rm(outDir, { recursive: true, force: true });
+		}
+	});
 	it("ships the built-in desktop pets and a working desktop example without replacing the overlay example", async () => {
 		const root = fileURLToPath(new URL("../../../resources/ui-plugins/", import.meta.url));
 		const overlay = await readManifest(join(root, "examples", "overlay-pet"));
