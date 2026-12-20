@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { readMediaFile } from "../src/session/media-file";
 
-it("reads versioned media in the session root and refuses replacements or escaped targets", async () => {
+it("reads versioned local media outside the workspace and refuses replacements", async () => {
 	const dir = resolve("../../.local/tmp/chat-media/files");
 	await mkdir(dir, { recursive: true });
 	const root = await mkdtemp(join(dir, "case-"));
@@ -20,10 +20,11 @@ it("reads versioned media in the session root and refuses replacements or escape
 		);
 		await writeFile(file, "0000ftypisomchanged");
 		await expect(readMediaFile(cwd, { target, version, offset: 0 })).rejects.toThrow();
-		await symlink(root, join(cwd, "escape"), "junction");
-		await writeFile(join(root, "other.mp4"), "0000ftypisom12345678");
-		await expect(readMediaFile(cwd, { target: "escape/other.mp4" })).rejects.toThrow();
-		await expect(readMediaFile(cwd, { target: "%2e%2e/other.mp4" })).rejects.toThrow();
+		const outside = join(root, "other.mp4");
+		await writeFile(outside, "0000ftypisom12345678");
+		expect((await readMediaFile(cwd, { target: outside })).size).toBe(20);
+		expect((await readMediaFile(cwd, { target: "../other.mp4" })).size).toBe(20);
+		expect((await readMediaFile(cwd, { target: "%2e%2e/other.mp4" })).size).toBe(20);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

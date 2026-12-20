@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute } from "node:path";
 import { type MediaChunk, type MediaInfo, type MediaRequest, mediaType } from "@percho/shared";
 import { resolvePathTarget } from "../path-target";
 import type { ResizeMediaImage } from "../pi-backend";
@@ -48,12 +48,7 @@ export async function mediaBytes(
 ) {
 	const path = cwd ? resolvePathTarget(target, cwd) : target;
 	if (!isAbsolute(path) || /^[\\/]{2}/.test(path)) throw Error("Denied");
-	const root = cwd ? await realpath(cwd) : null;
 	const file = await realpath(path);
-	if (root) {
-		const rel = relative(root, file);
-		if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw Error("Denied");
-	}
 	const mime = mediaType(file);
 	if (!mime || mime !== mediaType(path)) throw Error("Unsupported");
 	const before = await stat(file, { bigint: true });

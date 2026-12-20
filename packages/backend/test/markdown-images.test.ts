@@ -36,6 +36,18 @@ describe("Markdown image snapshots", () => {
 		expect([...imageTargets(text)]).toEqual(["./a.png", "./b.png"]);
 		expect(imageTargets(Array.from({ length: 12 }, (_, i) => `![](${i}.png)`).join("\n")).size).toBe(9);
 	});
+	it("recognizes Windows drive image targets with encoded separators but not network shares", () => {
+		const text = [
+			String.raw`![a](C:\Users\Test\preview.png)`,
+			"![b](C:/Users/Test/preview.png)",
+			"![c](C:%5CUsers%5CTest%5Cpreview.png)",
+			"![share](%5C%5Chost%5Cshare%5Cpreview.png)",
+		].join("\n");
+		expect([...imageTargets(text)]).toEqual(
+			expect.arrayContaining([String.raw`C:\Users\Test\preview.png`, "C:/Users/Test/preview.png"]),
+		);
+		expect([...imageTargets(text)].some((path) => /host/i.test(path))).toBe(false);
+	});
 	it("includes standalone image links but skips prose and external links", () => {
 		expect([
 			...imageTargets(

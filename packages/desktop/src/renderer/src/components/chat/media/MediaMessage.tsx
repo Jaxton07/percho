@@ -24,7 +24,13 @@ import { useMessageImageRoot } from "../history-image/history-image-root";
 import { ImagePreviewOverlay } from "../ImagePreview";
 import { preserveMarkdownNetworkShares } from "../markdown-network-share";
 import { useImageMenu } from "../use-image-menu";
-import { mediaFile as file, mediaParseOptions, mediaReference, pictureGroup } from "./media-lines";
+import {
+	mediaFile as file,
+	mediaParseOptions,
+	mediaParseOptionsWithWindowsDrive,
+	mediaReference,
+	pictureGroup,
+} from "./media-lines";
 import { mediaPath } from "./media-path";
 import { Player } from "./Player";
 import { useResource } from "./use-resource";
@@ -41,7 +47,10 @@ function clock(href: string, cwd: string | null) {
 function isLink(node?: ParsedNode): node is Link {
 	return node?.type === "link" && "href" in node && typeof node.href === "string" && !node.loading;
 }
-function associations(text: string, cwd: string | null) {
+function fileForNode(node: ParsedNode | undefined, target: string, allowWindowsDrive: boolean) {
+	return file(target, { allowWindowsDrive: allowWindowsDrive && node?.type === "image" });
+}
+function associations(text: string, cwd: string | null, allowWindowsDrive: boolean) {
 	const videos = new Map<string, Frame[] | null>();
 	const grouped = new Map<number, string>();
 	if (!text.includes("#t=")) return { videos, grouped };
@@ -50,7 +59,7 @@ function associations(text: string, cwd: string | null) {
 	for (const [index, block] of parseMarkdownToStructure(
 		text,
 		preserveMarkdownNetworkShares(getMarkdown("media")),
-		mediaParseOptions,
+		allowWindowsDrive ? mediaParseOptionsWithWindowsDrive : mediaParseOptions,
 	).entries()) {
 		const parts =
 			block.type === "paragraph" && "children" in block
@@ -58,12 +67,22 @@ function associations(text: string, cwd: string | null) {
 				: [];
 		const [first, second] = parts;
 		const ref = mediaReference(first);
-		if (parts.length === 1 && ref && file(ref.target)?.startsWith("video/")) {
+		if (
+			parts.length === 1 &&
+			ref &&
+			fileForNode(first, ref.target, allowWindowsDrive)?.startsWith("video/")
+		) {
 			last = mediaPath(ref.target, cwd);
 			videos.set(last, videos.has(last) ? null : []);
 			continue;
 		}
-		if (last && parts.length === 2 && ref && file(ref.target)?.startsWith("image/") && isLink(second)) {
+		if (
+			last &&
+			parts.length === 2 &&
+			ref &&
+			fileForNode(first, ref.target, allowWindowsDrive)?.startsWith("image/") &&
+			isLink(second)
+		) {
 			const at = clock(second.href, cwd);
 			if (at && at.video === last) {
 				pending.push({
@@ -90,24 +109,30 @@ export const SavedPictures = createContext<import("@percho/shared").MarkdownImag
 const Session = createContext<{
 	sessionId: string | null;
 	cwd: string | null;
+	allowWindowsDrive: boolean;
 	links: ReturnType<typeof associations>;
 	players: Map<string, Jump>;
 } | null>(null);
 export function MediaMessage({
 	sessionId,
 	cwd,
+	allowWindowsDrive = false,
 	text,
 	children,
 }: {
 	sessionId: string | null;
 	cwd: string | null;
+	allowWindowsDrive?: boolean;
 	text: string;
 	children: ReactNode;
 }) {
 	const players = useRef(new Map<string, Jump>());
-	const links = useMemo(() => associations(sessionId ? text : "", cwd), [text, sessionId, cwd]);
+	const links = useMemo(
+		() => associations(sessionId ? text : "", cwd, allowWindowsDrive),
+		[text, sessionId, cwd, allowWindowsDrive],
+	);
 	return (
-		<Session.Provider value={{ sessionId, cwd, links, players: players.current }}>
+		<Session.Provider value={{ sessionId, cwd, allowWindowsDrive, links, players: players.current }}>
 			{children}
 		</Session.Provider>
 	);
@@ -259,14 +284,14 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 	const parts = props.node.children ?? [];
 	const first = parts[0];
 	if (ctx?.sessionId) {
-		const { sessionId, cwd, links, players } = ctx;
+		const { sessionId, cwd, allowWindowsDrive, links, players } = ctx;
 		if (
 			"raw" in props.node &&
 			typeof props.node.raw === "string" &&
 			links.grouped.get(Number(String(props.indexKey).split("-").pop())) === props.node.raw
 		)
 			return null;
-		const pictures = pictureGroup(parts);
+		const pictures = pictureGroup(parts, { allowWindowsDrive });
 		if (pictures && pictures.length > 1) return <Pictures sessionId={sessionId} frames={pictures} />;
 		if (pictures?.[0]) {
 			const { target, label } = pictures[0];
@@ -297,7 +322,7 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 			const target = ref.target;
 			if (isLink(first) && external(target))
 				return <WebLink key={target} mode="card" url={target} label={first.text} />;
-			if (/^(video|audio)\//.test(file(target) ?? "")) {
+			if (/^(video|audio)\//.test(fileForNode(first, target, allowWindowsDrive) ?? "")) {
 				const video = mediaPath(target, cwd);
 				const frames = links.videos.get(video);
 				return (
@@ -392,9 +417,12 @@ function Image(props: ComponentProps<typeof ImageNode>) {
 	const ctx = useContext(Session);
 	const { src, alt } = props.node;
 	if (typeof src !== "string" || props.node.loading) return <span>{alt}</span>;
-	if (ctx?.sessionId && /^(audio|video)\//.test(file(src) ?? ""))
+	if (
+		ctx?.sessionId &&
+		/^(audio|video)\//.test(file(src, { allowWindowsDrive: ctx.allowWindowsDrive }) ?? "")
+	)
 		return <InlineMedia key={src} href={src} label={alt || src} />;
-	if (ctx?.sessionId && file(src)?.startsWith("image/"))
+	if (ctx?.sessionId && file(src, { allowWindowsDrive: ctx.allowWindowsDrive })?.startsWith("image/"))
 		return <Picture key={src} sessionId={ctx.sessionId} target={src} label={alt || src} />;
 	return <ImageNode {...props} />;
 }

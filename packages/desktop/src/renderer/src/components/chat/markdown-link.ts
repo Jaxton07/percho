@@ -7,7 +7,7 @@ export type MarkdownLink =
 	| { kind: "unsupported" };
 
 // Markdown serializes backslashes as %5C. Require exactly one root separator, not x:// or //host.
-const windowsDrivePath = /^[a-z]:(?:[\\/]|%5c)(?![\\/]|%5c)/i;
+const windowsDrivePath = /^[a-z]:(?:[\\/]|%(?:5c|2f))(?![\\/]|%(?:5c|2f))/i;
 const windowsSharePrefix = /^(?:\\|%5c){2}/i;
 
 export function hasNetworkPathPrefix(target: string): boolean {
