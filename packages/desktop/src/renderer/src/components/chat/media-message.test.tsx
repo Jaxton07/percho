@@ -511,3 +511,77 @@ it("uses the decoded display ratio for the player and stills, scoped to the SSH 
 	await mount("first");
 	expect(ratio()).toBe("");
 });
+
+it("renders Windows drive-letter Markdown images in local win32 sessions", async () => {
+	const previous = api.platform;
+	api.platform = "win32";
+	try {
+		for (const target of ["C:/outside/preview.png", String.raw`C:\outside\preview.png`]) {
+			api.prepareMedia.mockClear();
+			await act(async () =>
+				root.render(
+					<Markdown text={`![场景预览](${target})`} sessionId="win-session" cwd={String.raw`D:\project`} />,
+				),
+			);
+			expect(api.prepareMedia).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "win-session" }));
+			const [request] = api.prepareMedia.mock.lastCall ?? [];
+			expect(decodeURIComponent(request?.target ?? "")).toBe(target);
+			expect(host.querySelector(".media-picture, .media-picture img")).toBeTruthy();
+			expect(host.querySelector('img[src^="C:"]')).toBeNull();
+		}
+	} finally {
+		api.platform = previous;
+	}
+});
+
+it.each([
+	{ platform: "darwin", directory: "/project" },
+	{
+		platform: "win32",
+		directory: environmentEntityKey(
+			{ kind: "ssh", connectionId: "test", environmentId: "remote" },
+			"/srv/project",
+		),
+	},
+])("does not read Windows drive-letter images for %o", async ({ platform, directory }) => {
+	const previous = api.platform;
+	api.platform = platform;
+	try {
+		await act(async () =>
+			root.render(
+				<Markdown
+					text={String.raw`![场景预览](C:\outside\preview.png)`}
+					sessionId="other-session"
+					cwd={directory}
+				/>,
+			),
+		);
+		expect(api.prepareMedia).not.toHaveBeenCalled();
+		expect(host.querySelector(".media-picture")).toBeNull();
+	} finally {
+		api.platform = previous;
+	}
+});
+
+it("uses the saved snapshot asset for a Windows drive-letter image", async () => {
+	const previous = api.platform;
+	api.platform = "win32";
+	try {
+		await act(async () =>
+			root.render(
+				<SavedPictures.Provider value={[{ path: String.raw`C:\outside\preview.png`, asset: "a".repeat(64) }]}>
+					<Markdown
+						text="![场景预览](C:%5Coutside%5Cpreview.png)"
+						sessionId="win-session"
+						cwd={String.raw`D:\project`}
+					/>
+				</SavedPictures.Provider>,
+			),
+		);
+		expect(api.prepareMedia).toHaveBeenCalledWith(
+			expect.objectContaining({ target: "C:%5Coutside%5Cpreview.png", asset: "a".repeat(64) }),
+		);
+	} finally {
+		api.platform = previous;
+	}
+});

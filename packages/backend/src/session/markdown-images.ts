@@ -23,7 +23,8 @@ export function imageTargets(text: string) {
 	const paths = new Set<string>();
 	function include(path: string) {
 		if (paths.size >= 9 || typeof path !== "string") return;
-		if (/^(?!file:)[a-z][\w+.-]*:|^[\\/]{2}/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return;
+		if (/^(?!file:)[a-z][\w+.-]*:|^(?:\\|\/|%5c|%2f){2}/i.test(path) && !/^[a-z]:(?:[\\/]|%5c)/i.test(path))
+			return;
 		if (mediaType(path)?.startsWith("image/")) paths.add(path);
 	}
 	// Ordinary image links are previews only when the line contains pictures alone.
