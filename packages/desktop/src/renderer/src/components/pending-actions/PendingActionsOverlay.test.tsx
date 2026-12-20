@@ -12,11 +12,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useI18nStore } from "../../i18n";
 import { useInteractionStore } from "../../stores/interactions";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import { EMPTY_SCHEDULE, useScheduledTasksStore } from "../../stores/scheduled-tasks";
+import { EMPTY_SCHEDULE, openScheduledPlanChat, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
 import { useToastsStore } from "../../stores/toasts";
 import { useTranscriptStore } from "../../stores/transcript";
 import { PendingActionsOverlay } from "./PendingActionsOverlay";
+
+vi.mock("../../stores/scheduled-tasks", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../stores/scheduled-tasks")>();
+	return { ...actual, openScheduledPlanChat: vi.fn(async () => {}) };
+});
 
 const api = vi.hoisted(() => ({
 	respondPermission: vi.fn(async (_args?: unknown) => {}),
@@ -74,6 +79,7 @@ beforeEach(() => {
 		.mockReset()
 		.mockResolvedValue({ revision: 1, permissions: [], dialogs: [], trust: [] });
 	api.getLoadedSessions.mockReset().mockResolvedValue([]);
+	vi.mocked(openScheduledPlanChat).mockReset().mockResolvedValue(undefined);
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -218,6 +224,45 @@ it("labels scheduled approvals without creating a card from schedule state alone
 	expect(host.querySelector("[data-pending-item]")).toBeNull();
 });
 
+it("opens a scheduled session through the existing scheduled chat navigation", async () => {
+	const plan = {
+		id: "plan-nav",
+		version: 1,
+		name: "每日构建检查",
+		prompt: "run build",
+		cwd: "/repo",
+		status: "active" as const,
+		anchorAt: 1,
+		timeZone: "Asia/Shanghai",
+		rule: { type: "daily" as const, time: "09:00" },
+		mode: "dedicated" as const,
+		notify: true,
+		target: { sessionId: "sched-1", sessionFile: "/repo/sched.jsonl" },
+	};
+	useScheduledTasksStore.setState({
+		snapshot: { plans: [plan], runs: [], proposals: [] },
+	});
+	useTranscriptStore.setState({
+		bySession: {
+			"sched-1": {
+				...emptyTranscript(),
+				pendingPermissions: [request("sched-perm", "sched-1")],
+				pendingDialogs: [],
+			},
+		},
+	});
+	await render();
+	const go = button("去会话");
+	await act(() => go.focus());
+	await act(async () => go.click());
+	expect(openScheduledPlanChat).toHaveBeenCalledExactlyOnceWith(
+		"plan-nav",
+		{ sessionId: "sched-1", sessionFile: "/repo/sched.jsonl" },
+		go,
+	);
+	expect(useSessionsStore.getState().switchSession).not.toHaveBeenCalled();
+});
+
 it("shows remote alias and disables actions offline, then restores actions after reconnect", async () => {
 	const env: EnvironmentRef = { kind: "ssh", connectionId: "c1", environmentId: "e1" };
 	const sessionId = environmentEntityKey(env, "s1");
@@ -256,6 +301,9 @@ it("shows remote alias and disables actions offline, then restores actions after
 	expect(host.textContent).toContain("远端 公司主机 · 远端会话");
 	expect(host.textContent).toContain("等待远端连接");
 	expect(buttons().map((entry) => entry.textContent)).toEqual(["去会话"]);
+	await act(async () => button("去会话").click());
+	expect(useSessionsStore.getState().switchSession).toHaveBeenCalledWith(sessionId);
+	expect(api.getLoadedSessions).not.toHaveBeenCalled();
 	useRemoteConnectionStore.setState({
 		status: {
 			revision: 2,
@@ -319,4 +367,41 @@ it("opens a normal session through the explicit button and loads a missing remot
 		),
 	);
 	expect(useSessionsStore.getState().switchSession).toHaveBeenCalledWith(remoteSession);
+});
+
+it("reconciles and reports when a remote pending session no longer exists", async () => {
+	const env: EnvironmentRef = { kind: "ssh", connectionId: "c3", environmentId: "e3" };
+	const remoteSession = environmentEntityKey(env, "remote-gone");
+	const remoteRequest = environmentEntityKey(env, "perm-gone");
+	useRemoteConnectionStore.setState({
+		status: {
+			revision: 1,
+			state: "connected",
+			environment: env,
+			generation: 1,
+			instanceId: "i1",
+			epoch: "epoch",
+		},
+	});
+	useTranscriptStore.setState({
+		bySession: {
+			[remoteSession]: {
+				...emptyTranscript(),
+				pendingPermissions: [
+					{ ...request(remoteRequest, remoteSession), id: remoteRequest, sessionId: remoteSession },
+				],
+				pendingDialogs: [],
+			},
+		},
+	});
+	useSessionsStore.setState({ sessions: [] });
+	api.getLoadedSessions.mockResolvedValueOnce([]);
+	await render();
+	await act(async () => button("去会话").click());
+	await vi.waitFor(() =>
+		expect(useToastsStore.getState().toasts[0]).toMatchObject({ titleKey: "remote.pendingExpired" }),
+	);
+	expect(api.getPendingInteractions).toHaveBeenCalled();
+	expect(host.querySelector("[data-pending-item]")).toBeNull();
+	expect(useSessionsStore.getState().switchSession).not.toHaveBeenCalled();
 });

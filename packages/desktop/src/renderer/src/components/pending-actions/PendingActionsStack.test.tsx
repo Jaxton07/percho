@@ -44,6 +44,7 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(() => root.unmount());
 	host.remove();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	useToastsStore.setState({ toasts: [], overflowCount: 0 });
 });
@@ -168,4 +169,17 @@ it("moves focus to the next card when the focused card is resolved and keeps foc
 	await act(() => expandedOpen[0]?.focus());
 	await act(() => root.render(<PendingActionsStack items={[second]} onOpen={vi.fn()} />));
 	expect(document.activeElement).toBe(buttons().find((entry) => entry.textContent === "去会话"));
+});
+
+it("updates the relative waiting time once per minute", async () => {
+	const base = 1_000_000;
+	vi.useFakeTimers({ now: base });
+	await act(() =>
+		root.render(<PendingActionsStack items={[item("a", { createdAt: base - 61_000 })]} onOpen={vi.fn()} />),
+	);
+	expect(host.textContent).toContain("1 分钟前");
+	await act(async () => {
+		vi.advanceTimersByTime(60_000);
+	});
+	expect(host.textContent).toContain("2 分钟前");
 });
