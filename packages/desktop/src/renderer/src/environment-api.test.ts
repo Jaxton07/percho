@@ -1669,3 +1669,43 @@ it("keeps a constructing dialog source in its original environment before a sess
 			.sessions.some((item) => item.sessionId === environmentEntityKey(remote, "initializing")),
 	).toBe(false);
 });
+
+it("preserves permission requestedAt through remote events and pending snapshots", async () => {
+	let received: unknown;
+	const off = getExecutionApi(remote).onPermissionRequest((request) => {
+		received = request;
+	});
+	disposers.push(off);
+	for (const callback of fixture.remote.permissions)
+		callback({
+			id: "req",
+			sessionId: "same-id",
+			title: "approve",
+			message: "command",
+			kind: "command",
+			requestedAt: 1234,
+		});
+	expect(received).toMatchObject({
+		id: environmentEntityKey(remote, "req"),
+		sessionId: environmentEntityKey(remote, "same-id"),
+		requestedAt: 1234,
+	});
+	fixture.remote.getPendingInteractions.mockResolvedValueOnce({
+		revision: 2,
+		permissions: [
+			{
+				id: "req",
+				sessionId: "same-id",
+				title: "approve",
+				message: "command",
+				kind: "command",
+				requestedAt: 5678,
+			},
+		],
+		dialogs: [],
+		trust: [],
+	});
+	const snapshot = await getExecutionApi(remote).getPendingInteractions();
+	expect(snapshot.permissions[0]?.requestedAt).toBe(5678);
+	expect(snapshot.permissions[0]?.id).toBe(environmentEntityKey(remote, "req"));
+});

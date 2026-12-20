@@ -408,6 +408,8 @@ export interface PermissionRequest {
 	title: string;
 	message: string;
 	kind: PermissionRequestKind;
+	/** 请求创建时间（Unix 毫秒）；旧版执行端可能缺省，消费方按首次观察时间兜底 */
+	requestedAt?: number;
 	/** path 类越界时建议加入工作区的根目录（git 根候选；无安全候选时缺省） */
 	suggestDir?: string;
 }
