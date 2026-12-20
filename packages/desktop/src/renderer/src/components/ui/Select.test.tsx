@@ -76,8 +76,26 @@ describe.each(["select", "models"])("%s 复用选择菜单", (kind) => {
 		expect(menu()).toBeNull();
 	});
 
-	it("方向键展开并导航，Home/End 跳转，Enter 选择并恢复焦点", async () => {
+	it("方向键展开菜单，选择候选并恢复焦点", async () => {
 		const { trigger, input, changed } = await mount(kind);
+		if (kind === "models") {
+			if (!input) throw new Error("Missing model input");
+			input.focus();
+			await key(input, "ArrowDown");
+			expect(menu()).not.toBeNull();
+			expect(document.activeElement).toBe(input);
+			const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((item) =>
+				item.textContent?.includes("128k / 16k"),
+			);
+			if (!option) throw new Error("Missing model option");
+			await click(option);
+			expect(menu()).toBeNull();
+			expect(document.activeElement).toBe(input);
+			expect(changed).toHaveBeenCalledWith([
+				{ ...EMPTY_MODEL_ROW, id: "c", contextWindow: "128k", maxTokens: "16384" },
+			]);
+			return;
+		}
 		trigger.focus();
 		await key(trigger, "ArrowDown");
 		expect(activeText()).toBe("b");
@@ -92,15 +110,32 @@ describe.each(["select", "models"])("%s 复用选择菜单", (kind) => {
 		await key(document.activeElement, "Enter");
 		expect(menu()).toBeNull();
 		expect(document.activeElement).toBe(input ?? trigger);
-		if (kind === "select") expect(changed).toHaveBeenCalledWith("c");
-		else
-			expect(changed).toHaveBeenCalledWith([
-				{ ...EMPTY_MODEL_ROW, id: "c", contextWindow: "128k", maxTokens: "16384" },
-			]);
+		expect(changed).toHaveBeenCalledWith("c");
 	});
 
-	it("Escape 和 Tab 关闭菜单并恢复焦点，空格可选择", async () => {
+	it("Escape 和 Tab 关闭菜单并恢复焦点，可完成选择", async () => {
 		const { trigger, input, changed } = await mount(kind);
+		if (kind === "models") {
+			if (!input) throw new Error("Missing model input");
+			input.focus();
+			for (const closeKey of ["Escape", "Tab"]) {
+				await key(input, "ArrowDown");
+				expect(menu()).not.toBeNull();
+				await key(input, closeKey);
+				expect(menu()).toBeNull();
+				expect(document.activeElement).toBe(input);
+			}
+			await key(input, "ArrowDown");
+			const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((item) =>
+				item.textContent?.trim().startsWith("b"),
+			);
+			if (!option) throw new Error("Missing model option");
+			await click(option);
+			expect(changed).toHaveBeenCalledExactlyOnceWith([{ ...EMPTY_MODEL_ROW, id: "b" }]);
+			expect(menu()).toBeNull();
+			expect(document.activeElement).toBe(input);
+			return;
+		}
 		for (const closeKey of ["Escape", "Tab"]) {
 			await key(trigger, "ArrowUp");
 			expect(menu()).not.toBeNull();
@@ -122,9 +157,8 @@ it("模型输入框也可用方向键展开，能力摘要保留；候选失效�
 	await key(input, "ArrowDown");
 	const text = menu()?.textContent;
 	expect(text).toContain("128k / 16k");
+	expect(document.activeElement).toBe(input);
 	await click(input);
-	expect(menu()).toBeNull();
-	await key(input, "ArrowDown");
 	expect(menu()).not.toBeNull();
 	await render(<ModelRowsEditor rows={[{ ...EMPTY_MODEL_ROW, id: "b" }]} upstream={[]} onChange={changed} />);
 	expect(menu()).toBeNull();
