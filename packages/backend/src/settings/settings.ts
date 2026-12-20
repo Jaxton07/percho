@@ -146,13 +146,27 @@ function builtinApiOf(id: string): string | undefined {
 	return models[0]?.api;
 }
 
+/** 只需要把 provider 的模型默认策略置为全隐藏；由 ModelPrefsService 实现，测试可传入轻量替身。 */
+export type ProviderModelPrefs = Pick<import("./model-prefs").ModelPrefsService, "setProviderModelsHidden">;
+
+function authConfigured(runtime: ModelRuntime, providerId: string): boolean {
+	try {
+		return runtime.getProviderAuthStatus(providerId)?.configured === true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Provider / 模型可视化配置服务。
  * auth.json 与 models.json 由 pi 读取（本服务负责写入），
  * 写完统一经 ModelRuntime.refresh() 让运行中的会话生效。
  */
 export class SettingsService {
-	constructor(private readonly getRuntime: () => Promise<ModelRuntime>) {}
+	constructor(
+		private readonly getRuntime: () => Promise<ModelRuntime>,
+		private readonly modelPrefs?: ProviderModelPrefs,
+	) {}
 
 	private get authPath(): string {
 		return join(getAgentDir(), "auth.json");
@@ -299,10 +313,14 @@ export class SettingsService {
 	async saveApiKey(providerId: string, key: string): Promise<void> {
 		const trimmed = key.trim();
 		if (!trimmed) throw new Error("API key 不能为空");
+		const wasConfigured = authConfigured(await this.getRuntime(), providerId);
 		await jsonStoreFor(this.authPath, 0o600).update((auth) => {
 			auth[providerId] = { type: "api_key", key: trimmed };
 		});
 		await this.refreshLocalModels();
+		if (!wasConfigured && authConfigured(await this.getRuntime(), providerId)) {
+			await this.modelPrefs?.setProviderModelsHidden(providerId, true);
+		}
 	}
 
 	/** 移除凭证：走 SDK logout（同步清理运行时内存态与 auth.json；直接删文件会让内存视图残留） */
@@ -438,6 +456,8 @@ export class SettingsService {
 			input.models.filter((m) => m.id.trim()),
 		);
 
+		// 新建的自定义 provider 默认关闭全部模型（由用户按需开启）；覆写已有条目不算新添加
+		const isNew = !(await this.hasCustomProvider(id));
 		// 先校验并构建条目：模型元数据非法要立即报错，不能先发探测请求（也避免给无效配置白跑网络）
 		const entry = this.buildCustomEntry(input);
 		const baseUrl = await this.effectiveBaseUrlForSave(input.baseUrl, input.api, input.apiKey, id);
@@ -455,6 +475,7 @@ export class SettingsService {
 		}
 
 		await this.refreshLocalModels();
+		if (isNew) await this.modelPrefs?.setProviderModelsHidden(id, true);
 	}
 
 	/**
@@ -513,6 +534,8 @@ export class SettingsService {
 		if (trimmedBase && !/^https?:\/\//i.test(trimmedBase)) {
 			throw new Error("baseUrl 必须以 http(s):// 开头");
 		}
+		const runtime = await this.getRuntime();
+		const wasConfigured = authConfigured(runtime, id);
 		// 内置端点被覆写成中转站站点根时同样需要补版本段（同 addCustomProvider）
 		const api = trimmedBase ? builtinApiOf(id) : undefined;
 		const effectiveBase = api
@@ -540,6 +563,9 @@ export class SettingsService {
 		}
 
 		await this.refreshLocalModels();
+		if (!wasConfigured && authConfigured(runtime, id)) {
+			await this.modelPrefs?.setProviderModelsHidden(id, true);
+		}
 	}
 
 	async removeCustomProvider(providerId: string): Promise<void> {

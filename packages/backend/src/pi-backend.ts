@@ -1613,13 +1613,14 @@ export class PiBackend {
 	private modelRuntime: ModelRuntime | undefined;
 	private modelPromise: Promise<ModelRuntime> | undefined;
 	/** 设置页（provider/模型/凭证配置）服务 */
-	readonly settings = new SettingsService(() => this.getModelRuntime());
+	readonly settings = new SettingsService(() => this.getModelRuntime(), this.modelPrefs);
 	/** opencode-go 套餐额度（TTL 缓存；无 key 返回 null） */
 	private readonly quota = makeQuotaService(() => this.getModelRuntime());
 	/** provider 交互登录服务（OAuth + api_key 交互，如 Google Vertex），事件经 onLoginEvent 分发 */
 	readonly login = new LoginService({
 		getRuntime: () => this.getModelRuntime(),
 		send: (payload) => this.loginEmitter.emit(payload),
+		modelPrefs: this.modelPrefs,
 	});
 	/** 项目资源两阶段加载 + 信任决策 */
 	private readonly projectLoader: ProjectResourceLoader;

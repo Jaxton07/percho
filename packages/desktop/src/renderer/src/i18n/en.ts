@@ -1606,6 +1606,11 @@ export const en: Messages = {
 		},
 		providers: {
 			empty: "No providers available",
+			search: "Search providers",
+			searchEmpty: "No matching providers",
+			searchModels: "Search models",
+			searchModelsEmpty: "No matching models",
+			searchModelsCount: "{count} / {total} models match",
 			catalogHint:
 				"Model catalog uses SDK built-in data and local cache; click the button to fetch the latest from pi.dev",
 			refresh: "Refresh model catalog from network",
@@ -1628,7 +1633,7 @@ export const en: Messages = {
 			builtinBaseUrl: "baseUrl (optional; blank = official endpoint)",
 			builtinHint:
 				"Models keep {name}'s official config (thinking/window metadata unchanged); only the request endpoint is overridden. Clear baseUrl and save to return to the official endpoint. The key is stored in Percho's own auth.json (inside its user data directory), not shared with the Pi CLI or other clients.",
-			addCustom: "+ Add custom provider",
+			editProvider: "Edit {name}",
 			customTitle: "Custom Provider",
 			editCustom: "Edit",
 			editCustomTitle: "Edit Custom Provider",
@@ -1641,12 +1646,10 @@ export const en: Messages = {
 				"Most relays and OpenAI-compatible services need /v1. A bare host is probed and filled in when fetching models.",
 			upstreamBaseUrlFixed: "Address completed to {baseUrl} (the upstream serves its model list there).",
 			customKey: "API Key (optional, stored in auth.json)",
-			customModelId: "Model ID",
+			customModelId: "Type or search model ID",
 			customModelCtx: "Context window in tokens; blank = SDK default 128k",
 			customModelOut: "Max output tokens; blank = SDK default 16k",
 			customModelReasoning: "Thinking",
-			customModelReasoningHint:
-				"Turn on to expand the level mapping: chat can use Off up to the levels this model supports, and each level can send its own upstream value.",
 			customModelThinkingLevel: "Level",
 			customModelThinkingApiValue: "API value",
 			customModelThinkingDefault: "Blank = default ({level})",
@@ -1654,6 +1657,7 @@ export const en: Messages = {
 			customModelThinkingAdd: "Add level",
 			customModelThinkingRemove: "Remove this level",
 			customModelThinkingEmpty: "Keep at least one level or turn off thinking for this model.",
+			customModelThinkingSettings: "Thinking level settings",
 			customModelThinkingHint:
 				"Enter the values your provider expects. Clear a value to use the default, or remove a level to hide it in the chat picker.",
 			customModelImage: "Multimodal",
@@ -1665,6 +1669,7 @@ export const en: Messages = {
 			upstreamEmpty: "The upstream returned no models",
 			upstreamError: "Fetch failed: {message}",
 			pickUpstreamModel: "Pick from upstream model list",
+			pickUpstreamModelEmpty: "No matching upstream models",
 			removeModelRow: "Remove row",
 			modelsSection: "Models",
 			customModelsHint: "One model per row. Paste model IDs separated by commas or newlines.",

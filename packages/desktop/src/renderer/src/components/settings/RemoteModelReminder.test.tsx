@@ -137,7 +137,7 @@ it("rechecks configuration when returning from models", async () => {
 	fixture.list.mockResolvedValue([
 		{ id: "p", name: "P", custom: false, configured: true, models: [{ id: "m", name: "M" }] },
 	]);
-	const remote = [...host.querySelectorAll("button")].find((button) =>
+	const remote = [...document.querySelectorAll("button")].find((button) =>
 		button.textContent?.includes("settings.category.remote"),
 	);
 	await act(async () => remote?.click());
@@ -266,7 +266,7 @@ it("supersedes a pending SSH-page read when a provider save finishes, and restor
 		root.render(<SettingsDialog />);
 	});
 	const button = (label: string) =>
-		[...host.querySelectorAll("button")].find(
+		[...document.querySelectorAll("button")].find(
 			(element) =>
 				element.getAttribute("aria-label") === label ||
 				element.textContent === label ||
@@ -381,7 +381,7 @@ it("keeps the remote target when disconnected after entering providers", async (
 		root.render(<SettingsDialog />);
 	});
 	const button = (label: string) =>
-		[...host.querySelectorAll("button")].find(
+		[...document.querySelectorAll("button")].find(
 			(element) => element.getAttribute("aria-label") === label || element.textContent === label,
 		);
 	await act(async () => button("remote.ux.modelSetupReminder")?.click());

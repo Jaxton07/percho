@@ -136,6 +136,8 @@ it("Qwen Token Plan 的 off 在真实会话请求中关闭思考，而不是升�
 	const requests: Record<string, unknown>[] = [];
 	try {
 		await f.backend.settings.saveApiKey("qwen-token-plan", "offline-fixture");
+		// 新配置好的内置 provider 默认隐藏全部模型，本用例验证思考档位，先显式开启
+		await f.backend.modelPrefs.setProviderModelsHidden("qwen-token-plan", false);
 		const ids = ["qwen3.8-flash", "deepseek-v4.1-flash", "kimi-k3.1-pro"];
 		const catalog = await f.backend.listModels();
 		// 保留真实运行时、clamp 和服务商序列化，只在 HTTP 边界返回合成 SSE。

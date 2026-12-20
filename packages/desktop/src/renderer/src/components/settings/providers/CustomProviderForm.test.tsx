@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const settings = vi.hoisted(() => ({
 	listUpstreamModels: vi.fn(),
 	updateCustom: vi.fn(async () => {}),
+	modelPrefs: null,
+	setModelHidden: vi.fn(async () => {}),
 }));
 vi.mock("../../../stores/settings", () => ({
 	useSettingsStore: (select: (state: typeof settings) => unknown) => select(settings),
@@ -72,6 +74,14 @@ const image = () => {
 	if (!toggle) throw new Error("Missing multimodal switch");
 	return toggle;
 };
+const thinkingToggle = () => {
+	const toggle = host.querySelector<HTMLButtonElement>(
+		'button[aria-label="settings.providers.customModelThinkingSettings"]',
+	);
+	if (!toggle) throw new Error("Missing thinking levels toggle");
+	return toggle;
+};
+const expandThinking = () => act(async () => thinkingToggle().click());
 const saveButton = () => byText(host, "button", "common.save");
 const save = () => act(async () => saveButton().click());
 
@@ -101,6 +111,11 @@ describe("自定义模型行", () => {
 	it("关闭思考后保存，仍保留已有映射且不写 reasoning", async () => {
 		await render(customModel, { id: "off", reasoning: false, thinkingLevelMap: { max: "max" } });
 		expect(thinking().getAttribute("aria-checked")).toBe("true");
+		// 默认折叠：不展开时不渲染档位映射表
+		expect(thinkingToggle().getAttribute("aria-expanded")).toBe("false");
+		expect(thinkingValues()).toHaveLength(0);
+		await expandThinking();
+		expect(thinkingToggle().getAttribute("aria-expanded")).toBe("true");
 		// off/medium 被禁用，只剩 minimal（值 low）/low/high 三行；未自定义的档位回显档位名
 		expect(thinkingValues().map((input) => input.value)).toEqual(["low", "low", "high"]);
 		await act(async () => thinking().click());
@@ -119,6 +134,7 @@ describe("自定义模型行", () => {
 
 	it("添加档位后保存，扩展档写入同名值", async () => {
 		await render({ id: "m", reasoning: true });
+		await expandThinking();
 		const values = thinkingValues();
 		expect(values).toHaveLength(5);
 		// off 可以编辑，只显示缺省提示；其余档位默认填好档位名
@@ -138,6 +154,7 @@ describe("自定义模型行", () => {
 
 	it("重新添加 off 后仍可以填写关闭思考所需的 API 值", async () => {
 		await render(customModel);
+		await expandThinking();
 		await act(async () => byText(host, "button", "settings.providers.customModelThinkingAdd").click());
 		const off = thinkingValues().find((input) =>
 			input.getAttribute("aria-label")?.endsWith("thinkingLevels.off"),
@@ -158,6 +175,7 @@ describe("自定义模型行", () => {
 
 	it("删除全部档位后阻止保存，关闭思考后即可保存", async () => {
 		await render({ id: "m", reasoning: true });
+		await expandThinking();
 		const removeButtons = host.querySelectorAll<HTMLButtonElement>(
 			'[aria-label="settings.providers.customModelThinkingRemove"]',
 		);
@@ -179,6 +197,7 @@ describe("自定义模型行", () => {
 
 	it("删除档位表示不支持，保存为显式 null", async () => {
 		await render({ id: "m", reasoning: true });
+		await expandThinking();
 		const remove = host.querySelectorAll<HTMLButtonElement>(
 			'[aria-label="settings.providers.customModelThinkingRemove"]',
 		)[1];
@@ -189,5 +208,37 @@ describe("自定义模型行", () => {
 				models: [{ id: "m", reasoning: true, thinkingLevelMap: { minimal: null } }],
 			}),
 		);
+	});
+
+	it("自动获取后点击模型 ID 输入框打开候选列表，输入可过滤并选择回填", async () => {
+		settings.listUpstreamModels.mockResolvedValue({
+			baseUrl: "https://example.invalid/v1",
+			models: [
+				{ id: "gpt-5", name: "GPT-5", contextWindow: 128000, maxTokens: 16000 },
+				{ id: "claude-sonnet", name: "Claude Sonnet" },
+			],
+		});
+		await render({ id: "m", reasoning: false });
+		const fetchButton = byText(host, "button", "settings.providers.fetchUpstream");
+		await act(async () => fetchButton.click());
+		await vi.waitFor(() => expect(host.textContent).toContain("settings.providers.upstreamFetched"));
+
+		const idInput = host.querySelector<HTMLInputElement>(
+			'input[placeholder="settings.providers.customModelId"]',
+		);
+		if (!idInput) throw new Error("Missing model id input");
+		await act(async () => idInput.click());
+		const options = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+		const optionLabels = () => options().map((option) => option.querySelector("span")?.textContent);
+		expect(optionLabels()).toEqual(["gpt-5", "claude-sonnet"]);
+
+		await act(async () => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(idInput, "claude");
+			idInput.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		expect(optionLabels()).toEqual(["claude-sonnet"]);
+		await act(async () => options()[0]?.click());
+		expect(idInput.value).toBe("claude-sonnet");
+		expect(options()).toHaveLength(0);
 	});
 });
