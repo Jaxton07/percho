@@ -619,8 +619,9 @@ describe("LanObserverServer", () => {
 	});
 
 	it("retains an allocated project session across a rejected first send, then accepts that draft only once", async () => {
-		const root = process.env.PI_CODING_AGENT_DIR;
-		if (!root) throw new Error("A private agent directory is required");
+		const root =
+			process.env.PI_CODING_AGENT_DIR ?? join(process.cwd(), ".local/tmp/session-archive-catalog/ticket08");
+		await mkdir(root, { recursive: true });
 		const cwd = await mkdtemp(join(root, "lan-first-send-"));
 		dirs.push(cwd);
 		const sessionFile = join(cwd, "awaiting-first-persist.jsonl");
