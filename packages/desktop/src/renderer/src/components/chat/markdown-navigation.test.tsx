@@ -85,6 +85,76 @@ it.each([{ platform: "darwin", directory: "/project" }, { directory: remoteCwd }
 	},
 );
 
+const shareTarget = String.raw`\\test-host\shared\.docs\file.md`;
+it.each([
+	`[共享文档](${shareTarget})`,
+	`[共享文档](<${shareTarget}> "title")`,
+	`[共享文档][shared]\n\n[shared]: ${shareTarget}`,
+])("opens the exact UNC destination only after confirming %s", async (markdown) => {
+	await click(markdown);
+	const dialog = document.querySelector('[role="dialog"][aria-label="Open a network share?"]');
+	expect(dialog?.textContent ?? "").toContain(shareTarget);
+	expect(openPath).not.toHaveBeenCalled();
+	expect(prepareMedia).not.toHaveBeenCalled();
+	const confirm = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+		(button) => button.textContent === "Open",
+	);
+	expect(confirm).toBeDefined();
+	await act(async () => confirm?.click());
+	expect(openPath).toHaveBeenCalledOnce();
+	const [request] = openPath.mock.lastCall ?? [];
+	expect(request?.cwd).toBe(cwd);
+	expect(decodeURIComponent(request?.target ?? "")).toBe(shareTarget);
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("does not touch a network share's media before confirmation or after cancel", async () => {
+	await click(String.raw`[封面](\\test-host\shared\cover.png)`);
+	const cancel = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Cancel"]');
+	expect(cancel).not.toBeNull();
+	await act(async () => cancel?.click());
+	expect(document.querySelector('[role="dialog"]')).toBeNull();
+	expect(openPath).not.toHaveBeenCalled();
+	expect(prepareMedia).not.toHaveBeenCalled();
+});
+
+it("does not automatically render a network share as an image resource", async () => {
+	vi.stubGlobal("pi", { platform: "win32", openPath, openExternal, prepareMedia });
+	await act(async () =>
+		root.render(
+			<Markdown text={String.raw`![封面](\\test-host\shared\cover.png)`} cwd={cwd} sessionId="test" />,
+		),
+	);
+	expect(host.querySelector("img, .media-gallery, .media-picture")).toBeNull();
+	expect(openPath).not.toHaveBeenCalled();
+	expect(prepareMedia).not.toHaveBeenCalled();
+});
+
+it("does not preview a UNC link or image while Markdown is streaming", async () => {
+	vi.stubGlobal("pi", { platform: "win32", openPath, openExternal, prepareMedia });
+	for (const markdown of [
+		String.raw`[封面](\\test-host\shared\cover.png)`,
+		String.raw`![封面](\\test-host\shared\cover.png)`,
+	]) {
+		for (const text of [markdown.slice(0, -5), markdown.slice(0, -1), markdown]) {
+			await act(async () => root.render(<Markdown streaming text={text} cwd={cwd} sessionId="test" />));
+			expect(host.querySelector("img, .media-gallery, .media-picture")).toBeNull();
+			expect(openPath).not.toHaveBeenCalled();
+			expect(prepareMedia).not.toHaveBeenCalled();
+		}
+	}
+});
+
+it.each([{ platform: "darwin", directory: "/project" }, { directory: remoteCwd }])(
+	"does not offer to open a UNC destination for %o",
+	async (options) => {
+		await click(String.raw`[共享文档](\\test-host\shared\file.md)`, options);
+		expect(host.querySelector(".toast")?.textContent ?? "").toContain("Unsupported link");
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(openPath).not.toHaveBeenCalled();
+	},
+);
+
 it("does not enable link actions in read-only channel messages", async () => {
 	await click("[文件](C:/docs/file.md)", { isolated: true });
 	expect(openPath).not.toHaveBeenCalled();

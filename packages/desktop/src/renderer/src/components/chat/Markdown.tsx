@@ -8,14 +8,17 @@ import "markstream-react/index.css";
 import "katex/dist/katex.min.css";
 import { type ComponentProps, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { getPi } from "../../api";
+import { useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
 import { monacoFontSizeFor, monacoLineHeightFor } from "../../lib/typography";
 import { useThemeStore } from "../../stores/theme";
 import { pushToast } from "../../stores/toasts";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
-import { classifyMarkdownLink } from "./markdown-link";
+import { classifyMarkdownLink, type MarkdownLink } from "./markdown-link";
+import { preserveMarkdownNetworkShares } from "./markdown-network-share";
 import { markdownParseOptions } from "./markdown-parse-options";
 import { plainParagraphNodes } from "./plain-paragraph";
 // 副作用 import：MermaidBlock 在模块加载时向 markstream 注册 mermaid 节点的自定义组件（见该文件末尾）
@@ -126,8 +129,19 @@ export function Markdown({
 	sessionId?: string | null;
 	isolated?: boolean;
 }) {
+	const t = useT();
 	const isDark = useThemeStore((s) => s.resolved === "dark");
 	const [menu, setMenu] = useState<{ target: string; cwd: string; anchor: MenuAnchor } | null>(null);
+	const [networkShare, setNetworkShare] = useState<
+		(Extract<MarkdownLink, { kind: "network-share" }> & { cwd: string; sessionId: string | null }) | null
+	>(null);
+	const platform = getPi().platform;
+	const remote = cwd !== null && environmentEntityRef(cwd).environment.kind === "ssh";
+	const allowWindowsDrive = Boolean(cwd) && !remote && platform === "win32";
+	const shareToConfirm =
+		!isolated && allowWindowsDrive && networkShare?.cwd === cwd && networkShare.sessionId === sessionId
+			? networkShare
+			: null;
 	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
 		const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
 		if (!anchor || !event.currentTarget.contains(anchor)) return;
@@ -137,14 +151,17 @@ export function Markdown({
 			event.preventDefault();
 			return;
 		}
-		const remote = cwd !== null && environmentEntityRef(cwd).environment.kind === "ssh";
-		const allowWindowsDrive = Boolean(cwd) && !remote && getPi().platform === "win32";
 		const link = classifyMarkdownLink(href, { allowWindowsDrive });
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
 		event.preventDefault();
 		if (link.kind === "unsupported") {
 			pushToast("error", "toast.unsupportedLink");
+			return;
+		}
+		if (link.kind === "network-share") {
+			if (cwd && allowWindowsDrive) setNetworkShare({ ...link, cwd, sessionId });
+			else pushToast("error", "toast.unsupportedLink");
 			return;
 		}
 		if (link.kind === "file" && cwd && remote) {
@@ -169,16 +186,16 @@ export function Markdown({
 	// 每次 render 新建对象会让流式期间大量子树重渲染。
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
 	const codeBlockProps = useMemo(() => {
-		const fontSize = monacoFontSizeFor(codeFontSize, getPi().platform);
+		const fontSize = monacoFontSizeFor(codeFontSize, platform);
 		return {
 			...CODE_BLOCK_PROPS_BASE,
 			monacoOptions: {
 				...CODE_BLOCK_PROPS_BASE.monacoOptions,
 				fontSize,
-				lineHeight: monacoLineHeightFor(fontSize, getPi().platform),
+				lineHeight: monacoLineHeightFor(fontSize, platform),
 			},
 		};
-	}, [codeFontSize]);
+	}, [codeFontSize, platform]);
 	const { plainNodes, singleSpaced } = useMemo(() => {
 		const plainNodes = plainParagraphNodes(text, { streaming, smoothStreaming: smoothableRef.current });
 		return { plainNodes, singleSpaced: plainNodes !== undefined && !text.includes("  ") };
@@ -212,6 +229,7 @@ export function Markdown({
 						final={!streaming}
 						customId={isolated ? "channel-observation" : sessionId ? "percho-chat" : undefined}
 						htmlPolicy={isolated ? "escape" : undefined}
+						customMarkdownIt={preserveMarkdownNetworkShares}
 						parseOptions={
 							isolated ? isolatedParseOptions : sessionId ? mediaParseOptions : markdownParseOptions
 						}
@@ -226,6 +244,25 @@ export function Markdown({
 					/>
 				</MediaMessage>
 			</div>
+			{shareToConfirm && (
+				<ConfirmDialog
+					title={t("pathMenu.networkShareTitle")}
+					description={t("pathMenu.networkShareDescription")}
+					confirmLabel={t("pathMenu.networkShareOpen")}
+					cancelLabel={t("common.cancel")}
+					onCancel={() => setNetworkShare(null)}
+					onConfirm={() => {
+						setNetworkShare(null);
+						void getPi()
+							.openPath({ target: shareToConfirm.target, cwd: shareToConfirm.cwd })
+							.catch((error: unknown) => pushToast("error", "toast.pathOpenFailed", errText(error)));
+					}}
+				>
+					<p className="mt-2 break-all font-mono text-ui-13 text-ink" dir="ltr">
+						{shareToConfirm.path}
+					</p>
+				</ConfirmDialog>
+			)}
 			{menu && (
 				<FilePathMenu
 					target={menu.target}

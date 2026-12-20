@@ -1,0 +1,156 @@
+.app.mobile-shell {
+	--lan-rail-size: 44px;
+	--lan-gutter: 18px;
+	--lan-rail-top: 14px;
+	position: relative;
+	padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+	padding-top: calc(env(safe-area-inset-top) + var(--lan-rail-top) + var(--lan-rail-size) + 16px);
+	box-sizing: border-box;
+	background: var(--canvas);
+}
+.mobile-menu {
+	position: absolute;
+	inset: calc(env(safe-area-inset-top) + var(--lan-rail-top)) auto auto
+		calc(env(safe-area-inset-left) + var(--lan-gutter));
+	z-index: 2;
+	display: grid;
+	place-items: center;
+	width: var(--lan-rail-size);
+	height: var(--lan-rail-size);
+	padding: 0;
+	border: 1px solid var(--hairline);
+	border-radius: 50%;
+	background: var(--surface-2);
+	backdrop-filter: blur(12px);
+	color: var(--ink);
+	box-shadow: var(--card-shadow);
+	cursor: pointer;
+}
+.mobile-menu:active {
+	transform: scale(0.96);
+}
+.mobile-conversation {
+	flex: 1;
+	display: flex;
+	min-height: 0;
+	flex-direction: column;
+	outline: none;
+}
+.mobile-empty {
+	display: grid;
+	align-content: center;
+	justify-items: center;
+	text-align: center;
+	flex: 1;
+	padding: 0 var(--lan-gutter) 52px;
+}
+.mobile-empty h1 {
+	margin: 0;
+	color: var(--faint);
+	font-size: 2.25rem;
+	letter-spacing: -0.025em;
+	font-weight: 500;
+}
+.mobile-empty p {
+	color: var(--ink-2);
+	font-size: 1.125rem;
+}
+.mobile-connection,
+.chat-readonly {
+	text-align: center;
+	color: var(--dim);
+	font-size: 0.75rem;
+	margin: 6px var(--lan-gutter);
+}
+.mobile-error button {
+	min-height: 44px;
+	color: inherit;
+	background: transparent;
+	border: 0;
+	cursor: pointer;
+	font: inherit;
+}
+.session-drawer {
+	position: fixed;
+	inset: 0 auto 0 0;
+	margin: 0;
+	width: min(320px, calc(100% - 52px));
+	max-width: none;
+	max-height: none;
+	height: 100dvh;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	overflow: hidden;
+	transform: translateX(-100%);
+	transition: transform 200ms ease-out;
+}
+.session-drawer[data-visible] {
+	transform: translateX(var(--drawer-drag, 0px));
+}
+.session-drawer::backdrop {
+	background: rgb(0 0 0 / 25%);
+	opacity: 0;
+	transition: opacity 200ms ease-out;
+}
+.session-drawer[data-visible]::backdrop {
+	opacity: var(--drawer-opacity, 1);
+}
+.session-drawer[data-dragging],
+.session-drawer[data-dragging]::backdrop {
+	transition: none;
+}
+.session-drawer[data-closing] {
+	pointer-events: none;
+}
+.session-drawer-surface {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	background: var(--canvas);
+	touch-action: pan-y pinch-zoom;
+}
+.session-drawer h2 {
+	margin: 0;
+	padding: calc(env(safe-area-inset-top) + 14px) 18px 10px calc(env(safe-area-inset-left) + 18px);
+	line-height: 44px;
+	font-size: 1rem;
+	font-weight: 500;
+	outline: none;
+}
+.session-drawer-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	touch-action: pan-y pinch-zoom;
+	padding-inline: env(safe-area-inset-left) 0;
+}
+.session-drawer-footer {
+	padding: 12px 8px calc(12px + env(safe-area-inset-bottom));
+	margin-inline: calc(16px + env(safe-area-inset-left)) 16px;
+	border-top: 1px solid var(--hairline);
+	color: var(--dim);
+	font-size: 0.75rem;
+}
+.session-drawer-footer > span {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+@media (min-width: 700px) {
+	.mobile-shell {
+		--lan-rail-top: 20px;
+		--lan-gutter: 24px;
+	}
+	.session-drawer {
+		box-shadow: var(--float-shadow);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.session-drawer,
+	.session-drawer::backdrop {
+		transition: none;
+	}
+}

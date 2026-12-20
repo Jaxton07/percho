@@ -7,25 +7,14 @@ import type { SwitchProps } from "../../ui/Switch";
 const mock = vi.hoisted(() => ({
 	modelPrefs: null as ModelPrefs | null,
 	switches: [] as SwitchProps[],
-	stateCalls: 0,
 	setModelHidden: vi.fn(),
 	setProviderModelsHidden: vi.fn(),
 	setModelsHidden: vi.fn(),
 }));
-vi.mock("react", async () => {
-	const actual = await vi.importActual<typeof import("react")>("react");
-	return {
-		...actual,
-		useState: (initial: unknown) => {
-			// 仅打开 ProviderRow 的第二个 state（模型列表）；其他 state 用真正的 SSR hooks。
-			const slot = mock.stateCalls++;
-			return actual.useState(slot === 1 ? true : initial);
-		},
-	};
-});
 vi.mock("../../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("../../../stores/settings", () => ({
-	useSettingsStore: (select: (s: unknown) => unknown) => select({ ...mock, testResults: {} }),
+	useSettingsStore: (select: (s: unknown) => unknown) =>
+		select({ ...mock, testResults: {}, setModelHidden: mock.setModelHidden }),
 }));
 vi.mock("../../../stores/provider-login", () => ({
 	useProviderLoginStore: (select: (s: unknown) => unknown) => select({ login: null }),
@@ -40,6 +29,7 @@ vi.mock("../../ui/Switch", async () => {
 	};
 });
 
+import { ModelVisibilityList } from "./ModelVisibilityList";
 import { ProviderRow } from "./ProviderRow";
 
 const provider: ProviderInfo = {
@@ -53,11 +43,17 @@ const provider: ProviderInfo = {
 	],
 };
 const base = (): ModelPrefs => ({ hiddenModels: {}, subagentModels: {} });
-function render(prefs: ModelPrefs, value = provider) {
+
+function renderRow(prefs: ModelPrefs, value = provider) {
 	mock.modelPrefs = prefs;
 	mock.switches = [];
-	mock.stateCalls = 0;
 	return renderToStaticMarkup(React.createElement(ProviderRow, { provider: value }));
+}
+
+function renderModelList(prefs: ModelPrefs, value = provider) {
+	mock.modelPrefs = prefs;
+	mock.switches = [];
+	return renderToStaticMarkup(React.createElement(ModelVisibilityList, { provider: value }));
 }
 
 beforeEach(() => {
@@ -74,30 +70,26 @@ function switchAt(index: number): SwitchProps {
 	return value;
 }
 
-describe("ProviderRow production switch wiring", () => {
-	it("默认全显，整源开关只发 provider/hidden，不枚举 IDs", () => {
-		const html = render(base());
-		expect(mock.switches.map((s) => s.checked)).toEqual([true, true, true]);
-		expect(html).toContain('aria-label="A"');
+describe("ProviderRow 整源开关", () => {
+	it("默认全显，整源开关只发 provider/hidden，不枚举 IDs；卡片不展开模型列表", () => {
+		const html = renderRow(base());
+		expect(mock.switches.map((s) => s.checked)).toEqual([true]);
+		expect(html).not.toContain('aria-label="A"');
 		switchAt(0).onCheckedChange(false);
 		expect(mock.setProviderModelsHidden).toHaveBeenCalledWith("p", true);
-		expect(mock.setModelsHidden).not.toHaveBeenCalled();
+		expect(mock.setModelHidden).not.toHaveBeenCalled();
 	});
 
-	it("隐藏源按白名单画单项，混合态点击仍全藏；单项发送原模型 ID", () => {
-		const html = render({ ...base(), hiddenProviders: ["p"], visibleModels: { p: ["a"] } });
-		expect(mock.switches.map((s) => s.checked)).toEqual([false, true, false]);
+	it("隐藏源按白名单画单项时整源为关闭，混合态点击仍全藏", () => {
+		const html = renderRow({ ...base(), hiddenProviders: ["p"], visibleModels: { p: ["a"] } });
+		expect(mock.switches.map((s) => s.checked)).toEqual([false]);
 		expect(html).toContain('aria-checked="mixed"');
 		switchAt(0).onCheckedChange(true);
 		expect(mock.setProviderModelsHidden).toHaveBeenCalledWith("p", true);
-		switchAt(2).onCheckedChange(true);
-		expect(mock.setModelHidden).toHaveBeenCalledWith("p", "b", false);
-		switchAt(1).onCheckedChange(false);
-		expect(mock.setModelHidden).toHaveBeenLastCalledWith("p", "a", true);
 	});
 
 	it("黑名单的混合态同样点击全藏", () => {
-		render({ ...base(), hiddenModels: { p: ["a"] } });
+		renderRow({ ...base(), hiddenModels: { p: ["a"] } });
 		expect(switchAt(0).indeterminate).toBe(true);
 		switchAt(0).onCheckedChange(true);
 		expect(mock.setProviderModelsHidden).toHaveBeenCalledWith("p", true);
@@ -108,7 +100,7 @@ describe("ProviderRow production switch wiring", () => {
 			{ ...base(), hiddenProviders: ["p"] },
 			{ ...base(), hiddenModels: { p: ["a", "b"] } },
 		]) {
-			render(prefs);
+			renderRow(prefs);
 			expect(switchAt(0).checked).toBe(false);
 			expect(switchAt(0).indeterminate).toBe(false);
 			switchAt(0).onCheckedChange(true);
@@ -118,24 +110,44 @@ describe("ProviderRow production switch wiring", () => {
 
 	it("白名单覆盖当前全部 ID 时源开关全显，目录增长后变混合且新项隐藏", () => {
 		const prefs = { ...base(), hiddenProviders: ["p"], visibleModels: { p: ["a", "b"] } };
-		render(prefs);
+		renderRow(prefs);
 		expect(switchAt(0).checked).toBe(true);
-		render(prefs, { ...provider, models: [...provider.models, { id: "new", name: "New" }] });
+		renderRow(prefs, { ...provider, models: [...provider.models, { id: "new", name: "New" }] });
 		expect(switchAt(0).indeterminate).toBe(true);
-		expect(switchAt(3).checked).toBe(false);
 	});
 
 	it("零目录（即使未配置）可设置默认策略，不禁用开关或改凭证", () => {
 		const zero = { ...provider, configured: false, models: [] };
-		render(base(), zero);
+		renderRow(base(), zero);
 		expect(mock.switches).toHaveLength(1);
 		expect(switchAt(0).disabled).not.toBe(true);
 		expect(switchAt(0).checked).toBe(true);
 		switchAt(0).onCheckedChange(false);
 		expect(mock.setProviderModelsHidden).toHaveBeenCalledWith("p", true);
-		render({ ...base(), hiddenProviders: ["p"] }, zero);
+		renderRow({ ...base(), hiddenProviders: ["p"] }, zero);
 		expect(switchAt(0).checked).toBe(false);
 		switchAt(0).onCheckedChange(true);
 		expect(mock.setProviderModelsHidden).toHaveBeenLastCalledWith("p", false);
+	});
+});
+
+describe("弹窗内模型可见性列表", () => {
+	it("逐模型切换，白名单/黑名单都按有效可见性显示并发送模型 ID", () => {
+		const html = renderModelList({
+			...base(),
+			hiddenProviders: ["p"],
+			visibleModels: { p: ["a"] },
+		});
+		expect(html).toContain('aria-label="A"');
+		expect(mock.switches.map((s) => s.checked)).toEqual([true, false]);
+		switchAt(1).onCheckedChange(true);
+		expect(mock.setModelHidden).toHaveBeenLastCalledWith("p", "b", false);
+		switchAt(0).onCheckedChange(false);
+		expect(mock.setModelHidden).toHaveBeenLastCalledWith("p", "a", true);
+	});
+
+	it("未配置但目录已有模型时也可预先选择；零目录不渲染列表", () => {
+		expect(renderModelList(base(), { ...provider, configured: false })).toContain('aria-label="A"');
+		expect(renderModelList(base(), { ...provider, models: [] })).toBe("");
 	});
 });

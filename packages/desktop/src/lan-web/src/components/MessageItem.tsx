@@ -1,6 +1,7 @@
-import { LAN_IMAGE_PLACEHOLDER, type UIMessage } from "@percho/shared";
+import { LAN_IMAGE_PLACEHOLDER, type SubagentRunUi, type UIMessage } from "@percho/shared";
+import type { ReactNode } from "react";
 import { type LanI18nKey, t } from "../i18n";
-import { ChevronRightIcon, ImageIcon } from "./icons";
+import { ImageIcon } from "./icons";
 import { Markdown } from "./Markdown";
 import { SubagentCard } from "./SubagentCard";
 import { ToolCard } from "./ToolCard";
@@ -24,14 +25,18 @@ function ImageTiles({ count }: { count: number }) {
 	);
 }
 
+/** Both in-progress and committed subagent rows go through this LAN-only renderer slot. */
+export type RenderSubagents = (runs: SubagentRunUi[]) => ReactNode;
+
+export function SubagentMessage({ runs, render }: { runs: SubagentRunUi[]; render?: RenderSubagents }) {
+	return <div className="m-assistant">{render ? render(runs) : <SubagentCard runs={runs} />}</div>;
+}
+
 function ThinkingBlock({ text }: { text: string }) {
 	if (!text) return null;
 	return (
 		<details className="msg-thinking drawer-details">
-			<summary>
-				Thinking
-				<ChevronRightIcon size={12} className="meta-caret" />
-			</summary>
+			<summary>{t("meta.thinking")}</summary>
 			<pre>{text}</pre>
 		</details>
 	);
@@ -53,7 +58,11 @@ function errorTitleKey(key: string): LanI18nKey {
 function CompactMessage({ message }: { message: Extract<UIMessage, { kind: "system" }> }) {
 	const compact = message.compact;
 	if (!compact) {
-		return <div className="m-sys rise-in">{message.mutex ? t("mutex.notice") : message.text}</div>;
+		return (
+			<div className="m-sys">
+				<span>{message.mutex ? t("mutex.notice") : message.text}</span>
+			</div>
+		);
 	}
 	const label =
 		compact.status === "running"
@@ -64,13 +73,14 @@ function CompactMessage({ message }: { message: Extract<UIMessage, { kind: "syst
 					? `${t("compact.failed")}${compact.errorMessage ? `：${compact.errorMessage}` : ""}`
 					: t("compact.done");
 	return (
-		<div className="m-sys rise-in">
-			<span>{label}</span>
-			{compact.summary && (
+		<div className="m-sys">
+			{compact.summary ? (
 				<details className="compact-summary">
-					<summary style={{ display: "inline" }}>·</summary>
-					<div style={{ fontSize: 12 }}>{compact.summary}</div>
+					<summary>{label}</summary>
+					<div>{compact.summary}</div>
 				</details>
+			) : (
+				<span>{label}</span>
 			)}
 		</div>
 	);
@@ -84,12 +94,14 @@ export function MessageItem({
 	enter = true,
 	streaming = false,
 	metaInGroup = false,
+	renderSubagents,
 }: {
 	message: UIMessage;
 	isDark: boolean;
 	enter?: boolean;
 	streaming?: boolean;
 	metaInGroup?: boolean;
+	renderSubagents?: RenderSubagents;
 }) {
 	const cls = enter ? " rise-in" : "";
 	switch (message.kind) {
@@ -136,11 +148,7 @@ export function MessageItem({
 				</div>
 			);
 		case "subagent":
-			return (
-				<div className={`m-assistant${cls}`}>
-					<SubagentCard runs={message.runs} />
-				</div>
-			);
+			return <SubagentMessage runs={message.runs} render={renderSubagents} />;
 	}
 }
 

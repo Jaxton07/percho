@@ -10,7 +10,9 @@ import { useSettingsStore } from "../../../stores/settings";
 import { Select } from "../../ui/Select";
 import { Tooltip } from "../../ui/Tooltip";
 import { ModelRowsEditor } from "./ModelRowsEditor";
+import { ModelVisibilityList } from "./ModelVisibilityList";
 import { EMPTY_MODEL_ROW, type ModelRow, modelsToRows, rowsToModelInputs, rowsValid } from "./model-rows";
+import { ProviderFormDialog } from "./ProviderFormDialog";
 import { createUpstreamModelsLoader, EMPTY_UPSTREAM_MODELS_STATE } from "./upstream-models-loader";
 
 const EMPTY_UPSTREAM_MODELS: UpstreamModelInfo[] = [];
@@ -48,21 +50,19 @@ function toInput(form: ProviderFormState): CustomProviderInput {
 const inputClass =
 	"w-full rounded-lg border border-border px-2.5 py-1.5 text-ui-12 outline-none focus:border-ink-faint disabled:cursor-not-allowed disabled:text-ink-faint";
 
-/** 自定义 provider 配置表单（添加/编辑共用）：id/baseUrl/api/模型列表/Key。根节点无外边距，由调用方控制间距 */
+/** 自定义 provider 配置表单内容（添加/编辑共用）：id/baseUrl/api/模型列表/Key。外层标题与边框由弹窗提供 */
 function ProviderConfigForm({
-	title,
 	initial,
 	lockId,
-	embedded,
+	visibilityProvider,
 	onSubmit,
 	onCancel,
 }: {
-	title: string;
 	initial: ProviderFormState;
 	/** 编辑模式锁定 ID：它是 models.json/auth.json/会话模型引用的主键，不可改 */
 	lockId?: boolean;
-	/** 嵌在 provider 卡片里展开：只画一条分隔线，不再套第二层边框 */
-	embedded?: boolean;
+	/** 编辑已有 provider 时在弹窗内展示模型可见性切换 */
+	visibilityProvider?: ProviderInfo;
 	onSubmit: (form: ProviderFormState) => Promise<void>;
 	onCancel: () => void;
 }) {
@@ -131,9 +131,8 @@ function ProviderConfigForm({
 	);
 
 	return (
-		<div className={embedded ? "mt-2 border-t border-border pt-2.5" : "rounded-xl border border-border p-3"}>
-			<h3 className="text-ui-13 font-medium text-ink">{title}</h3>
-			<div className="mt-2.5 grid grid-cols-2 gap-2">
+		<div>
+			<div className="grid grid-cols-2 gap-3">
 				{lockId ? (
 					<Tooltip label={t("settings.providers.customIdLocked")} className="w-full">
 						{idInput}
@@ -153,7 +152,7 @@ function ProviderConfigForm({
 					value={form.baseUrl}
 					onChange={set("baseUrl")}
 				/>
-				<p className="col-span-2 -mt-1 text-ui-10 leading-relaxed text-ink-faint">
+				<p className="col-span-2 text-ui-10 leading-relaxed text-ink-faint">
 					{normalizedBaseUrl
 						? t("settings.providers.upstreamBaseUrlFixed", { baseUrl: normalizedBaseUrl })
 						: t("settings.providers.customBaseUrlHint")}
@@ -171,7 +170,7 @@ function ProviderConfigForm({
 					onChange={set("apiKey")}
 				/>
 			</div>
-			<div className="mt-3 border-t border-border pt-2.5">
+			<div className="mt-4 border-t border-border pt-3">
 				<h4 className="text-ui-11 font-medium text-ink-dim">{t("settings.providers.modelsSection")}</h4>
 				<ModelRowsEditor
 					rows={form.models}
@@ -184,17 +183,18 @@ function ProviderConfigForm({
 					onFetch={() => void fetchUpstream()}
 				/>
 			</div>
-			<div className="mt-3 flex justify-end gap-2 border-t border-border pt-3">
+			{visibilityProvider && <ModelVisibilityList provider={visibilityProvider} />}
+			<div className="mt-4 flex justify-end gap-2.5 border-t border-border pt-4">
 				<button
 					type="button"
-					className="rounded-lg px-3 py-1.5 text-ui-12 text-ink-dim transition-colors hover:bg-hover"
+					className="rounded-lg px-3.5 py-2 text-ui-12 text-ink-dim transition-colors hover:bg-hover"
 					onClick={onCancel}
 				>
 					{t("common.cancel")}
 				</button>
 				<button
 					type="button"
-					className="rounded-lg bg-ink px-3 py-1.5 text-ui-12 font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
+					className="rounded-lg bg-ink px-3.5 py-2 text-ui-12 font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
 					onClick={() => void submit()}
 					disabled={submitting || !form.id.trim() || !form.baseUrl.trim() || !rowsValid(form.models)}
 				>
@@ -205,55 +205,31 @@ function ProviderConfigForm({
 	);
 }
 
-/** 添加自定义 provider：折叠按钮 + 展开表单（取消/保存后收起即重置） */
-export function CustomProviderForm() {
+/** 添加自定义 provider 弹窗 */
+export function CustomProviderForm({ onClose }: { onClose: () => void }) {
 	const t = useT();
 	const addCustom = useSettingsStore((s) => s.addCustom);
-	const [show, setShow] = useState(false);
-
-	if (!show) {
-		return (
-			<button
-				type="button"
-				className="mt-3 w-full rounded-lg border border-dashed border-border py-2 text-ui-13 text-ink-dim transition-colors hover:border-border-strong hover:bg-hover"
-				onClick={() => setShow(true)}
-			>
-				{t("settings.providers.addCustom")}
-			</button>
-		);
-	}
 
 	return (
-		<div className="mt-3">
+		<ProviderFormDialog title={t("settings.providers.customTitle")} onClose={onClose}>
 			<ProviderConfigForm
-				title={t("settings.providers.customTitle")}
 				initial={EMPTY_FORM}
 				onSubmit={async (form) => {
 					await addCustom(toInput(form));
-					setShow(false);
+					onClose();
 				}}
-				onCancel={() => setShow(false)}
+				onCancel={onClose}
 			/>
-		</div>
+		</ProviderFormDialog>
 	);
 }
 
-/** 编辑已添加的自定义 provider（ProviderRow 行内展开）：全字段可改，ID 锁定，Key 留空保持不变 */
-export function CustomProviderEditForm({
-	provider,
-	onDone,
-	embedded,
-}: {
-	provider: ProviderInfo;
-	onDone: () => void;
-	embedded?: boolean;
-}) {
-	const t = useT();
+/** 编辑已添加的自定义 provider 表单内容：全字段可改，ID 锁定，Key 留空保持不变 */
+export function CustomProviderEditForm({ provider, onDone }: { provider: ProviderInfo; onDone: () => void }) {
 	const updateCustom = useSettingsStore((s) => s.updateCustom);
 
 	return (
 		<ProviderConfigForm
-			title={t("settings.providers.editCustomTitle")}
 			initial={{
 				...EMPTY_FORM,
 				id: provider.id,
@@ -265,12 +241,28 @@ export function CustomProviderEditForm({
 				models: modelsToRows(provider.customModels ?? []),
 			}}
 			lockId
-			embedded={embedded}
+			visibilityProvider={provider}
 			onSubmit={async (form) => {
 				await updateCustom(toInput(form));
 				onDone();
 			}}
 			onCancel={onDone}
 		/>
+	);
+}
+
+/** 编辑自定义 provider 弹窗 */
+export function CustomProviderEditDialog({
+	provider,
+	onDone,
+}: {
+	provider: ProviderInfo;
+	onDone: () => void;
+}) {
+	const t = useT();
+	return (
+		<ProviderFormDialog title={t("settings.providers.editCustomTitle")} onClose={onDone}>
+			<CustomProviderEditForm provider={provider} onDone={onDone} />
+		</ProviderFormDialog>
 	);
 }

@@ -8,6 +8,7 @@ import { EmptyState } from "./components/chat/EmptyState";
 import { MessageList } from "./components/chat/MessageList";
 import { SubagentBackButton } from "./components/chat/SubagentBackButton";
 import { DiffSidebar } from "./components/diff/DiffSidebar";
+import { PendingActionsOverlay } from "./components/pending-actions/PendingActionsOverlay";
 import { RemoteAttentionBanner } from "./components/remote/RemoteAttentionBanner";
 import { ScheduledBackButton, ScheduledWorkspace } from "./components/scheduled/ScheduledWorkspace";
 import { DockSlot } from "./components/session/DockSlot";
@@ -174,6 +175,7 @@ export default function App() {
 								>
 									<main className="relative min-h-0 flex-1">
 										<RegionHost region={UI_REGIONS.CornerTopLeft} leading={<ScheduledBackButton />} />
+										<PendingActionsOverlay offsetBelowBackButton />
 									</main>
 									<DockSlot sessionId={scheduledDestination.sessionId} hideComposer />
 								</div>
@@ -196,6 +198,11 @@ export default function App() {
 										<main className="relative min-h-0 flex-1">
 											{showSessionIntro ? <EmptyState /> : <MessageList scheduledRun={scheduledRun} />}
 											<CornerStack key={activeSessionId} />
+											<PendingActionsOverlay
+												offsetBelowBackButton={Boolean(
+													scheduledDestination?.page === "chat" || hasParentRelation,
+												)}
+											/>
 											{/* 返回父会话入口与左上贡献共用定位容器。 */}
 											<RegionHost
 												region={UI_REGIONS.CornerTopLeft}

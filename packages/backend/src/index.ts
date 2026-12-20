@@ -8,6 +8,11 @@ export {
 } from "./json-store";
 export { LanConfigService } from "./lan/config";
 export {
+	isLocalNavigationSession,
+	type LocalLanNavigationSource,
+	type LocalLanNavigationTarget,
+} from "./lan/navigation";
+export {
 	applyEvent as applyLanEvent,
 	applyPermissionRequest as applyLanPermissionRequest,
 	applyPermissionResolved as applyLanPermissionResolved,

@@ -44,6 +44,7 @@ import type {
 	ExtensionEditorTextEvent,
 	ExtensionNotifyEvent,
 	ImageInput,
+	LanPromptDisposition,
 	LoadedResources,
 	LoginEventPayload,
 	McpConfigListResult,
@@ -105,6 +106,8 @@ import { SCHEDULE_SKILL } from "./agent-docs";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
 import { isGitUnavailableError } from "./git";
+import { LanSubagentSource } from "./lan/subagent-source";
+import { LanWriteDenied } from "./lan/submissions";
 import { createLogger } from "./log";
 import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
 import { McpRuntimeStore } from "./mcp/runtime-store";
@@ -325,6 +328,7 @@ export interface PiBackendOptions {
  * - settings/quota.ts     opencode-go 套餐额度（TTL 缓存 + 官方 API）
  */
 type WakeDirectory = { cwd: string; dev: bigint; ino: bigint };
+type LanCreation = { verify: () => Promise<void>; check: () => void; record: (id: string) => void };
 
 type AutomaticChannelRun = {
 	state?: TaskRunState;
@@ -1609,13 +1613,14 @@ export class PiBackend {
 	private modelRuntime: ModelRuntime | undefined;
 	private modelPromise: Promise<ModelRuntime> | undefined;
 	/** 设置页（provider/模型/凭证配置）服务 */
-	readonly settings = new SettingsService(() => this.getModelRuntime());
+	readonly settings = new SettingsService(() => this.getModelRuntime(), this.modelPrefs);
 	/** opencode-go 套餐额度（TTL 缓存；无 key 返回 null） */
 	private readonly quota = makeQuotaService(() => this.getModelRuntime());
 	/** provider 交互登录服务（OAuth + api_key 交互，如 Google Vertex），事件经 onLoginEvent 分发 */
 	readonly login = new LoginService({
 		getRuntime: () => this.getModelRuntime(),
 		send: (payload) => this.loginEmitter.emit(payload),
+		modelPrefs: this.modelPrefs,
 	});
 	/** 项目资源两阶段加载 + 信任决策 */
 	private readonly projectLoader: ProjectResourceLoader;
@@ -2039,6 +2044,39 @@ export class PiBackend {
 	private hasActiveSubagents(entry: RegisteredSession): boolean {
 		return this.subagentGroups.get(entry.modeRef)?.hasActive() ?? false;
 	}
+	/** LAN inspection borrows the running child without registering a desktop view or subscribing to IPC. */
+	readonly lanSubagentSource = new LanSubagentSource({
+		root: () => subagentSessionsRoot(),
+		liveParent: (meta) => {
+			const entry = this.registry.get(meta.sessionId);
+			if (!entry) return undefined;
+			if (
+				entry.readOnly ||
+				!entry.session.sessionFile ||
+				!meta.sessionFile ||
+				this.fileOperations.key(entry.session.sessionFile) !== this.fileOperations.key(meta.sessionFile)
+			)
+				return [];
+			return this.subagentGroups.get(entry.modeRef)?.snapshot(entry.session) ?? [];
+		},
+		liveChild: (id) => {
+			const handle = this.runningSubagents.get(id);
+			const source = handle?.getSource?.();
+			if (!source) return undefined;
+			const live = this.liveTranscripts.get(id) ?? new LiveTranscript();
+			return {
+				parentSessionId: handle?.parentSessionId,
+				source,
+				sequence: live.sequence,
+				snapshot: () =>
+					live.snapshot(source.sessionManager.getBranch(), {
+						streaming: source.isStreaming,
+						compacting: source.isCompacting,
+						ownerSessionId: id,
+					}),
+			};
+		},
+	});
 	private viewedSubagentId: string | undefined;
 
 	setViewedSubagent(sessionId?: string): void {
@@ -2377,6 +2415,7 @@ export class PiBackend {
 	private async createSessionOnce(
 		options: CreateSessionOptions,
 		creation?: ScheduledCreation,
+		lanCreation?: LanCreation,
 	): Promise<SessionMeta> {
 		const requested = options.cwd || this.options.defaultCwd || process.cwd();
 		await this.assertDailyAllowed(requested);
@@ -2421,6 +2460,7 @@ export class PiBackend {
 			undefined,
 			async (deps) => {
 				const { settingsManager, resourceLoader } = await deps.load();
+				await lanCreation?.verify();
 				return createAgentSession({
 					cwd,
 					modelRuntime: runtime,
@@ -2443,6 +2483,7 @@ export class PiBackend {
 			channelRoot,
 			undefined,
 			creation,
+			lanCreation,
 		);
 		if (channelRoot) {
 			try {
@@ -2464,7 +2505,12 @@ export class PiBackend {
 	 *   （短路在资源加载/扩展构造之前，重复 open 不再重复 subscribe/trace）；
 	 * - 失败（含构造失败）必清 in-flight key → 可重试。
 	 */
-	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
+	async openSession(
+		filePath: string,
+		background = false,
+		directory?: WakeDirectory,
+		checkAdmission?: () => void,
+	): Promise<SessionMeta> {
 		const target = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
 		const source = this.fileOperations.key(target);
 		// Child ownership follows the source, but a spelled child path must never escape its root.
@@ -2479,7 +2525,8 @@ export class PiBackend {
 				this.fileOperations.run([key], "open", async () => {
 					await this.assertSessionDailyAllowed(key, subagent);
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key, source, background, directory, subagent);
+					checkAdmission?.();
+					return this.openSessionOnce(key, source, background, directory, subagent, checkAdmission);
 				}),
 			),
 		).catch(async (error: unknown) => {
@@ -2510,6 +2557,7 @@ export class PiBackend {
 		background: boolean,
 		directory: WakeDirectory | undefined,
 		subagent: boolean,
+		checkAdmission?: () => void,
 	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
 		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
@@ -2531,7 +2579,8 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath, source, background, directory, subagent);
+				checkAdmission?.();
+				return this.openSessionOnce(filePath, source, background, directory, subagent, checkAdmission);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
@@ -2599,7 +2648,7 @@ export class PiBackend {
 				});
 			},
 			channelRoot,
-			{ id: sessionManager.getSessionId(), file: filePath, background, directory },
+			{ id: sessionManager.getSessionId(), file: filePath, background, directory, checkAdmission },
 		);
 		if (channelRoot) {
 			try {
@@ -2713,13 +2762,22 @@ export class PiBackend {
 			load: () => Promise<{ settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader }>;
 		}) => Promise<CreateAgentSessionResult>,
 		channelRoot?: string,
-		identity?: { id: string; file: string; background?: boolean; directory?: WakeDirectory },
+		identity?: {
+			id: string;
+			file: string;
+			background?: boolean;
+			directory?: WakeDirectory;
+			checkAdmission?: () => void;
+		},
 		creation?: ScheduledCreation,
+		lanCreation?: LanCreation,
 	): Promise<AgentSession> {
 		this.assertRunning();
 		const directory = identity?.background ? this.checkWakeDirectory(cwd, identity.directory) : undefined;
 		const checkBackgroundProject = () => {
 			creation?.checkProject();
+			lanCreation?.check();
+			identity?.checkAdmission?.();
 			if (!directory) return;
 			this.checkWakeDirectory(cwd, directory);
 			if (this.trustStore.get(cwd) === false || this.trustStore.get(channelRoot ?? cwd) === false)
@@ -2755,7 +2813,7 @@ export class PiBackend {
 				const endResources = measureSessionSwitch("resourceLoad");
 				checkBackgroundProject();
 				loaded ??= await this.projectLoader.load(cwd, {
-					askTrust: identity?.background || creation ? false : undefined,
+					askTrust: identity?.background || creation || lanCreation ? false : undefined,
 					confirm: confirmBridge,
 					modeRef,
 					mcpObserver: mcpOwner.observer,
@@ -2833,6 +2891,7 @@ export class PiBackend {
 					throw new Error(`Session already registered: ${session.sessionId}`);
 				const register = () => {
 					this.assertRunning();
+					checkBackgroundProject();
 					this.registry.add({
 						session,
 						modelFallbackMessage,
@@ -2844,6 +2903,7 @@ export class PiBackend {
 						readOnly: readOnly || undefined,
 					});
 					registered = true;
+					lanCreation?.record(session.sessionId);
 					this.media.openOwner(session.sessionId, modeRef);
 				};
 				if (readOnly) register();
@@ -3519,6 +3579,118 @@ export class PiBackend {
 		images?: ImageInput[],
 		document?: ComposerDocument,
 	): Promise<void> {
+		await this.dispatchPrompt(sessionId, text, images, document);
+	}
+
+	submitLanPrompt(sessionId: string, text: string, assertAllowed: () => void): Promise<LanPromptDisposition> {
+		return this.dispatchPrompt(sessionId, text, undefined, undefined, { check: assertAllowed });
+	}
+
+	private async assertLanProjectTrust(cwd: string): Promise<void> {
+		const decision = this.trustStore.get(cwd);
+		if (
+			decision === false ||
+			(decision !== true &&
+				this.options.projectTrust !== false &&
+				!(await resolveProjectTrust({
+					cwd,
+					trustStore: this.trustStore,
+					defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+						projectTrusted: false,
+					}).getDefaultProjectTrust(),
+				})))
+		)
+			throw new LanWriteDenied(403, "project trust required");
+	}
+
+	async firstLanPrompt(
+		options: CreateSessionOptions,
+		text: string,
+		allocated: string | undefined,
+		record: (id: string) => void,
+		checkTarget: () => Promise<void>,
+		assertAllowed: () => void,
+		seed: (id: string) => Promise<void>,
+	): Promise<{ sessionId: string; disposition: LanPromptDisposition }> {
+		const cwd = await validateProjectDirectory(options.cwd);
+		if (cwd !== options.cwd) throw new LanWriteDenied(403, "project directory changed");
+		const dir = this.checkWakeDirectory(cwd);
+		const check = () => {
+			assertAllowed();
+			this.checkWakeDirectory(cwd, dir);
+			if (this.projectDeletion?.isDeleting(cwd)) throw new LanWriteDenied(404, "project not found");
+			if (this.trustStore.get(cwd) === false) throw new LanWriteDenied(403, "project trust required");
+		};
+		const verify = async () => {
+			await this.assertLanProjectTrust(cwd);
+			await checkTarget();
+			check();
+		};
+		await verify();
+		const sessionId =
+			allocated ??
+			(await this.trackCreation(() => this.createSessionOnce(options, undefined, { verify, check, record })))
+				.sessionId;
+		const entry = this.requireWritable(sessionId);
+		if (entry.cwd !== cwd) throw new LanWriteDenied(409, "project directory changed");
+		const file = entry.session.sessionFile;
+		if (file) await (await this.archives()).assertOpen(file, sessionId);
+		await seed(sessionId);
+		const disposition = await this.dispatchPrompt(sessionId, text, undefined, undefined, { check, verify });
+		return { sessionId, disposition };
+	}
+
+	/** Background history continuation binds admission to the same catalog record and physical directory. */
+	async resumeLanPrompt(
+		meta: SessionMeta,
+		text: string,
+		assertAllowed: () => void,
+		seed: (id: string) => Promise<void>,
+	): Promise<LanPromptDisposition> {
+		if (!meta.sessionFile || meta.readOnly || meta.archivedAt)
+			throw new LanWriteDenied(404, "session not found");
+		const cwd = await validateProjectDirectory(meta.cwd);
+		if (cwd !== meta.cwd) throw new LanWriteDenied(403, "project directory changed");
+		const dir = this.checkWakeDirectory(cwd);
+		const file = this.options.localSessionPaths?.resolveFile(meta.sessionFile) ?? meta.sessionFile;
+		const source = this.fileOperations.key(file);
+		const initial = statSync(source, { bigint: true });
+		const checkAdmission = () => {
+			assertAllowed();
+			this.checkWakeDirectory(cwd, dir);
+			if (this.trustStore.get(cwd) === false) throw new LanWriteDenied(403, "project trust required");
+			if (this.fileOperations.key(file) !== source) throw new LanWriteDenied(409, "session source changed");
+			const current = statSync(source, { bigint: true });
+			if (!current.isFile() || current.dev !== initial.dev || current.ino !== initial.ino)
+				throw new LanWriteDenied(409, "session source changed");
+		};
+		const confirmSource = async () => {
+			const [verified] = await this.getSessionCatalog().verify([
+				{ sessionId: meta.sessionId, sessionFile: file },
+			]);
+			if (verified?.status !== "present" || verified.meta?.cwd !== cwd || verified.meta.readOnly)
+				throw new LanWriteDenied(404, "session not found");
+			await (await this.archives()).assertOpen(file);
+			await this.assertLanProjectTrust(cwd);
+			checkAdmission();
+		};
+		await confirmSource();
+		const opened = await this.openSession(file, true, dir, checkAdmission);
+		if (opened.sessionId !== meta.sessionId) throw new LanWriteDenied(409, "session source changed");
+		await seed(meta.sessionId);
+		return this.dispatchPrompt(meta.sessionId, text, undefined, undefined, {
+			check: checkAdmission,
+			verify: confirmSource,
+		});
+	}
+
+	private async dispatchPrompt(
+		sessionId: string,
+		text: string,
+		images?: ImageInput[],
+		document?: ComposerDocument,
+		guard?: { check: () => void; verify?: () => Promise<void> },
+	): Promise<LanPromptDisposition> {
 		const entry = this.requireWritable(sessionId);
 		this.options.localSessionPaths?.assertCwd(entry.cwd);
 		if (this.options.validateWorkspace) {
@@ -3537,10 +3709,16 @@ export class PiBackend {
 		// ack 之后 run 期错误不再回传（走事件流呈现），then 的 reject 在已 resolve 后为 no-op。
 		// 1.0.4 契约：disposition ∈ "handled" | "queued" | "started"，三者都是「已受理」→ 全部 resolve；
 		// **被拒时 SDK 不再回调**（0.84.3 的 preflightResult(false) 已删），真实错误只经下面的 reject 回传。
-		// 三种 disposition 不往 IPC 传：渲染端的「已排队」区分靠 queue_update 事件，传个无人消费的值只是死契约。
-		const dispatch = (acceptedText = text) =>
-			new Promise<void>((resolve, reject) => {
-				this.assertRunning();
+		const checkAdmission = () => {
+			guard?.check();
+			if (this.requireWritable(sessionId) !== entry) throw new Error("Session changed before sending");
+			if (guard && this.trustStore.get(entry.cwd) === false)
+				throw new LanWriteDenied(403, "project trust required");
+		};
+		const dispatch = async (acceptedText = text) => {
+			if (guard?.verify) await guard.verify();
+			checkAdmission();
+			return new Promise<LanPromptDisposition>((resolve, reject) => {
 				let accepted = false;
 				entry.session
 					.prompt(acceptedText, {
@@ -3549,6 +3727,7 @@ export class PiBackend {
 						// 运行中发送走 followUp 排队（agent 完成后自动投递；steer 打断暂不支持）
 						// SDK 要求 streaming 时必传 streamingBehavior，否则抛错
 						streamingBehavior: "followUp",
+						assertHostAdmission: guard && checkAdmission,
 						images: images?.map((image) => ({
 							type: "image" as const,
 							data: image.data,
@@ -3558,28 +3737,31 @@ export class PiBackend {
 							switch (disposition) {
 								case "handled": // 命令完成，不是恢复自动协作的新任务
 									accepted = true;
-									resolve();
+									resolve(disposition);
 									break;
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
 									accepted = true;
-									void this.resumeAutomaticDelivery(entry).then(resolve, reject);
+									void this.resumeAutomaticDelivery(entry).then(() => resolve(disposition), reject);
 							}
 						},
 					})
 					.then(
 						() => {
-							if (!accepted) resolve();
+							if (!accepted) {
+								if (guard) reject(new LanWriteDenied(409, "prompt not admitted"));
+								else resolve("handled");
+							}
 						},
 						(err) => {
 							if (!accepted) reject(err);
 						},
 					);
 			});
+		};
 		const bridge = entry.session.resourceLoader && composerInputBridge(entry.session.resourceLoader);
 		if (document && !bridge) throw new Error("Composer input adapter unavailable");
-		if (bridge) await bridge.accept(entry.session.resourceLoader, document, dispatch);
-		else await dispatch();
+		return bridge ? bridge.accept(entry.session.resourceLoader, document, dispatch) : dispatch();
 	}
 
 	/** SDK 补丁公开入口：目标核验/同步占位/持久化排除失败响应均由会话层完成。 */

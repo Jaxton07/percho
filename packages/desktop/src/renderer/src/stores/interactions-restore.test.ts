@@ -14,7 +14,7 @@ const dialog = (id: string): ExtensionDialogRequest => ({
 	questions: [{ header: "认证", question: "用哪种？", options: [{ label: "A" }, { label: "B" }] }],
 	requestedAt: 0,
 });
-const permission = { id: "p1", sessionId: "s1" } as PermissionRequest;
+const permission = { id: "p1", sessionId: "s1", requestedAt: 1234 } as PermissionRequest;
 const dialogIds = () => useTranscriptStore.getState().bySession.s1?.pendingDialogs.map((d) => d.id);
 
 beforeEach(() => {
@@ -31,7 +31,9 @@ it("页面重载后补回仍在等待的提问、权限与信任请求", async (
 	});
 	await restoreLocalInteractions();
 	expect(dialogIds()).toEqual(["d1", "d2"]);
-	expect(useTranscriptStore.getState().bySession.s1?.pendingPermissions.map((p) => p.id)).toEqual(["p1"]);
+	expect(useTranscriptStore.getState().bySession.s1?.pendingPermissions).toEqual([
+		expect.objectContaining({ id: "p1", requestedAt: 1234 }),
+	]);
 	expect(useInteractionStore.getState().trustRequests.map((t) => t.id)).toEqual(["t1"]);
 });
 

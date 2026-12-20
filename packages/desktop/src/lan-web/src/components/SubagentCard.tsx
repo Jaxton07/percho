@@ -1,54 +1,71 @@
-import type { SubagentRunUi } from "@percho/shared";
-import { t } from "../i18n";
+import { isActiveSubagent, type LanSubagentReference, type SubagentRunUi } from "@percho/shared";
+import { SubagentAvatar } from "../../../renderer/src/components/chat/subagent-avatar/SubagentAvatar";
+import { subagentCopy, subagentStatus } from "./subagent-copy";
+import "./subagents.css";
 
-/** 子代理卡（props 版移植；lan-web 不打开子会话 —— 历史会话本就只读列表）。
- *  UX v2：白卡+柔影容器，行间 0.5px hairline，状态以圆点着色表达。 */
-export function SubagentCard({ runs }: { runs: SubagentRunUi[] }) {
+export function subagentTitle(run: SubagentRunUi, index: number): string {
+	if (run.shortId) return run.title ? `${run.shortId} · ${run.title}` : run.shortId;
+	return run.title || `${subagentCopy.worker} ${run.index ?? index + 1}`;
+}
+
+export function SubagentCard({
+	runs,
+	references,
+	pending,
+	onOpen,
+}: {
+	runs: SubagentRunUi[];
+	references?: ReadonlyMap<string, LanSubagentReference>;
+	pending?: string;
+	onOpen?: (reference: LanSubagentReference, title: string, trigger: HTMLButtonElement) => void;
+}) {
 	return (
-		<div className="agent-box">
-			{runs.map((run) => {
-				const state = (
-					{
-						running: "run",
-						waiting: "",
-						retrying: "run",
-						starting: "run",
-						cancelling: "run",
-						interrupted: "bad",
-						queued: "",
-						aborted: "",
-						error: "bad",
-						done: "ok",
-					} as const
-				)[run.status];
-				const statusLabel = t(
-					(
-						{
-							running: "subagent.running",
-							waiting: "subagent.waiting",
-							retrying: "subagent.retrying",
-							starting: "subagent.starting",
-							cancelling: "subagent.cancelling",
-							interrupted: "subagent.interrupted",
-							queued: "subagent.queued",
-							aborted: "subagent.aborted",
-							error: "subagent.failed",
-							done: "subagent.done",
-						} as const
-					)[run.status],
-				);
-				return (
-					<div key={run.key} className="agent-row">
-						<span
-							role="img"
-							aria-label={statusLabel}
-							className={`pulse-dot sm ${state === "run" ? "violet" : state === "bad" ? "bad" : ""}`}
-						/>
-						<span className={`agent-name${run.title ? " has-title" : ""}`}>
-							{run.title ||
-								`${run.agent.charAt(0).toUpperCase() + run.agent.slice(1)}${run.index != null ? ` #${run.index}` : ""}`}
+		<div className="lan-subagent-rows">
+			{runs.map((run, index) => {
+				const title = subagentTitle(run, index);
+				const active = isActiveSubagent(run.status === "error" ? "failed" : run.status);
+				const status = subagentStatus(run.status);
+				const reference = run.shortId ? references?.get(run.shortId) : undefined;
+				const content = (
+					<>
+						<SubagentAvatar identity={run.shortId ?? run.key} status={run.status} />
+						<span className="lan-subagent-title" title={title}>
+							{title}
 						</span>
-						{run.task && <span className="agent-task">{run.task}</span>}
+						<span className="lan-subagent-slot">
+							<span
+								className="lan-subagent-cap"
+								data-state={run.status}
+								data-active={active || undefined}
+								role="img"
+								aria-label={status}
+							>
+								{active && (
+									<span className="lan-subagent-dots" aria-hidden="true">
+										<i />
+										<i />
+										<i />
+									</span>
+								)}
+							</span>
+						</span>
+					</>
+				);
+				return reference && onOpen ? (
+					<button
+						type="button"
+						key={run.key}
+						className="lan-subagent-row"
+						data-lan-subagent={reference.shortId}
+						aria-label={`${title} · ${status}`}
+						aria-busy={pending === reference.ref || undefined}
+						onClick={(event) => onOpen(reference, title, event.currentTarget)}
+					>
+						{content}
+					</button>
+				) : (
+					<div key={run.key} className="lan-subagent-row">
+						{content}
 					</div>
 				);
 			})}

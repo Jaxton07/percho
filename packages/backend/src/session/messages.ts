@@ -195,6 +195,10 @@ export function resolveForkEntryId(
  * 分支语义与 getBranch() 一致：只保留当前分支上的消息。
  */
 export function readSessionMessagesFromContent(content: string): SessionMessage[] {
+	return toBranchSessionMessages(readSessionBranchFromContent(content));
+}
+
+export function readSessionBranchFromContent(content: string): SessionEntry[] {
 	const entries = parseSessionEntries(content);
 	// 当前分支：从最后一条 entry（leaf）沿 parentId 回溯
 	const byId = new Map<string, (typeof entries)[number]>();
@@ -204,10 +208,11 @@ export function readSessionMessagesFromContent(content: string): SessionMessage[
 	const branch: SessionEntry[] = [];
 	let cursor = entries.length > 0 ? entries[entries.length - 1] : null;
 	while (cursor && cursor.type !== "session") {
-		branch.unshift(cursor);
+		branch.push(cursor);
+		byId.delete(cursor.id);
 		cursor = cursor.parentId ? (byId.get(cursor.parentId) ?? null) : null;
 	}
-	return toBranchSessionMessages(branch);
+	return branch.reverse();
 }
 
 /**

@@ -15,6 +15,7 @@ export * from "./extension-dialog";
 export * from "./ipc";
 export * from "./ipc-channels";
 export * from "./lan";
+export * from "./lan-navigation";
 export * from "./marquee-motion";
 export * from "./mcp";
 export * from "./mcp-runtime";

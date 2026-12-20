@@ -1,0 +1,34 @@
+.mobile-menu.mobile-new-session {
+	left: auto;
+	right: calc(env(safe-area-inset-right) + var(--lan-gutter));
+}
+.mobile-empty.lan-draft-empty {
+	min-height: 0;
+	overflow: hidden;
+	padding-bottom: 0;
+}
+.lan-new-draft::before {
+	content: none;
+}
+.lan-project-picker {
+	display: flex;
+	justify-content: center;
+	margin-bottom: 8px;
+}
+.lan-project-picker select {
+	box-sizing: border-box;
+	max-width: 100%;
+	min-height: 44px;
+	padding: 0 12px;
+	border: 1px solid var(--hairline);
+	border-radius: 14px;
+	color: var(--ink-2);
+	background: var(--surface-2);
+	font: inherit;
+	font-size: 1rem;
+}
+.lan-project-picker select:focus {
+	outline: none;
+	color: var(--ink);
+	background: var(--surface);
+}

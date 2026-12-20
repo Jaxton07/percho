@@ -420,10 +420,8 @@ function createSettingsStore(environment: EnvironmentRef) {
 				.catch(() => {});
 		};
 		const loadModelsData = async (mode: "local" | "mutation"): Promise<void> => {
-			void readPrefs().catch((error) =>
-				pushToast("warning", "toast.modelPrefsLoadFailed", errorMessage(error)),
-			);
 			await Promise.all([
+				readPrefs().catch((error) => pushToast("warning", "toast.modelPrefsLoadFailed", errorMessage(error))),
 				mode === "mutation" ? coordinator.refreshAfterMutation() : coordinator.refreshLocal(),
 				loadSubagents(),
 			]);

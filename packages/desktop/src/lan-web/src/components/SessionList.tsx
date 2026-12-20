@@ -1,136 +1,200 @@
-import type { LanSessionBrief } from "@percho/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { t } from "../i18n";
+import type { LanNavigationProject, LanNavigationSession } from "@percho/shared";
+import { useEffect, useId } from "react";
+import {
+	loadLanGroup,
+	useLanGroupToggle,
+	useLanProjects,
+	useLanSessionProject,
+	useNavigation,
+} from "../lan-navigation";
+import { lanProjectName, navText } from "../navigation-i18n";
 import { useLanStore } from "../store";
-import { ChevronRightIcon, ShieldIcon } from "./icons";
+import "./session-navigation.css";
 
-/** 会话列表页：所有会话可点进聊天页（活跃会话走快照种子；历史会话按需拉 transcript，
- *  输入区在会话未打开/只读时显示提示）。
- *  UX v2：分区 label（正在运行/历史·只读）+ 去边框卡（左 3px 状态竖条：工作中=紫渐变流动，
- *  空闲=绿 55%，历史=透明底+hairline）+ chip 徽章行。 */
-export function SessionList() {
-	const list = useLanStore((s) => s.list);
-	const views = useLanStore((s) => s.views);
-	const perms = useLanStore((s) => s.pendingPerms);
-	const select = useLanStore((s) => s.select);
-	const token = useLanStore((s) => s.token);
-	const [cursor, setCursor] = useState<string>();
-	const [loading, setLoading] = useState(false);
-	const [error, setError] = useState(false);
-	const generation = useRef(0);
-	const loadPage = useCallback(
-		async (next?: string) => {
-			const current = ++generation.current;
-			setLoading(true);
-			try {
-				const params = new URLSearchParams({ t: token });
-				if (next) params.set("cursor", next);
-				const response = await fetch(`/api/sessions?${params}`, { cache: "no-store" });
-				if (!response.ok) throw new Error("catalog unavailable");
-				const page = (await response.json()) as { list: LanSessionBrief[]; nextCursor?: string };
-				if (generation.current !== current) return;
-				useLanStore.setState((state) => ({
-					list: next
-						? [
-								...state.list,
-								...page.list.filter((item) => !state.list.some((old) => old.sessionId === item.sessionId)),
-							]
-						: page.list,
-				}));
-				setCursor(page.nextCursor);
-				setError(false);
-			} catch {
-				if (generation.current === current) setError(true);
-			} finally {
-				if (generation.current === current) setLoading(false);
-			}
-		},
-		[token],
+type Select = (id: string) => void;
+
+export function SessionList({ onSelect }: { onSelect: Select }) {
+	const { projects, loaded, loading, error, reload } = useLanProjects();
+	const selected = useLanStore((s) => s.selected);
+	const initialGroup = useNavigation((s) => s.initialGroup);
+	const { projectId: selectedProject, error: selectedProjectError } = useLanSessionProject(
+		initialGroup === undefined ? selected : null,
 	);
 	useEffect(() => {
-		setCursor(undefined);
-		void loadPage();
-		return () => {
-			generation.current++;
-		};
-	}, [loadPage]);
-	const sorted = [...list].sort((a, b) => Number(b.active) - Number(a.active) || b.modifiedAt - a.modifiedAt);
-	const activeItems = sorted.filter((item) => views[item.sessionId]);
-	const historyItems = sorted.filter((item) => !views[item.sessionId]);
-
-	const renderCard = (item: (typeof sorted)[number]) => {
-		const view = views[item.sessionId];
-		const pendingPerm = (perms[item.sessionId]?.length ?? 0) > 0 || Boolean(view?.pendingPermission);
-		const state = view ? (view.agentActive ? "live" : "idle") : "history";
-		return (
-			<button
-				key={item.sessionId}
-				type="button"
-				className={`s-card ${state}`}
-				onClick={() => select(item.sessionId)}
-			>
-				{state !== "history" && <span className="rail" />}
-				<div className="s-row1">
-					<span className={`pulse-dot${state === "live" ? " violet" : " still"}`} />
-					<span className="s-name">{item.name}</span>
-					<ChevronRightIcon size={16} className="s-chevron" />
-				</div>
-				<div className="s-cwd">{item.cwd}</div>
-				<div className="s-badges">
-					{view ? (
-						<>
-							<span className={`chip${view.agentActive ? " live" : " idle"}`}>
-								<span className="mini-dot" />
-								{view.agentActive ? t("status.working") : t("status.idle")}
-							</span>
-							{view.compacting && <span className="chip">{t("status.compacting")}</span>}
-							{pendingPerm && (
-								<span className="chip perm">
-									<ShieldIcon size={11} />
-									{t("perm.title")}
-								</span>
-							)}
-						</>
-					) : (
-						<span className="chip">{t("list.readonly")}</span>
-					)}
-				</div>
-			</button>
-		);
-	};
-
+		if (!loaded || initialGroup !== undefined || (selectedProject === undefined && !selectedProjectError))
+			return;
+		useNavigation.setState({
+			initialGroup: selectedProject ?? projects.find(({ kind }) => kind === "daily")?.id ?? null,
+		});
+	}, [initialGroup, loaded, projects, selectedProject, selectedProjectError]);
+	const hasProjects = projects.some(({ kind }) => kind === "project");
 	return (
-		<div className="list-scroll">
-			{list.length === 0 && <div className="empty">{t("list.empty")}</div>}
-			{activeItems.length > 0 && (
-				<>
-					<div className="section-label">
-						{t("list.sectionActive")}
-						<span className="n">· {activeItems.length}</span>
-					</div>
-					{activeItems.map(renderCard)}
-				</>
+		<nav className="lan-navigation" aria-label={navText("projects")}>
+			{error && <DirectoryError retry={reload} />}
+			{!error && (!loaded || loading) && (
+				<p className="lan-nav-status" role="status">
+					{navText("loading")}
+				</p>
 			)}
-			{historyItems.length > 0 && (
-				<>
-					<div className="section-label">
-						{t("list.sectionHistory")}
-						<span className="n">· {historyItems.length}</span>
-					</div>
-					{historyItems.map(renderCard)}
-				</>
+			{projects
+				.filter(({ kind }) => kind === "daily")
+				.map((project) => (
+					<Group
+						key={project.id}
+						project={project}
+						defaultOpen={initialGroup === project.id}
+						onSelect={onSelect}
+					/>
+				))}
+			{hasProjects && <h3 className="lan-nav-heading">{navText("projects")}</h3>}
+			{projects
+				.filter(({ kind }) => kind === "project")
+				.map((project) => (
+					<Group
+						key={project.id}
+						project={project}
+						defaultOpen={initialGroup === project.id}
+						onSelect={onSelect}
+					/>
+				))}
+			{loaded && !loading && !error && !projects.length && (
+				<p className="lan-nav-status">{navText("empty")}</p>
 			)}
-			{(cursor || error) && (
-				<button type="button" disabled={loading} onClick={() => void loadPage(error ? undefined : cursor)}>
-					{error
-						? navigator.language.startsWith("zh")
-							? "刷新列表"
-							: "Refresh list"
-						: navigator.language.startsWith("zh")
-							? "加载更多"
-							: "Load more"}
-				</button>
-			)}
+		</nav>
+	);
+}
+
+function DirectoryError({ retry }: { retry: () => void }) {
+	return (
+		<div className="lan-nav-error">
+			<span role="status">{navText("unavailable")}</span>
+			<button type="button" onClick={retry}>
+				{navText("retry")}
+			</button>
 		</div>
+	);
+}
+
+function Group({
+	project,
+	defaultOpen,
+	onSelect,
+}: {
+	project: LanNavigationProject;
+	defaultOpen: boolean;
+	onSelect: Select;
+}) {
+	const id = useId();
+	const group = useNavigation((s) => s.groups[project.id]);
+	const open = useNavigation((s) => s.folds[project.id]) ?? defaultOpen;
+	const toggle = useLanGroupToggle(project.id, open);
+	useEffect(() => {
+		if (open) void loadLanGroup(project.id);
+	}, [open, project.id]);
+	return (
+		<section>
+			<button
+				type="button"
+				className="lan-nav-folder"
+				aria-expanded={open}
+				aria-controls={id}
+				onClick={toggle}
+			>
+				<FolderIcon open={open} daily={project.kind === "daily"} />
+				<span className="lan-nav-title">{lanProjectName(project)}</span>
+			</button>
+			<div id={id} className="lan-nav-group" hidden={!open}>
+				{group?.sessions?.map((session) => (
+					<SessionRow key={session.sessionId} session={session} onSelect={onSelect} />
+				))}
+				{(!group || group.loading) && (
+					<p className="lan-nav-status" role="status">
+						{navText("loading")}
+					</p>
+				)}
+				{group?.failure && (
+					<DirectoryError
+						retry={() =>
+							void loadLanGroup(project.id, group.failure?.status === 409 ? undefined : group.failure?.cursor)
+						}
+					/>
+				)}
+				{group &&
+					!group.loading &&
+					!group.failure &&
+					(group.cursor ? (
+						<button
+							type="button"
+							className="lan-nav-more"
+							onClick={() => void loadLanGroup(project.id, group.cursor)}
+						>
+							{navText("more")}
+						</button>
+					) : (
+						group.sessions?.length === 0 && <p className="lan-nav-status">{navText("empty")}</p>
+					))}
+			</div>
+		</section>
+	);
+}
+
+function SessionRow({ session, onSelect }: { session: LanNavigationSession; onSelect: Select }) {
+	const selected = useLanStore((s) => s.selected === session.sessionId);
+	const view = useLanStore((s) => s.views[session.sessionId]);
+	const pending = useLanStore((s) => !!s.pendingPerms[session.sessionId]?.length);
+	const status = pending
+		? "approval"
+		: view
+			? view.agentActive || view.compacting
+				? "working"
+				: "idle"
+			: session.status;
+	return (
+		<button
+			type="button"
+			className="lan-nav-session"
+			data-lan-session-select=""
+			aria-current={selected ? "page" : undefined}
+			onClick={() => onSelect(session.sessionId)}
+		>
+			<span className="lan-nav-title">{session.name}</span>
+			{status !== "idle" && (
+				<span
+					className={`lan-nav-dot ${status}`}
+					role="img"
+					aria-label={navText(status)}
+					title={navText(status)}
+				/>
+			)}
+		</button>
+	);
+}
+
+function FolderIcon({ open, daily }: { open: boolean; daily: boolean }) {
+	return (
+		<svg
+			aria-hidden="true"
+			width="17"
+			height="17"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.6"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+		>
+			{daily ? (
+				<path d="M20.5 11.5a7 7 0 0 1-7 7h-5l-4 2v-9a7 7 0 0 1 7-7h2a7 7 0 0 1 7 7Z" />
+			) : (
+				<>
+					<path d="M3 18V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2" />
+					{open ? (
+						<path d="M3 18l3-8h16l-3 8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+					) : (
+						<path d="M3 18a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8H3" />
+					)}
+				</>
+			)}
+		</svg>
 	);
 }

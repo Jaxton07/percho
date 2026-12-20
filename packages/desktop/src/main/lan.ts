@@ -5,6 +5,8 @@ import * as QRCode from "qrcode";
 // lan-web 单文件产物（vite-plugin-singlefile；需先跑 build:lan-web，dev/build 脚本已前置）
 import lanWebHtml from "../lan-web/dist/lan-web/index.html?raw";
 import { LAN_ICON_PNG_BASE64 } from "./lan-icon";
+import { createLocalLanNavigation } from "./lan-navigation";
+import { loadUiState } from "./ui-state";
 
 export interface LanObserverHandle {
 	getStatus(): Promise<LanStatus>;
@@ -33,8 +35,14 @@ export async function initLanObserver(
 	auditPath?: string,
 ): Promise<LanObserverHandle> {
 	const config = new LanConfigService(configPath);
+	const navigation = createLocalLanNavigation(backend);
 	const server = new LanObserverServer(backend, config, {
 		pageHtml: lanWebHtml,
+		navigation,
+		newSessionDefaults: async () => {
+			const state = await loadUiState();
+			return { ...state?.lastUsedModel, thinkingLevel: state?.lastUsedThinkingLevel };
+		},
 		pwaManifest: PWA_MANIFEST,
 		iconPng: Buffer.from(LAN_ICON_PNG_BASE64, "base64"),
 		auditPath,

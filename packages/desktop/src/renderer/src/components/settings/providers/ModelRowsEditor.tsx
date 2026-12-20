@@ -45,25 +45,53 @@ function ModelIdField({
 }) {
 	const t = useT();
 	const fieldRef = useRef<HTMLDivElement>(null);
+	const inputRef = useRef<HTMLInputElement>(null);
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+	/** 仅用户主动打字时用输入值过滤候选；刚点开整行/箭头仍显示完整列表，方便改选 */
+	const [filterByValue, setFilterByValue] = useState(false);
 	useEffect(() => {
-		if (!options.length) setAnchor(null);
+		if (!options.length) {
+			setAnchor(null);
+			setFilterByValue(false);
+		}
 	}, [options.length]);
+
+	const query = filterByValue ? value.trim().toLowerCase() : "";
+	const filtered = query
+		? options.filter(
+				(model) =>
+					model.id.toLowerCase().includes(query) || (model.name?.toLowerCase().includes(query) ?? false),
+			)
+		: options;
+	const openMenu = (filter: boolean) => {
+		if (!options.length || !buttonRef.current) return;
+		setFilterByValue(filter);
+		setAnchor(buttonRef.current);
+	};
 
 	return (
 		<div ref={fieldRef} className="relative min-w-0 flex-1">
 			<input
-				className={`${inputClass} ${options.length > 0 ? "pr-7" : ""}`}
+				ref={inputRef}
+				className={`${inputClass} ${options.length > 0 ? "pr-8" : ""}`}
 				placeholder={t("settings.providers.customModelId")}
 				value={value}
-				onChange={(e) => onChange(e.target.value)}
-				onClick={() => setAnchor(null)}
+				onChange={(e) => {
+					onChange(e.target.value);
+					openMenu(true);
+				}}
+				onClick={() => {
+					if (!options.length || !buttonRef.current) return;
+					if (anchor) return;
+					openMenu(false);
+				}}
 				onPaste={onPaste}
 				onKeyDown={(event) => {
-					if (options.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+					if (!options.length) return;
+					if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 						event.preventDefault();
-						setAnchor(buttonRef.current);
+						if (!anchor) openMenu(false);
 					}
 				}}
 			/>
@@ -74,15 +102,21 @@ function ModelIdField({
 					aria-label={t("settings.providers.pickUpstreamModel")}
 					aria-expanded={anchor !== null}
 					aria-haspopup="listbox"
-					className="absolute inset-y-0 right-0 flex w-7 items-center justify-center text-ink-faint"
+					className="absolute inset-y-0 right-0 flex w-8 items-center justify-center text-ink-faint transition-colors hover:text-ink"
 					onClick={(event) => {
 						const trigger = event.currentTarget;
-						setAnchor((previous) => (previous ? null : trigger));
+						if (anchor) {
+							setAnchor(null);
+							return;
+						}
+						setFilterByValue(false);
+						setAnchor(trigger);
+						inputRef.current?.focus({ preventScroll: true });
 					}}
 					onKeyDown={(event) => {
 						if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 							event.preventDefault();
-							setAnchor(event.currentTarget);
+							openMenu(false);
 						}
 					}}
 				>
@@ -95,7 +129,8 @@ function ModelIdField({
 					field={fieldRef.current ?? undefined}
 					label={t("settings.providers.pickUpstreamModel")}
 					value={value}
-					options={options.map((model) => ({
+					emptyLabel={t("settings.providers.pickUpstreamModelEmpty")}
+					options={filtered.map((model) => ({
 						value: model.id,
 						label: model.id,
 						description: [model.contextWindow, model.maxTokens]
@@ -106,8 +141,12 @@ function ModelIdField({
 					onSelect={(id) => {
 						const model = options.find((model) => model.id === id);
 						if (model) onPick(model);
+						setFilterByValue(false);
 					}}
-					onClose={() => setAnchor(null)}
+					onClose={() => {
+						setAnchor(null);
+						setFilterByValue(false);
+					}}
 				/>
 			)}
 		</div>
@@ -176,13 +215,13 @@ export function ModelRowsEditor({
 	};
 
 	return (
-		<div className="mt-1.5">
+		<div className="mt-2.5">
 			{rows.map((row, i) => {
 				return (
 					// 行随增删变化，无稳定 id，用序号做 key（局部编辑器，重排场景不存在）
 					// biome-ignore lint/suspicious/noArrayIndexKey: 行编辑器无稳定标识
-					<div key={i} className="mb-2 space-y-1.5 rounded-lg border border-border p-2">
-						<div className="flex items-center gap-1.5">
+					<div key={i} className="mb-3 space-y-2 rounded-lg border border-border p-2.5">
+						<div className="flex items-center gap-2">
 							<ModelIdField
 								value={row.id}
 								options={upstream}
@@ -201,7 +240,7 @@ export function ModelRowsEditor({
 								</button>
 							)}
 						</div>
-						<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+						<div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
 							{numberField(
 								row.contextWindow,
 								"ctx 128k",
@@ -243,10 +282,10 @@ export function ModelRowsEditor({
 					</div>
 				);
 			})}
-			<div className="mt-1 flex items-center gap-1.5">
+			<div className="mt-2 flex items-center gap-2">
 				<button
 					type="button"
-					className="flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-ui-11 text-ink-dim transition-colors hover:border-border-strong hover:text-ink"
+					className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-ui-11 text-ink-dim transition-colors hover:border-border-strong hover:text-ink"
 					onClick={() => onChange([...rows, { ...EMPTY_MODEL_ROW }])}
 				>
 					<PlusIcon size={10} />
@@ -255,7 +294,7 @@ export function ModelRowsEditor({
 				{onFetch && (
 					<button
 						type="button"
-						className="flex items-center gap-1 rounded-lg bg-hover px-2 py-1 text-ui-11 text-ink-dim transition-colors hover:text-ink disabled:opacity-40"
+						className="flex items-center gap-1 rounded-lg bg-hover px-2.5 py-1.5 text-ui-11 text-ink-dim transition-colors hover:text-ink disabled:opacity-40"
 						disabled={fetching}
 						onClick={onFetch}
 					>
@@ -266,7 +305,7 @@ export function ModelRowsEditor({
 				{rows.some((row) => row.id.trim()) && (
 					<button
 						type="button"
-						className="ml-auto rounded-md px-1.5 py-1 text-ui-11 text-ink-faint transition-colors hover:bg-hover hover:text-ink-dim"
+						className="ml-auto rounded-md px-2 py-1.5 text-ui-11 text-ink-faint transition-colors hover:bg-hover hover:text-ink-dim"
 						onClick={() => onChange([{ ...EMPTY_MODEL_ROW }])}
 					>
 						{t("settings.providers.clearModelRows")}
@@ -274,22 +313,19 @@ export function ModelRowsEditor({
 				)}
 			</div>
 			{upstream.length > 0 && (
-				<p className="mt-1 text-ui-10 leading-relaxed text-ink-dim">
+				<p className="mt-1.5 text-ui-10 leading-relaxed text-ink-dim">
 					{t("settings.providers.upstreamFetched", { count: upstream.length })}
 				</p>
 			)}
 			{fetchError && (
-				<p className="mt-1 text-ui-10 leading-relaxed text-err">
+				<p className="mt-1.5 text-ui-10 leading-relaxed text-err">
 					{t("settings.providers.upstreamError", { message: fetchError })}
 				</p>
 			)}
-			<p className="mt-1 text-ui-10 leading-relaxed text-ink-faint">
+			<p className="mt-1.5 text-ui-10 leading-relaxed text-ink-faint">
 				{rows.every((row) => !row.id.trim())
 					? t("settings.providers.customModelsHintAll")
 					: t("settings.providers.customModelsHint")}
-			</p>
-			<p className="mt-1 text-ui-10 leading-relaxed text-ink-faint">
-				{t("settings.providers.customModelReasoningHint")}
 			</p>
 		</div>
 	);

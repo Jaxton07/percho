@@ -22,6 +22,7 @@ import { Tooltip } from "../../ui/Tooltip";
 import { historyImageObserver } from "../history-image/history-image-observer";
 import { useMessageImageRoot } from "../history-image/history-image-root";
 import { ImagePreviewOverlay } from "../ImagePreview";
+import { preserveMarkdownNetworkShares } from "../markdown-network-share";
 import { useImageMenu } from "../use-image-menu";
 import { mediaFile as file, mediaParseOptions, mediaReference, pictureGroup } from "./media-lines";
 import { mediaPath } from "./media-path";
@@ -48,7 +49,7 @@ function associations(text: string, cwd: string | null) {
 	const pending: { video: string; index: number; raw: string; frame: Frame }[] = [];
 	for (const [index, block] of parseMarkdownToStructure(
 		text,
-		getMarkdown("media"),
+		preserveMarkdownNetworkShares(getMarkdown("media")),
 		mediaParseOptions,
 	).entries()) {
 		const parts =

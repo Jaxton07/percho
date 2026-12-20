@@ -22,7 +22,12 @@ export interface PermissionRequestMeta {
 export class PermissionGate {
 	private readonly pending = new Map<
 		string,
-		{ resolve: (answer: boolean) => void; message: string; meta?: PermissionRequestMeta }
+		{
+			resolve: (answer: boolean) => void;
+			message: string;
+			requestedAt: number;
+			meta?: PermissionRequestMeta;
+		}
 	>();
 	private readonly titles = new Map<string, string>();
 	private readonly alwaysAllowed = new Set<string>();
@@ -52,6 +57,7 @@ export class PermissionGate {
 			return Promise.resolve(true);
 		}
 		const id = `perm-${randomUUID()}`;
+		const requestedAt = Date.now();
 		return new Promise<boolean>((resolve) => {
 			const cancel = () => this.cancelRequest(id);
 			this.pending.set(id, {
@@ -60,6 +66,7 @@ export class PermissionGate {
 					resolve(answer);
 				},
 				message,
+				requestedAt,
 				meta,
 			});
 			this.titles.set(id, title);
@@ -70,6 +77,7 @@ export class PermissionGate {
 				title,
 				message,
 				kind: meta?.kind ?? "other",
+				requestedAt,
 				suggestDir: meta?.suggestDir,
 			});
 		});
@@ -89,6 +97,7 @@ export class PermissionGate {
 			title: this.titles.get(id) ?? "",
 			message: entry.message,
 			kind: entry.meta?.kind ?? "other",
+			requestedAt: entry.requestedAt,
 			suggestDir: entry.meta?.suggestDir,
 		}));
 	}

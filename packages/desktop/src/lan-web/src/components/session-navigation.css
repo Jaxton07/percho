@@ -1,0 +1,93 @@
+.lan-navigation {
+	padding: 0 10px 12px;
+}
+.lan-nav-heading {
+	margin: 12px 9px 2px;
+	color: var(--dim);
+	font-size: 0.75rem;
+	font-weight: 600;
+}
+.lan-nav-folder,
+.lan-nav-session,
+.lan-nav-more,
+.lan-nav-error button {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	min-height: 44px;
+	border-radius: 8px;
+}
+.lan-nav-folder,
+.lan-nav-session {
+	display: flex;
+	align-items: center;
+	column-gap: 9px;
+	width: 100%;
+	text-align: start;
+}
+.lan-nav-folder {
+	font-weight: 600;
+	padding: 0 9px;
+}
+.lan-nav-folder svg {
+	flex: none;
+	color: var(--dim);
+}
+.lan-nav-session {
+	font-size: 0.875rem;
+	padding: 0 10px;
+	justify-content: space-between;
+}
+.lan-nav-folder:hover,
+.lan-nav-session:hover,
+.lan-nav-session[aria-current="page"] {
+	background: var(--accent-soft);
+}
+.lan-nav-session[aria-current="page"] {
+	color: var(--accent);
+}
+.lan-navigation button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.lan-nav-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.lan-nav-group {
+	margin-inline-start: 18px;
+}
+.lan-nav-status {
+	margin: 6px 10px;
+	color: var(--dim);
+	font-size: 0.8125rem;
+}
+.lan-nav-error {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	padding-inline: 10px;
+	gap: 0 6px;
+	font-size: 0.8125rem;
+	color: var(--dim);
+}
+.lan-nav-more,
+.lan-nav-error button {
+	padding-inline: 10px;
+	color: var(--accent);
+	font-size: 0.8125rem;
+}
+.lan-nav-dot {
+	width: 7px;
+	height: 7px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--accent);
+}
+.lan-nav-dot.approval {
+	background: var(--amber);
+}

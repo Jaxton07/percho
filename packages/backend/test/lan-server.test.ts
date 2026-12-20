@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LanConfigService } from "../src/lan/config";
 import type { LanObserverBackend } from "../src/lan/server";
 import { LanObserverServer } from "../src/lan/server";
+import { LanWriteDenied } from "../src/lan/submissions";
 
 const token = Buffer.from("0123456789ab").toString("base64url");
 const servers: LanObserverServer[] = [];
@@ -54,7 +55,13 @@ function backend(): LanObserverBackend {
 async function start(
 	port = 0,
 	observer: LanObserverBackend = backend(),
-	options: { auditPath?: string; remoteControl?: boolean; pingMs?: number } = {},
+	options: {
+		auditPath?: string;
+		remoteControl?: boolean;
+		pingMs?: number;
+		onConfig?: (config: LanConfigService) => void;
+		navigation?: ConstructorParameters<typeof LanObserverServer>[2]["navigation"];
+	} = {},
 ): Promise<LanObserverServer> {
 	const root = join(process.cwd(), ".local/tmp/session-archive-catalog/ticket08");
 	await mkdir(root, { recursive: true });
@@ -68,11 +75,13 @@ async function start(
 		port = (lease.address() as { port: number }).port;
 	}
 	await config.save({ enabled: true, port, token, remoteControl: options.remoteControl ?? false });
+	options.onConfig?.(config);
 	if (lease) await new Promise<void>((resolve) => lease.close(() => resolve()));
 	const server = new LanObserverServer(observer, config, {
 		pageHtml: "<h1>observer</h1>",
 		auditPath: options.auditPath,
 		pingMs: options.pingMs,
+		navigation: options.navigation,
 	});
 	servers.push(server);
 	await server.start();
@@ -471,8 +480,9 @@ describe("LanObserverServer", () => {
 		expect(perm).not.toBeNull();
 		expect(JSON.parse(perm?.[1] ?? "")).toMatchObject({
 			sessionId: "session-1",
-			request: { id: "req-1", title: "写文件", kind: "path", suggestDir: "/work" },
+			request: { id: "req-1", title: "写文件", kind: "path", message: "edit /work/a.ts" },
 		});
+		expect(JSON.parse(perm?.[1] ?? "").request).not.toHaveProperty("suggestDir");
 		expect(JSON.parse(resolved?.[1] ?? "")).toMatchObject({ requestId: "req-1", answered: true });
 	});
 
@@ -509,6 +519,204 @@ describe("LanObserverServer", () => {
 		expect(res.text).not.toContain("base64secret");
 		expect(res.text).not.toContain("raw secret source");
 		expect(body.messages[0].images[0].data).toBe("lan-image-stripped");
+	});
+
+	it("reports an accepted send after a dropped receipt without admitting the same submission again", async () => {
+		const messages: string[] = [];
+		const server = await start(
+			0,
+			{
+				...backend(),
+				prompt: async (_id, text) => {
+					messages.push(text);
+				},
+			},
+			{ remoteControl: true },
+		);
+		const base = `http://127.0.0.1:${server.status().port}`;
+		const auth = { Authorization: `Bearer ${token}` };
+		const submissionId = "f1b71953f6fd4dcd9092348ff17521c8";
+		const send = (text: string) =>
+			post(`${base}/api/sessions/session-1/prompt`, { text, submissionId }, auth);
+		const responses = await Promise.all([send("only once"), send("only once")]);
+		expect(responses.map((r) => r.status)).toEqual([200, 200]);
+		const receipt = await request(`${base}/api/submissions/${submissionId}?t=${token}`);
+		expect(JSON.parse(receipt.text)).toEqual({ state: "accepted", sessionId: "session-1", queued: false });
+		expect((await send("different draft")).status).toBe(409);
+		expect(messages).toEqual(["only once"]);
+	});
+
+	it("does not load a historical session on read or stop; fences a first send when control is revoked", async () => {
+		const baseBackend = backend();
+		let resumeCount = 0;
+		let sent = 0;
+		let entered!: () => void;
+		let release!: () => void;
+		const opening = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const ready = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let config!: LanConfigService;
+		const server = await start(
+			0,
+			{
+				...baseBackend,
+				verifySessionCatalog: async (refs) =>
+					(await baseBackend.verifySessionCatalog(refs)).map((result) =>
+						result.meta
+							? { ...result, meta: { ...result.meta, sessionFile: "/isolated/session.jsonl" } }
+							: result,
+					),
+				checkSessionWritable: () => "not_found",
+				resumeLanPrompt: async (_meta, _text, assertAllowed) => {
+					resumeCount++;
+					entered();
+					await ready;
+					await assertAllowed();
+					sent++;
+					return "started";
+				},
+			},
+			{
+				remoteControl: true,
+				onConfig: (value) => {
+					config = value;
+				},
+			},
+		);
+		const base = `http://127.0.0.1:${server.status().port}`;
+		const auth = { Authorization: `Bearer ${token}` };
+		await request(`${base}/api/sessions/session-1/transcript?t=${token}`);
+		expect((await post(`${base}/api/sessions/session-1/abort`, {}, auth)).status).toBe(404);
+		expect(resumeCount).toBe(0);
+		const sending = post(
+			`${base}/api/sessions/session-1/prompt`,
+			{ text: "continue", submissionId: "1".repeat(32) },
+			auth,
+		);
+		await Promise.race([opening, sending]);
+		expect(resumeCount).toBe(1);
+		const changed = sseCollect(`${base}/api/stream?t=${token}`, (text) =>
+			text.includes('"remoteControl":false'),
+		);
+		// Wait for a stream attached to the current server before flipping the switch.
+		await new Promise<void>((resolve, reject) => {
+			const req = get(`${base}/api/stream?t=${token}`, (res) =>
+				res.once("data", () => {
+					req.destroy();
+					resolve();
+				}),
+			);
+			req.on("error", reject);
+		});
+		await config.save({ remoteControl: false });
+		expect(await changed).toContain("event: control");
+		release();
+		expect(JSON.parse((await sending).text)).toEqual({ state: "rejected", error: "remote control disabled" });
+		expect(sent).toBe(0);
+	});
+
+	it("retains an allocated project session across a rejected first send, then accepts that draft only once", async () => {
+		const root =
+			process.env.PI_CODING_AGENT_DIR ?? join(process.cwd(), ".local/tmp/session-archive-catalog/ticket08");
+		await mkdir(root, { recursive: true });
+		const cwd = await mkdtemp(join(root, "lan-first-send-"));
+		dirs.push(cwd);
+		const sessionFile = join(cwd, "awaiting-first-persist.jsonl");
+		const meta = { sessionId: "allocated-1", cwd, sessionFile, active: true, createdAt: 1, messageCount: 0 };
+		const ordinary = backend();
+		let visible = true;
+		let revision = 0;
+		let changeDuringAdmission = false;
+		let created = 0;
+		let deliveries = 0;
+		const server = await start(
+			0,
+			{
+				...ordinary,
+				getLoadedSessions: () => [
+					...ordinary.getLoadedSessions(),
+					...(created
+						? [{ meta, sequence: 0, permissionMode: "default" as const, pendingMessages: [] }]
+						: []),
+				],
+				verifySessionCatalog: async (refs) =>
+					await Promise.all(
+						refs.map(async (reference) => {
+							if (reference.sessionId !== meta.sessionId) {
+								const [known] = await ordinary.verifySessionCatalog([reference]);
+								return known ?? { reference, status: "missing" as const };
+							}
+							return reference.sessionFile === sessionFile && deliveries
+								? { reference, status: "present" as const, meta }
+								: { reference, status: "unknown" as const };
+						}),
+					),
+				firstLanPrompt: async (options, _text, allocated, record, checkTarget, checkAllowed, seed) => {
+					expect(options.cwd).toBe(cwd);
+					await checkTarget();
+					checkAllowed();
+					if (!allocated) {
+						created++;
+						record("allocated-1");
+						throw new LanWriteDenied(403, "project trust required");
+					}
+					if (changeDuringAdmission) revision++;
+					checkAllowed();
+					await seed(allocated);
+					deliveries++;
+					return { sessionId: allocated, disposition: "started" };
+				},
+			},
+			{
+				remoteControl: true,
+				navigation: {
+					visibilityRevision: () => revision,
+					read: async () => ({
+						targets: visible
+							? [{ cwd, project: { id: "empty-project", name: "Empty", kind: "project" } }]
+							: [],
+						pinnedSessions: [],
+					}),
+				},
+			},
+		);
+		const base = `http://127.0.0.1:${server.status().port}`;
+		const auth = { Authorization: `Bearer ${token}` };
+		const draftId = "d".repeat(32);
+		const send = (submissionId: string, projectId = "empty-project") =>
+			post(`${base}/api/projects/${projectId}/prompt`, { draftId, submissionId, text: "first" }, auth);
+		const started = "a".repeat(32);
+		expect(JSON.parse((await send(started)).text)).toEqual({
+			state: "rejected",
+			error: "project trust required",
+		});
+		visible = false;
+		expect(JSON.parse((await send(started)).text)).toEqual({ state: "rejected", error: "project not found" });
+		visible = true;
+		changeDuringAdmission = true;
+		expect(JSON.parse((await send(started)).text)).toEqual({
+			state: "rejected",
+			error: "project selection changed",
+		});
+		changeDuringAdmission = false;
+		const accepted = { state: "accepted", sessionId: "allocated-1", queued: false };
+		expect((await Promise.all([send(started), send(started)])).map((r) => JSON.parse(r.text))).toEqual([
+			accepted,
+			accepted,
+		]);
+		expect(JSON.parse((await request(`${base}/api/submissions/${started}?t=${token}`)).text)).toEqual(
+			accepted,
+		);
+		expect((await send("b".repeat(32))).status).toBe(400);
+		expect((await send("c".repeat(32), "another-project")).status).toBe(400);
+		expect([created, deliveries]).toEqual([1, 1]);
+		const snapshot = JSON.parse((await request(`${base}/api/snapshot?t=${token}`)).text);
+		expect(snapshot.transcripts).toEqual(
+			expect.arrayContaining([expect.objectContaining({ sessionId: meta.sessionId })]),
+		);
 	});
 
 	it("M2 write endpoints: full auth/control/validation matrix", async () => {

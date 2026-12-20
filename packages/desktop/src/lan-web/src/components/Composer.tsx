@@ -1,131 +1,157 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import {
+	EMPTY_DRAFT,
+	finishDraftSubmission,
+	setDraftText,
+	startDraftSubmission,
+	useLanDrafts,
+} from "../drafts";
 import { t } from "../i18n";
 import { useLanStore } from "../store";
 import { ArrowUpIcon, StopIcon } from "./icons";
 
-/**
- * 远程输入区（M2）：remoteControl 开启时才由 App 渲染。
- * 发送：agent 运行中由后端 followUp 排队（发送即“已受理/已入队”回执）。
- * 停止：运行中才可用。readOnly（subagent 产物）会话整区禁用。
- * UX v3：悬浮毛玻璃条 + 同位单按钮状态切换（与桌面端同构）：运行中且无输入 → 停止
- * （黑白钮 + 实心方块，与发送同色同位）；有输入文本 → 发送（followUp 排队）。
- */
+function sendError(error: string) {
+	switch (error) {
+		case "remote control disabled":
+			return t("composer.disabled");
+		case "read-only session":
+			return t("composer.readonly");
+		case "session not found":
+			return t("chat.missing");
+		case "prompt too long":
+			return t("composer.tooLong");
+		case "project trust required":
+			return t("composer.trustRequired");
+		default:
+			return t("toast.failed");
+	}
+}
+
 export function Composer({ sessionId }: { sessionId: string }) {
+	const key = `session:${sessionId}`;
+	const draft = useLanDrafts((s) => s.drafts[key] ?? EMPTY_DRAFT);
 	const sendPrompt = useLanStore((s) => s.sendPrompt);
+	const readSubmission = useLanStore((s) => s.readSubmission);
 	const abortSession = useLanStore((s) => s.abortSession);
+	const connected = useLanStore((s) => s.status === "connected");
 	const agentActive = useLanStore((s) => s.views[sessionId]?.agentActive ?? false);
-	/** 会话未在桌面打开（无视图）→ 不能远程发消息（prompt 会 404），给提示 */
 	const hasView = useLanStore((s) => Boolean(s.views[sessionId]));
-	const readOnly = useLanStore((s) => s.list.find((item) => item.sessionId === sessionId)?.readOnly ?? false);
-	const [text, setText] = useState("");
-	const [sending, setSending] = useState(false);
-	const [notice, setNotice] = useState<string | null>(null);
-	const areaRef = useRef<HTMLTextAreaElement>(null);
-	const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const access = useLanStore((s) => s.historyAccess[sessionId]);
+	const readOnly =
+		useLanStore((s) => s.list.find((item) => item.sessionId === sessionId)?.readOnly ?? false) ||
+		access === "read-only";
+	const canContinue = access === "continue" && !hasView;
+	const placeholder = t(canContinue ? "composer.continue" : "composer.placeholder");
+	const area = useRef<HTMLTextAreaElement>(null);
+	const checking = useRef(false);
+	const [abortError, setAbortError] = useState(false);
+	const stopping = useRef(false);
+	const pending = draft.submission?.phase === "sending" || draft.submission?.phase === "unknown";
 
-	useEffect(() => {
-		return () => {
-			if (noticeTimer.current) clearTimeout(noticeTimer.current);
-		};
-	}, []);
-
-	const showNotice = (message: string) => {
-		setNotice(message);
-		if (noticeTimer.current) clearTimeout(noticeTimer.current);
-		noticeTimer.current = setTimeout(() => setNotice(null), 3000);
-	};
-
-	/** 服务端错误串 → 本地化提示（已知错误映射，未知原文显示）。 */
-	const showError = (error: string) => {
-		if (error.includes("remote control disabled")) return showNotice(t("composer.disabled"));
-		if (error.includes("read-only")) return showNotice(t("composer.readonly"));
-		if (error === "network error") return showNotice(t("toast.failed"));
-		showNotice(error);
-	};
-
-	const autoGrow = () => {
-		const el = areaRef.current;
-		if (!el) return;
-		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
-	};
+	useLayoutEffect(() => {
+		const node = area.current;
+		if (!node) return;
+		node.style.height = "auto";
+		node.style.height = `${Math.min(node.scrollHeight, 96)}px`;
+	});
 
 	const send = async () => {
-		const value = text.trim();
-		if (!value || sending || readOnly) return;
-		setSending(true);
-		const wasActive = agentActive;
-		const error = await sendPrompt(sessionId, value);
-		setSending(false);
-		if (error) {
-			showError(error);
-			return;
+		if (!connected || readOnly || (!hasView && !canContinue)) return;
+		const attempt = startDraftSubmission(key);
+		if (!attempt) return;
+		setAbortError(false);
+		finishDraftSubmission(key, attempt.id, await sendPrompt(sessionId, attempt.text, attempt.id));
+	};
+	const check = async () => {
+		const id = draft.submission?.id;
+		if (!id || !connected || checking.current) return;
+		checking.current = true;
+		try {
+			finishDraftSubmission(key, id, await readSubmission(id));
+		} finally {
+			checking.current = false;
 		}
-		setText("");
-		requestAnimationFrame(autoGrow);
-		if (wasActive) showNotice(t("composer.queued"));
+	};
+	const stop = async () => {
+		if (!connected || stopping.current) return;
+		stopping.current = true;
+		setAbortError(false);
+		try {
+			setAbortError(Boolean(await abortSession(sessionId)));
+		} finally {
+			stopping.current = false;
+		}
 	};
 
-	const abort = async () => {
-		const error = await abortSession(sessionId);
-		if (error) showError(error);
-	};
-
-	if (readOnly || !hasView) {
+	if (readOnly || (!hasView && !canContinue && !pending))
 		return (
 			<div className="composer-zone">
-				<div className="composer-readonly">{readOnly ? t("composer.readonly") : t("composer.closed")}</div>
+				<div className="composer-readonly">{t(readOnly ? "composer.readonly" : "composer.closed")}</div>
 			</div>
 		);
-	}
-
-	const canSend = !sending && Boolean(text.trim());
-	// 同位单按钮（与桌面端同构）：运行中且无输入 → 停止；否则发送（运行中发送 = followUp 排队）
-	const showStop = agentActive && !canSend;
+	const showStop = agentActive && !draft.text.trim() && !pending;
 	return (
 		<div className="composer-zone">
-			{notice && <div className="queue-hint">{notice}</div>}
-			<div className="composer-bar">
+			{canContinue && draft.submission?.phase === "sending" && (
+				<div className="queue-hint" role="status">
+					{t("composer.resuming")}
+				</div>
+			)}
+			{draft.submission?.phase === "unknown" && (
+				<div className="queue-hint" role="status">
+					{t("composer.unknown")}{" "}
+					<button className="receipt-check" type="button" disabled={!connected} onClick={() => void check()}>
+						{t("composer.check")}
+					</button>
+				</div>
+			)}
+			{draft.notice && (
+				<div className="queue-hint" role="status">
+					{draft.notice === "queued" ? t("composer.queued") : sendError(draft.notice)}
+				</div>
+			)}
+			{abortError && (
+				<div className="queue-hint" role="status">
+					{t("error.generic")}
+				</div>
+			)}
+			<form
+				className="composer-bar"
+				onSubmit={(event) => {
+					event.preventDefault();
+					void (showStop ? stop() : send());
+				}}
+			>
 				<textarea
-					ref={areaRef}
+					ref={area}
 					className="composer-input"
 					rows={1}
-					placeholder={t("composer.placeholder")}
-					value={text}
-					disabled={sending}
-					onChange={(e) => {
-						setText(e.target.value);
-						autoGrow();
-					}}
-					onKeyDown={(e) => {
-						// Enter 发送、Shift+Enter 换行（移动端输入法合成期不触发）
-						if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-							e.preventDefault();
-							void send();
-						}
+					aria-label={placeholder}
+					placeholder={placeholder}
+					value={draft.text}
+					readOnly={pending}
+					onChange={(event) => setDraftText(key, event.target.value)}
+					onKeyDown={(event) => {
+						if (
+							event.key !== "Enter" ||
+							event.shiftKey ||
+							event.nativeEvent.isComposing ||
+							event.keyCode === 229
+						)
+							return;
+						event.preventDefault();
+						if (!showStop) void send();
 					}}
 				/>
-				{showStop ? (
-					<button
-						type="button"
-						className="c-btn send stop"
-						onClick={() => void abort()}
-						aria-label={t("composer.stop")}
-					>
-						<StopIcon size={11} />
-					</button>
-				) : (
-					<button
-						type="button"
-						className={`c-btn send${canSend ? "" : " off"}`}
-						disabled={!canSend}
-						onClick={() => void send()}
-						aria-label={t("composer.send")}
-					>
-						<ArrowUpIcon size={16} />
-					</button>
-				)}
-			</div>
+				<button
+					type="submit"
+					className="c-btn send"
+					disabled={!connected || pending || (!showStop && !draft.text.trim())}
+					aria-label={t(showStop ? "composer.stop" : "composer.send")}
+				>
+					{showStop ? <StopIcon size={11} /> : <ArrowUpIcon size={16} />}
+				</button>
+			</form>
 		</div>
 	);
 }

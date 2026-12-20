@@ -261,3 +261,33 @@ describe("LoginService.startLogin", () => {
 		expect(f.events.filter((event) => event.kind === "result")).toHaveLength(1);
 	});
 });
+
+describe("LoginService 默认隐藏新配置模型的策略", () => {
+	it("从未配置到登录成功时隐藏该源全部模型；已配置后重新登录不重设", async () => {
+		const make = (configured: boolean) => {
+			const setProviderModelsHidden = vi.fn(async () => {});
+			const send: ((payload: LoginEventPayload) => void)[] = [];
+			const runtime = {
+				getProvider: (id: string) => ({ id, name: id, auth: { oauth: {} } }),
+				getProviderAuthStatus: () => ({ configured }),
+				login: async () => ({}),
+			} as unknown as ModelRuntime;
+			const service = new LoginService({
+				getRuntime: async () => runtime,
+				send: (payload) => send.push(payload),
+				modelPrefs: { setProviderModelsHidden },
+			});
+			return { service, setProviderModelsHidden, send };
+		};
+
+		const fresh = make(false);
+		await fresh.service.startLogin("L1", "anthropic");
+		await vi.waitFor(() => expect(fresh.send.some((payload) => payload.kind === "result")).toBe(true));
+		expect(fresh.setProviderModelsHidden).toHaveBeenCalledExactlyOnceWith("anthropic", true);
+
+		const existing = make(true);
+		await existing.service.startLogin("L2", "anthropic");
+		await vi.waitFor(() => expect(existing.send.some((payload) => payload.kind === "result")).toBe(true));
+		expect(existing.setProviderModelsHidden).not.toHaveBeenCalled();
+	});
+});
