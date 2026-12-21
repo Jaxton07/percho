@@ -207,6 +207,11 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 			return environmentEntityKey(environment, value as string);
 		case "getChannelSubscriptionSessionIds":
 			return (value as string[]).map((id) => environmentEntityKey(environment, id));
+		case "setSkillEnabled": {
+			const result = value as Awaited<ReturnType<EnvironmentApi["setSkillEnabled"]>>;
+			const scope = (id: string) => environmentEntityKey(environment, id);
+			return { ...result, pending: result.pending.map(scope), failed: result.failed.map(scope) };
+		}
 		case "getChannelSubscriptions":
 			return record(value) && typeof value.sessionId === "string"
 				? { ...value, sessionId: environmentEntityKey(environment, value.sessionId) }

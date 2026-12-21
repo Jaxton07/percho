@@ -10,6 +10,7 @@ import { useProjectsStore } from "../stores/projects";
 import { acceptSessionEvent, onSessionBoundaryReset } from "../stores/session-event-boundary";
 import { retrySessionHistory } from "../stores/session-history";
 import { useSessionsStore } from "../stores/sessions";
+import { getSettingsStore } from "../stores/settings";
 import { pushExtensionToast } from "../stores/toasts";
 import { useTranscriptStore } from "../stores/transcript";
 
@@ -74,6 +75,14 @@ export function useSessionEventBridge({
 					useTranscriptStore.getState().resolveExtensionDialog(result.sessionId, result.requestId);
 				});
 			});
+			const offSkillRefresh = pi.onSkillRefresh(({ sessionId, failed }) => {
+				getSettingsStore(environment).getState().finishSkillRefresh(sessionId, failed);
+				if (failed)
+					pushExtensionToast(
+						"warning",
+						translate(useI18nStore.getState().language, "settings.skills.refreshFailed", { count: 1 }),
+					);
+			});
 			const offNotify = pi.onExtensionNotify((event) => {
 				if (
 					event.message === SUBAGENT_REPORT_BLOCKED_NOTICE &&
@@ -104,6 +113,7 @@ export function useSessionEventBridge({
 				offPermissionResolved();
 				offDialogRequest();
 				offDialogResolved();
+				offSkillRefresh();
 				offNotify();
 				offEditorText();
 				offTrust();

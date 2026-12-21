@@ -1,6 +1,6 @@
 import type { AgentSession, Extension, ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type { SlashCommandInfo } from "@percho/shared";
-import { skillResourceId } from "./session/composer-input";
+import { skillResourceId } from "./project/skill-identity";
 
 /**
  * 斜杠命令清单（纯函数）：内置静态表 + prompt 模板 + skill + 扩展命令。
@@ -53,8 +53,8 @@ function templateCommands(loader: ResourceLoader): SlashCommandInfo[] {
 }
 
 /** skill 命令映射（会话/无会话两态共用） */
-function skillCommands(loader: ResourceLoader): SlashCommandInfo[] {
-	return loader.getSkills().skills.map((skill) => ({
+function skillCommands(skills: ReturnType<ResourceLoader["getSkills"]>["skills"]): SlashCommandInfo[] {
+	return skills.map((skill) => ({
 		skillId: skillResourceId(skill.filePath),
 		name: `skill:${skill.name}`,
 		description: skill.description,
@@ -121,25 +121,24 @@ function mergeCommands(
 }
 
 /** 会话态清单：内置 + 模板 + skill + 扩展命令（runner 反映 bindExtensions 后的运行时注册与重名去重） */
-export function slashCommandsForSession(session: AgentSession): SlashCommandInfo[] {
+export function slashCommandsForSession(
+	session: AgentSession,
+	skills = session.resourceLoader.getSkills().skills,
+): SlashCommandInfo[] {
 	const extensions: SlashCommandInfo[] = session.extensionRunner.getRegisteredCommands().map((command) => ({
 		name: command.invocationName,
 		description: command.description ?? "",
 		source: "extension",
 		supported: true,
 	}));
-	return mergeCommands(
-		templateCommands(session.resourceLoader),
-		skillCommands(session.resourceLoader),
-		extensions,
-	);
+	return mergeCommands(templateCommands(session.resourceLoader), skillCommands(skills), extensions);
 }
 
 /** 无会话态清单（draft 补全数据源）：只依赖 DefaultResourceLoader，扩展命令取加载期注册 */
 export function slashCommandsForLoader(loader: ResourceLoader): SlashCommandInfo[] {
 	return mergeCommands(
 		templateCommands(loader),
-		skillCommands(loader),
+		skillCommands(loader.getSkills().skills),
 		extensionCommands(loader.getExtensions().extensions),
 	);
 }

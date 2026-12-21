@@ -23,6 +23,7 @@ vi.mock("../environment-api", () => ({
 			onPermissionResolved: () => off,
 			onExtensionDialogRequest: () => off,
 			onExtensionDialogResolved: () => off,
+			onSkillRefresh: () => off,
 			onExtensionNotify: () => off,
 			onExtensionEditorText: () => off,
 			onTrustRequest: () => off,

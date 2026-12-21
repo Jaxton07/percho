@@ -1,6 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import type { InlineExtension, ResourceLoader } from "@earendil-works/pi-coding-agent";
 import {
 	type ComposerDocument,
@@ -8,15 +7,13 @@ import {
 	composerDocumentText,
 	parseComposerDocument,
 	readComposerDocument,
+	SKILL_UNAVAILABLE,
 } from "@percho/shared";
+import { skillResourceId } from "../project/skill-identity";
 
 const secret = randomBytes(32);
 const marker = `\n<!--percho-input-${randomBytes(16).toString("hex")}:`;
 const bridges = new WeakMap<ResourceLoader, ComposerInputBridge>();
-
-export function skillResourceId(path: string): string {
-	return createHash("sha256").update(resolve(path)).digest("hex");
-}
 
 interface Submission {
 	document: ComposerDocument;
@@ -154,7 +151,7 @@ export class ComposerInputBridge {
 				for (const part of document.parts) {
 					if (part.type !== "skill" || unique.has(part.id)) continue;
 					const skill = skills.find((s) => skillResourceId(s.filePath) === part.id);
-					if (!skill) throw new Error(`Skill is unavailable: ${part.label}`);
+					if (!skill) throw new Error(`${SKILL_UNAVAILABLE}${part.label}`);
 					const source = await readFile(skill.filePath, "utf8");
 					const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "").trim();
 					const attributes = Object.entries({

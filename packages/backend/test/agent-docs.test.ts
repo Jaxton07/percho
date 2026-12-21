@@ -282,6 +282,20 @@ test("host docs and the installed schedule Skill win over project copies after r
 	}
 });
 
+test("the on-demand guide distinguishes Skill switches from MCP connection state", async () => {
+	const app = await workflow((ctx) => requestGuide(ctx, "app/extensions.md"), { agentDocsDir: docs });
+	try {
+		const { sessionId } = await app.create();
+		await app.run(sessionId, "installed but unavailable");
+		expect(system(app.requests[0])).not.toContain("随包内置技能不在此列表");
+		const guide = JSON.stringify(lastRead(app.requests[1]));
+		expect(guide).toContain("随包内置技能不在此列表");
+		expect(guide).toContain("新建会话或重启");
+	} finally {
+		await app.close();
+	}
+});
+
 test("an isolated child receives its own docs root, but the parent can delegate without reading", async () => {
 	const app = await workflow(
 		(ctx) => {

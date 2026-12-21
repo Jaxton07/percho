@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import {
 	type AssistantMessage,
 	createAssistantMessageEventStream,
+	getCurrentSystemMessage,
 	getCurrentTools,
 } from "@earendil-works/pi-ai";
 import {
@@ -133,6 +134,32 @@ test("local execution API creates a morning brief without a chat; no scheduler i
 		).rejects.toThrow(/unavailable/);
 	} finally {
 		await remote.shutdown();
+	}
+});
+
+test("scheduled requests follow the environment Skill switch across dedicated runs", async () => {
+	const folder = join(getAgentDir(), "skills", "scheduled-check");
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(
+		join(folder, "SKILL.md"),
+		"---\nname: scheduled-check\ndescription: Scheduled switch sample\n---\n# Check\n",
+	);
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const skillId = (await api.getLoadedResources({ sessionId })).skills.find(
+		(skill) => skill.name === "scheduled-check",
+	)?.id;
+	assert(skillId);
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({ command: { action: "save", draft } });
+	const finished = vi.fn();
+	backend.onScheduledRunFinished(finished);
+	for (const enabled of [false, true]) {
+		await api.setSkillEnabled({ sessionId, skillId, enabled });
+		await api.scheduleCommand({ command: { action: "run", planId: plan.id } });
+		await wait(() => expect(finished).toHaveBeenCalledTimes(enabled ? 2 : 1));
+		const prompt = getCurrentSystemMessage(fake.stream.mock.calls.at(-1)?.[1].messages);
+		expect(JSON.stringify(prompt).includes("Scheduled switch sample")).toBe(enabled);
 	}
 });
 

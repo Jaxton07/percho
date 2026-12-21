@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import type { InlineExtension, McpRuntimeSnapshot, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import type {
+	InlineExtension,
+	McpRuntimeSnapshot,
+	ProjectTrustStore,
+	ResourceLoader,
+} from "@earendil-works/pi-coding-agent";
 import { DefaultResourceLoader, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { agentDocsPrompt, SCHEDULE_SKILL } from "../agent-docs";
 import { createLogger } from "../log";
@@ -8,9 +13,36 @@ import type { PermissionConfirm, PermissionModeRef } from "../permissions/extens
 import type { LoadSkillsResult } from "../pi-backend";
 import { bindComposerInputBridge, createComposerInputBridge } from "../session/composer-input";
 import { builtinExtensions } from "./builtin-extensions";
+import { SessionSkills, SkillManagement } from "./skill-management";
 import { resolveProjectTrust, type TrustOptionInternal } from "./trust";
 
 const log = createLogger("backend");
+
+/** Let the SDK finish de-duplication before filtering, without discarding its diagnostics. */
+class SkillResourceLoader extends DefaultResourceLoader {
+	readonly selection: SessionSkills;
+
+	constructor(management: SkillManagement, options: ConstructorParameters<typeof DefaultResourceLoader>[0]) {
+		super(options);
+		this.selection = new SessionSkills(management, options.additionalSkillPaths ?? []);
+	}
+
+	override async reload(options?: Parameters<DefaultResourceLoader["reload"]>[0]): Promise<void> {
+		await super.reload(options);
+		this.selection.discover(super.getSkills().skills, true);
+	}
+
+	override extendResources(paths: Parameters<DefaultResourceLoader["extendResources"]>[0]): void {
+		super.extendResources(paths);
+		if (paths.skillPaths?.length) {
+			this.selection.discover(super.getSkills().skills, false);
+		}
+	}
+
+	override getSkills(): LoadSkillsResult {
+		return this.selection.snapshot(super.getSkills());
+	}
+}
 
 /**
  * 内置扩展注册顺序（**这段顺序就是语义，别调换**）：同组内**先注册者赢**
@@ -43,6 +75,8 @@ export type ExtensionFactoryBuilder = (
  * 不信任时项目级 settings/extensions/skills/prompts/themes 不加载。
  */
 export class ProjectResourceLoader {
+	private readonly skillManagement = new SkillManagement(getAgentDir());
+
 	constructor(
 		private readonly deps: {
 			trustStore: ProjectTrustStore;
@@ -83,10 +117,15 @@ export class ProjectResourceLoader {
 		settingsManager: SettingsManager;
 		resourceLoader: DefaultResourceLoader;
 	}> {
+		await this.skillManagement.ready;
 		const agentDir = getAgentDir();
 		const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 		const composer = createComposerInputBridge();
-		const resourceLoader = new DefaultResourceLoader({
+		const packagedSkills = [
+			...(this.deps.desktopIntegration?.additionalSkillPaths ?? []),
+			...(this.deps.builtinSkillsDir ? [this.deps.builtinSkillsDir] : []),
+		];
+		const resourceLoader = new SkillResourceLoader(this.skillManagement, {
 			cwd,
 			agentDir,
 			settingsManager,
@@ -97,10 +136,7 @@ export class ProjectResourceLoader {
 				}),
 				composer.extension,
 			],
-			additionalSkillPaths: [
-				...(this.deps.desktopIntegration?.additionalSkillPaths ?? []),
-				...(this.deps.builtinSkillsDir ? [this.deps.builtinSkillsDir] : []),
-			],
+			additionalSkillPaths: packagedSkills,
 			// Local scheduling uses the installed manual, never a same-name project copy. On other hosts
 			// leave user skills alone and hide only the inapplicable packaged manual.
 			skillsOverride: (base) => {
@@ -143,6 +179,12 @@ export class ProjectResourceLoader {
 			},
 		});
 		return { settingsManager, resourceLoader };
+	}
+
+	sessionSkills(loader: ResourceLoader): SessionSkills | undefined {
+		return loader instanceof SkillResourceLoader && loader.selection.management === this.skillManagement
+			? loader.selection
+			: undefined;
 	}
 
 	/**

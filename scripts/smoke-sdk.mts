@@ -62,6 +62,7 @@ check("1b 手动重试补丁已应用", typeof mod.AgentSession.prototype.retryL
 check("1c 独占空闲维护补丁已应用", typeof mod.AgentSession.prototype.tryAcquireIdleLease === "function");
 check("1g 请求前策略补丁已应用", typeof mod.AgentSession.prototype.setCompactionPolicy === "function");
 check("1h 子代理工具继承补丁已应用", typeof mod.inheritExtensionTools === "function");
+check("1i 独立刷新 Skill 提示补丁已应用", typeof mod.AgentSession.prototype.refreshSkillPrompt === "function");
 {
 	const dts = readFileSync(join(pkgRoot, "dist/core/agent-session.d.ts"), "utf8");
 	const exports = readFileSync(join(pkgRoot, "dist/index.d.ts"), "utf8");

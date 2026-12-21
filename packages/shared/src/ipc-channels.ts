@@ -81,6 +81,7 @@ import type {
 	SessionMeta,
 	SessionNavigation,
 	SessionStats,
+	SkillRefreshEvent,
 	SlashCommandInfo,
 	TrustAnswer,
 	TrustRequest,
@@ -581,6 +582,14 @@ export const SESSION_CHANNELS = {
 		"environment",
 		"read",
 	)<{ sessionId: string }, LoadedResources>({ sessionId: input.id }),
+	setSkillEnabled: ch(
+		"skills:setEnabled",
+		"environment",
+		"mutation",
+	)<
+		{ sessionId: string; skillId: string; enabled: boolean },
+		{ skills: LoadedResources["skills"]; pending: string[]; failed: string[] }
+	>({ sessionId: input.id, skillId: input.id, enabled: input.boolean }),
 	/**
 	 * 有有效频道订阅的**已加载**会话 ID（renderer 内存策略保护用；顺序不构成契约）。
 	 * 会话被卸载/关闭后不再返回（backend 快照同步清理）。
@@ -1418,6 +1427,7 @@ export const SUBSCRIPTION_TABLE = {
 		"remote:statusChanged",
 	),
 	onProviderLoginEvent: subscription<LoginEventPayload>()("SettingsLoginEvent", "settings:loginEvent"),
+	onSkillRefresh: subscription<SkillRefreshEvent>()("SkillRefresh", "skills:refresh"),
 	onMcpServersChanged: subscription<McpServersChangedPayload>()("McpServersChanged", "mcp:serversChanged"),
 	onChannelSubscriptionsChanged: subscription<ChannelSubscriptionsSnapshot>()(
 		"ChannelSubscriptionsChanged",

@@ -91,6 +91,7 @@ const fixture = vi.hoisted(() => {
 			getSessionNavigation: vi.fn(async (): Promise<unknown> => ({ generation: "generation", entries: [] })),
 			getSessionImage: vi.fn(async () => ({ data: "cmVtb3Rl", mimeType: "image/png" })),
 			setViewedSubagent: vi.fn(async () => {}),
+			setSkillEnabled: vi.fn(async () => ({ skills: [], pending: ["busy"], failed: ["other"] })),
 			getSessionBaseline: vi.fn(
 				async (): Promise<import("@percho/shared").SessionBaseline> => ({
 					hydrationToken: "open-token",
@@ -1200,6 +1201,22 @@ describe("session ownership through the actual renderer execution boundary", () 
 		expect(await getExecutionApi(remote).getDailyDir()).toBeNull();
 		expect(await getExecutionApi(LOCAL_ENVIRONMENT).getDailyDir()).toBe("/same/daily");
 	});
+	it("routes skill writes by session owner and scopes only the returned session identities", async () => {
+		const sessionId = environmentEntityKey(remote, "same-id");
+		const request = { sessionId, skillId: "same-skill", enabled: false };
+		const result = await getExecutionApi(remote).setSkillEnabled(request);
+		expect(result.pending).toEqual([environmentEntityKey(remote, "busy")]);
+		expect(result.failed).toEqual([environmentEntityKey(remote, "other")]);
+		expect(fixture.remote.setSkillEnabled).toHaveBeenCalledExactlyOnceWith({
+			...request,
+			sessionId: "same-id",
+		});
+		await expect(getExecutionApi(LOCAL_ENVIRONMENT).setSkillEnabled(request)).rejects.toThrow(
+			"different execution",
+		);
+		expect(fixture.local.setSkillEnabled).not.toHaveBeenCalled();
+	});
+
 	it("子代理观察按所属环境切换，停止远端观察不改动本机", async () => {
 		const id = environmentEntityKey(remote, "same-id");
 		await getExecutionApi(id).setViewedSubagent({ sessionId: id });

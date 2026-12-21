@@ -1,8 +1,9 @@
 import { isMcpReconnectable, type McpServerView } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../../i18n";
-import { mcpActionKey, useMcpStore } from "../../../stores/mcp";
+import { mcpActionKey, mcpToggleKey, useMcpStore } from "../../../stores/mcp";
 import { ChevronRightIcon } from "../../icons";
+import { Switch } from "../../ui/Switch";
 import { serverState, toolsSummary } from "./pure";
 
 /** 状态点：7px 圆点 —— 全行只有这一枚 coloring glyph（设计稿 §3） */
@@ -48,14 +49,25 @@ function StateWord({ state }: { state: ReturnType<typeof serverState> }) {
 export function ServerRow({
 	server,
 	cwd,
+	canToggle = true,
 	onEdit,
 }: {
 	server: McpServerView;
 	cwd?: string;
+	canToggle?: boolean;
 	onEdit: (server: McpServerView) => void;
 }) {
 	const t = useT();
-	const { upsert, remove, reconnect, login, config, selectedInstanceId, reconnectActions } = useMcpStore();
+	const {
+		remove,
+		reconnect,
+		login,
+		config,
+		selectedInstanceId,
+		reconnectActions,
+		toggleActions,
+		toggleEnabled,
+	} = useMcpStore();
 	const [toolsOpen, setToolsOpen] = useState(false);
 	const [reasonOpen, setReasonOpen] = useState(false);
 	const [confirming, setConfirming] = useState(false);
@@ -81,6 +93,18 @@ export function ServerRow({
 	const reconnectError = action?.error;
 	const canReconnect = ownsLiveTarget && isMcpReconnectable(live?.state);
 	const configuredEnabled = server.configuredEnabled ?? server.enabled;
+	const toggleAction = toggleActions[mcpToggleKey(server.source, cwd, server.name)];
+	// An older session can still own the global connection after a new project override was saved.
+	const pendingOverride =
+		instance?.available &&
+		instance.servers.some(
+			(item) => item.name === server.name && (item.override ?? item.source) === config?.globalPath,
+		) &&
+		config?.project.some((item) => item.name === server.name && item.overridesGlobal);
+	const waiting = pendingOverride
+		? server.source === "project"
+		: ownsLiveTarget && configuredEnabled !== (live?.state !== "disabled");
+	const blocked = !canToggle || !!toggleAction;
 	const ghost =
 		"rounded-full px-2 py-0.5 text-ui-11 text-ink-faint transition-colors hover:bg-hover hover:text-ink-2 disabled:opacity-40 disabled:hover:bg-transparent";
 	const ghostStrong = "rounded-full px-2 py-0.5 text-ui-11 text-ink transition-colors hover:bg-hover";
@@ -101,8 +125,9 @@ export function ServerRow({
 				>
 					{server.name}
 				</button>
-				<StateWord state={state} />
-				{configuredEnabled && state === "disabled" && config?.restartRequired && (
+				{(!config || live || state === "overridden") && <StateWord state={state} />}
+				{pendingOverride && server.source === "user" && <StateWord state="overridden" />}
+				{waiting && (
 					<span className="shrink-0 text-ui-11 text-ink-faint">{t("settings.mcp.waitingForRestart")}</span>
 				)}
 				{state === "connected" && !summary && (
@@ -159,20 +184,6 @@ export function ServerRow({
 							{t(reconnecting ? "settings.mcp.reconnecting" : "settings.mcp.reconnect")}
 						</button>
 					) : null}
-					{!configuredEnabled && (
-						<button
-							type="button"
-							className={ghost}
-							onClick={() => {
-								setSaveError(undefined);
-								void upsert({ scope: server.source, cwd, name: server.name, enabled: true }).catch(
-									(error: unknown) => setSaveError(error instanceof Error ? error.message : String(error)),
-								);
-							}}
-						>
-							{t("settings.mcp.enable")}
-						</button>
-					)}
 					<button type="button" className={ghost} onClick={() => onEdit(server)}>
 						{t("settings.mcp.edit")}
 					</button>
@@ -184,6 +195,21 @@ export function ServerRow({
 						{t("settings.mcp.remove")}
 					</button>
 				</span>
+				<Switch
+					checked={configuredEnabled}
+					aria-label={t(
+						server.source === "user" ? "settings.mcp.toggleGlobal" : "settings.mcp.toggleProject",
+						{
+							name: server.name,
+						},
+					)}
+					aria-disabled={blocked}
+					aria-busy={toggleAction?.pending}
+					className="aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+					onCheckedChange={(enabled) => {
+						if (!blocked) void toggleEnabled({ scope: server.source, cwd, name: server.name, enabled });
+					}}
+				/>
 			</div>
 
 			{toolsOpen && summary && (

@@ -10,6 +10,7 @@ export class MutationProtocolError extends Error {
 	}
 }
 interface ReceiptEntry {
+	method: string;
 	epoch: number;
 	sequence: number;
 	digest: string;
@@ -56,6 +57,12 @@ export class MutationBook {
 			this.bytes += size;
 		}
 	}
+	/** A reconnect may race a write admitted in the previous epoch. Never replay it. */
+	async waitForWrites(method: string): Promise<void> {
+		const pending = [...this.entries.values()].filter((entry) => entry.method === method && entry.pending);
+		await Promise.allSettled(pending.map((entry) => entry.pending));
+	}
+
 	query(epoch: number, sequence: number): MutationReceipt {
 		const entry = this.entries.get(this.key(epoch, sequence));
 		if (!entry) return { state: "expired" };
@@ -109,7 +116,7 @@ export class MutationBook {
 		if (sequence !== this.highWater + 1)
 			throw new MutationProtocolError("SEQUENCE_GAP", "Mutation sequence is not contiguous");
 		this.highWater = sequence;
-		const entry: ReceiptEntry = { epoch, sequence, digest, state: "pending", bytes: 256 };
+		const entry: ReceiptEntry = { method, epoch, sequence, digest, state: "pending", bytes: 256 };
 		let validationError: string | undefined;
 		try {
 			validate();

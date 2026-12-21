@@ -489,8 +489,20 @@ export interface AppInfo {
 /** 已加载资源的作用域（用户级 <agentDir>，即 ~/.percho/agent / 项目级 / 临时合成） */
 export type ResourceScope = "user" | "project" | "temporary";
 
-/** 已加载的 skill（设置页 skills 面板数据源） */
+export interface SkillRefreshEvent {
+	sessionId: string;
+	failed: boolean;
+}
+
+export const SKILL_UNAVAILABLE = "[skill-unavailable] ";
+
+/** 设置页管理清单（含已停用项）。旧版远端没有开关字段，只读展示。 */
 export interface LoadedSkill {
+	id?: string;
+	/** 当前环境已保存的开关。 */
+	enabled?: boolean;
+	/** 会话的 SDK 资源快照；忙碌时可能还没应用保存值。 */
+	loaded?: boolean;
 	name: string;
 	description: string;
 	/** 来源作用域 */

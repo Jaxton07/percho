@@ -44,7 +44,7 @@ import {
 	synchronizeEnvironmentSessions,
 	useSessionsStore,
 } from "./sessions";
-import { invalidateRemoteModelCatalog, useSettingsStore } from "./settings";
+import { invalidateRemoteSettings, useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
 export interface RemoteProjectEntry {
@@ -152,7 +152,7 @@ function sameAttachment(left: RemoteConnectionStatus, right: RemoteConnectionSta
 function invalidateAttachment(environment: EnvironmentRef): void {
 	cancelSynchronization(environment);
 	invalidateEnvironmentModelLoads(environment);
-	invalidateRemoteModelCatalog(environment);
+	invalidateRemoteSettings(environment);
 }
 
 function projectedRecovery(
