@@ -165,14 +165,38 @@ it("桌宠渲染进程异常及工作台销毁均清理原生窗", async () => {
 });
 
 it("拖动中保持命中，取消回到原位，工作台重载回收所有窗口", async () => {
-	const { win, token } = await open();
-	await petCommand(owner, manager, { kind: "hit", token, active: true });
-	await petCommand(owner, manager, { kind: "start", token, x: 600, y: 400 });
-	await petCommand(owner, manager, { kind: "move", token, x: 10, y: 10 });
-	await petCommand(owner, manager, { kind: "hit", token, active: false });
-	expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
-	await petCommand(owner, manager, { kind: "cancel", token });
-	expect(win.setBounds).toHaveBeenLastCalledWith({ x: 1070, y: 570, width: 120, height: 220 });
-	owner.webContents.emit("did-start-loading");
-	expect(win.destroy).toHaveBeenCalledOnce();
+	vi.useFakeTimers();
+	try {
+		const { win, token } = await open();
+		await petCommand(owner, manager, { kind: "hit", token, active: true });
+		await petCommand(owner, manager, { kind: "start", token, x: 600, y: 400 });
+		await petCommand(owner, manager, { kind: "move", token, x: 10, y: 10 });
+		await petCommand(owner, manager, { kind: "hit", token, active: false });
+		expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, {
+			forward: process.platform !== "win32" && process.platform !== "linux",
+		});
+		await petCommand(owner, manager, { kind: "cancel", token });
+		expect(win.setBounds).toHaveBeenLastCalledWith({ x: 1070, y: 570, width: 120, height: 220 });
+		owner.webContents.emit("did-start-loading");
+		expect(win.destroy).toHaveBeenCalledOnce();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("Windows 与 X11 用光标探测命中区域", async () => {
+	if (process.platform !== "win32" && process.platform !== "linux") return;
+	vi.useFakeTimers();
+	try {
+		const { win, token } = await open();
+		desktop.cursor = { x: 1150, y: 620 };
+		await vi.advanceTimersByTimeAsync(40);
+		expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+		desktop.cursor = { x: 600, y: 400 };
+		await vi.advanceTimersByTimeAsync(40);
+		expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+		await petCommand(owner, manager, { kind: "close", token });
+	} finally {
+		vi.useRealTimers();
+	}
 });

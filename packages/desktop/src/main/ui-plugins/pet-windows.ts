@@ -17,6 +17,15 @@ const pets = new Map<string, PetWindow>();
 
 type Bounds = Point & Size;
 
+// Electron's forward:true only delivers forwarded mouse moves where Chromium
+// owns the native window directly. On Windows the desktop pet is an
+// about:blank portal opened with window.open; its moved messages are never
+// forwarded, so the window stays click-through. Both Windows and X11 probe
+// the cursor instead of relying on forwarded moves.
+function usesPointerProbe(platform: NodeJS.Platform = process.platform) {
+	return platform === "win32" || platform === "linux";
+}
+
 export function desktopPetsUnsupported() {
 	if (process.platform !== "linux") return false;
 	const backend = app.commandLine.getSwitchValue("ozone-platform");
@@ -195,8 +204,8 @@ class PetWindow {
 				win.webContents.on("will-navigate", (event) => event.preventDefault());
 				win.webContents.once("render-process-gone", this.close);
 				win.once("closed", this.close);
-				win.setIgnoreMouseEvents(true, { forward: true });
-				if (process.platform === "linux") this.watchX11Pointer(win);
+				win.setIgnoreMouseEvents(true, { forward: !usesPointerProbe() });
+				if (usesPointerProbe()) this.watchPointer(win);
 				screen.on("display-added", this.restore);
 				screen.on("display-removed", this.restore);
 				screen.on("display-metrics-changed", this.restore);
@@ -204,9 +213,9 @@ class PetWindow {
 			},
 		};
 	}
-	// Electron only forwards mouse moves through ignored windows on macOS and Windows.
-	// X11 needs a cursor probe; setShape would also clip the animated pixels outside the hit area.
-	private watchX11Pointer(win: BrowserWindow) {
+	// macOS receives forwarded mouse moves; Windows (portal window) and X11 probe the cursor.
+	// On X11, setShape would also clip the animated pixels outside the hit area.
+	private watchPointer(win: BrowserWindow) {
 		const points = this.spec.hitArea.split(",").map((pair) => {
 			const [x, y] = pair.trim().split(/\s+/).map(parseFloat);
 			return { x: Number(x), y: Number(y) };
@@ -295,7 +304,7 @@ class PetWindow {
 			case "hit":
 				if (!this.grab && typeof command.active === "boolean" && command.active !== this.interactive) {
 					this.interactive = command.active;
-					win.setIgnoreMouseEvents(!command.active, { forward: true });
+					win.setIgnoreMouseEvents(!command.active, { forward: !usesPointerProbe() });
 				}
 				break;
 			case "start": {
