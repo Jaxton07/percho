@@ -241,10 +241,20 @@ function draftFields(draft: ScheduleDraft): ScheduleDraft {
 	};
 }
 
-function canChange(plan: ScheduledPlan, action: ScheduleChange["action"]): boolean {
-	if (action === "pause") return plan.status === "active";
-	if (action === "resume") return plan.status === "paused";
-	return plan.status === "active" || plan.status === "paused";
+const changeStatuses: Record<ScheduleChange["action"], readonly ScheduledPlan["status"][]> = {
+	pause: ["active"],
+	resume: ["paused"],
+	end: ["active", "paused"],
+	update: ["active", "paused"],
+};
+
+export class ScheduleStateConflict extends Error {
+	constructor(
+		readonly planStatus: ScheduledPlan["status"],
+		readonly allowedStatuses: readonly ScheduledPlan["status"][],
+	) {
+		super("This change is not available in the task's current state");
+	}
 }
 
 function changeDraft(plan: ScheduledPlan, intent: ScheduleChange): ScheduleDraft {
@@ -442,7 +452,7 @@ function parseState(raw: string): State {
 				before.id !== planId ||
 				planId === MEMORY_PLAN_ID ||
 				!plans.has(planId) ||
-				!canChange(before, intent.action) ||
+				!changeStatuses[intent.action].includes(before.status) ||
 				(previewNextAt !== undefined &&
 					((intent.action !== "resume" && intent.action !== "update") ||
 						(previewNextAt !== null && !instant(previewNextAt)))) ||
@@ -980,8 +990,9 @@ export class ScheduleEngine {
 			if (planId === MEMORY_PLAN_ID) throw new Error("Built-in memory plan");
 			const before = structuredClone(requirePlan(this.state, planId));
 			if (before.status === "deleted") throw new Error(scheduleIssue("notFound"));
-			if (!canChange(before, intent.action))
-				throw new Error("This change is not available in the task's current state");
+			const allowedStatuses = changeStatuses[intent.action];
+			if (!allowedStatuses.includes(before.status))
+				throw new ScheduleStateConflict(before.status, allowedStatuses);
 			const draft = changeDraft(before, intent);
 			const previewNextAt = reviewNextAt(this.state, before, intent, draft, this.now());
 			if (intent.action === "update" && previewNextAt === null) throw new Error(scheduleIssue("noFuture"));

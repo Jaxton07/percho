@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { SCHEDULE_SKILL } from "../agent-docs";
 import type { ToolDefinition } from "../pi-backend";
 import type { WritableRegisteredSession } from "../session/registry";
+import { ScheduleStateConflict } from "./engine";
 import { SCHEDULE_FAILURE_TOOL, SCHEDULE_SUCCESS_TOOL } from "./results";
 import type { ScheduledSessions } from "./sessions";
 import { querySchedules, scheduleError } from "./tool-query";
@@ -206,6 +207,25 @@ export function scheduleTools(
 							next: waitForConfirmation,
 						});
 					} catch (error) {
+						if (error instanceof ScheduleStateConflict) {
+							const { planStatus, allowedStatuses } = error;
+							const allowed = allowedStatuses.join(" or ");
+							const endedResume = action === "resume" && planStatus === "ended";
+							return scheduleReply({
+								...scheduleError(
+									"state_conflict",
+									endedResume
+										? "An ended plan cannot be resumed. Only paused plans can be resumed."
+										: `Cannot ${action} a plan in status ${planStatus}; allowed statuses: ${allowed}.`,
+									endedResume
+										? "If the user wants it to run again, offer to create a new plan with the original configuration."
+										: `Do not retry this action in status ${planStatus}. Choose an action that fits the current state and the user's intent.`,
+								),
+								planId,
+								planStatus,
+								allowedStatuses,
+							});
+						}
 						if (error instanceof Error && error.message === scheduleIssue("notFound"))
 							return scheduleReply(
 								scheduleError("not_found", "No matching plan.", "List plans to find the exact ID."),

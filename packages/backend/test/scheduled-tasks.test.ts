@@ -406,6 +406,66 @@ test("new drafts show ordered local previews across the spring DST gap", async (
 	});
 });
 
+test("chat cannot resume an ended plan and is guided to create a new one without changing anything", async () => {
+	const plan = await create();
+	await api.scheduleCommand({ command: { action: "end", planId: plan.id } });
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const before = await api.getSchedule();
+
+	expect(await scheduleTool(sessionId, { action: "resume", planId: plan.id })).toMatchObject({
+		status: "error",
+		code: "state_conflict",
+		planId: plan.id,
+		planStatus: "ended",
+		allowedStatuses: ["paused"],
+		message: expect.stringMatching(/ended.*cannot be resumed/i),
+		next: expect.stringMatching(/create a new plan.*original configuration/i),
+	});
+	expect(await api.getSchedule()).toEqual(before);
+});
+
+test.each([
+	{ action: "pause", planStatus: "paused", allowedStatuses: ["active"] },
+	{ action: "resume", planStatus: "active", allowedStatuses: ["paused"] },
+	{ action: "end", planStatus: "ended", allowedStatuses: ["active", "paused"] },
+	{
+		action: "update",
+		planStatus: "ended",
+		allowedStatuses: ["active", "paused"],
+		patch: { name: "New name" },
+	},
+] as const)(
+	"chat cannot $action a plan in state $planStatus",
+	async ({ action, planStatus, allowedStatuses, ...fields }) => {
+		const plan = await create();
+		if (planStatus === "paused") await api.scheduleCommand({ command: { action: "pause", planId: plan.id } });
+		if (planStatus === "ended") await api.scheduleCommand({ command: { action: "end", planId: plan.id } });
+		const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+		const before = await api.getSchedule();
+
+		expect(await scheduleTool(sessionId, { action, planId: plan.id, ...fields })).toMatchObject({
+			status: "error",
+			code: "state_conflict",
+			planId: plan.id,
+			planStatus,
+			allowedStatuses,
+			next: expect.any(String),
+		});
+		expect(await api.getSchedule()).toEqual(before);
+	},
+);
+
+test("chat changes still treat deleted plans as not found", async () => {
+	const plan = await create();
+	await api.scheduleCommand({ command: { action: "delete", planId: plan.id } });
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+
+	expect(await scheduleTool(sessionId, { action: "resume", planId: plan.id })).toMatchObject({
+		status: "error",
+		code: "not_found",
+	});
+});
+
 test("a proposal is inert until confirmed, and even a fully trusted source cannot grant its own plan full access", async () => {
 	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
 	await api.setPermissionMode({ sessionId, mode: "fullAccess" });
