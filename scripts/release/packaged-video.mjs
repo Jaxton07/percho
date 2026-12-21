@@ -153,8 +153,13 @@ export async function videoProbe(resources, cwd) {
 			for (const name of Object.keys(videoSkills)) {
 				const matches = commands.filter((c) => c.name === `skill:${name}`);
 				assert.equal(matches.length, 1);
-				const locations = skills.filter((s) => s.name === name).map((s) => s.path);
-				assert.deepEqual(locations, [join(root, name, "SKILL.md")]);
+				// next() checks the actual model-visible path. Settings must not expose the built-in switch.
+				const { skillId } = matches[0];
+				assert.ok(skillId, `Missing command identity for ${name}`);
+				assert.ok(
+					!skills.some((s) => s.id === skillId || s.path === join(root, name, "SKILL.md")),
+					`Packaged Skill exposed in settings: ${name}`,
+				);
 				const input =
 					name === "video-creation"
 						? { text: `/skill:${name} sample request` }
@@ -163,7 +168,7 @@ export async function videoProbe(resources, cwd) {
 								document: {
 									version: 1,
 									parts: [
-										{ type: "skill", label: name, id: matches[0].skillId },
+										{ type: "skill", label: name, id: skillId },
 										{ type: "text", text: " sample request" },
 									],
 								},
