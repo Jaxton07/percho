@@ -418,7 +418,7 @@ test("chat cannot resume an ended plan and is guided to create a new one without
 		planId: plan.id,
 		planStatus: "ended",
 		allowedStatuses: ["paused"],
-		message: expect.stringMatching(/ended.*cannot be resumed/i),
+		message: expect.stringMatching(/resume.*ended.*paused/i),
 		next: expect.stringMatching(/create a new plan.*original configuration/i),
 	});
 	expect(await api.getSchedule()).toEqual(before);
@@ -941,6 +941,64 @@ test("a scheduled reply cut off at its output limit does not own the next human 
 		["Independent human answer", false],
 	]);
 });
+
+test.each([
+	{ action: "pause", planStatus: "paused" },
+	{ action: "end", planStatus: "ended" },
+] as const)(
+	"self-ending reports a state conflict when the plan is $planStatus during the run",
+	async ({ action, planStatus }) => {
+		const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+		const { proposalId } = await scheduleTool(sessionId, {
+			action: "create",
+			prompt: "Review CI",
+			stopCondition: "The fixture check passes",
+		});
+		const {
+			proposals: [proposal],
+		} = await api.getSchedule();
+		const {
+			plans: [{ id: planId }],
+		} = await api.scheduleCommand({
+			command: { action: "save", draft: { ...proposal.draft, settings: draft.settings }, proposalId },
+		});
+		const started = Promise.withResolvers<void>();
+		const proceed = Promise.withResolvers<void>();
+		fake.stream.mockClear().mockImplementationOnce(async () => {
+			started.resolve();
+			await proceed.promise;
+			return reply([
+				{ type: "toolCall", name: "schedule", id: "self-end", arguments: { action: "end", planId } },
+			]);
+		});
+		let before: Awaited<ReturnType<typeof api.getSchedule>>;
+		try {
+			await run(planId);
+			await started.promise;
+			await wait(async () =>
+				expect((await api.getSchedule()).runs[0]).toMatchObject({ planId, status: "running" }),
+			);
+			before = await api.scheduleCommand({ command: { action, planId } });
+			expect(before.plans).toContainEqual(expect.objectContaining({ id: planId, status: planStatus }));
+		} finally {
+			proceed.resolve();
+		}
+		await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+		const result = fake.stream.mock.calls[1][1].messages.find(
+			(m: { role: string }) => m.role === "toolResult",
+		);
+		expect(JSON.parse(result.content[0].text)).toMatchObject({
+			status: "error",
+			code: "state_conflict",
+			planId,
+			planStatus,
+			allowedStatuses: ["active"],
+			next: expect.stringMatching(/do not retry/i),
+		});
+		const { plans, proposals } = await api.getSchedule();
+		expect({ plans, proposals }).toEqual({ plans: before.plans, proposals: before.proposals });
+	},
+);
 
 test("a run cannot end a plan without a stop condition from a confirmed draft", async () => {
 	const {

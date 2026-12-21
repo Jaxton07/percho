@@ -103,6 +103,22 @@ function scheduleReply<T>(result: T) {
 	return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: result };
 }
 
+function stateConflictReply(planId: string, action: ScheduleChange["action"], error: ScheduleStateConflict) {
+	const { planStatus, allowedStatuses } = error;
+	return scheduleReply({
+		...scheduleError(
+			"state_conflict",
+			`Cannot ${action} a plan in status ${planStatus}; allowed statuses: ${allowedStatuses.join(" or ")}.`,
+			action === "resume" && planStatus === "ended"
+				? "If the user wants to restore automatic triggers, offer to create a new plan with the original configuration."
+				: `Do not retry this action in status ${planStatus}. Choose an action that fits the current state and the user's intent.`,
+		),
+		planId,
+		planStatus,
+		allowedStatuses,
+	});
+}
+
 const success = Type.Object({
 	planId: Type.String({ minLength: 1 }),
 	runId: Type.String({ minLength: 1 }),
@@ -172,7 +188,8 @@ export function scheduleTools(
 									planStatus: plan.status,
 									next: "Confirm future triggers have ended; finish the current reply.",
 								});
-							} catch {
+							} catch (error) {
+								if (error instanceof ScheduleStateConflict) return stateConflictReply(planId, action, error);
 								return scheduleReply(
 									scheduleError(
 										"auto_end_unavailable",
@@ -192,13 +209,13 @@ export function scheduleTools(
 							planId,
 							intent,
 						});
-						const previewNextAt = proposal.change?.previewNextAt;
+						const previewNextAt = proposal.change.previewNextAt;
 						return scheduleReply({
 							status: "pending_confirmation",
 							proposalId: proposal.id,
 							planId,
 							change: action,
-							planStatus: proposal.change?.before.status,
+							planStatus: proposal.change.before.status,
 							previewNextAt,
 							previewNextAtLocal:
 								previewNextAt == null
@@ -207,25 +224,7 @@ export function scheduleTools(
 							next: waitForConfirmation,
 						});
 					} catch (error) {
-						if (error instanceof ScheduleStateConflict) {
-							const { planStatus, allowedStatuses } = error;
-							const allowed = allowedStatuses.join(" or ");
-							const endedResume = action === "resume" && planStatus === "ended";
-							return scheduleReply({
-								...scheduleError(
-									"state_conflict",
-									endedResume
-										? "An ended plan cannot be resumed. Only paused plans can be resumed."
-										: `Cannot ${action} a plan in status ${planStatus}; allowed statuses: ${allowed}.`,
-									endedResume
-										? "If the user wants it to run again, offer to create a new plan with the original configuration."
-										: `Do not retry this action in status ${planStatus}. Choose an action that fits the current state and the user's intent.`,
-								),
-								planId,
-								planStatus,
-								allowedStatuses,
-							});
-						}
+						if (error instanceof ScheduleStateConflict) return stateConflictReply(planId, action, error);
 						if (error instanceof Error && error.message === scheduleIssue("notFound"))
 							return scheduleReply(
 								scheduleError("not_found", "No matching plan.", "List plans to find the exact ID."),

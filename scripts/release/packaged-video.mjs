@@ -70,7 +70,7 @@ export function verifySkillExpansion(input, requested, files) {
 
 export async function videoProbe(resources, cwd) {
 	const root = join(resources, "skills");
-	const files = await readBuiltinSkills(root);
+	const files = await readBuiltinSkills(root, videoSkills);
 	const clip = join(cwd, "demo clip.mp4");
 	const sheet = join(cwd, "shot review");
 	const png = join(sheet, "sheet.png");

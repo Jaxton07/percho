@@ -271,7 +271,11 @@ test("actual asar metadata and external resources are verified", async (t) => {
 		await assert.rejects(verify(), { code: "ENOENT", path: file });
 		await writeFile(file, " \n");
 		await assert.rejects(verify(), /Empty Skill file/);
-		await writeFile(file, Buffer.concat([original, Buffer.from("\nDifferent build\n")]));
+		const differentBuild =
+			name === "SKILL.md"
+				? "# Percho scheduled tasks\n\nSee [time rules][reference].\n\n[reference]: time-rules.md\n"
+				: "# Different time rules\n";
+		await writeFile(file, differentBuild);
 		await assert.rejects(verify(), /Packaged Skill file percho-schedule/);
 		await writeFile(file, original);
 	}

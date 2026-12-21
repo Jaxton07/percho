@@ -182,11 +182,23 @@ test.each(["base", "ssh", "desktop"])("%s: full tool budget and on-demand handbo
 	}
 });
 
+async function distributionFixture(prefix: string) {
+	let parent = await realpath(resolve(import.meta.dirname, "../../.."));
+	for (const part of [".local", "tmp"]) {
+		const directory = join(parent, part);
+		const actual = await realpath(directory).catch(async (error) => {
+			if (error.code !== "ENOENT") throw error;
+			await mkdir(directory, { recursive: true });
+			return realpath(directory);
+		});
+		assert.equal(actual, directory);
+		parent = directory;
+	}
+	return mkdtemp(join(parent, prefix));
+}
+
 test("new sessions use the current distribution even with a previous version alongside it", async () => {
-	const tmp = resolve(import.meta.dirname, "../../../.local/tmp");
-	await mkdir(tmp, { recursive: true });
-	assert.equal(await realpath(tmp), tmp);
-	const releases = await mkdtemp(join(tmp, "handbook-"));
+	const releases = await distributionFixture("handbook-");
 	try {
 		for (const version of ["v1", "v2"]) {
 			const dir = join(releases, "安装 目录", version, "agent-docs");
@@ -214,10 +226,7 @@ test("new sessions use the current distribution even with a previous version alo
 test("host docs and the installed schedule Skill win over project copies after reopening", async ({
 	onTestFinished,
 }) => {
-	const base = resolve(import.meta.dirname, "../../../.local/tmp");
-	await mkdir(base, { recursive: true });
-	assert.equal(await realpath(base), base);
-	const install = await mkdtemp(join(base, "schedule-install-"));
+	const install = await distributionFixture("schedule-install-");
 	onTestFinished(() => rm(install, { recursive: true, force: true }));
 	const builtinSkillsDir = join(install, "Contents/Resources/skills");
 	const installedSkill = join(builtinSkillsDir, "percho-schedule");

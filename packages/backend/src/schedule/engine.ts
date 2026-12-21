@@ -248,6 +248,8 @@ const changeStatuses: Record<ScheduleChange["action"], readonly ScheduledPlan["s
 	update: ["active", "paused"],
 };
 
+type ScheduleChangeProposal = ScheduleProposal & Required<Pick<ScheduleProposal, "change">>;
+
 export class ScheduleStateConflict extends Error {
 	constructor(
 		readonly planStatus: ScheduledPlan["status"],
@@ -982,7 +984,7 @@ export class ScheduleEngine {
 		source: ScheduleSession;
 		planId: string;
 		intent: ScheduleChange;
-	}): Promise<ScheduleProposal> {
+	}): Promise<ScheduleChangeProposal> {
 		const { id, source, planId, intent } = structuredClone(input);
 		return this.serial(async () => {
 			this.checkProposal(id, source);
@@ -996,7 +998,7 @@ export class ScheduleEngine {
 			const draft = changeDraft(before, intent);
 			const previewNextAt = reviewNextAt(this.state, before, intent, draft, this.now());
 			if (intent.action === "update" && previewNextAt === null) throw new Error(scheduleIssue("noFuture"));
-			const proposal: ScheduleProposal = {
+			const proposal: ScheduleChangeProposal = {
 				id,
 				source: { sessionId: source.sessionId, sessionFile: source.sessionFile },
 				draft,
@@ -1185,7 +1187,6 @@ export class ScheduleEngine {
 			const next = structuredClone(this.state);
 			const plan = requirePlan(next, planId);
 			const authorized =
-				plan.status === "active" &&
 				!!plan.stopCondition &&
 				next.runs.some(
 					(run) =>
@@ -1194,7 +1195,11 @@ export class ScheduleEngine {
 						run.version === plan.version &&
 						!terminal(run),
 				);
-			if (!authorized) throw new Error("This run has no current authorization to end the plan");
+			if (!authorized || plan.status === "deleted")
+				throw new Error("This run has no current authorization to end the plan");
+			const allowedStatuses: readonly ScheduledPlan["status"][] = ["active"];
+			if (!allowedStatuses.includes(plan.status))
+				throw new ScheduleStateConflict(plan.status, allowedStatuses);
 			await this.transition(next, plan, "end");
 			await this.commit(next);
 			return structuredClone(plan);

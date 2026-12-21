@@ -2,8 +2,6 @@
 
 Use the user's exact cadence, bounds, and time zone. Ask about any ambiguity that changes when the task runs. Use an IANA zone, such as `Asia/Shanghai` or `America/New_York`, not an offset like `+08:00`. Resolve relative dates in that zone. Wall times use local 24-hour `HH:mm`; dates use `YYYY-MM-DD`.
 
-When showing query or preview times to the user, use the tool's returned local text, e.g. `2030-04-02 09:00 (Asia/Shanghai)`. It is already in the plan's time zone. Use the corresponding Unix milliseconds only for comparison, sorting, or calculation; do not convert timestamps or recompute times for display.
-
 | `rule.type` | Fields | Meaning |
 | --- | --- | --- |
 | `once` | `date`, `time` | One future wall-clock time. A past or nonexistent time is not a valid new schedule. |
