@@ -57,7 +57,14 @@ let dir: string, cwd: string, backend: PiBackend, api: ReturnType<typeof createE
 let draft: ScheduleDraft & { settings: NonNullable<ScheduleDraft["settings"]> };
 vi.setConfig({ testTimeout: 20000 });
 const prior = process.env.PI_CODING_AGENT_DIR;
-beforeEach(async () => {
+let fixedNow: number | undefined;
+beforeEach(async ({ onTestFinished }) => {
+	fixedNow = undefined;
+	const realNow = Date.now;
+	const clock = vi.spyOn(Date, "now").mockImplementation(() => fixedNow ?? realNow());
+	onTestFinished(() => {
+		clock.mockRestore();
+	});
 	dir = scheduleInstance();
 	cwd = join(dir, "project");
 	mkdirSync(cwd);
@@ -192,7 +199,9 @@ async function scheduleTool(sessionId: string, args: Record<string, unknown>) {
 		expect(result).toBeDefined();
 	});
 	await wait(() =>
-		expect(backend.listActiveSessionRuntime().every(({ streaming }) => !streaming)).toBe(true),
+		expect(backend.listActiveSessionRuntime().find((state) => state.sessionId === sessionId)?.streaming).toBe(
+			false,
+		),
 	);
 	assert(
 		result && !result.isError && result.content[0]?.text,
@@ -236,15 +245,94 @@ test("chat can query saved plans without exposing instructions in the list or ch
 	expect(await api.getLoadedSessions()).toHaveLength(1);
 });
 
+test("chat queries show the next trigger and latest run in each plan's own time zone", async () => {
+	fixedNow = Date.parse("2030-03-10T05:00:00Z");
+	const {
+		plans: [newYork],
+	} = await api.scheduleCommand({
+		command: {
+			action: "save",
+			draft: { ...draft, rule: { type: "daily", time: "03:00" }, timeZone: "America/New_York" },
+		},
+	});
+	const {
+		plans: [, shanghai],
+	} = await api.scheduleCommand({
+		command: { action: "save", draft: { ...draft, rule: { type: "daily", time: "00:00" } } },
+	});
+	const {
+		plans: [, , paused],
+	} = await api.scheduleCommand({
+		command: { action: "save", draft },
+	});
+	await api.scheduleCommand({ command: { action: "pause", planId: paused.id } });
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const finishRun = Promise.withResolvers<void>();
+	fake.stream.mockImplementationOnce(async () => {
+		await finishRun.promise;
+		return reply();
+	});
+	try {
+		await run(newYork.id);
+		await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("running"));
+		const running = await scheduleTool(sessionId, { action: "get", planId: newYork.id });
+		expect(running.plan.latestRun).toMatchObject({ status: "running", endedAtLocal: null });
+		expect(running.plan.latestRun).not.toHaveProperty("endedAt");
+	} finally {
+		fixedNow = Date.parse("2030-03-10T05:01:00Z");
+		finishRun.resolve();
+	}
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const result = await scheduleTool(sessionId, { action: "list" });
+	const newYorkTimes = {
+		planId: newYork.id,
+		nextAt: Date.parse("2030-03-10T07:00:00Z"),
+		nextAtLocal: "2030-03-10 03:00 (America/New_York)",
+		latestRun: {
+			dueAt: Date.parse("2030-03-10T05:00:00Z"),
+			dueAtLocal: "2030-03-10 00:00 (America/New_York)",
+			endedAt: Date.parse("2030-03-10T05:01:00Z"),
+			endedAtLocal: "2030-03-10 00:01 (America/New_York)",
+		},
+	};
+	expect(result).toMatchObject({
+		status: "read",
+		items: [
+			newYorkTimes,
+			{
+				planId: shanghai.id,
+				nextAt: Date.parse("2030-03-10T16:00:00Z"),
+				nextAtLocal: "2030-03-11 00:00 (Asia/Shanghai)",
+			},
+			{ planId: paused.id, nextAt: null, nextAtLocal: null },
+		],
+	});
+	expect(result.items[2]).not.toHaveProperty("latestRun");
+	expect(await scheduleTool(sessionId, { action: "get", planId: newYork.id })).toMatchObject({
+		status: "read",
+		plan: newYorkTimes,
+	});
+});
+
 test("chat changes stay pending until desktop confirmation and keep the original plan identity", async () => {
+	fixedNow = Date.parse("2030-03-10T06:31:00Z");
 	const plan = await create();
 	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
-	const patch = { rule: { type: "weekly", days: [5], time: "16:00" }, requireResult: true };
+	const patch = {
+		rule: { type: "daily", time: "01:30" },
+		timeZone: "America/New_York",
+		requireResult: true,
+	};
+	const preview = {
+		previewNextAt: Date.parse("2030-03-11T05:30:00Z"),
+		previewNextAtLocal: "2030-03-11 01:30 (America/New_York)",
+	};
 	const update = await scheduleTool(sessionId, { action: "update", planId: plan.id, patch });
 	expect(update).toMatchObject({
 		status: "pending_confirmation",
 		planId: plan.id,
 		proposalId: expect.any(String),
+		...preview,
 	});
 	expect((await api.getSchedule()).plans).toEqual([plan]);
 	const confirmed = await api.scheduleCommand({
@@ -260,12 +348,62 @@ test("chat changes stay pending until desktop confirmation and keep the original
 	]) {
 		const change = await scheduleTool(sessionId, { action, planId: plan.id });
 		expect(change).toMatchObject({ status: "pending_confirmation", planId: plan.id });
+		if (action === "resume") {
+			expect(change).toMatchObject(preview);
+		} else {
+			expect(change).not.toHaveProperty("previewNextAt");
+			expect(change).not.toHaveProperty("previewNextAtLocal");
+		}
 		expect((await api.getSchedule()).plans[0]?.status).not.toBe(status);
 		const result = await api.scheduleCommand({
 			command: { action: "confirmChange", proposalId: change.proposalId },
 		});
 		expect(result.plans[0]?.status).toBe(status);
 	}
+});
+
+test("a resume draft with no future occurrence keeps the preview null", async () => {
+	fixedNow = Date.parse("2030-03-09T08:00:00Z");
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({
+		command: {
+			action: "save",
+			draft: { ...draft, rule: { type: "once", date: "2030-03-10", time: "09:00" } },
+		},
+	});
+	await api.scheduleCommand({ command: { action: "pause", planId: plan.id } });
+	fixedNow = Date.parse("2030-03-10T08:00:00Z");
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	expect(await scheduleTool(sessionId, { action: "resume", planId: plan.id })).toMatchObject({
+		status: "pending_confirmation",
+		previewNextAt: null,
+		previewNextAtLocal: null,
+	});
+});
+
+test("new drafts show ordered local previews across the spring DST gap", async () => {
+	fixedNow = Date.parse("2030-03-09T08:00:00Z");
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const result = await scheduleTool(sessionId, {
+		action: "create",
+		prompt: "Daily brief",
+		rule: { type: "daily", time: "02:30" },
+		timeZone: "America/New_York",
+	});
+	expect(result).toMatchObject({
+		status: "pending_confirmation",
+		preview: [
+			Date.parse("2030-03-11T06:30:00Z"),
+			Date.parse("2030-03-12T06:30:00Z"),
+			Date.parse("2030-03-13T06:30:00Z"),
+		],
+		previewLocal: [
+			"2030-03-11 02:30 (America/New_York)",
+			"2030-03-12 02:30 (America/New_York)",
+			"2030-03-13 02:30 (America/New_York)",
+		],
+	});
 });
 
 test("a proposal is inert until confirmed, and even a fully trusted source cannot grant its own plan full access", async () => {

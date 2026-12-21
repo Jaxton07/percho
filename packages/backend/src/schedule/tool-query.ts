@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import type { ScheduledPlan, ScheduleRun, ScheduleSnapshot } from "@percho/shared";
+import { localScheduleTime } from "./tool-time";
 
 export interface ScheduleQuery {
 	action: "list" | "get";
@@ -19,6 +20,7 @@ const normalized = (text: string) => text.trim().toLowerCase();
 const projectName = (cwd: string) => basename(cwd) || cwd;
 
 function summary(plan: ScheduledPlan, latest?: ScheduleRun) {
+	const localTime = localScheduleTime(plan.timeZone);
 	return {
 		planId: plan.id,
 		name: plan.name,
@@ -27,7 +29,16 @@ function summary(plan: ScheduledPlan, latest?: ScheduleRun) {
 		rule: plan.rule,
 		timeZone: plan.timeZone,
 		nextAt: plan.nextAt ?? null,
-		...(latest && { latestRun: { status: latest.status, dueAt: latest.dueAt, endedAt: latest.endedAt } }),
+		nextAtLocal: plan.nextAt == null ? null : localTime(plan.nextAt),
+		...(latest && {
+			latestRun: {
+				status: latest.status,
+				dueAt: latest.dueAt,
+				dueAtLocal: localTime(latest.dueAt),
+				endedAt: latest.endedAt,
+				endedAtLocal: latest.endedAt == null ? null : localTime(latest.endedAt),
+			},
+		}),
 	};
 }
 
