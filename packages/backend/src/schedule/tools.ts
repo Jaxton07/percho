@@ -7,6 +7,7 @@ import type { WritableRegisteredSession } from "../session/registry";
 import { SCHEDULE_FAILURE_TOOL, SCHEDULE_SUCCESS_TOOL } from "./results";
 import type { ScheduledSessions } from "./sessions";
 import { querySchedules, scheduleError } from "./tool-query";
+import { localScheduleTime } from "./tool-time";
 
 const time = Type.String({ description: "Local 24-hour HH:mm" });
 const rule = Type.Union([
@@ -190,13 +191,18 @@ export function scheduleTools(
 							planId,
 							intent,
 						});
+						const previewNextAt = proposal.change?.previewNextAt;
 						return scheduleReply({
 							status: "pending_confirmation",
 							proposalId: proposal.id,
 							planId,
 							change: action,
 							planStatus: proposal.change?.before.status,
-							previewNextAt: proposal.change?.previewNextAt,
+							previewNextAt,
+							previewNextAtLocal:
+								previewNextAt == null
+									? previewNextAt
+									: localScheduleTime(proposal.draft.timeZone)(previewNextAt),
 							next: waitForConfirmation,
 						});
 					} catch (error) {
@@ -255,6 +261,7 @@ export function scheduleTools(
 					status: "pending_confirmation",
 					proposalId: id,
 					preview,
+					previewLocal: preview.map(localScheduleTime(draft.timeZone)),
 					next: waitForConfirmation,
 				});
 			},

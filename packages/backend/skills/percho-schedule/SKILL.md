@@ -39,10 +39,12 @@ For Cron, RRULE, time windows, or uncertain timing, read [time rules](time-rules
 
 ## Reply from the result
 
-- **`status: "read"`** — use `items` and the filtered `total` for lists, or `plan` for details. Empty `items` means no matches for that scope or page, not a failure. Distinguish plan status from latest run status. A run marked `unreported` received a reply but did not record the required result; do not call it completed or failed. Use the returned `nextAt`, not a time computed from the rule.
-- **`status: "pending_confirmation"`** — `proposalId` identifies a draft. For creation, check the `preview` (up to three future instants in Unix milliseconds). For management, `planId` identifies the existing plan, `change` is the proposed action, `planStatus` is its current status (not the outcome), and `previewNextAt` is tentative when supplied. Tell the user to review and confirm in Percho, then stop. Do not claim the action took effect, poll, or submit another copy.
+- **`status: "read"`** — use `items` and the filtered `total` for lists, or `plan` for details. Empty `items` means no matches for that scope or page, not a failure. Distinguish plan status from latest run status. A run marked `unreported` received a reply but did not record the required result; do not call it completed or failed. Show `nextAtLocal` and, when a latest run exists, its `dueAtLocal` and `endedAtLocal`. A null field means that time is unavailable.
+- **`status: "pending_confirmation"`** — `proposalId` identifies a draft. For creation, show `previewLocal` (up to three future times). For management, `planId` identifies the existing plan, `change` is the proposed action, `planStatus` is its current status (not the outcome), and `previewNextAtLocal` is tentative when supplied. Tell the user to review and confirm in Percho, then stop. Do not claim the action took effect, poll, or submit another copy.
 - **`status: "applied"`** — report the actual change and plan status from the result. This is distinct from a draft.
 - **`status: "error"`** — explain the `message` and follow `next` if supplied. For an unknown ID, find the exact plan or ask. If the plan changed since review, read the latest plan and recheck the intended change before offering a new draft. Retry only after addressing the cause.
+
+Use the tool's local text (`YYYY-MM-DD HH:mm (IANA time zone)`) when showing times to the user. The corresponding Unix milliseconds are only for comparison, sorting, or calculation. Do not recalculate a displayed time from the rule or convert the milliseconds yourself.
 
 ## During an actual scheduled run
 
