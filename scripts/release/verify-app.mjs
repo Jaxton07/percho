@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { extractFile } from "@electron/asar";
 import channels from "../../packages/desktop/build/app-channels.json" with { type: "json" };
 import { readAgentDocs } from "../agent-docs.mjs";
-import { readBuiltinSkills } from "../builtin-skills.mjs";
+import { desktopSkills, readBuiltinSkills } from "../builtin-skills.mjs";
 import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { asarEntries, verifyAsarDependency } from "./asar-dependency.mjs";
 
@@ -44,12 +44,16 @@ export async function verifyApp(app, platform, release, runtimeManifest, check =
 			PI_SDK_VERSION,
 		);
 	}
-	check("Packaged video skills match the build");
-	assert.deepEqual(
-		await readBuiltinSkills(join(resources, "skills")),
-		await readBuiltinSkills(join(import.meta.dirname, "../../packages/backend/skills")),
-		"Packaged video skills",
+	check("Packaged built-in Skills are complete and nonempty");
+	const packagedSkills = await readBuiltinSkills(join(resources, "skills"), desktopSkills);
+	const sourceSkills = await readBuiltinSkills(
+		join(import.meta.dirname, "../../packages/backend/skills"),
+		desktopSkills,
 	);
+	for (const [file, content] of sourceSkills) {
+		check(`Packaged Skill file ${file} matches the build`);
+		assert.equal(packagedSkills.get(file), content, `Packaged Skill file ${file}`);
+	}
 	check("Packaged Percho agent docs match the build");
 	assert.deepEqual(
 		await readAgentDocs(join(resources, "agent-docs")),

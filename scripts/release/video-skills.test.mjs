@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
@@ -28,6 +28,7 @@ test("shipping requires each entry, guide and script but discovery needs no medi
 	const { cwd, skills, render, clip } = await setup(t);
 	const files = await readBuiltinSkills(skills);
 	assert.equal(files.size, 6);
+	assert.deepEqual((await readdir(skills)).sort(), ["video-creation", "video-understanding"]);
 	const missing = spawnSync(process.execPath, [render, clip], { cwd, env: { ...process.env, PATH: cwd } });
 	assert.notEqual(missing.status, 0);
 	assert.match(missing.stderr.toString(), /ffmpeg ENOENT/);
