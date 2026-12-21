@@ -14,10 +14,18 @@ import {
 import { create, useStore } from "zustand";
 import { getExecutionApi } from "../environment-api";
 import { useEnvironment } from "../environment-context";
+import { isRemoteWriteUncertain } from "../lib/remote-operation-feedback";
 import { useToastsStore } from "./toasts";
 
 export function mcpActionKey(instanceId: string, name: string): string {
 	return JSON.stringify([instanceId, name]);
+}
+
+type McpToggleInput = Pick<McpUpsertInput, "scope" | "cwd" | "name"> & { enabled: boolean };
+type ToggleAction = { input: McpToggleInput; pending: boolean };
+
+export function mcpToggleKey(scope: McpUpsertInput["scope"], cwd: string | undefined, name: string): string {
+	return JSON.stringify([scope, scope === "project" ? cwd : undefined, name]);
 }
 
 interface McpStore {
@@ -26,8 +34,12 @@ interface McpStore {
 	notice?: McpGlobalNotice;
 	restartRequired: boolean;
 	selectedInstanceId: string | null | undefined;
+	toggleActions: Readonly<Record<string, ToggleAction>>;
+	toggleError?: { name: string; message: string };
+	loadError?: string;
+	toggleEnabled: (input: McpToggleInput) => Promise<void>;
 	reconnectActions: Readonly<Record<string, { instanceId: string; pending: boolean; error?: string }>>;
-	load: (cwd?: string, activeSessionId?: string) => Promise<void>;
+	load: (cwd?: string, activeSessionId?: string, options?: { reentered: boolean }) => Promise<void>;
 	selectInstance: (id: string | null) => void;
 	login: (name: string) => Promise<void>;
 	upsert: (input: McpUpsertInput) => Promise<void>;
@@ -105,7 +117,25 @@ function createMcpStore(environment: EnvironmentRef) {
 				restartRequired: projected.restartRequired === true,
 			});
 		};
-		const mutate = async (request: () => Promise<{ config: McpConfigListResult }>) => {
+		const reconcileToggles = (atReadStart: McpStore["toggleActions"], config: McpConfigListResult) => {
+			// A successful IPC can still contain a config read/parse error. Don't clear uncertainty then.
+			if (config.errors.length) return;
+			const current = get().toggleActions;
+			const resolved = Object.entries(atReadStart).filter(
+				([key, action]) =>
+					!action.pending &&
+					current[key] === action &&
+					(action.input.scope === "user" || (config.projectTrusted && action.input.cwd === contextCwd)),
+			);
+			if (!resolved.length) return;
+			const actions = { ...current };
+			for (const [key] of resolved) delete actions[key];
+			set({ toggleActions: actions });
+		};
+		const mutate = async (
+			request: () => Promise<{ config: McpConfigListResult }>,
+			onRejected?: (error: unknown) => void,
+		) => {
 			const seq = contextSeq;
 			const operation = ++operationSeq;
 			reconcileFailedOperation = undefined;
@@ -117,11 +147,13 @@ function createMcpStore(environment: EnvironmentRef) {
 				const read = ++loadSeq;
 				try {
 					const recoveryStartedAt = eventSeq;
+					const actions = get().toggleActions;
 					const config = await getExecutionApi(environment).mcpConfigList({ cwd });
 					if (current() && read === loadSeq) {
 						acceptBase(config.runtime, recoveryStartedAt);
 						commit(config);
-						set({ loading: false });
+						reconcileToggles(actions, config);
+						set({ loading: false, loadError: undefined });
 					}
 				} catch {
 					// Failed reads also finish their generation; otherwise the invalidated load stays busy.
@@ -133,6 +165,7 @@ function createMcpStore(environment: EnvironmentRef) {
 			try {
 				result = await request();
 			} catch (error) {
+				onRejected?.(error);
 				if (current()) reconcileFailedOperation = recover;
 				await reconcileCurrentContext();
 				throw error;
@@ -147,7 +180,7 @@ function createMcpStore(environment: EnvironmentRef) {
 			loadSeq++;
 			acceptBase(result.config.runtime, startedAt);
 			commit(result.config);
-			set({ loading: false });
+			set({ loading: false, loadError: undefined });
 		};
 		return {
 			config: null,
@@ -155,17 +188,62 @@ function createMcpStore(environment: EnvironmentRef) {
 			restartRequired: false,
 			selectedInstanceId: undefined,
 			reconnectActions: {},
-			load: async (cwd, sessionId) => {
+			toggleActions: {},
+			toggleEnabled: async (input) => {
+				const key = mcpToggleKey(input.scope, input.cwd, input.name);
+				if (input.cwd !== contextCwd || get().toggleActions[key]) return;
+				const seq = contextSeq;
+				const action = { input, pending: true };
+				set({
+					toggleError: undefined,
+					toggleActions: {
+						...get().toggleActions,
+						[key]: action,
+					},
+				});
+				try {
+					await mutate(
+						() => getExecutionApi(environment).mcpConfigUpsert(input),
+						(error) => {
+							const message = error instanceof Error ? error.message : String(error);
+							if (environment.kind === "ssh" && isRemoteWriteUncertain(error)) {
+								set({ toggleActions: { ...get().toggleActions, [key]: { input, pending: false } } });
+							} else if (seq === contextSeq) {
+								set({ toggleError: { name: input.name, message } });
+							}
+						},
+					);
+				} catch {
+					// The failure was classified before starting any readback.
+				} finally {
+					if (get().toggleActions[key] === action) {
+						const actions = { ...get().toggleActions };
+						delete actions[key];
+						set({ toggleActions: actions });
+					}
+				}
+			},
+			load: async (cwd, sessionId, options) => {
 				const seq = ++loadSeq;
 				const operation = operationSeq;
-				if (contextSeq === 0 || contextCwd !== cwd || activeSession !== sessionId) {
+				const contextChanged = contextSeq === 0 || contextCwd !== cwd || activeSession !== sessionId;
+				if (contextChanged || options?.reentered) {
 					contextSeq++;
 					reconcileFailedOperation = undefined;
+					set({ toggleError: undefined });
+				}
+				if (contextChanged) {
 					contextCwd = cwd;
 					activeSession = sessionId;
-					set({ config: null, notice: undefined, selectedInstanceId: undefined });
+					set({
+						config: null,
+						notice: undefined,
+						selectedInstanceId: undefined,
+						loadError: undefined,
+					});
 				}
 				const startedAt = eventSeq;
+				const actions = get().toggleActions;
 				set({ loading: true });
 				try {
 					const config = await getExecutionApi(environment).mcpConfigList({ cwd });
@@ -176,10 +254,11 @@ function createMcpStore(environment: EnvironmentRef) {
 					}
 					acceptBase(config.runtime, startedAt);
 					commit(config);
-					set({ loading: false });
+					reconcileToggles(actions, config);
+					set({ loading: false, loadError: undefined });
 				} catch (error) {
 					if (seq !== loadSeq) return;
-					set({ loading: false });
+					set({ loading: false, loadError: error instanceof Error ? error.message : String(error) });
 					useToastsStore.getState().push("error", "toast.mcpLoadFailed");
 					console.error("MCP 配置读取失败", error);
 				}

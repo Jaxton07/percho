@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
-import { readBuiltinSkills, stageBuiltinSkills } from "../builtin-skills.mjs";
+import { readBuiltinSkills, stageBuiltinSkills, videoSkills } from "../builtin-skills.mjs";
 import { frameSyncArgs, verifySample, verifySkillExpansion } from "./packaged-video.mjs";
 import { root } from "./plan.mjs";
 
@@ -13,7 +13,7 @@ async function setup(t) {
 	await mkdir(base, { recursive: true });
 	const cwd = await mkdtemp(join(base, "剪辑 ' &-"));
 	t.after(() => rm(cwd, { recursive: true, force: true }));
-	await stageBuiltinSkills(join(root, "packages/backend/skills"), cwd);
+	await stageBuiltinSkills(join(root, "packages/backend/skills"), cwd, videoSkills);
 	const skills = join(cwd, "skills");
 	const render = join(skills, "video-creation/scripts/render.mjs");
 	const frames = join(skills, "video-understanding/scripts/frames.mjs");
@@ -26,8 +26,9 @@ async function setup(t) {
 
 test("shipping requires each entry, guide and script but discovery needs no media tools", async (t) => {
 	const { cwd, skills, render, clip } = await setup(t);
-	const files = await readBuiltinSkills(skills);
+	const files = await readBuiltinSkills(skills, videoSkills);
 	assert.equal(files.size, 6);
+	assert.deepEqual((await readdir(skills)).sort(), ["video-creation", "video-understanding"]);
 	const missing = spawnSync(process.execPath, [render, clip], { cwd, env: { ...process.env, PATH: cwd } });
 	assert.notEqual(missing.status, 0);
 	assert.match(missing.stderr.toString(), /ffmpeg ENOENT/);
@@ -35,7 +36,7 @@ test("shipping requires each entry, guide and script but discovery needs no medi
 	for (const [name, body] of files) {
 		const file = join(skills, name);
 		await rm(file);
-		await assert.rejects(readBuiltinSkills(skills), { code: "ENOENT", path: file });
+		await assert.rejects(readBuiltinSkills(skills, videoSkills), { code: "ENOENT", path: file });
 		await writeFile(file, body);
 	}
 });

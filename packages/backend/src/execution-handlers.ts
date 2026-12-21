@@ -73,6 +73,7 @@ export function createExecutionHandlers(
 		forkSession: ({ sessionId, ref }) => backend.forkSession(sessionId, ref),
 		recallMessage: ({ sessionId, ref }) => backend.recallMessage(sessionId, ref),
 		getLoadedResources: ({ sessionId }) => backend.getLoadedResources(sessionId),
+		setSkillEnabled: (input) => backend.setSkillEnabled(input),
 		getChannelSubscriptions: ({ sessionId }) => backend.getChannelSubscriptions(sessionId),
 		postChannelMessage: (request) => backend.postChannelMessage(request),
 		confirmChannelPost: (request) => backend.confirmChannelPost(request),

@@ -22,6 +22,7 @@ export function bindExecutionEvents(
 		onExtensionNotify: (handler) => backend.onExtensionNotify(handler),
 		onExtensionEditorText: (handler) => backend.onExtensionEditorText(handler),
 		onProviderLoginEvent: (handler) => backend.onLoginEvent(handler),
+		onSkillRefresh: (handler) => backend.onSkillRefresh(handler),
 		onMcpServersChanged: (handler) => backend.onMcpServersChanged(handler),
 		onChannelSubscriptionsChanged: (handler) => backend.onChannelSubscriptionsChanged(handler),
 		onScheduleChanged: (handler) => backend.onScheduleChanged(handler),

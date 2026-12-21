@@ -321,6 +321,13 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 							return;
 						}
 						definition.validate(request.args);
+						if (request.method === "mcpConfigList") await mutations.waitForWrites("mcpConfigUpsert");
+						if (
+							request.method === "getLoadedResources" ||
+							request.method === "listSlashCommands" ||
+							request.method === "listSlashCommandsForCwd"
+						)
+							await mutations.waitForWrites("setSkillEnabled");
 						await authorized();
 						const value = await execute();
 						if (request.method === "getLoadedSessions") current.loaded = true;

@@ -67,6 +67,15 @@ index 3aac910..25b898d 100644
      private _addPersistedDefaultToNonEmptyScope;
      /**
       * Cycle to next/previous model.
+@@ -974,6 +999,8 @@ export declare class AgentSession {
+      */
+     getLastAssistantText(): string | undefined;
+     createReplacedSessionContext(): ReplacedSessionContext;
++    /** Update only the Skill section for the next run, without preparing the tool loadout. */
++    refreshSkillPrompt(): void;
+     /**
+      * Check if extensions have handlers for a specific event type.
+      */
 diff --git a/.local/tmp/lan-web-implementation/sdk-patch/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
 index 38d0081..1a0b7ff 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
@@ -1412,6 +1421,19 @@ index 38d0081..1a0b7ff 100644
          const model = this.model;
          if (!model) {
              throw new Error("No model selected");
+@@ -3777,6 +4254,12 @@ export class AgentSession {
+         context.sendUserMessage = (content, options) => this.sendUserMessage(content, options);
+         return context;
+     }
++    refreshSkillPrompt() {
++        this._idleSync(() => {
++            if (!this.isIdle) throw new Error("Cannot refresh skills during a run");
++            this._baseSystemPromptOptions.skills = this._resourceLoader.getSkills().skills.map(skill => ({ ...skill }));
++        });
++    }
+     /**
+      * Check if extensions have handlers for a specific event type.
+      */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts
 index bdf9448..c2b2d85 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.d.ts

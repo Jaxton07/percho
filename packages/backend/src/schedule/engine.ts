@@ -241,10 +241,22 @@ function draftFields(draft: ScheduleDraft): ScheduleDraft {
 	};
 }
 
-function canChange(plan: ScheduledPlan, action: ScheduleChange["action"]): boolean {
-	if (action === "pause") return plan.status === "active";
-	if (action === "resume") return plan.status === "paused";
-	return plan.status === "active" || plan.status === "paused";
+const changeStatuses: Record<ScheduleChange["action"], readonly ScheduledPlan["status"][]> = {
+	pause: ["active"],
+	resume: ["paused"],
+	end: ["active", "paused"],
+	update: ["active", "paused"],
+};
+
+type ScheduleChangeProposal = ScheduleProposal & Required<Pick<ScheduleProposal, "change">>;
+
+export class ScheduleStateConflict extends Error {
+	constructor(
+		readonly planStatus: ScheduledPlan["status"],
+		readonly allowedStatuses: readonly ScheduledPlan["status"][],
+	) {
+		super("This change is not available in the task's current state");
+	}
 }
 
 function changeDraft(plan: ScheduledPlan, intent: ScheduleChange): ScheduleDraft {
@@ -442,7 +454,7 @@ function parseState(raw: string): State {
 				before.id !== planId ||
 				planId === MEMORY_PLAN_ID ||
 				!plans.has(planId) ||
-				!canChange(before, intent.action) ||
+				!changeStatuses[intent.action].includes(before.status) ||
 				(previewNextAt !== undefined &&
 					((intent.action !== "resume" && intent.action !== "update") ||
 						(previewNextAt !== null && !instant(previewNextAt)))) ||
@@ -972,7 +984,7 @@ export class ScheduleEngine {
 		source: ScheduleSession;
 		planId: string;
 		intent: ScheduleChange;
-	}): Promise<ScheduleProposal> {
+	}): Promise<ScheduleChangeProposal> {
 		const { id, source, planId, intent } = structuredClone(input);
 		return this.serial(async () => {
 			this.checkProposal(id, source);
@@ -980,12 +992,13 @@ export class ScheduleEngine {
 			if (planId === MEMORY_PLAN_ID) throw new Error("Built-in memory plan");
 			const before = structuredClone(requirePlan(this.state, planId));
 			if (before.status === "deleted") throw new Error(scheduleIssue("notFound"));
-			if (!canChange(before, intent.action))
-				throw new Error("This change is not available in the task's current state");
+			const allowedStatuses = changeStatuses[intent.action];
+			if (!allowedStatuses.includes(before.status))
+				throw new ScheduleStateConflict(before.status, allowedStatuses);
 			const draft = changeDraft(before, intent);
 			const previewNextAt = reviewNextAt(this.state, before, intent, draft, this.now());
 			if (intent.action === "update" && previewNextAt === null) throw new Error(scheduleIssue("noFuture"));
-			const proposal: ScheduleProposal = {
+			const proposal: ScheduleChangeProposal = {
 				id,
 				source: { sessionId: source.sessionId, sessionFile: source.sessionFile },
 				draft,
@@ -1174,7 +1187,6 @@ export class ScheduleEngine {
 			const next = structuredClone(this.state);
 			const plan = requirePlan(next, planId);
 			const authorized =
-				plan.status === "active" &&
 				!!plan.stopCondition &&
 				next.runs.some(
 					(run) =>
@@ -1183,7 +1195,11 @@ export class ScheduleEngine {
 						run.version === plan.version &&
 						!terminal(run),
 				);
-			if (!authorized) throw new Error("This run has no current authorization to end the plan");
+			if (!authorized || plan.status === "deleted")
+				throw new Error("This run has no current authorization to end the plan");
+			const allowedStatuses: readonly ScheduledPlan["status"][] = ["active"];
+			if (!allowedStatuses.includes(plan.status))
+				throw new ScheduleStateConflict(plan.status, allowedStatuses);
 			await this.transition(next, plan, "end");
 			await this.commit(next);
 			return structuredClone(plan);

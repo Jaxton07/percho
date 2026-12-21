@@ -3,6 +3,7 @@ import {
 	classifyLlmError,
 	DETAIL_MAX_LENGTH,
 	REMOTE_OUTCOME_UNKNOWN,
+	SKILL_UNAVAILABLE,
 	type UiError,
 } from "@percho/shared";
 
@@ -23,6 +24,16 @@ export function buildSendUiError(message: string, now: number = Date.now()): UiE
 			hintKey: "remote.unknownHint",
 			detail: truncateDetail(message),
 			actions: ["copyDetail"],
+			timestamp: now,
+		};
+	const unavailableSkill = message.indexOf(SKILL_UNAVAILABLE);
+	if (unavailableSkill !== -1)
+		return {
+			severity: "warning",
+			source: "session",
+			titleKey: "settings.skills.invocationUnavailable",
+			titleParams: { name: truncateDetail(message.slice(unavailableSkill + SKILL_UNAVAILABLE.length)) },
+			actions: [],
 			timestamp: now,
 		};
 	const lower = message.toLowerCase();

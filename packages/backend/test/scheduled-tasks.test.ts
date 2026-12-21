@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import {
 	type AssistantMessage,
 	createAssistantMessageEventStream,
+	getCurrentSystemMessage,
 	getCurrentTools,
 } from "@earendil-works/pi-ai";
 import {
@@ -57,7 +58,14 @@ let dir: string, cwd: string, backend: PiBackend, api: ReturnType<typeof createE
 let draft: ScheduleDraft & { settings: NonNullable<ScheduleDraft["settings"]> };
 vi.setConfig({ testTimeout: 20000 });
 const prior = process.env.PI_CODING_AGENT_DIR;
-beforeEach(async () => {
+let fixedNow: number | undefined;
+beforeEach(async ({ onTestFinished }) => {
+	fixedNow = undefined;
+	const realNow = Date.now;
+	const clock = vi.spyOn(Date, "now").mockImplementation(() => fixedNow ?? realNow());
+	onTestFinished(() => {
+		clock.mockRestore();
+	});
 	dir = scheduleInstance();
 	cwd = join(dir, "project");
 	mkdirSync(cwd);
@@ -129,6 +137,32 @@ test("local execution API creates a morning brief without a chat; no scheduler i
 	}
 });
 
+test("scheduled requests follow the environment Skill switch across dedicated runs", async () => {
+	const folder = join(getAgentDir(), "skills", "scheduled-check");
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(
+		join(folder, "SKILL.md"),
+		"---\nname: scheduled-check\ndescription: Scheduled switch sample\n---\n# Check\n",
+	);
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const skillId = (await api.getLoadedResources({ sessionId })).skills.find(
+		(skill) => skill.name === "scheduled-check",
+	)?.id;
+	assert(skillId);
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({ command: { action: "save", draft } });
+	const finished = vi.fn();
+	backend.onScheduledRunFinished(finished);
+	for (const enabled of [false, true]) {
+		await api.setSkillEnabled({ sessionId, skillId, enabled });
+		await api.scheduleCommand({ command: { action: "run", planId: plan.id } });
+		await wait(() => expect(finished).toHaveBeenCalledTimes(enabled ? 2 : 1));
+		const prompt = getCurrentSystemMessage(fake.stream.mock.calls.at(-1)?.[1].messages);
+		expect(JSON.stringify(prompt).includes("Scheduled switch sample")).toBe(enabled);
+	}
+});
+
 test("manual runs reuse the actual chat; a bad CI result is still a completed check", async () => {
 	const {
 		plans: [plan],
@@ -192,7 +226,9 @@ async function scheduleTool(sessionId: string, args: Record<string, unknown>) {
 		expect(result).toBeDefined();
 	});
 	await wait(() =>
-		expect(backend.listActiveSessionRuntime().every(({ streaming }) => !streaming)).toBe(true),
+		expect(backend.listActiveSessionRuntime().find((state) => state.sessionId === sessionId)?.streaming).toBe(
+			false,
+		),
 	);
 	assert(
 		result && !result.isError && result.content[0]?.text,
@@ -236,15 +272,94 @@ test("chat can query saved plans without exposing instructions in the list or ch
 	expect(await api.getLoadedSessions()).toHaveLength(1);
 });
 
+test("chat queries show the next trigger and latest run in each plan's own time zone", async () => {
+	fixedNow = Date.parse("2030-03-10T05:00:00Z");
+	const {
+		plans: [newYork],
+	} = await api.scheduleCommand({
+		command: {
+			action: "save",
+			draft: { ...draft, rule: { type: "daily", time: "03:00" }, timeZone: "America/New_York" },
+		},
+	});
+	const {
+		plans: [, shanghai],
+	} = await api.scheduleCommand({
+		command: { action: "save", draft: { ...draft, rule: { type: "daily", time: "00:00" } } },
+	});
+	const {
+		plans: [, , paused],
+	} = await api.scheduleCommand({
+		command: { action: "save", draft },
+	});
+	await api.scheduleCommand({ command: { action: "pause", planId: paused.id } });
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const finishRun = Promise.withResolvers<void>();
+	fake.stream.mockImplementationOnce(async () => {
+		await finishRun.promise;
+		return reply();
+	});
+	try {
+		await run(newYork.id);
+		await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("running"));
+		const running = await scheduleTool(sessionId, { action: "get", planId: newYork.id });
+		expect(running.plan.latestRun).toMatchObject({ status: "running", endedAtLocal: null });
+		expect(running.plan.latestRun).not.toHaveProperty("endedAt");
+	} finally {
+		fixedNow = Date.parse("2030-03-10T05:01:00Z");
+		finishRun.resolve();
+	}
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const result = await scheduleTool(sessionId, { action: "list" });
+	const newYorkTimes = {
+		planId: newYork.id,
+		nextAt: Date.parse("2030-03-10T07:00:00Z"),
+		nextAtLocal: "2030-03-10 03:00 (America/New_York)",
+		latestRun: {
+			dueAt: Date.parse("2030-03-10T05:00:00Z"),
+			dueAtLocal: "2030-03-10 00:00 (America/New_York)",
+			endedAt: Date.parse("2030-03-10T05:01:00Z"),
+			endedAtLocal: "2030-03-10 00:01 (America/New_York)",
+		},
+	};
+	expect(result).toMatchObject({
+		status: "read",
+		items: [
+			newYorkTimes,
+			{
+				planId: shanghai.id,
+				nextAt: Date.parse("2030-03-10T16:00:00Z"),
+				nextAtLocal: "2030-03-11 00:00 (Asia/Shanghai)",
+			},
+			{ planId: paused.id, nextAt: null, nextAtLocal: null },
+		],
+	});
+	expect(result.items[2]).not.toHaveProperty("latestRun");
+	expect(await scheduleTool(sessionId, { action: "get", planId: newYork.id })).toMatchObject({
+		status: "read",
+		plan: newYorkTimes,
+	});
+});
+
 test("chat changes stay pending until desktop confirmation and keep the original plan identity", async () => {
+	fixedNow = Date.parse("2030-03-10T06:31:00Z");
 	const plan = await create();
 	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
-	const patch = { rule: { type: "weekly", days: [5], time: "16:00" }, requireResult: true };
+	const patch = {
+		rule: { type: "daily", time: "01:30" },
+		timeZone: "America/New_York",
+		requireResult: true,
+	};
+	const preview = {
+		previewNextAt: Date.parse("2030-03-11T05:30:00Z"),
+		previewNextAtLocal: "2030-03-11 01:30 (America/New_York)",
+	};
 	const update = await scheduleTool(sessionId, { action: "update", planId: plan.id, patch });
 	expect(update).toMatchObject({
 		status: "pending_confirmation",
 		planId: plan.id,
 		proposalId: expect.any(String),
+		...preview,
 	});
 	expect((await api.getSchedule()).plans).toEqual([plan]);
 	const confirmed = await api.scheduleCommand({
@@ -260,12 +375,122 @@ test("chat changes stay pending until desktop confirmation and keep the original
 	]) {
 		const change = await scheduleTool(sessionId, { action, planId: plan.id });
 		expect(change).toMatchObject({ status: "pending_confirmation", planId: plan.id });
+		if (action === "resume") {
+			expect(change).toMatchObject(preview);
+		} else {
+			expect(change).not.toHaveProperty("previewNextAt");
+			expect(change).not.toHaveProperty("previewNextAtLocal");
+		}
 		expect((await api.getSchedule()).plans[0]?.status).not.toBe(status);
 		const result = await api.scheduleCommand({
 			command: { action: "confirmChange", proposalId: change.proposalId },
 		});
 		expect(result.plans[0]?.status).toBe(status);
 	}
+});
+
+test("a resume draft with no future occurrence keeps the preview null", async () => {
+	fixedNow = Date.parse("2030-03-09T08:00:00Z");
+	const {
+		plans: [plan],
+	} = await api.scheduleCommand({
+		command: {
+			action: "save",
+			draft: { ...draft, rule: { type: "once", date: "2030-03-10", time: "09:00" } },
+		},
+	});
+	await api.scheduleCommand({ command: { action: "pause", planId: plan.id } });
+	fixedNow = Date.parse("2030-03-10T08:00:00Z");
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	expect(await scheduleTool(sessionId, { action: "resume", planId: plan.id })).toMatchObject({
+		status: "pending_confirmation",
+		previewNextAt: null,
+		previewNextAtLocal: null,
+	});
+});
+
+test("new drafts show ordered local previews across the spring DST gap", async () => {
+	fixedNow = Date.parse("2030-03-09T08:00:00Z");
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const result = await scheduleTool(sessionId, {
+		action: "create",
+		prompt: "Daily brief",
+		rule: { type: "daily", time: "02:30" },
+		timeZone: "America/New_York",
+	});
+	expect(result).toMatchObject({
+		status: "pending_confirmation",
+		preview: [
+			Date.parse("2030-03-11T06:30:00Z"),
+			Date.parse("2030-03-12T06:30:00Z"),
+			Date.parse("2030-03-13T06:30:00Z"),
+		],
+		previewLocal: [
+			"2030-03-11 02:30 (America/New_York)",
+			"2030-03-12 02:30 (America/New_York)",
+			"2030-03-13 02:30 (America/New_York)",
+		],
+	});
+});
+
+test("chat cannot resume an ended plan and is guided to create a new one without changing anything", async () => {
+	const plan = await create();
+	await api.scheduleCommand({ command: { action: "end", planId: plan.id } });
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+	const before = await api.getSchedule();
+
+	expect(await scheduleTool(sessionId, { action: "resume", planId: plan.id })).toMatchObject({
+		status: "error",
+		code: "state_conflict",
+		planId: plan.id,
+		planStatus: "ended",
+		allowedStatuses: ["paused"],
+		message: expect.stringMatching(/resume.*ended.*paused/i),
+		next: expect.stringMatching(/create a new plan.*original configuration/i),
+	});
+	expect(await api.getSchedule()).toEqual(before);
+});
+
+test.each([
+	{ action: "pause", planStatus: "paused", allowedStatuses: ["active"] },
+	{ action: "resume", planStatus: "active", allowedStatuses: ["paused"] },
+	{ action: "end", planStatus: "ended", allowedStatuses: ["active", "paused"] },
+	{
+		action: "update",
+		planStatus: "ended",
+		allowedStatuses: ["active", "paused"],
+		patch: { name: "New name" },
+	},
+] as const)(
+	"chat cannot $action a plan in state $planStatus",
+	async ({ action, planStatus, allowedStatuses, ...fields }) => {
+		const plan = await create();
+		if (planStatus === "paused") await api.scheduleCommand({ command: { action: "pause", planId: plan.id } });
+		if (planStatus === "ended") await api.scheduleCommand({ command: { action: "end", planId: plan.id } });
+		const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+		const before = await api.getSchedule();
+
+		expect(await scheduleTool(sessionId, { action, planId: plan.id, ...fields })).toMatchObject({
+			status: "error",
+			code: "state_conflict",
+			planId: plan.id,
+			planStatus,
+			allowedStatuses,
+			next: expect.any(String),
+		});
+		expect(await api.getSchedule()).toEqual(before);
+	},
+);
+
+test("chat changes still treat deleted plans as not found", async () => {
+	const plan = await create();
+	await api.scheduleCommand({ command: { action: "delete", planId: plan.id } });
+	const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+
+	expect(await scheduleTool(sessionId, { action: "resume", planId: plan.id })).toMatchObject({
+		status: "error",
+		code: "not_found",
+	});
 });
 
 test("a proposal is inert until confirmed, and even a fully trusted source cannot grant its own plan full access", async () => {
@@ -743,6 +968,64 @@ test("a scheduled reply cut off at its output limit does not own the next human 
 		["Independent human answer", false],
 	]);
 });
+
+test.each([
+	{ action: "pause", planStatus: "paused" },
+	{ action: "end", planStatus: "ended" },
+] as const)(
+	"self-ending reports a state conflict when the plan is $planStatus during the run",
+	async ({ action, planStatus }) => {
+		const { sessionId } = await api.createSession({ options: { cwd, provider: "fixture", modelId: "fast" } });
+		const { proposalId } = await scheduleTool(sessionId, {
+			action: "create",
+			prompt: "Review CI",
+			stopCondition: "The fixture check passes",
+		});
+		const {
+			proposals: [proposal],
+		} = await api.getSchedule();
+		const {
+			plans: [{ id: planId }],
+		} = await api.scheduleCommand({
+			command: { action: "save", draft: { ...proposal.draft, settings: draft.settings }, proposalId },
+		});
+		const started = Promise.withResolvers<void>();
+		const proceed = Promise.withResolvers<void>();
+		fake.stream.mockClear().mockImplementationOnce(async () => {
+			started.resolve();
+			await proceed.promise;
+			return reply([
+				{ type: "toolCall", name: "schedule", id: "self-end", arguments: { action: "end", planId } },
+			]);
+		});
+		let before: Awaited<ReturnType<typeof api.getSchedule>>;
+		try {
+			await run(planId);
+			await started.promise;
+			await wait(async () =>
+				expect((await api.getSchedule()).runs[0]).toMatchObject({ planId, status: "running" }),
+			);
+			before = await api.scheduleCommand({ command: { action, planId } });
+			expect(before.plans).toContainEqual(expect.objectContaining({ id: planId, status: planStatus }));
+		} finally {
+			proceed.resolve();
+		}
+		await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+		const result = fake.stream.mock.calls[1][1].messages.find(
+			(m: { role: string }) => m.role === "toolResult",
+		);
+		expect(JSON.parse(result.content[0].text)).toMatchObject({
+			status: "error",
+			code: "state_conflict",
+			planId,
+			planStatus,
+			allowedStatuses: ["active"],
+			next: expect.stringMatching(/do not retry/i),
+		});
+		const { plans, proposals } = await api.getSchedule();
+		expect({ plans, proposals }).toEqual({ plans: before.plans, proposals: before.proposals });
+	},
+);
 
 test("a run cannot end a plan without a stop condition from a confirmed draft", async () => {
 	const {

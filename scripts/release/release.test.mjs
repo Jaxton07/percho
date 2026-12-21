@@ -217,7 +217,18 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	}
 	const archive = join(resources, "app.asar");
 	await createPackage(source, archive);
-	await cp(join(root, "packages/backend/skills"), join(resources, "skills"), { recursive: true });
+	const projectDir = join(root, "packages/desktop");
+	const require = createRequire(join(projectDir, "package.json"));
+	const { getConfig } = require("app-builder-lib/out/util/config/config.js");
+	const { copyFiles, getFileMatchers } = require("app-builder-lib/out/fileMatcher.js");
+	const config = await getConfig(projectDir, "electron-builder.beta.cjs");
+	const matchers = getFileMatchers(config, "extraResources", resources, {
+		defaultSrc: projectDir,
+		globalOutDir: directory,
+		customBuildOptions: config.linux ?? {},
+		macroExpander: (value) => value,
+	});
+	await copyFiles(matchers.filter((matcher) => matcher.to === join(resources, "skills")));
 	await cp(join(root, "packages/backend/agent-docs"), join(resources, "agent-docs"), { recursive: true });
 	await json(join(resources, "pi-package/package.json"), { version: PI_SDK_VERSION });
 	await json(join(resources, "remote-runtime/manifest.json"), { fixture: true });
@@ -253,6 +264,21 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	await rm(script);
 	await assert.rejects(verify(), /render.mjs/);
 	await writeFile(script, sourceScript);
+	for (const name of ["SKILL.md", "time-rules.md"]) {
+		const file = join(resources, "skills/percho-schedule", name);
+		const original = await readFile(file);
+		await rm(file);
+		await assert.rejects(verify(), { code: "ENOENT", path: file });
+		await writeFile(file, " \n");
+		await assert.rejects(verify(), /Empty Skill file/);
+		const differentBuild =
+			name === "SKILL.md"
+				? "# Percho scheduled tasks\n\nSee [time rules][reference].\n\n[reference]: time-rules.md\n"
+				: "# Different time rules\n";
+		await writeFile(file, differentBuild);
+		await assert.rejects(verify(), /Packaged Skill file percho-schedule/);
+		await writeFile(file, original);
+	}
 	const guide = join(resources, "agent-docs/tools/subagent.md");
 	const original = await readFile(guide, "utf8");
 	await writeFile(guide, "stale reference from a different build");

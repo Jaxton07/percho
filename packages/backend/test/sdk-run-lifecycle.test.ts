@@ -23,12 +23,12 @@ import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitiz
 import { makePermissionGateExtension } from "../src/permissions/extension";
 import { PiBackend } from "../src/pi-backend";
 import { builtinExtensions } from "../src/project/builtin-extensions";
+import { skillResourceId } from "../src/project/skill-identity";
 import { RuntimeWriter, readRuntimeFrames } from "../src/runtime/frames";
 import {
 	bindComposerInputBridge,
 	createComposerInputBridge,
 	projectComposerMessage,
-	skillResourceId,
 } from "../src/session/composer-input";
 import { markdownImages } from "../src/session/markdown-images";
 import { prepareMediaFork } from "../src/session/media-fork";

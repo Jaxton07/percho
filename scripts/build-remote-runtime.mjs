@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import nodePolicy from "../packages/shared/src/runtime-node-policy.json" with { type: "json" };
 import { stageAgentDocs } from "./agent-docs.mjs";
-import { stageBuiltinSkills } from "./builtin-skills.mjs";
+import { stageBuiltinSkills, videoSkills } from "./builtin-skills.mjs";
 import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
 import { currentRelease } from "./release/plan.mjs";
 import {
@@ -68,7 +68,7 @@ const run = (command, argv, cwd = stage) =>
 try {
 	await mkdir(stage);
 	await stageAgentDocs(join(repo, "packages/backend/agent-docs"), stage);
-	await stageBuiltinSkills(join(repo, "packages/backend/skills"), stage);
+	await stageBuiltinSkills(join(repo, "packages/backend/skills"), stage, videoSkills);
 	const selected = runtimeBuildLock(
 		JSON.parse(await readFile(join(repo, "package-lock.json"), "utf8")),
 		release.version,

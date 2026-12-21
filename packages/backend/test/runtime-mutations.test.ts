@@ -4,6 +4,32 @@ import { describe, expect, it } from "vitest";
 import { MutationBook, MutationProtocolError } from "../src/runtime/mutations";
 
 describe("instance mutation admission", () => {
+	it.each(["setSkillEnabled", "mcpConfigUpsert"])(
+		"readback waits for %s across reconnection without replay",
+		async (method) => {
+			const book = new MutationBook();
+			book.beginEpoch(1);
+			const gate = Promise.withResolvers<void>();
+			let saved = false;
+			const write = book.submit(
+				1,
+				1,
+				method,
+				{},
+				() => {},
+				async () => {
+					await gate.promise;
+					saved = true;
+				},
+			);
+			book.beginEpoch(2);
+			const read = book.waitForWrites(method).then(() => saved);
+			await Promise.resolve();
+			gate.resolve();
+			expect(await read).toBe(true);
+			await write;
+		},
+	);
 	it("does not repeat a file effect when acknowledgement is lost, including after a new attachment", async () => {
 		const dir = resolve("../../.local/tmp/ssh-remote-runtime/mutation-test");
 		await mkdir(dir, { recursive: true });

@@ -96,6 +96,7 @@ import {
 	REMOTE_DAILY_UNAVAILABLE,
 	readComposerDocument,
 	reduceTaskRun,
+	type SkillRefreshEvent,
 	SUBAGENT_REPORT_BLOCKED_NOTICE,
 	scheduleIssue,
 	type TaskRunState,
@@ -1624,6 +1625,9 @@ export class PiBackend {
 	});
 	/** 项目资源两阶段加载 + 信任决策 */
 	private readonly projectLoader: ProjectResourceLoader;
+	private readonly skillRefreshEmitter = new Emitter<SkillRefreshEvent>();
+	private readonly pendingSkillRefresh = new WeakSet<AgentSession>();
+	private readonly failedSkillRefresh = new WeakSet<AgentSession>();
 
 	constructor(private readonly options: PiBackendOptions = {}) {
 		this.media = options.sessionMediaStore ?? new SessionMediaStore(join(getAgentDir(), "media"));
@@ -2892,6 +2896,9 @@ export class PiBackend {
 				const register = () => {
 					this.assertRunning();
 					checkBackgroundProject();
+					// A toggle may have committed while the session was binding extensions.
+					if (!readOnly && this.projectLoader.sessionSkills(session.resourceLoader)?.needsSkillRefresh())
+						this.applySkillRefresh(session);
 					this.registry.add({
 						session,
 						modelFallbackMessage,
@@ -3709,7 +3716,11 @@ export class PiBackend {
 		// ack 之后 run 期错误不再回传（走事件流呈现），then 的 reject 在已 resolve 后为 no-op。
 		// 1.0.4 契约：disposition ∈ "handled" | "queued" | "started"，三者都是「已受理」→ 全部 resolve；
 		// **被拒时 SDK 不再回调**（0.84.3 的 preflightResult(false) 已删），真实错误只经下面的 reject 回传。
+		const loader = entry.session.resourceLoader;
+		const checkSkill = this.projectLoader.sessionSkills(loader)?.invocationGuard(text, document);
+		checkSkill?.();
 		const checkAdmission = () => {
+			checkSkill?.();
 			guard?.check();
 			if (this.requireWritable(sessionId) !== entry) throw new Error("Session changed before sending");
 			if (guard && this.trustStore.get(entry.cwd) === false)
@@ -3727,7 +3738,7 @@ export class PiBackend {
 						// 运行中发送走 followUp 排队（agent 完成后自动投递；steer 打断暂不支持）
 						// SDK 要求 streaming 时必传 streamingBehavior，否则抛错
 						streamingBehavior: "followUp",
-						assertHostAdmission: guard && checkAdmission,
+						assertHostAdmission: guard || checkSkill ? checkAdmission : undefined,
 						images: images?.map((image) => ({
 							type: "image" as const,
 							data: image.data,
@@ -4107,7 +4118,12 @@ export class PiBackend {
 	/** 列出斜杠命令：内置（标记 supported）+ prompt 模板 + skill + 扩展命令 */
 	async listSlashCommands(sessionId: string): Promise<SlashCommandInfo[]> {
 		const entry = this.requireSession(sessionId);
-		return entry.readOnly ? [] : slashCommandsForSession(entry.session);
+		return entry.readOnly
+			? []
+			: slashCommandsForSession(
+					entry.session,
+					this.projectLoader.sessionSkills(entry.session.resourceLoader)?.availableSkills(),
+				);
 	}
 
 	/**
@@ -4202,6 +4218,85 @@ export class PiBackend {
 		}
 	}
 
+	onSkillRefresh(handler: (event: SkillRefreshEvent) => void) {
+		return this.skillRefreshEmitter.subscribe(handler);
+	}
+
+	private applySkillRefresh(session: AgentSession): void {
+		const changed = this.projectLoader.sessionSkills(session.resourceLoader)?.refreshSkills();
+		if (!changed && !this.failedSkillRefresh.has(session)) return;
+		// Reapplying the same tools still runs extension loadout hooks. Update only the Skill section.
+		session.refreshSkillPrompt();
+		this.failedSkillRefresh.delete(session);
+	}
+
+	private refreshSessionSkills(entry: WritableRegisteredSession): "applied" | "pending" | "failed" {
+		const { session } = entry;
+		try {
+			if (
+				!this.projectLoader.sessionSkills(session.resourceLoader)?.needsSkillRefresh() &&
+				!this.failedSkillRefresh.has(session)
+			)
+				return "applied";
+			if (session.isIdle) {
+				this.applySkillRefresh(session);
+				return "applied";
+			}
+			if (!this.pendingSkillRefresh.has(session)) {
+				this.pendingSkillRefresh.add(session);
+				void session.waitForIdle().then(() => {
+					this.pendingSkillRefresh.delete(session);
+					if (
+						this.stopping ||
+						this.registry.get(session.sessionId) !== entry ||
+						this.sessionDisposals.has(entry)
+					)
+						return;
+					const result = this.refreshSessionSkills(entry);
+					if (result !== "pending")
+						this.skillRefreshEmitter.emit({ sessionId: session.sessionId, failed: result === "failed" });
+				});
+			}
+			return "pending";
+		} catch (error) {
+			this.failedSkillRefresh.add(session);
+			log.warn("Skill settings saved but session refresh failed", session.sessionId, error);
+			return "failed";
+		}
+	}
+
+	async setSkillEnabled({
+		sessionId,
+		skillId,
+		enabled,
+	}: {
+		sessionId: string;
+		skillId: string;
+		enabled: boolean;
+	}) {
+		const target = this.requireWritable(sessionId);
+		const selection = this.projectLoader.sessionSkills(target.session.resourceLoader);
+		if (!selection) throw new Error("Skills cannot be managed for this session.");
+		await selection.setSkillEnabled(skillId, enabled, (skill) => {
+			if (this.requireWritable(sessionId) !== target) throw new Error("Session changed before saving");
+			if (
+				skill.sourceInfo.scope === "project" &&
+				this.options.projectTrust !== false &&
+				(this.trustStore.get(target.cwd) === false || !this.isProjectTrusted(target.cwd))
+			)
+				throw new Error("Project trust required to manage this Skill");
+		});
+		const pending: string[] = [];
+		const failed: string[] = [];
+		for (const entry of this.registry.list()) {
+			if (entry.readOnly || this.sessionDisposals.has(entry)) continue;
+			const result = this.refreshSessionSkills(entry);
+			if (result === "pending") pending.push(entry.session.sessionId);
+			if (result === "failed") failed.push(entry.session.sessionId);
+		}
+		return { skills: selection.managedSkills(), pending, failed };
+	}
+
 	/** 读取会话已加载的资源（skills/扩展；设置页展示用） */
 	async getLoadedResources(sessionId: string): Promise<LoadedResources> {
 		const entry = this.requireSession(sessionId);
@@ -4210,14 +4305,7 @@ export class PiBackend {
 		const skillResult = session.resourceLoader.getSkills();
 		const extResult = session.resourceLoader.getExtensions();
 		return {
-			skills: skillResult.skills.map((skill) => ({
-				name: skill.name,
-				description: skill.description,
-				scope: skill.sourceInfo.scope,
-				source: skill.sourceInfo.source,
-				path: skill.filePath,
-				disableModelInvocation: skill.disableModelInvocation,
-			})),
+			skills: this.projectLoader.sessionSkills(session.resourceLoader)?.managedSkills() ?? [],
 			skillDiagnostics: skillResult.diagnostics.map((d) => ({
 				type: d.type,
 				message: d.message,
@@ -4692,7 +4780,16 @@ export class PiBackend {
 		const cwd = input.cwd;
 		if (input.scope === "project" && !cwd) throw new Error("项目级 MCP 配置需要项目目录");
 		const projectTrusted = this.isProjectTrusted(cwd);
-		await upsertMcpServer({ ...input, cwd }, { projectTrusted });
+		const directory =
+			input.scope === "project" && cwd && projectTrusted ? this.checkWakeDirectory(cwd) : undefined;
+		const checkProject =
+			directory &&
+			(() => {
+				this.checkWakeDirectory(directory.cwd, directory);
+				if (this.trustStore.get(directory.cwd) === false || !this.isProjectTrusted(directory.cwd))
+					throw new Error("Project trust required");
+			});
+		await upsertMcpServer(input, { projectTrusted, checkProject });
 		this.mcpRestartRequired = true;
 		return { config: await this.getMcpConfig({ cwd }) };
 	}

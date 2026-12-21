@@ -27,7 +27,8 @@ import { create, useStore } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { useEnvironment } from "../environment-context";
-import { sessionBaselineToken } from "./session-event-boundary";
+import { isRemoteWriteUncertain } from "../lib/remote-operation-feedback";
+import { environmentPauseReason, sessionBaselineToken } from "./session-event-boundary";
 import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 
@@ -51,6 +52,12 @@ interface RemoteManagementIntent {
 	readonly target: EnvironmentRef | null;
 }
 
+type SkillMutation = { sessionId: string; name: string } & (
+	| { state: "saving" | "unknown" | "verified" }
+	| { state: "saved"; pending: string[]; failed: number }
+	| { state: "rejected"; detail: string }
+);
+
 interface SettingsStore {
 	open: boolean;
 	remoteManagement: RemoteManagementIntent | null;
@@ -61,7 +68,7 @@ interface SettingsStore {
 	modelDiagnostic: string | null;
 	/** 目录写入后的刷新世代，供只读提醒丢弃写入前的结果。 */
 	catalogMutationVersion: number;
-	invalidateModelCatalogConnection: () => void;
+	invalidateConnection: () => void;
 	checkModelCatalog: () => Promise<{ providers: ProviderInfo[]; diagnostic: string | null } | null>;
 	/** 用户级模型可见性与子代理模型覆盖（null = 未加载） */
 	modelPrefs: ModelPrefs | null;
@@ -79,9 +86,17 @@ interface SettingsStore {
 	/** 局域网观察服务运行状态（null = 未加载）。 */
 	lanStatus: LanStatus | null;
 	lanSaving: boolean;
-	/** 当前活跃会话已加载的 skills（null = 未加载/无会话） */
+	/** 当前目标会话的 Skills 管理清单，包含已停用条目。 */
 	skills: LoadedSkill[] | null;
+	skillSessionId: string | null;
 	skillDiagnostics: ResourceDiagnosticInfo[];
+	skillLoading: boolean;
+	skillReadError: string | null;
+	skillMutations: ReadonlyMap<string, SkillMutation>;
+	skillCommandVersion: number;
+	finishSkillRefresh: (sessionId: string, failed: boolean) => void;
+	loadSkills: (sessionId: string) => Promise<void>;
+	setSkillEnabled: (sessionId: string, skillId: string, enabled: boolean) => Promise<void>;
 	/** 当前活跃会话已加载的扩展（null = 未加载/无会话） */
 	extensions: LoadedExtension[] | null;
 	extensionErrors: { path: string; error: string; level: "error" | "info" }[];
@@ -354,32 +369,144 @@ function createSettingsStore(environment: EnvironmentRef) {
 			}
 		};
 
-		/** 已加载资源（skills/extensions）：顺序上排在目录之后（沿用改造前后顺序），失败走 toast —— 既不污染目录 error 仲裁，也不静默 */
-		const loadLoadedResources = async (expectedSessionId?: string | null): Promise<void> => {
-			const activeSessionId = useSessionsStore.getState().activeSessionId;
-			if (expectedSessionId !== undefined && expectedSessionId !== activeSessionId) return;
-			if (
-				!activeSessionId ||
-				!sameEnvironment(environmentEntityRef(activeSessionId).environment, environment)
-			) {
-				set({ skills: null, skillDiagnostics: [], extensions: null, extensionErrors: [] });
+		let skillReadSeq = 0;
+		let skillConnectionVersion = 0;
+		const isActive = (sessionId: string) => useSessionsStore.getState().activeSessionId === sessionId;
+		let resourceRead: { sessionId: string; token: number; work: Promise<void>; toast: boolean } | undefined;
+		const loadLoadedResources = async (expectedSessionId?: string | null, toast = true): Promise<void> => {
+			const sessionId = useSessionsStore.getState().activeSessionId;
+			if (expectedSessionId !== undefined && expectedSessionId !== sessionId) return;
+			if (!sessionId || !sameEnvironment(environmentEntityRef(sessionId).environment, environment)) {
+				++skillReadSeq;
+				set({
+					skills: null,
+					skillSessionId: null,
+					skillDiagnostics: [],
+					skillReadError: null,
+					skillLoading: false,
+					extensions: null,
+					extensionErrors: [],
+				});
 				return;
 			}
-			try {
-				const resources = await getExecutionApi(environment).getLoadedResources({
-					sessionId: activeSessionId,
-				});
-				// 竞态守卫：await 期间活跃会话已切换则丢弃（防把 A 项目的资源写到 B 会话的面板）
-				if (useSessionsStore.getState().activeSessionId === activeSessionId) {
-					set({
-						skills: resources.skills,
-						skillDiagnostics: resources.skillDiagnostics,
-						extensions: resources.extensions,
-						extensionErrors: resources.extensionErrors,
+			if (resourceRead?.sessionId === sessionId && resourceRead.token === skillReadSeq) {
+				resourceRead.toast ||= toast;
+				return resourceRead.work;
+			}
+			const token = ++skillReadSeq;
+			const current = () => token === skillReadSeq && isActive(sessionId);
+			const work = Promise.resolve().then(async () => {
+				try {
+					const resources = await getExecutionApi(environment).getLoadedResources({ sessionId });
+					if (!current()) return;
+					set((state) => {
+						const skillMutations = new Map(state.skillMutations);
+						let verified = false;
+						for (const { id } of resources.skills) {
+							if (!id) continue;
+							const mutation = skillMutations.get(id);
+							if (mutation?.state !== "unknown") continue;
+							verified = true;
+							skillMutations.set(id, { ...mutation, sessionId, state: "verified" });
+						}
+						return {
+							skills: resources.skills,
+							skillDiagnostics: resources.skillDiagnostics,
+							extensions: resources.extensions,
+							extensionErrors: resources.extensionErrors,
+							skillMutations,
+							skillLoading: false,
+							skillCommandVersion: state.skillCommandVersion + Number(verified),
+						};
 					});
+				} catch (error) {
+					if (!current()) return;
+					const detail = errorMessage(error);
+					set({ skillLoading: false, skillReadError: detail });
+					if (resourceRead?.toast) pushToast("warning", "toast.loadedResourcesFailed", detail);
+				} finally {
+					if (resourceRead?.token === token) resourceRead = undefined;
+				}
+			});
+			resourceRead = { sessionId, token, work, toast };
+			set((state) => ({
+				skillSessionId: sessionId,
+				skillLoading: true,
+				skillReadError: null,
+				...(state.skillSessionId === sessionId ? {} : { skills: null, skillDiagnostics: [] }),
+			}));
+			return work;
+		};
+		const loadSkills = (sessionId: string) => loadLoadedResources(sessionId, false);
+		const setSkillEnabled: SettingsStore["setSkillEnabled"] = async (sessionId, skillId, enabled) => {
+			const current = get();
+			const skill = current.skills?.find((item) => item.id === skillId);
+			const previous = current.skillMutations.get(skillId);
+			if (
+				!isActive(sessionId) ||
+				current.skillSessionId !== sessionId ||
+				!skill ||
+				current.skillLoading ||
+				current.skillReadError ||
+				previous?.state === "saving" ||
+				previous?.state === "unknown"
+			)
+				return;
+			const connection = skillConnectionVersion;
+			const identity = { sessionId, name: skill.name };
+			const publish = (mutation: SkillMutation) =>
+				set((state) => ({
+					skillMutations: new Map(state.skillMutations).set(skillId, mutation),
+				}));
+			publish({ ...identity, state: "saving" });
+			try {
+				const result = await getExecutionApi(environment).setSkillEnabled({ sessionId, skillId, enabled });
+				const committed = result.skills.find((item) => item.id === skillId);
+				const restartRead = get().skillLoading;
+				++skillReadSeq; // No read issued before this acknowledgement may restore the old value.
+				set((state) => ({
+					skillMutations: new Map(state.skillMutations).set(skillId, {
+						...identity,
+						state: "saved",
+						pending: result.pending,
+						failed: result.failed.length,
+					}),
+					skillLoading: false,
+					skillCommandVersion: state.skillCommandVersion + 1,
+					...(isActive(sessionId) &&
+					state.skillSessionId === sessionId &&
+					connection === skillConnectionVersion &&
+					committed
+						? { skills: state.skills?.map((item) => (item.id === skillId ? committed : item)) ?? null }
+						: {}),
+				}));
+				const active = useSessionsStore.getState().activeSessionId;
+				if (
+					active &&
+					get().skillSessionId === active &&
+					!environmentPauseReason(environment) &&
+					(restartRead || active !== sessionId || connection !== skillConnectionVersion || !committed)
+				) {
+					void loadSkills(active);
 				}
 			} catch (error) {
-				pushToast("warning", "toast.loadedResourcesFailed", errorMessage(error));
+				const detail = errorMessage(error);
+				const unknown = environment.kind === "ssh" && isRemoteWriteUncertain(error);
+				publish(unknown ? { ...identity, state: "unknown" } : { ...identity, state: "rejected", detail });
+				if (unknown) {
+					const restartRead = get().skillLoading;
+					++skillReadSeq; // A read started before the lost response is not verification.
+					set((state) => ({ skillLoading: false, skillCommandVersion: state.skillCommandVersion + 1 }));
+					const active = useSessionsStore.getState().activeSessionId;
+					if (
+						active &&
+						get().skillSessionId === active &&
+						(restartRead || connection !== skillConnectionVersion) &&
+						!environmentPauseReason(environment)
+					) {
+						void loadSkills(active);
+					}
+				}
 			}
 		};
 
@@ -435,6 +562,8 @@ function createSettingsStore(environment: EnvironmentRef) {
 					void loadModelsData("local");
 					break;
 				case "skills":
+					if (!environmentPauseReason(environment)) void loadLoadedResources(undefined, false);
+					break;
 				case "extensions":
 					void loadLoadedResources();
 					break;
@@ -490,7 +619,12 @@ function createSettingsStore(environment: EnvironmentRef) {
 			modelPrefs: null,
 			modelDiagnostic: null,
 			catalogMutationVersion: 0,
-			invalidateModelCatalogConnection: coordinator.invalidateConnection,
+			invalidateConnection: () => {
+				coordinator.invalidateConnection();
+				++skillConnectionVersion;
+				++skillReadSeq;
+				set((state) => ({ skillLoading: false, skillCommandVersion: state.skillCommandVersion + 1 }));
+			},
 			checkModelCatalog: async () => {
 				const result = await coordinator.refreshLocal();
 				if (!result.published) return null;
@@ -508,7 +642,27 @@ function createSettingsStore(environment: EnvironmentRef) {
 			lanStatus: null,
 			lanSaving: false,
 			skills: null,
+			skillSessionId: null,
 			skillDiagnostics: [],
+			skillLoading: false,
+			skillReadError: null,
+			skillMutations: new Map(),
+			skillCommandVersion: 0,
+			finishSkillRefresh: (sessionId, failed) =>
+				set((state) => {
+					const skillMutations = new Map(state.skillMutations);
+					for (const [id, mutation] of skillMutations) {
+						if (mutation.state !== "saved" || !mutation.pending.includes(sessionId)) continue;
+						skillMutations.set(id, {
+							...mutation,
+							pending: mutation.pending.filter((value) => value !== sessionId),
+							failed: mutation.failed + Number(failed),
+						});
+					}
+					return { skillMutations, skillCommandVersion: state.skillCommandVersion + 1 };
+				}),
+			loadSkills,
+			setSkillEnabled,
 			extensions: null,
 			extensionErrors: [],
 			testResults: {},
@@ -536,7 +690,13 @@ function createSettingsStore(environment: EnvironmentRef) {
 				set((state) => ({ catalogMutationVersion: state.catalogMutationVersion + 1 }));
 				await work;
 				if (connection !== coordinator.connectionVersion()) return;
-				if (domain === "packages") await loadLoadedResources(sessionId);
+				if (
+					domain === "packages" &&
+					(sessionId === undefined || sessionId === useSessionsStore.getState().activeSessionId)
+				) {
+					++skillReadSeq;
+					await loadLoadedResources(sessionId);
+				}
 				if (connection !== coordinator.connectionVersion()) return;
 				await useSessionsStore.getState().loadModels(environment);
 			},
@@ -760,9 +920,8 @@ function createSettingsStore(environment: EnvironmentRef) {
 const stores = new Map<string, ReturnType<typeof createSettingsStore>>();
 
 /** Connection changes only invalidate existing settings, without creating a store. */
-export function invalidateRemoteModelCatalog(environment: EnvironmentRef): void {
-	if (environment.kind === "ssh")
-		stores.get(environmentKey(environment))?.getState().invalidateModelCatalogConnection();
+export function invalidateRemoteSettings(environment: EnvironmentRef): void {
+	if (environment.kind === "ssh") stores.get(environmentKey(environment))?.getState().invalidateConnection();
 }
 
 export function getSettingsStore(reference: EnvironmentRef = LOCAL_ENVIRONMENT) {

@@ -1,6 +1,6 @@
 # Percho time rules
 
-Use the user's exact cadence, bounds, and time zone. Ask about any ambiguity that changes when the task runs. Use an IANA zone, such as `Asia/Shanghai` or `America/New_York`, not an offset like `+08:00`. Resolve relative dates in that zone. Wall times use local 24-hour `HH:mm`; dates use `YYYY-MM-DD`; returned instants are Unix milliseconds.
+Use the user's exact cadence, bounds, and time zone. Ask about any ambiguity that changes when the task runs. Use an IANA zone, such as `Asia/Shanghai` or `America/New_York`, not an offset like `+08:00`. Resolve relative dates in that zone. Wall times use local 24-hour `HH:mm`; dates use `YYYY-MM-DD`.
 
 | `rule.type` | Fields | Meaning |
 | --- | --- | --- |

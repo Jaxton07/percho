@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 // Historical compatibility data, not another production definition or payload registry.
 const LEGACY_SUBSCRIPTION_SNAPSHOT = [
 	["onProviderLoginEvent", "SettingsLoginEvent", "settings:loginEvent"],
+	["onSkillRefresh", "SkillRefresh", "skills:refresh"],
 	["onMcpServersChanged", "McpServersChanged", "mcp:serversChanged"],
 	["onChannelSubscriptionsChanged", "ChannelSubscriptionsChanged", "channel:subscriptionsChanged"],
 	["onUiPluginsEvent", "UiPluginsEvent", "uiPlugins:event"],

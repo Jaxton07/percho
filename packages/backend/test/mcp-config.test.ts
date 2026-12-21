@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateMcpServerConfig } from "@earendil-works/pi-mcp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	rmSync(root, { recursive: true, force: true });
 });
 
 function readGlobal(): Record<string, unknown> {
@@ -131,6 +132,59 @@ describe("mcp.json 读写（spec §4.8）", () => {
 		expect(file.mcpServers).toEqual({
 			demo: { command: "node", args: ["server.mjs"], description: "本地 demo", exposure: "deferred" },
 		});
+	});
+
+	it("开关只更新目标配置的 enabled，继承值跟随全局且保留缺省 exposure", async () => {
+		const legacy = { command: "node", args: ["server.mjs"], timeout: 42 };
+		const initial = { other: 42, mcpServers: { demo: legacy, sibling: { command: "node" } } };
+		writeFileSync(join(agentDir.value, "mcp.json"), JSON.stringify(initial));
+		mkdirSync(join(cwd, ".pi"));
+		const projectPath = join(cwd, ".pi", "mcp.json");
+		const override = { toolExposure: { echo: "hidden" } };
+		writeFileSync(projectPath, JSON.stringify({ mcpServers: { demo: override } }));
+		const trusted = { projectTrusted: true };
+		const off = await upsertMcpServer({ scope: "user", cwd, name: "demo", enabled: false }, trusted);
+		expect(off.global[0]).toMatchObject({ enabled: false, exposure: "codemode" });
+		expect(off.project[0]).toMatchObject({ enabled: false, overridesGlobal: true });
+		expect(readGlobal()).toEqual({
+			...initial,
+			mcpServers: { ...initial.mcpServers, demo: { ...legacy, enabled: false } },
+		});
+		const globalAfterOff = readGlobal();
+		const on = await upsertMcpServer({ scope: "project", cwd, name: "demo", enabled: true }, trusted);
+		expect(on.global[0]?.enabled).toBe(false);
+		expect(on.project[0]?.enabled).toBe(true);
+		expect(readGlobal()).toEqual(globalAfterOff);
+		expect(JSON.parse(readFileSync(projectPath, "utf8"))).toEqual({
+			mcpServers: { demo: { ...override, enabled: true } },
+		});
+	});
+
+	it("拒绝切换已删除、失效或未受信的目标，不创建项目覆盖", async () => {
+		const file = join(agentDir.value, "mcp.json");
+		const global = JSON.stringify({ mcpServers: { demo: { command: "node" } } });
+		writeFileSync(file, global);
+		mkdirSync(join(cwd, ".pi"));
+		const projectPath = join(cwd, ".pi", "mcp.json");
+		const invalid = JSON.stringify({ mcpServers: { demo: { enabled: "no" } } });
+		writeFileSync(projectPath, invalid);
+		await expect(
+			upsertMcpServer({ scope: "project", cwd, name: "demo", enabled: false }, { projectTrusted: true }),
+		).rejects.toThrow(/enabled/i);
+		expect(readFileSync(projectPath, "utf8")).toBe(invalid);
+		const project = JSON.stringify({ mcpServers: { orphan: { exposure: "hidden" } } });
+		writeFileSync(projectPath, project);
+		for (const [name, projectTrusted] of [
+			["demo", true],
+			["orphan", true],
+			["orphan", false],
+		] as const) {
+			await expect(
+				upsertMcpServer({ scope: "project", cwd, name, enabled: false }, { projectTrusted }),
+			).rejects.toThrow();
+		}
+		expect(readFileSync(projectPath, "utf8")).toBe(project);
+		expect(readFileSync(file, "utf8")).toBe(global);
 	});
 
 	it("编辑既有 server 不改 exposure（不传就保持原值）", async () => {

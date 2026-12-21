@@ -1,5 +1,10 @@
 import type { PendingMessage } from "@percho/shared";
-import { composerDocumentFromText, emptyTranscript, environmentEntityKey } from "@percho/shared";
+import {
+	composerDocumentFromText,
+	emptyTranscript,
+	environmentEntityKey,
+	SKILL_UNAVAILABLE,
+} from "@percho/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -106,6 +111,39 @@ describe("退役远端日常会话", () => {
 		expect(compact).not.toHaveBeenCalled();
 		expect(prompt).not.toHaveBeenCalled();
 		expect(useDraftStore.getState().bySession.fixture).toBe(draft);
+	});
+});
+
+it.each([false, true])("Skill 不可用时保留手输命令或多个引用和图片（引用=%s）", async (references) => {
+	useTranscriptStore.getState().loadHistory("fixture", []);
+	useTranscriptStore.getState().markAgentActive("fixture", true);
+	const draft = {
+		...EMPTY_DRAFT,
+		document: references
+			? {
+					version: 1 as const,
+					parts: [
+						{ type: "text" as const, text: "Use " },
+						{ type: "skill" as const, id: "s1", label: "review" },
+						{ type: "text" as const, text: " and " },
+						{ type: "skill" as const, id: "s2", label: "test" },
+					],
+				}
+			: composerDocumentFromText("/skill:review my changes"),
+		images: [{ data: "AQID", mimeType: "image/png" }],
+	};
+	useDraftStore.getState().updateDraft("fixture", () => draft);
+	prompt.mockRejectedValueOnce(
+		new Error(`Error invoking remote method 'session:prompt': Error: ${SKILL_UNAVAILABLE}review`),
+	);
+	await composer().handleSend();
+	expect(prompt).toHaveBeenCalledOnce();
+	expect(useDraftStore.getState().bySession.fixture).toEqual(draft);
+	expect(useTranscriptStore.getState().bySession.fixture?.messages).toEqual([]);
+	expect(useTranscriptStore.getState().bySession.fixture?.agentActive).toBe(true);
+	expect(useDraftStore.getState().errorsBySession.fixture).toMatchObject({
+		titleKey: "settings.skills.invocationUnavailable",
+		titleParams: { name: "review" },
 	});
 });
 
