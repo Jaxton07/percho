@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { assert, expect, test } from "vitest";
 import { desktopPrompt } from "../../desktop/src/main/ui-plugins/desktop-prompt";
@@ -211,11 +211,21 @@ test("new sessions use the current distribution even with a previous version alo
 	}
 });
 
-test("host docs and the built-in schedule Skill win over project copies after reopening", async () => {
+test("host docs and the installed schedule Skill win over project copies after reopening", async ({
+	onTestFinished,
+}) => {
+	const base = resolve(import.meta.dirname, "../../../.local/tmp");
+	await mkdir(base, { recursive: true });
+	assert.equal(await realpath(base), base);
+	const install = await mkdtemp(join(base, "schedule-install-"));
+	onTestFinished(() => rm(install, { recursive: true, force: true }));
+	const builtinSkillsDir = join(install, "Contents/Resources/skills");
+	const installedSkill = join(builtinSkillsDir, "percho-schedule");
+	await cp(resolve(import.meta.dirname, "../skills/percho-schedule"), installedSkill, { recursive: true });
 	const app = await workflow(
 		(ctx) => {
 			if (!lastUser(ctx).includes("cron")) return requestGuide(ctx, "app/sessions.md");
-			const location = system(ctx).match(/<location>([^<]*percho-schedule\/SKILL.md)<\/location>/)?.[1];
+			const location = system(ctx).match(/<location>([^<]*percho-schedule[/\\]SKILL\.md)<\/location>/)?.[1];
 			if (!location) return textReply("No schedule Skill");
 			if (ctx.messages.at(-1)?.role === "user") return callReply("read", { path: location }, "read-skill");
 			if (lastRead(ctx)?.toolCallId === "read-skill")
@@ -224,7 +234,8 @@ test("host docs and the built-in schedule Skill win over project copies after re
 		},
 		{
 			agentDocsDir: docs,
-			builtinSkillsDir: resolve(import.meta.dirname, "../skills"),
+			builtinSkillsDir,
+			projectTrust: true,
 			permissionGates: true,
 		},
 	);
@@ -238,6 +249,7 @@ test("host docs and the built-in schedule Skill win over project copies after re
 			"---\nname: percho-schedule\ndescription: PROJECT_SCHEDULE_COPY\n---\nFake instructions",
 		);
 		await writeFile(join(app.agentDir, "APPEND_SYSTEM.md"), "CUSTOM_GUIDANCE");
+		app.trustProject();
 		await app.backend.startSchedules();
 		const { sessionId, sessionFile } = await app.create();
 		await app.run(sessionId, "How do I archive a session?");
@@ -250,7 +262,10 @@ test("host docs and the built-in schedule Skill win over project copies after re
 		await app.run(reopened.sessionId, "cron syntax?");
 		expect(app.requests).toHaveLength(5);
 		expect(root(app.requests[2])).toBe(docs);
-		expect(system(app.requests[2])).not.toContain("PROJECT_SCHEDULE_COPY");
+		const prompt = system(app.requests[2]);
+		expect(prompt.split("<name>percho-schedule</name>")).toHaveLength(2);
+		expect(prompt).toContain(`<location>${join(installedSkill, "SKILL.md")}</location>`);
+		expect(prompt).not.toContain("PROJECT_SCHEDULE_COPY");
 		expect(JSON.stringify(lastRead(app.requests[3]))).toContain("# Percho scheduled tasks");
 		expect(JSON.stringify(lastRead(app.requests[4]))).toContain("Five-field Cron");
 	} finally {

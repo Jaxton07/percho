@@ -7,12 +7,19 @@ export const videoSkills = {
 	"video-understanding": ["references/review.md", "scripts/frames.mjs"],
 };
 
-export async function readBuiltinSkills(root) {
+export const desktopSkills = {
+	...videoSkills,
+	"percho-schedule": ["time-rules.md"],
+};
+
+export async function readBuiltinSkills(root, skills = videoSkills) {
 	const files = new Map();
-	for (const [name, assets] of Object.entries(videoSkills)) {
-		for (const dir of [root, join(root, name), join(root, name, "references"), join(root, name, "scripts")])
+	if (!(await lstat(root)).isDirectory()) throw new Error(`Invalid Skill directory: ${root}`);
+	for (const [name, assets] of Object.entries(skills)) {
+		const paths = ["SKILL.md", ...assets];
+		for (const dir of new Set(paths.map((asset) => dirname(join(root, name, asset)))))
 			if (!(await lstat(dir)).isDirectory()) throw new Error(`Invalid Skill directory: ${dir}`);
-		for (const asset of ["SKILL.md", ...assets]) {
+		for (const asset of paths) {
 			const key = `${name}/${asset}`;
 			const file = join(root, key);
 			if (!(await lstat(file)).isFile()) throw new Error(`Invalid Skill file: ${file}`);
