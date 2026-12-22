@@ -72,6 +72,7 @@ async function withFixture(
 		receiver: string;
 		sender: string;
 		requests: Array<{ id: string; context: unknown }>;
+		nextRequest: (id: string) => Promise<void>;
 		gates: Map<string, Promise<void>>;
 		readNext: Set<string>;
 		transforms: Map<string, (messages: AgentMessage[]) => AgentMessage[]>;
@@ -101,6 +102,7 @@ async function withFixture(
 	);
 	new ProjectTrustStore(fixture.agent).set(fixture.root, true);
 	const requests: Array<{ id: string; context: unknown }> = [];
+	const requestWaiters = new Map<string, () => void>();
 	const gates = new Map<string, Promise<void>>();
 	const errors = new Set<string>();
 	const readNext = new Set<string>();
@@ -120,6 +122,8 @@ async function withFixture(
 		runtime.checkAuth = async () => ({ type: "api_key", key: "fixture" });
 		session.agent.streamFunction = async (_model, context) => {
 			requests.push({ id: session.sessionId, context: structuredClone(context) });
+			requestWaiters.get(session.sessionId)?.();
+			requestWaiters.delete(session.sessionId);
 			await gates.get(session.sessionId);
 			const message = response(errors.has(session.sessionId));
 			if (readNext.delete(session.sessionId)) {
@@ -158,6 +162,7 @@ async function withFixture(
 			receiver,
 			sender,
 			requests,
+			nextRequest: (id) => new Promise<void>((resolve) => requestWaiters.set(id, resolve)),
 			gates,
 			readNext,
 			transforms,
@@ -974,7 +979,7 @@ test("stopped state survives restart and rejected preflight until an accepted ma
 }, 30000);
 
 test("restart does not replay unread, but a new post wakes the subscriber", async () => {
-	await withFixture(async ({ backend, service, receiver, sender, requests, restart }) => {
+	await withFixture(async ({ backend, service, receiver, sender, requests, nextRequest, restart }) => {
 		await backend.abort(receiver);
 		await service.post({ sessionId: sender }, "work", "old", "old");
 		await backend.prompt(receiver, "resume");
@@ -988,7 +993,10 @@ test("restart does not replay unread, but a new post wakes the subscriber", asyn
 			next as unknown as { channelService(cwd: string, root: string): Promise<ChannelService> }
 		).channelService(fixture.root, fixture.root);
 		expect(requests).toHaveLength(0);
+		// The cold catalog and SDK session may take longer than a polling assertion's default timeout.
+		const wake = nextRequest(receiver);
 		await nextService.post({ sessionId: sender }, "work", "new", "new");
-		await vi.waitFor(() => expect(requests.filter((r) => r.id === receiver)).toHaveLength(1));
+		await wake;
+		expect(requests.filter((r) => r.id === receiver)).toHaveLength(1);
 	});
 }, 30000);
