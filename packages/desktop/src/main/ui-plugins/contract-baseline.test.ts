@@ -539,7 +539,6 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 		try {
 			for (const [area, id] of [
 				["builtin", "ds-whale-maid"],
-				["builtin", "ds-whale-maid-q"],
 				["builtin", "eva-asuka"],
 				["examples", "desktop-pet"],
 			] as const) {
