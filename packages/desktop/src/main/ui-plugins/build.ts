@@ -1,47 +1,30 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { accessSync, constants } from "node:fs";
 import { join } from "node:path";
+import { app } from "electron";
 import type { Plugin } from "esbuild";
 
-/**
- * 懒加载 esbuild + 打包态二进制路径修正（两件事必须一起做）：
- * - 打包态 esbuild 平台二进制在 app.asar 内无法 exec（spawn ENOTDIR），需指向 asarUnpack 镜像出的真实文件；
- * - esbuild 在**模块求值时**一次性缓存 ESBUILD_BINARY_PATH（main.js 顶层，0.25.x 见 main.js:1599），
- *   而 ESM import 提升会让静态 import 先于任何模块体执行 → 必须 import() 前动态设 env。
- * - env 用完即恢复原值：主进程的环境会被之后 spawn 的所有子进程继承（agent bash / MCP 等），
- *   仓库里其他版本的 esbuild（如 vite 内嵌的 0.28.x）读到指向旧二进制的 ESBUILD_BINARY_PATH 会直接崩
- *   （Host version does not match binary version）。求值在 import() resolve 前已完成，then 里恢复是安全时点。
- *   ⚠ 升级 esbuild 版本前先确认它仍是「求值时缓存 env」（若改为 spawn 时才读，恢复会让打包态回退到 asar 内路径）。
- * 从 esbuild 自身解析平台包，兼容打包后嵌套的 node_modules，避免选中其他版本的二进制。
- * dev/测试态路径不含 app.asar → 不设环境变量，esbuild 默认按包布局解析。
- */
-let esbuildPromise: Promise<typeof import("esbuild")> | null = null;
+async function importEsbuild(): Promise<typeof import("esbuild")> {
+	if (!app.isPackaged) return import("esbuild");
+	const windows = process.platform === "win32";
+	const binary = join(process.resourcesPath, "ui-plugin-compiler", windows ? "esbuild.exe" : "esbuild");
+	// esbuild 会在配置的文件缺失时回退到 npm 平台包；安装包必须使用自己的编译器。
+	accessSync(binary, windows ? constants.R_OK : constants.X_OK);
+
+	// esbuild 0.25.x 在模块求值时缓存 env。升级时重核；恢复 env 避免影响其他版本和子进程。
+	const prev = process.env.ESBUILD_BINARY_PATH;
+	process.env.ESBUILD_BINARY_PATH = binary;
+	try {
+		return await import("esbuild");
+	} finally {
+		if (prev === undefined) delete process.env.ESBUILD_BINARY_PATH;
+		else process.env.ESBUILD_BINARY_PATH = prev;
+	}
+}
+
+let esbuildPromise: Promise<typeof import("esbuild")> | undefined;
 /** internal：导出仅供 build-env.test.ts 验证 env 现场恢复 */
 export function loadEsbuild(): Promise<typeof import("esbuild")> {
-	if (!esbuildPromise) {
-		let unpacked = "";
-		try {
-			const require = createRequire(import.meta.url);
-			const esbuildRequire = createRequire(require.resolve("esbuild"));
-			const bin = process.platform === "win32" ? "esbuild.exe" : "bin/esbuild";
-			const binary = esbuildRequire.resolve(`@esbuild/${process.platform}-${process.arch}/${bin}`);
-			const candidate = binary.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
-			if (candidate !== binary) unpacked = candidate;
-		} catch {
-			// 可选平台包可能被省略；交给 esbuild 使用用户指定或安装时下载的二进制。
-		}
-		const patched = unpacked !== "" && existsSync(unpacked);
-		const prev = process.env.ESBUILD_BINARY_PATH;
-		if (patched) process.env.ESBUILD_BINARY_PATH = unpacked;
-		esbuildPromise = import("esbuild").then((mod) => {
-			if (patched) {
-				// 求值已缓存 env → 恢复现场（用户预设过则还原，否则删除），防泄漏给子进程
-				if (prev === undefined) delete process.env.ESBUILD_BINARY_PATH;
-				else process.env.ESBUILD_BINARY_PATH = prev;
-			}
-			return mod;
-		});
-	}
+	esbuildPromise ??= importEsbuild();
 	return esbuildPromise;
 }
 

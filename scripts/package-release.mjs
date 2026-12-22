@@ -8,6 +8,7 @@ import channels from "../packages/desktop/build/app-channels.json" with { type: 
 import { createWindowsTimeline } from "./ci/windows-timeline.mjs";
 import { retireMacApplication } from "./macos-app-cleanup.mjs";
 import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
+import { prepareDesktopEsbuild, verifyDesktopEsbuild } from "./release/desktop-esbuild.mjs";
 import { verifyManagedNodeDistribution } from "./release/managed-node.mjs";
 import { preparePackageCatalog, verifyPackagedCatalog } from "./release/package-catalog.mjs";
 import {
@@ -42,8 +43,8 @@ const { values: args } = parseArgs({
 });
 
 async function buildPackage(output, buildOutput, platform, architectures, release, env) {
-	if (!process.env.npm_execpath)
-		throw new Error("Run this command through npm run package:release or package:beta");
+	const npm = process.env.npm_execpath;
+	if (!npm) throw new Error("Run this command through npm run package:release or package:beta");
 	await preparePackageCatalog();
 	await verifyManagedNodeDistribution();
 	const manifest = await prepareRuntimeManifest(
@@ -51,38 +52,42 @@ async function buildPackage(output, buildOutput, platform, architectures, releas
 		resolve(root, "packages/desktop/resources/remote-runtime/manifest.json"),
 		release,
 	);
-	await run(process.execPath, [process.env.npm_execpath, "run", "build", "-w", "packages/desktop"], {
-		cwd: root,
-		env,
-	});
+	await run(process.execPath, [npm, "run", "build", "-w", "packages/desktop"], { cwd: root, env });
 	const require = createRequire(import.meta.url);
 	const builder = join(dirname(require.resolve("electron-builder/package.json")), "cli.js");
 	const config = release.prerelease ? "electron-builder.beta.cjs" : "electron-builder.yml";
 	const configPath = join(output, "package-config.json");
-	await writeFile(
-		configPath,
-		JSON.stringify({
-			extends: resolve(root, "packages/desktop", config),
-			directories: { output: buildOutput },
-			extraMetadata: {
-				version: release.version,
-				perchoBuildCommit: release.sourceCommit,
-				productName: channels[release.channel].name,
-			},
-		}),
-	);
-	await run(
-		process.execPath,
-		[
-			builder,
-			"--config",
+	const compilerStaging = join(output, "compiler-staging");
+	try {
+		const compiler = await prepareDesktopEsbuild(compilerStaging, platform, architectures, npm, env);
+		await writeFile(
 			configPath,
-			"--publish",
-			"never",
-			...builderTargetArguments(platform, architectures, args.dir),
-		],
-		{ cwd: resolve(root, "packages/desktop"), env },
-	);
+			JSON.stringify({
+				extends: resolve(root, "packages/desktop", config),
+				directories: { output: buildOutput },
+				extraResources: [compiler],
+				extraMetadata: {
+					version: release.version,
+					perchoBuildCommit: release.sourceCommit,
+					productName: channels[release.channel].name,
+				},
+			}),
+		);
+		await run(
+			process.execPath,
+			[
+				builder,
+				"--config",
+				configPath,
+				"--publish",
+				"never",
+				...builderTargetArguments(platform, architectures, args.dir),
+			],
+			{ cwd: resolve(root, "packages/desktop"), env },
+		);
+	} finally {
+		await rm(compilerStaging, { recursive: true, force: true });
+	}
 	return manifest;
 }
 
@@ -119,6 +124,8 @@ async function verifyPackage({ buildOutput, platform, architectures, release, ma
 			});
 			assertion = "Packaged catalog seed matches the pinned SHA-256";
 			await verifyPackagedCatalog(app, platform);
+			assertion = `Packaged UI plugin compiler matches ${platform}-${arch}`;
+			await verifyDesktopEsbuild(app, platform, arch);
 			assertion = undefined;
 			if (platform === "darwin") await run("codesign", ["--verify", "--deep", "--strict", app]);
 		}

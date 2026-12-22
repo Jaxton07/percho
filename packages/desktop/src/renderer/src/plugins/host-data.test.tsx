@@ -34,6 +34,8 @@ import { initUiPlugins } from "./loader";
 import { PluginNameContext } from "./plugin-state";
 import { useUiPluginRegistry } from "./registry";
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
+
 const sshA = { kind: "ssh", connectionId: "a", environmentId: "host-a" } as const;
 const sshB = { kind: "ssh", connectionId: "b", environmentId: "host-b" } as const;
 const localId = "session";
