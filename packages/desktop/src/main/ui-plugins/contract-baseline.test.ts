@@ -13,6 +13,8 @@ import { describe, expect, it, vi } from "vitest";
 import { buildPlugin } from "./build";
 import { filterContributions, readManifest, validateManifest } from "./manifest";
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
+
 const parse = (text: string) => ts.createSourceFile("contract.ts", text, ts.ScriptTarget.Latest, true);
 const source = async (relative: string) => parse(await readFile(new URL(relative, import.meta.url), "utf8"));
 function find<T extends ts.Node>(root: ts.Node, predicate: (node: ts.Node) => node is T): T[] {

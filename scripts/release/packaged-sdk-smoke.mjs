@@ -25,6 +25,32 @@ async function until(check, deadline, description) {
 	}
 }
 
+async function checkPackagedDesktopPet(ui) {
+	const name = "ds-whale-maid";
+	const invoke = (method, input) => ui.evaluate(`window.pi.${method}(${JSON.stringify(input)})`);
+	const plugin = (await invoke("uiPluginsList")).find((entry) => entry.name === name);
+	assert.equal(plugin?.builtin, true, `Packaged built-in desktop pet is missing: ${name}`);
+	assert.ok(plugin.contributions.some((entry) => entry.region === "desktop.pet"));
+
+	// Force a real build from the packaged source before enabling. This checks compilation,
+	// independent of whether the host can display a native pet window (e.g. on Wayland).
+	const rebuilt = await invoke("uiPluginsRebuild", { name });
+	assert.equal(rebuilt.ok, true, rebuilt.error ?? `Could not compile ${name}`);
+	await invoke("uiPluginsSetPluginEnabled", { name, enabled: true });
+	try {
+		const result = await ui.evaluate(`(async () => {
+			const { error, manifest, code } = await window.pi.uiPluginsReadCode(${JSON.stringify({ name })});
+			return { error, name: manifest?.name, codeLength: typeof code === 'string' ? code.trim().length : 0 };
+		})()`);
+		assert.equal(result.error, undefined, result.error);
+		assert.equal(result.name, name, "Must read the rebuilt desktop pet");
+		assert.ok(result.codeLength > 0, `No compiled code returned for ${name}`);
+	} finally {
+		await invoke("uiPluginsSetPluginEnabled", { name, enabled: false });
+	}
+	return name;
+}
+
 export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 	const windows = scenario !== "resources";
 	const abnormal = scenario === "abnormal";
@@ -147,10 +173,18 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 					const shutdownMs = await main.eval(evaluate("shutdown"));
 					const resourceRoot = await main.eval("process.resourcesPath");
 					await disconnect();
+					success();
+					// The SDK resource fixture verifies the effective agent, sessions and userData
+					// before its writes and before invoking the pet enable IPC below.
+					at("desktop-pet-compile", "renderer-ipc", "Packaged built-in desktop pet did not compile");
+					const compiledDesktopPet = await checkPackagedDesktopPet(ui);
+					success({ name: compiledDesktopPet });
+					at("packaged-handbook", "renderer-ipc", "Packaged handbook or video skills check failed");
 					await checkPackagedHandbook(ui, paths, resourceRoot);
 					success();
 					return {
 						...resources,
+						compiledDesktopPet,
 						agentDocsRead: true,
 						videoSkillsVerified: true,
 						shutdownMs: Math.round(shutdownMs),
