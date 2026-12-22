@@ -246,7 +246,7 @@ it("忙碌时发送 /goal 原样提交多行目标，不占用普通排队名额
 	expect(stopButton).not.toBeNull();
 });
 
-it.each(["command", "capsule"])("%s 沿用新会话草稿设置，目标启动失败后保留原文", async (entry) => {
+it.each(["command", "capsule", "chat"])("%s 新会话转正后保留未提交的目标", async (entry) => {
 	const environment = { kind: "ssh", connectionId: "goal-draft", environmentId: "runtime" } as const;
 	const sessionId = environmentEntityKey(environment, "goal-created");
 	const cwd = environmentEntityKey(environment, "/synthetic/project");
@@ -286,7 +286,7 @@ it.each(["command", "capsule"])("%s 沿用新会话草稿设置，目标启动�
 		await act(() => root.render(<Composer aboveInput={<ScopedGoalPanel />} />));
 		await editText(draftKey, entry === "command" ? `/goal ${text}` : "/goal");
 		await act(async () => sendButton()?.click());
-		if (entry === "capsule") {
+		if (entry !== "command") {
 			expect(fixture.createSession).not.toHaveBeenCalled();
 			const textarea = container.querySelector("textarea");
 			if (!textarea) throw new Error("Goal editor did not open");
@@ -297,6 +297,14 @@ it.each(["command", "capsule"])("%s 沿用新会话草稿设置，目标启动�
 				);
 				textarea.dispatchEvent(new Event("input", { bubbles: true }));
 			});
+			if (entry === "chat") {
+				await editText(draftKey, "Discuss first");
+				await act(async () => sendButton()?.click());
+				expect(fixture.prompt).toHaveBeenCalledTimes(1);
+				expect(fixture.setSessionGoal).not.toHaveBeenCalled();
+				expect(container.querySelector("textarea")?.value).toBe(text);
+				return;
+			}
 			const submit = [...container.querySelectorAll("button")].find(
 				(button) => button.textContent === "goal.start",
 			);
@@ -326,6 +334,41 @@ it.each(["command", "capsule"])("%s 沿用新会话草稿设置，目标启动�
 	}
 });
 
+it("SSH 指令启动目标丢失回执时，在权威快照前不会重复发送", async () => {
+	const id = environmentEntityKey(
+		{ kind: "ssh", connectionId: "goal-lost", environmentId: "runtime" },
+		"fixture",
+	);
+	fixture.setSessionGoal.mockReset().mockRejectedValueOnce(new Error("[PERCHO_REMOTE_OUTCOME_UNKNOWN] lost"));
+	useSessionsStore.setState({ activeSessionId: id });
+	try {
+		await act(() => root.render(<Composer />));
+		await editText(id, "/goal Check CI");
+		await act(async () => sendButton()?.click());
+		expect(editor()?.textContent).toBe("/goal Check CI");
+		await act(async () => sendButton()?.click());
+		expect(fixture.setSessionGoal).toHaveBeenCalledTimes(1);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("goal.unknown");
+		await act(() =>
+			useTranscriptStore.setState({
+				bySession: {
+					[id]: {
+						...emptyTranscript(),
+						pendingPermissions: [],
+						pendingDialogs: [],
+						baselineToken: 1,
+						goal: null,
+					},
+				},
+			}),
+		);
+		await act(async () => sendButton()?.click());
+		expect(fixture.setSessionGoal).toHaveBeenCalledTimes(2);
+	} finally {
+		await act(() => root.render(null));
+		releaseComposerEditor(id);
+	}
+});
 it("旧 SSH 端拒绝 /goal 时提示升级、不发普通消息且保留输入", async () => {
 	const id = environmentEntityKey(
 		{ kind: "ssh", connectionId: "goal-old", environmentId: "runtime" },

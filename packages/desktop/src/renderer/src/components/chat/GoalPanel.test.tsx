@@ -126,6 +126,20 @@ it("opens an existing goal without work, preserves unsaved text, and updates onl
 	});
 });
 
+it("keeps unsent edits as a new draft when the goal finishes during editing", async () => {
+	await publish("edit", goal);
+	await view("edit");
+	await click("Expand goal");
+	await edit("Check the other branch");
+	await click("Collapse goal");
+	await publish("edit", { ...goal, status: "completed" });
+	await act(() => openGoal("edit"));
+	expect(container.querySelector("textarea")?.value).toBe("Check the other branch");
+	expect(startGoal).not.toHaveBeenCalled();
+	await click("Start goal");
+	expect(startGoal).toHaveBeenCalledExactlyOnceWith("edit", "Check the other branch");
+	expect(setSessionGoal).not.toHaveBeenCalled();
+});
 it("keeps the original creation input after rejection and never starts on open", async () => {
 	await view("create");
 	await act(() => openGoal("create"));
@@ -224,7 +238,7 @@ it("keeps a failed new draft in the promoted session without leaking it across v
 	const initial = useSessionsStore.getState().newSessionDraft;
 	if (!initial) throw new Error("Missing initial draft");
 	await view();
-	await act(() => openGoal(undefined));
+	await act(() => openGoal(undefined, initial.generation));
 	await edit("Keep the complete original");
 	let reject: (error: Error) => void = () => {};
 	startGoal.mockImplementation(

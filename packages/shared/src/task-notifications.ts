@@ -72,7 +72,7 @@ export function reduceTaskRun(
 			state: { ...state, ended: !event.willRetry, ...(event.willRetry ? { result: undefined } : {}) },
 		};
 	if (event.type === "goal_update" && event.goal) {
-		if (event.goal.pauseReason === "error") return { state: { ...state, result: "failed" } };
+		if (event.goal.pauseReason === "error") return { state: { ...state, paused: false, result: "failed" } };
 		return { state: { ...state, paused: event.goal.status !== "completed" } };
 	}
 	if (event.type === "compaction_pause")

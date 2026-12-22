@@ -39,6 +39,7 @@ import {
 	newSessionDraftKey,
 	useDraftStore,
 } from "./drafts";
+import { moveGoalDraft } from "./goal";
 import { invalidateInteractions, synchronizeInteractions } from "./interactions";
 import { useLocalSessionsStore } from "./local-sessions";
 import {
@@ -460,6 +461,7 @@ async function promoteDraft(draft: NewSessionDraftConfig): Promise<string | null
 		useTranscriptStore.getState().resetSession(meta.sessionId);
 		// 同样安装带打开代次的权威基线，再开始首条prompt；不能发送无令牌ACK。
 		await loadSessionBundle(meta.sessionId).catch((error) => console.warn("新会话基线补拉失败", error));
+		moveGoalDraft(draft.generation, meta.sessionId);
 		if (isLatestActivation(token)) rememberCwd(targetCwd);
 		// draft 上选过的权限档位（入口快照）：后端新会话一律 default 起步，这里补上
 		// （失败只 toast，不回滚转正）

@@ -3,6 +3,7 @@ import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { type MessageKey, useT } from "../../i18n";
 import {
+	awaitingGoalSnapshot,
 	changeGoalDraft,
 	finishGoalOperation,
 	type GoalOperation,
@@ -69,13 +70,19 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 		sessionId === undefined ? 0 : (state.bySession[sessionId]?.baselineToken ?? 0),
 	);
 	const goal = current?.status === "completed" ? undefined : (current ?? undefined);
-	const creating = !goal && !!draft?.creating;
+	// Completing the original goal must not discard the user's unfinished replacement.
+	const replacement =
+		current?.status === "completed" &&
+		draft?.edits?.goalId === current.id &&
+		draft.edits.text !== current.text;
+	const creating = !goal && (!!draft?.creating || replacement);
 	const shown = !readOnly && Boolean(goal || creating);
 	const open = !!draft?.open;
 	const operation = draft?.operation;
-	const unknown = operation?.state === "unknown" && baselineToken <= operation.baselineToken;
+	const unknown = awaitingGoalSnapshot(operation, baselineToken);
 	const busy = operation?.state === "pending" || unknown;
-	const text = draft?.edits && draft.edits.goalId === goal?.id ? draft.edits.text : (goal?.text ?? "");
+	const text =
+		draft?.edits && (replacement || draft.edits.goalId === goal?.id) ? draft.edits.text : (goal?.text ?? "");
 	const dirty = creating || text !== (goal?.text ?? "");
 	const focus = draft?.focus;
 
@@ -130,7 +137,7 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 	async function apply(action: GoalOperation["action"]) {
 		// A second click before React commits must also respect the in-flight guard.
 		const pending = useGoalDraftStore.getState().panels[key]?.operation;
-		if (pending && (pending.state === "pending" || baselineToken <= pending.baselineToken)) return;
+		if (pending?.state === "pending" || awaitingGoalSnapshot(pending, baselineToken)) return;
 		const request: GoalOperation = {
 			id: Symbol(),
 			action,

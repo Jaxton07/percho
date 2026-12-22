@@ -40,6 +40,15 @@ describe("whole task outcome boundaries", () => {
 		expect(outcomes([start, success, end, update("blocked"), settled])).toEqual([]);
 		expect(outcomes([start, success, end, update("paused"), settled])).toEqual([]);
 	});
+	it("reports verification failures after the work itself ended normally", () => {
+		const reviewing = { type: "goal_update", goal: { status: "active", phase: "reviewing" } };
+		const failed = {
+			type: "goal_update",
+			goal: { status: "paused", pauseReason: "error", failure: "review" },
+		};
+		expect(outcomes([start, success, end, reviewing, failed, settled])).toEqual(["failed"]);
+		expect(outcomes([start, success, end, reviewing, failed, { ...settled, aborted: true }])).toEqual([]);
+	});
 	it("emits once for multiple internally consumed follow-ups", () => {
 		expect(outcomes([start, success, success, success, end, settled, settled])).toEqual(["completed"]);
 	});

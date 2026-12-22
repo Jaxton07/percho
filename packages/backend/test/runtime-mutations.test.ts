@@ -30,6 +30,38 @@ describe("instance mutation admission", () => {
 			await write;
 		},
 	);
+	it("keeps other sessions available while an earlier goal is waiting for user input", async () => {
+		const book = new MutationBook();
+		book.beginEpoch(1);
+		const answer = Promise.withResolvers<void>();
+		const write = book.submit(
+			1,
+			1,
+			"setSessionGoal",
+			{ sessionId: "waiting", action: "start", text: "Check" },
+			() => {},
+			() => answer.promise,
+		);
+		book.beginEpoch(2);
+		let waiting = false;
+		const same = book.waitForWrites("setSessionGoal", "waiting").then(() => {
+			waiting = true;
+		});
+		try {
+			const other = book.waitForWrites("setSessionGoal", "other");
+			expect(
+				await Promise.race([
+					other.then(() => true),
+					new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+				]),
+			).toBe(true);
+			expect(waiting).toBe(false);
+		} finally {
+			answer.resolve();
+			await Promise.all([write, same]);
+		}
+		expect(waiting).toBe(true);
+	});
 	it("does not repeat a file effect when acknowledgement is lost, including after a new attachment", async () => {
 		const dir = resolve("../../.local/tmp/ssh-remote-runtime/mutation-test");
 		await mkdir(dir, { recursive: true });

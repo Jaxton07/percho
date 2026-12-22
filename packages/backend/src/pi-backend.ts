@@ -2870,7 +2870,6 @@ export class PiBackend {
 								this.emitEvent(session.sessionId, { type: "goal_update", goal });
 						},
 						() => this.subagentGroups.get(modeRef)?.awaitingReports() ?? false,
-						() => this.publishPendingMessages(session.sessionId),
 					),
 				);
 			const goals = this.goals.get(modeRef);

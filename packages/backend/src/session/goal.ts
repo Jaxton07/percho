@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { contentText } from "@earendil-works/pi-ai";
 import type {
 	AgentBeforeSettleEvent,
 	AgentSession,
@@ -8,6 +7,7 @@ import type {
 	ContextEvent,
 	ExtensionAPI,
 	InlineExtension,
+	PromptOptions,
 } from "@earendil-works/pi-coding-agent";
 import {
 	goalElapsedMs,
@@ -23,6 +23,7 @@ import { type GoalRecord, GOAL_RECORD as RECORD, readGoalRecord } from "./goal-r
 const log = createLogger("goal");
 const CONTINUE = "percho.goal.continue";
 const LIMIT = 50;
+type PendingInput = Parameters<NonNullable<PromptOptions["onPendingInput"]>>[0];
 
 export function goalExtension(get: () => SessionGoals | undefined): InlineExtension {
 	return {
@@ -41,10 +42,11 @@ export class SessionGoals {
 	private summary?: string;
 	private changing = false;
 	private api?: Pick<ExtensionAPI, "appendEntry" | "appendUsage">;
-	private queued?: ContextEvent["messages"][number];
+	private command?: PendingInput;
 	private autoRuns = 0;
 	private continuation?: { id: string; reason: string };
 	private stopGeneration = 0;
+	private run?: { onSettled?: () => void };
 	private storageFailed = false;
 	private inWork = false;
 	private pendingInteraction?: "approval" | "question";
@@ -58,15 +60,15 @@ export class SessionGoals {
 		private readonly session: AgentSession,
 		private readonly publish: (goal: SessionGoal | null) => void,
 		private readonly pendingReports: () => boolean,
-		private readonly queueChanged: () => void,
 	) {}
 
 	bind(api: ExtensionAPI) {
-		if (!this.api) this.restore(false);
+		if (!this.api) this.restore();
 		this.api = api;
 	}
 
-	restore(notify = true) {
+	/** Opening or recalling a branch installs a full baseline, never a live completion event. */
+	restore() {
 		const { sessionManager, sessionId } = this.session;
 		const last = sessionManager
 			.getBranch()
@@ -85,7 +87,6 @@ export class SessionGoals {
 				pauseReason: "restart",
 			};
 		}
-		if (notify) this.publish(this.goal);
 	}
 
 	interaction(approval: boolean, question: boolean) {
@@ -107,6 +108,7 @@ export class SessionGoals {
 		const data: GoalRecord = { owner: this.session.sessionId, goal, summary: this.summary };
 		if (!this.api) throw new Error("Goal session is not bound");
 		try {
+			if (this.storageFailed) throw new Error("Goal history is uncertain");
 			this.api.appendEntry(RECORD, data);
 		} catch (error) {
 			// A failed append may already be on disk. Do not append a contradictory
@@ -149,12 +151,14 @@ export class SessionGoals {
 	}
 
 	private cancel() {
-		const { agent } = this.session;
-		if (this.queued && agent.getQueuedMessages().includes(this.queued)) {
-			agent.commitPendingMessages([this.queued]);
-			this.queueChanged();
+		const command = this.command;
+		this.command = undefined;
+		try {
+			command?.cancel();
+		} catch (error) {
+			this.storageFailed = true;
+			log.warn("Could not confirm withdrawal of goal input", this.session.sessionId, error);
 		}
-		this.queued = undefined;
 		this.summaryRequest?.abort();
 		this.reviewRequest?.abort();
 		this.reviewRequest = undefined;
@@ -165,9 +169,9 @@ export class SessionGoals {
 		this.continuation = undefined;
 	}
 
-	private activate(goal: SessionGoal, resume: boolean, queued: boolean) {
+	private activate(goal: SessionGoal, resume: boolean, command: PendingInput) {
 		this.cancel();
-		if (queued) this.queued = this.session.agent.getQueuedMessages("steer").at(-1);
+		this.command = command;
 		this.autoRuns = 0;
 		this.awaitingInput = true;
 		if (!resume) this.summary = undefined;
@@ -201,6 +205,12 @@ export class SessionGoals {
 	}
 
 	observe(event: AgentSessionEvent) {
+		// SDK isStreaming turns false *before* asynchronous settlement hooks finish.
+		if (event.type === "agent_start") this.run ??= {};
+		if (event.type === "agent_settled") {
+			this.run?.onSettled?.();
+			this.run = undefined;
+		}
 		if (!this.active) return;
 		if (event.type === "queue_update" && this.session.agent.hasQueuedMessages()) this.reviewRequest?.abort();
 		if (event.type === "message_start") {
@@ -228,29 +238,16 @@ export class SessionGoals {
 			messages.some((m) => m.role === "user" && this.userInputs.has(m.timestamp) && !scheduledRunId(m));
 		const entered =
 			human &&
-			(!this.queued || messages.some((m) => m.role === "user" && m.timestamp === this.queued?.timestamp));
+			(!this.awaitingInput ||
+				messages.some((m) => m.role === "user" && m.timestamp === this.command?.message.timestamp));
 		if (!entered && (!this.inWork || this.awaitingInput)) return messages;
 		if (this.summaryReady) {
-			const command = messages.findLast(
-				(m) =>
-					m.role === "user" &&
-					this.userInputs.has(m.timestamp) &&
-					contentText(m.content) === `/goal ${goal.text}`,
-			);
 			await this.summaryReady;
-			if (!this.active || this.goal?.id !== goal.id) {
-				// The SDK has already published the user turn. Keep it in history,
-				// but never dispatch the withdrawn command while its replacement is queued.
-				return messages.map((m) =>
-					m === command && m.role === "user"
-						? { ...m, content: "This goal was withdrawn before execution. Do not act on it." }
-						: m,
-				);
-			}
+			// The SDK checks the cancelled lease again before dispatch.
+			if (!this.active || this.goal?.id !== goal.id) return messages;
 			this.summaryReady = undefined;
 		}
 		if (entered) {
-			this.queued = undefined;
 			this.userInputs.clear();
 			this.autoRuns = 0;
 			this.awaitingInput = false;
@@ -350,6 +347,10 @@ export class SessionGoals {
 				continue: true,
 			};
 		} catch (error) {
+			// A queued correction cancelled verification, but was withdrawn before
+			// the provider returned. There is no work for the SDK to dispatch now.
+			if (this.reviewRequest === request && request.signal.aborted && !this.session.agent.hasQueuedMessages())
+				return this.review(event);
 			if (this.reviewRequest === request && !request.signal.aborted) {
 				log.warn("Goal review unavailable", this.session.sessionId, error);
 				this.pause("error", "review");
@@ -390,7 +391,12 @@ export class SessionGoals {
 			// Outside a run this waits for manual compaction and leaves the synchronous
 			// agent_settled callback before admission. Never wait out a steerable run.
 			if (!this.session.isStreaming) {
-				await this.session.waitForIdle();
+				const run = this.run;
+				if (run)
+					await new Promise<void>((resolve) => {
+						run.onSettled = resolve;
+					});
+				else await this.session.waitForIdle();
 				check();
 				if (generation !== this.stopGeneration) throw new Error("Goal submission cancelled");
 			}
@@ -401,13 +407,21 @@ export class SessionGoals {
 			};
 			// An explicit user command is part of history. Do not expand a goal as a skill or template.
 			await new Promise<void>((resolve, reject) => {
+				let command: PendingInput | undefined;
 				void this.session
 					.prompt(resume ? "/goal ▶" : `/goal ${original}`, {
 						expandPromptTemplates: false,
 						streamingBehavior: "steer",
 						assertHostAdmission: admission,
+						onPendingInput: (input) => {
+							command = input;
+						},
 						preflightResult: (result) => {
-							if (result === "handled") return reject(new Error("Goal was not admitted"));
+							if (result === "handled" || !command) return reject(new Error("Goal was not admitted"));
+							if (generation !== this.stopGeneration) {
+								command.cancel();
+								return reject(new Error("Goal submission cancelled"));
+							}
 							const next: SessionGoal = {
 								id: resume && prior ? prior.id : randomUUID(),
 								text: original,
@@ -416,7 +430,7 @@ export class SessionGoals {
 								elapsedMs: resume && prior ? prior.elapsedMs : 0,
 								runningSince: this.pendingInteraction ? undefined : Date.now(),
 							};
-							this.activate(next, resume, result === "queued");
+							this.activate(next, resume, command);
 							resolve();
 						},
 					})

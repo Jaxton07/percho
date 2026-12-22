@@ -2,7 +2,6 @@ import { REMOTE_METHOD_UNSUPPORTED } from "@percho/shared";
 import { create } from "zustand";
 import type { MessageKey } from "../i18n";
 import { isRemoteWriteUncertain, RemoteOperationBlocked } from "../lib/remote-operation-feedback";
-import { useSessionsStore } from "./sessions";
 import { useTranscriptStore } from "./transcript";
 
 export interface GoalOperation {
@@ -11,6 +10,10 @@ export interface GoalOperation {
 	state: "pending" | "unknown";
 	baselineToken: number;
 	previousGoalId?: string;
+}
+
+export function awaitingGoalSnapshot(operation: GoalOperation | undefined, token: number): boolean {
+	return operation?.state === "unknown" && token <= operation.baselineToken;
 }
 
 export interface GoalDraft {
@@ -44,8 +47,7 @@ export function changeGoalDraft(key: string, change: (draft: GoalDraft) => GoalD
 }
 
 /** Opening (including a bare /goal) is never a goal mutation. */
-export function openGoal(sessionId: string | undefined): void {
-	const generation = useSessionsStore.getState().newSessionDraft?.generation;
+export function openGoal(sessionId: string | undefined, generation?: number): void {
 	const goal = sessionId === undefined ? undefined : useTranscriptStore.getState().bySession[sessionId]?.goal;
 	const current = goal && goal.status !== "completed" ? goal : undefined;
 	changeGoalDraft(goalPanelKey(sessionId, generation), (draft) => ({
@@ -56,7 +58,7 @@ export function openGoal(sessionId: string | undefined): void {
 	}));
 }
 
-/** A create operation may promote the draft before the request can be sent to the new session. */
+/** The first send (ordinary chat or goal) promotes both drafts together. */
 export function moveGoalDraft(generation: number, sessionId: string): void {
 	const from = goalPanelKey(undefined, generation);
 	const to = goalPanelKey(sessionId);

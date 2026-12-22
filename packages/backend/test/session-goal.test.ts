@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionBaseline } from "@percho/shared";
@@ -722,6 +722,153 @@ it("pauses an exhausted execution error without making a review request", async 
 			}),
 		);
 		expect(app.requests).toHaveLength(1);
+	} finally {
+		await app.close();
+	}
+});
+
+it.each(["pause", "clear"] as const)(
+	"does not replay an undelivered goal after %s during summary",
+	async (action) => {
+		const hold = latch();
+		const app = await workflow(async (context) => {
+			if (context.systemPrompt?.includes("[percho:goal-summary]")) await hold.promise;
+			return textReply("ok");
+		});
+		try {
+			const { sessionId } = await app.create();
+			await app.run(sessionId, "Discuss options");
+			await app.backend.setSessionGoal({ sessionId, action: "start", text: "Deploy now" });
+			const baseline = () => app.backend.getSessionBaseline(sessionId);
+			await vi.waitFor(() =>
+				expect(
+					baseline().transcript.messages.some((m) => m.kind === "user" && m.text.includes("Deploy now")),
+				).toBe(true),
+			);
+			await app.backend.prompt(sessionId, "Unrelated question");
+			await app.backend.setSessionGoal({ sessionId, action, goalId: required(baseline().goal).id });
+			hold.resolve();
+			expect(baseline().transcript.pendingMessages?.map((m) => m.text)).toEqual(["Unrelated question"]);
+			await app.run(sessionId, "Only discuss");
+			const sent = JSON.stringify(app.requests.at(-1)?.messages);
+			expect(sent).toContain("Unrelated question");
+			expect(sent).not.toContain("Deploy now");
+			expect(app.requests).toHaveLength(3);
+		} finally {
+			hold.resolve();
+			await app.close();
+		}
+	},
+);
+
+it("finishes verification after a correction is withdrawn before an interrupted review returns", async () => {
+	const entered = latch(),
+		release = latch();
+	let reviews = 0;
+	const app = await workflow(
+		async (context) => {
+			if (!context.systemPrompt?.includes("[percho:goal-review]")) return textReply("checked");
+			if (++reviews === 1) {
+				entered.resolve();
+				await release.promise;
+			}
+			return textReply(JSON.stringify({ status: "complete", reason: "ok" }));
+		},
+		{ abortResponse: release.promise },
+	);
+	try {
+		const { sessionId } = await app.create();
+		const baseline = () => app.backend.getSessionBaseline(sessionId);
+		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check A" });
+		await entered.promise;
+		await app.backend.prompt(sessionId, "Check B");
+		await app.backend.queueAction({
+			sessionId,
+			itemId: required(baseline().transcript.pendingMessages?.[0]).id,
+			action: "delete",
+		});
+		release.resolve();
+		await vi.waitFor(() => expect(baseline().goal?.status).not.toBe("active"));
+		expect(baseline().goal?.status).toBe("completed");
+		expect(app.requests.filter((r) => !r.systemPrompt?.includes("[percho:goal-review]"))).toHaveLength(1);
+		expect(JSON.stringify(app.requests)).not.toContain("Check B");
+	} finally {
+		release.resolve();
+		await app.close();
+	}
+});
+
+it("accepts a goal during an asynchronous settlement hook", async () => {
+	const app = await workflow((context) =>
+		textReply(
+			context.systemPrompt?.includes("[percho:goal-review]")
+				? JSON.stringify({ status: "complete", reason: "ok" })
+				: "checked",
+		),
+	);
+	try {
+		await mkdir(join(app.agentDir, "extensions"));
+		await writeFile(
+			join(app.agentDir, "extensions", "settle.ts"),
+			`export default function(pi){let once=true;pi.on("agent_settled",async(_e,ctx)=>{if(once){once=false;await ctx.ui.confirm("Hold","Finish settling?")}})}`,
+		);
+		const { sessionId } = await app.create();
+		await app.backend.prompt(sessionId, "First task");
+		await vi.waitFor(() => expect(app.backend.getPendingInteractions().dialogs).toHaveLength(1));
+		const dialog = required(app.backend.getPendingInteractions().dialogs[0]);
+		const admission = app.backend.setSessionGoal({ sessionId, action: "start", text: "Second task" }).then(
+			() => null,
+			(e) => e,
+		);
+		await new Promise((resolve) => setImmediate(resolve));
+		app.backend.respondExtensionDialog(dialog.id, { confirmed: true });
+		expect(await admission).toBeNull();
+		await vi.waitFor(() => expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("completed"));
+		expect(app.requests).toHaveLength(4);
+	} finally {
+		await app.close();
+	}
+});
+
+it("does not announce a past completion again when recalling subsequent chat", async () => {
+	const app = await workflow((ctx) =>
+		textReply(
+			ctx.systemPrompt?.includes("[percho:goal-review]")
+				? JSON.stringify({ status: "complete", reason: "ok" })
+				: "done",
+		),
+	);
+	try {
+		const { sessionId } = await app.create();
+		const completions: string[] = [];
+		app.backend.onEvent((id, event) => {
+			if (id === sessionId && event.type === "goal_update" && event.goal?.status === "completed")
+				completions.push(event.goal.id);
+		});
+		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check CI" });
+		await vi.waitFor(() => expect(completions).toHaveLength(1));
+		await app.run(sessionId, "Now discuss");
+		await app.backend.recallMessage(sessionId, { text: "Now discuss" });
+		expect(completions).toHaveLength(1);
+		expect(
+			app.backend
+				.getSessionBaseline(sessionId)
+				.transcript.messages.filter((m) => m.kind === "system" && m.goalCompleted),
+		).toHaveLength(1);
+	} finally {
+		await app.close();
+	}
+});
+
+it("does not leave a stopped goal queued when stopped immediately after admission", async () => {
+	const app = await workflow(() => textReply("ok"));
+	try {
+		const { sessionId } = await app.create();
+		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Do not replay" });
+		await app.backend.abort(sessionId);
+		expect(app.backend.getSessionBaseline(sessionId).transcript.pendingMessages).toEqual([]);
+		await app.run(sessionId, "Discuss only");
+		expect(JSON.stringify(app.requests.at(-1)?.messages)).not.toContain("Do not replay");
 	} finally {
 		await app.close();
 	}
