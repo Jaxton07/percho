@@ -1,15 +1,23 @@
 import { Duplex, PassThrough } from "node:stream";
-import { REMOTE_PROTOCOL_VERSION, type RuntimeAttachment, type RuntimeRequest } from "@percho/shared";
+import {
+	executionContract,
+	REMOTE_PROTOCOL_VERSION,
+	type RuntimeAttachment,
+	type RuntimeRequest,
+} from "@percho/shared";
 import { describe, expect, it, vi } from "vitest";
 import { RuntimeClient } from "../src/runtime/client";
 import { readRuntimeFrames } from "../src/runtime/frames";
 
-function fixture() {
+function fixture({ legacy = false, epoch = 4 } = {}) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const requests: RuntimeRequest[] = [];
 	const write = (frame: unknown) => input.write(`${JSON.stringify(frame)}\n`);
+	const contract = executionContract();
 	const info = {
+		...contract,
+		methods: legacy ? contract.methods.filter((method) => method !== "setSessionGoal") : contract.methods,
 		protocol: REMOTE_PROTOCOL_VERSION,
 		runtimeVersion: "0.1.0",
 		environmentId: "data",
@@ -25,7 +33,7 @@ function fixture() {
 			(value) => {
 				const request = value as RuntimeRequest;
 				requests.push(request);
-				if (request.type === "attach") write({ type: "result", id: request.id, result: { info, epoch: 4 } });
+				if (request.type === "attach") write({ type: "result", id: request.id, result: { info, epoch } });
 			},
 			(error) => {
 				throw error;
@@ -38,6 +46,85 @@ function fixture() {
 }
 
 describe("runtime client transport ownership", () => {
+	it("rejects incomplete goal commands before assigning a remote mutation", async () => {
+		const f = fixture();
+		try {
+			await f.client.attach("desktop");
+			for (const args of [
+				{ action: "start" },
+				{ action: "pause" },
+				{ action: "update", text: "new" },
+				{ action: "update", goalId: "old" },
+				{ action: "resume", goalId: "old", text: "new" },
+			]) {
+				await expect(f.client.invoke("setSessionGoal", { sessionId: "s", ...args })).rejects.toThrow(
+					"Invalid execution request",
+				);
+			}
+			expect(f.requests.filter((r) => r.type === "invoke")).toHaveLength(0);
+		} finally {
+			f.client.close();
+		}
+	});
+	it("rejects a goal on a legacy runtime without sending a frame or consuming a mutation sequence", async () => {
+		const f = fixture({ legacy: true });
+		try {
+			await f.client.attach("desktop");
+			await expect(
+				f.client.invoke("setSessionGoal", { sessionId: "same", action: "start", text: "fix CI" }),
+			).rejects.toThrow("[PERCHO_REMOTE_METHOD_UNSUPPORTED]");
+			const ordinary = f.client.invoke("prompt", { sessionId: "same", text: "ordinary message" });
+			void ordinary.catch(() => {});
+			await vi.waitFor(() => expect(f.requests.at(-1)?.type).toBe("invoke"));
+			const request = f.requests.at(-1);
+			if (request?.type !== "invoke") throw new Error("Missing invocation");
+			expect(request).toMatchObject({ method: "prompt", mutationSeq: 1 });
+			f.write({ type: "result", id: request.id });
+			await ordinary;
+			expect(f.requests.filter((item) => item.type === "invoke")).toHaveLength(1);
+		} finally {
+			f.client.close();
+		}
+	});
+	it("reads the goal after losing its write receipt; the replacement attachment never replays it", async () => {
+		const previous = fixture();
+		const next = fixture({ epoch: 5 });
+		try {
+			await previous.client.attach("desktop");
+			const input = { sessionId: "same", action: "pause", goalId: "goal-1" };
+			const pending = previous.client.invoke("setSessionGoal", input);
+			void pending.catch(() => {});
+			await vi.waitFor(() =>
+				expect(previous.requests.at(-1)).toMatchObject({
+					method: "setSessionGoal",
+					args: input,
+					mutationSeq: 1,
+					epoch: 4,
+				}),
+			);
+			previous.client.close();
+			await expect(pending).rejects.toThrow("[PERCHO_REMOTE_OUTCOME_UNKNOWN]");
+			await next.client.attach("desktop");
+			const snapshot = next.client.invoke("getSessionBaseline", { sessionId: "same" });
+			void snapshot.catch(() => {});
+			await vi.waitFor(() => expect(next.requests.at(-1)?.type).toBe("invoke"));
+			const request = next.requests.at(-1);
+			if (request?.type !== "invoke") throw new Error("Missing invocation");
+			expect(request).toMatchObject({ method: "getSessionBaseline", epoch: 5 });
+			expect(request.mutationSeq).toBeUndefined();
+			const goal = { id: "goal-1", status: "paused", pauseReason: "user", elapsedMs: 3_000, text: "fix CI" };
+			next.write({ type: "result", id: request.id, result: { goal, sequence: 9 } });
+			await expect(snapshot).resolves.toEqual({ goal, sequence: 9 });
+			expect(
+				[...previous.requests, ...next.requests].filter(
+					(item) => item.type === "invoke" && item.method === "setSessionGoal",
+				),
+			).toHaveLength(1);
+		} finally {
+			previous.client.close();
+			next.client.close();
+		}
+	});
 	it("invalid local input does not consume a sequence; reads and old-instance checks do not submit mutations", async () => {
 		const f = fixture();
 		try {

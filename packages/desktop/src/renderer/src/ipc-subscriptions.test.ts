@@ -159,6 +159,36 @@ describe("single-source subscription contract and real bundled preload", () => {
 			args: undefined,
 		});
 	});
+	it("setSessionGoal uses the explicitly bound environment and never falls back when the remote is offline", async () => {
+		const { api, ipc, listeners } = bootPreload();
+		const environment = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
+		const args = { sessionId: "same-id", action: "start", text: "目标" } as const;
+		const channel = CHANNEL_TABLE.setSessionGoal.channel;
+		await api.forEnvironment(LOCAL_ENVIRONMENT).setSessionGoal(args);
+		expect(ipc.invoke).toHaveBeenLastCalledWith(channel, {
+			__perchoEnvironment: 1,
+			environment: LOCAL_ENVIRONMENT,
+			args,
+		});
+		await expect(api.forEnvironment(environment).setSessionGoal(args)).rejects.toThrow(
+			"[PERCHO_REMOTE_ROUTE_OFFLINE]",
+		);
+		expect(ipc.invoke.mock.calls.filter(([name]) => name === channel)).toHaveLength(1);
+		const remoteBoundary = { epoch: "run", generation: 1 };
+		for (const listener of listeners.get(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel) ?? []) {
+			listener(
+				{},
+				{ state: "connected", revision: 1, ...remoteBoundary, connectionId: "company", environment },
+			);
+		}
+		await api.forEnvironment(environment).setSessionGoal(args);
+		expect(ipc.invoke).toHaveBeenLastCalledWith(channel, {
+			__perchoEnvironment: 1,
+			environment,
+			args,
+			remoteBoundary,
+		});
+	});
 	it("the sandboxed preload binds an immutable target and keeps remote events out of explicitly bound local listeners", async () => {
 		const { api, ipc, listeners } = bootPreload();
 		const environment = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };

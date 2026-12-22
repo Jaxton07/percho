@@ -12,6 +12,7 @@ import { useT } from "../../i18n";
 import { isRetiredRemoteDailyCwd } from "../../lib/daily";
 import { getSettingsStore } from "../../stores/settings";
 import type { ComposerEditorHandle } from "./ComposerEditor";
+import { GoalStartError, openComposerGoal } from "./goal-start";
 import { extractSlashToken, filterCommands, type SlashToken } from "./slash-filter";
 
 const NO_COMMANDS: SlashCommandInfo[] = [];
@@ -30,7 +31,7 @@ export interface UseSlashMenuOptions {
 	runSlashCommand: (content: string, sessionId: string) => Promise<boolean>;
 	handleSend: () => Promise<void>;
 	showFeedback: (message: string, tone?: "info" | "warn") => void;
-	setError: (error: string | null) => void;
+	setError: (error: string | GoalStartError | null) => void;
 }
 
 /**
@@ -110,6 +111,7 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 
 	/**
 	 * 确认选中命令。
+	 * - /goal → 打开目标编辑器，不转正草稿或发送
 	 * - 整条文本恰为无参内置命令（compact/settings）→ 立即执行（选完即跑，现状行为）
 	 * - 其余 → 命令转胶囊：触发 token 原地移除，其余文字保留（= 命令参数），发送时拼 /cmd args
 	 */
@@ -120,6 +122,19 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			return;
 		}
 		const token = slashToken;
+		if (command.source === "builtin" && command.name === "goal") {
+			try {
+				openComposerGoal(activeSessionId ?? undefined);
+				options.setError(null);
+			} catch (error) {
+				options.setError(error instanceof GoalStartError ? error : String(error));
+				return;
+			}
+			if (token) options.editorRef.current?.replaceText(token.start, token.end, "", { keepFocus: false });
+			setSlashToken(null);
+			setSlashDismissed(true);
+			return;
+		}
 		if (command.source === "skill" && command.skillId && token) {
 			options.editorRef.current?.insertReference(token.start, token.end, {
 				type: "skill",

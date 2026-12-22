@@ -321,6 +321,9 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 							return;
 						}
 						definition.validate(request.args);
+						// A former controller may have lost the receipt while its goal mutation was already admitted.
+						if (request.method === "getLoadedSessions" || request.method === "getSessionBaseline")
+							await mutations.waitForWrites("setSessionGoal");
 						if (request.method === "mcpConfigList") await mutations.waitForWrites("mcpConfigUpsert");
 						if (
 							request.method === "getLoadedResources" ||

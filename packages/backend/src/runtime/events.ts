@@ -1,4 +1,5 @@
 import type { EnvironmentApi } from "@percho/shared";
+import { projectGoalTime } from "../execution-handlers";
 import type { PiBackend } from "../pi-backend";
 
 type EventMethod = { [K in keyof EnvironmentApi]: K extends `on${string}` ? K : never }[keyof EnvironmentApi];
@@ -11,7 +12,11 @@ export function bindExecutionEvents(
 	const subscriptions: Pick<EnvironmentApi, EventMethod> = {
 		onEvent: (handler) =>
 			backend.onEvent((sessionId, event, sequence) =>
-				handler({ sessionId, event, sequence: sequence ?? backend.getSessionEventSequence(sessionId) }),
+				handler({
+					sessionId,
+					event: event.type === "goal_update" ? projectGoalTime(event) : event,
+					sequence: sequence ?? backend.getSessionEventSequence(sessionId),
+				}),
 			),
 		onPermissionRequest: (handler) => backend.onPermissionRequest(handler),
 		onPermissionResolved: (handler) => backend.onPermissionResolved(handler),

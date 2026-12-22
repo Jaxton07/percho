@@ -21,6 +21,25 @@ function outcomes(events: object[]) {
 	return results;
 }
 describe("whole task outcome boundaries", () => {
+	it("does not announce an unfinished goal while waiting for a delegated report", () => {
+		const update = (status: string) => ({ type: "goal_update", goal: { status } });
+		expect(
+			outcomes([
+				start,
+				success,
+				end,
+				update("active"),
+				settled,
+				start,
+				success,
+				end,
+				update("completed"),
+				settled,
+			]),
+		).toEqual(["completed"]);
+		expect(outcomes([start, success, end, update("blocked"), settled])).toEqual([]);
+		expect(outcomes([start, success, end, update("paused"), settled])).toEqual([]);
+	});
 	it("emits once for multiple internally consumed follow-ups", () => {
 		expect(outcomes([start, success, success, success, end, settled, settled])).toEqual(["completed"]);
 	});

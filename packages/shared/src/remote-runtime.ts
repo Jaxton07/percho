@@ -7,8 +7,13 @@ export const REMOTE_PROTOCOL_VERSION = 3;
 export const REMOTE_OUTCOME_UNKNOWN = "[PERCHO_REMOTE_OUTCOME_UNKNOWN]";
 export const REMOTE_ROUTE_OFFLINE = "[PERCHO_REMOTE_ROUTE_OFFLINE]";
 export const REMOTE_ROUTE_CHANGED = "[PERCHO_REMOTE_ROUTE_CHANGED]";
+export const REMOTE_METHOD_UNSUPPORTED = "[PERCHO_REMOTE_METHOD_UNSUPPORTED]";
 export const EXECUTION_EVENT_CONTRACT_VERSION = 9;
-export const OPTIONAL_EXECUTION_METHODS = ["getSessionNavigation", "listProjectDirectories"] as const;
+export const OPTIONAL_EXECUTION_METHODS = [
+	"getSessionNavigation",
+	"listProjectDirectories",
+	"setSessionGoal",
+] as const;
 export function executionContract() {
 	return {
 		eventContract: EXECUTION_EVENT_CONTRACT_VERSION,

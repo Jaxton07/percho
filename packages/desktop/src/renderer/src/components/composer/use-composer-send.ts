@@ -10,9 +10,8 @@ import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
-import { isRetiredRemoteDailyCwd } from "../../lib/daily";
 import { steerPendingMessage } from "../../lib/pending-queue";
-import { assertSessionCanSend, RemoteOperationBlocked } from "../../lib/remote-operation-feedback";
+import { RemoteOperationBlocked } from "../../lib/remote-operation-feedback";
 import { scheduleDiagnostic } from "../../lib/scheduled-display";
 import {
 	appendDraftInput,
@@ -29,6 +28,8 @@ import { selectTargetModel, useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
 import { useTranscriptStore } from "../../stores/transcript";
+import { ensureComposerSession, isRetiredComposerSession } from "./composer-session";
+import { assertGoalSupported, GoalStartError, openComposerGoal, startGoal } from "./goal-start";
 import { buildQuoteBlock } from "./quote";
 import { buildSendUiError } from "./send-error";
 import { createSendGuard } from "./send-guard";
@@ -67,16 +68,19 @@ export function useComposerSend(options: UseComposerSendOptions) {
 	const sendGuard = useRef(createSendGuard());
 
 	/** 统一信封：发送失败也走 UiError（内联条 + 与消息流错误卡同语言）；传 null 清除 */
-	const setError = (message: string | RemoteOperationBlocked | null, key = options.draftKey) =>
+	const setError = (
+		message: string | RemoteOperationBlocked | GoalStartError | null,
+		key = options.draftKey,
+	) =>
 		useDraftStore.setState((s) => ({
 			errorsBySession: {
 				...s.errorsBySession,
 				[key]:
-					message instanceof RemoteOperationBlocked
+					message instanceof RemoteOperationBlocked || message instanceof GoalStartError
 						? {
 								severity: "warning",
 								source: "session",
-								titleKey: message.feedbackKey,
+								titleKey: message instanceof GoalStartError ? message.key : message.feedbackKey,
 								actions: [],
 								timestamp: Date.now(),
 							}
@@ -86,7 +90,8 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			},
 		}));
 	const setOperationError = (error: unknown, key: string) => {
-		if (error instanceof RemoteOperationBlocked) return setError(error, key);
+		if (error instanceof RemoteOperationBlocked || error instanceof GoalStartError)
+			return setError(error, key);
 		const message = error instanceof Error ? error.message : String(error);
 		setError(scheduleDiagnostic(t, message) ?? message, key);
 	};
@@ -104,31 +109,11 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		feedbackTimer.current = setTimeout(() => setFeedback(null), 2500);
 	};
 
-	const isRetiredSession = (sessionId: string) =>
-		isRetiredRemoteDailyCwd(
-			useSessionsStore.getState().sessions.find((meta) => meta.sessionId === sessionId)?.cwd,
-		);
-
-	/** 确保有活跃会话（新会话页则把那唯一一份 draft 转正），返回 sessionId */
-	const ensureSession = async (): Promise<string | null> => {
-		const current = options.activeSessionId;
-		if (current) {
-			assertSessionCanSend(current);
-			return current;
-		}
-		// draft 页：promotion 用 draft 快照建真实会话（模型/思考/权限都从 `newSessionDraft` 取，
-		// 调用方不再自己拼 cwd/权限）。无 draft 的防御态（调用顺序异常）先建一份再转正。
-		if (!useSessionsStore.getState().newSessionDraft) {
-			useSessionsStore.getState().activateNewSessionDraft();
-		}
-		// 用返回值定位新会话，不读 activeSessionId：创建期间用户可能已切走，
-		// 此时新会话仍在后台存在（latest-wins 不让它抢焦点），读 active 会把消息发到别人身上
-		return useSessionsStore.getState().createSession();
-	};
+	const ensureSession = () => ensureComposerSession(options.activeSessionId);
 
 	/** 执行内置命令（发送以 / 开头文本时的分发；未匹配则透传给 SDK 原生处理模板/skill/扩展命令） */
 	const runSlashCommand = async (content: string, sessionId: string): Promise<boolean> => {
-		if (isRetiredSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
+		if (isRetiredComposerSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
 		const [name, ...rest] = content.slice(1).split(/\s+/);
 		// 名额判断与这里共用同一份「本地命令」清单：不在清单里的命令一律透传给 SDK（照常排队）
 		if (!name || !LOCAL_SLASH_COMMANDS.has(name)) return false;
@@ -177,11 +162,12 @@ export function useComposerSend(options: UseComposerSendOptions) {
 	const sendNow = async (sent: {
 		content: string;
 		document?: ComposerDocument;
+		goalText?: string;
 		draft: DraftEntry;
 		generation: number | undefined;
 		wasActive: boolean;
 	}): Promise<void> => {
-		const { content, document, draft, generation, wasActive } = sent;
+		const { content, document, goalText, draft, generation, wasActive } = sent;
 		let sessionId = options.activeSessionId;
 		let recoveryKey = options.draftKey;
 		let optimisticId: string | null = null;
@@ -202,7 +188,11 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				recoveryKey = sessionId;
 				setPending(recoveryKey, true);
 			}
-			if (isRetiredSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
+			if (goalText !== undefined) {
+				await startGoal(sessionId, goalText);
+				return;
+			}
+			if (isRetiredComposerSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
 			if (
 				!document &&
 				content.startsWith("/") &&
@@ -272,12 +262,36 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		// 运行中（streaming）不拦截：prompt 走 followUp 排队；仅防双击重发（sending）
 		if ((!content && images.length === 0) || useDraftStore.getState().pendingBySession[options.draftKey])
 			return;
-		if (options.activeSessionId && isRetiredSession(options.activeSessionId)) {
+		if (options.activeSessionId && isRetiredComposerSession(options.activeSessionId)) {
 			setError(t("toast.remoteDailyUnavailable"));
 			return;
 		}
-		// 压缩中禁发：SDK 拒绝压缩中的 prompt，提前拦截保住草稿
-		if (compacting) {
+		// Unlike ordinary slash arguments, preserve goal text verbatim after the first separator.
+		const goalInvocation = slashCommand ? `/${slashCommand} ${text}` : text.trimStart();
+		const goalPrefix = !currentDraft.extensionPrefillSource ? /^\/goal(?:\s|$)/.exec(goalInvocation) : null;
+		const goalText = goalPrefix ? goalInvocation.slice(goalPrefix[0].length) : undefined;
+		if (goalText !== undefined) {
+			if (images.length > 0 || quotes.length > 0 || document) {
+				setError(new GoalStartError("goal.attachments"));
+				return;
+			}
+			try {
+				const sessionId = options.activeSessionId ?? undefined;
+				if (!goalText.trim()) {
+					openComposerGoal(sessionId);
+					setError(null);
+					takeDraft(options.draftKey);
+					return;
+				}
+				// If the target doesn't expose the operation, reject before creating a session.
+				assertGoalSupported(sessionId);
+			} catch (error) {
+				setOperationError(error, options.draftKey);
+				return;
+			}
+		}
+		// 压缩中禁发普通消息；目标交给执行端在可引导时接入。
+		if (goalText === undefined && compacting) {
 			showFeedback(t("composer.compacting"), "warn");
 			return;
 		}
@@ -292,6 +306,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		// 名额只约束会进入模型队列的消息：本地立即执行的命令不占名额、也不排队。
 		// 暂停/停止后没有在跑的一轮，agentActive 为 false，天然不受名额限制（旧队列仍可携带恢复）。
 		if (
+			goalText === undefined &&
 			agentActive &&
 			!localSlashCommand({ content, hasDocument: Boolean(document), hasImages: images.length > 0 }) &&
 			pendingMessages.length >= PENDING_LIMIT
@@ -310,7 +325,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		try {
 			const generation = useSessionsStore.getState().newSessionDraft?.generation;
 			const draft = takeDraft(options.draftKey);
-			await sendNow({ content, document, draft, generation, wasActive: agentActive });
+			await sendNow({ content, document, goalText, draft, generation, wasActive: agentActive });
 		} finally {
 			sendGuard.current.release();
 		}
@@ -331,13 +346,17 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		useDraftStore.getState().updateDraft(sessionId, (d) => inputs.reduce(appendDraftInput, d));
 	};
 
-	/** 清队列成功后才回填，保留新编辑；所有异步结果都绑定原目标。 */
+	/** 清队列成功后才回填，保留新编辑；所有异步结果都绑定原会话。 */
 	const handleStop = async () => {
 		const sessionId = options.activeSessionId;
 		if (!sessionId) return;
 		try {
+			const abort = () => getExecutionApi(sessionId).abort({ sessionId });
+			const goalActive = useTranscriptStore.getState().bySession[sessionId]?.goal?.status === "active";
+			// abort first for a goal, so a pending queue round-trip can't race the next automatic wake.
+			if (goalActive) await abort();
 			await restoreQueue(sessionId);
-			await getExecutionApi(sessionId).abort({ sessionId });
+			if (!goalActive) await abort();
 		} catch (error) {
 			setOperationError(error, sessionId);
 		}

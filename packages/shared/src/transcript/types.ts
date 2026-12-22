@@ -6,7 +6,7 @@ import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
 import type { ModelGenerationStats } from "../model-generation";
 import type { ScheduleToolStatus } from "../scheduled-tasks";
-import type { LegacyCompactionPause, PendingMessage } from "../session";
+import type { LegacyCompactionPause, PendingMessage, SessionGoal } from "../session";
 import type { SessionHistoryWindow } from "../session-history";
 import type { SkillInvocationDisplay } from "../skill-invocation";
 import type { SubagentRunSummary } from "../subagent";
@@ -106,6 +106,7 @@ export type UIMessage =
 			timestamp: number;
 			compact?: CompactionUiState;
 			channelWake?: { topics: string[] };
+			goalCompleted?: string;
 			/** subagent 互斥接管通知（结构化字段，渲染层 i18n；dedup 以 extensionPath 为准） */
 			mutex?: { extensionPath: string; tools: string[] };
 	  }
@@ -228,6 +229,7 @@ export interface SessionTranscriptState {
 	/** Authoritative owned delegations; independent of the parent's SDK streaming state. */
 	subagents?: import("../subagent").SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
+	goal?: SessionGoal | null;
 	/** 缺省为完整历史；分页元数据仅由同源baseline/历史页推进。 */
 	history?: SessionHistoryWindow;
 	/** 只读旧快照或回放中的压缩暂停原因；新一轮运行清空。 */

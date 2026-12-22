@@ -1380,6 +1380,7 @@ export async function synchronizeEnvironmentSessions(
 						pendingMessages: [],
 						retrying: null,
 						pendingLlmError: null,
+						goal: null,
 						pendingPermissions: [],
 						pendingDialogs: [],
 					},
@@ -1419,6 +1420,7 @@ export async function synchronizeEnvironmentSessions(
 							compacting: summary.compacting,
 							compactionPause: readLegacyCompactionPause(summary.compactionPause),
 							channelWakePause: summary.channelWakePause ?? null,
+							goal: summary.goal ?? null,
 							summarizationRetry: null,
 							phase: previous?.pendingPermissions.length
 								? "awaiting_permission"

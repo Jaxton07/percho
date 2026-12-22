@@ -39,6 +39,12 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandInfo[] = [
 		source: "builtin",
 		supported: true,
 	},
+	{
+		name: "goal",
+		description: "Set or view the session goal",
+		source: "builtin",
+		supported: true,
+	},
 ];
 
 /** 模板命令映射（会话/无会话两态共用） */

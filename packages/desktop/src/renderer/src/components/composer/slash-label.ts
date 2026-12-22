@@ -12,6 +12,9 @@ const BUILTIN_NAMES = new Set<string>([
 
 /** 只投影展示文案，不修改执行用的 name/source；同名扩展、模板、skill 不翻译。 */
 export function slashPresentation(command: SlashCommandInfo, t: Translate) {
+	if (command.source === "builtin" && command.name === "goal") {
+		return { label: command.name, description: t("goal.command"), argumentHint: command.argumentHint };
+	}
 	if (command.source !== "builtin" || !BUILTIN_NAMES.has(command.name)) {
 		return { label: command.name, description: command.description, argumentHint: command.argumentHint };
 	}

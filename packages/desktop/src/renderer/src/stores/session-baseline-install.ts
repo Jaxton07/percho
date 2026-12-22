@@ -24,6 +24,7 @@ export function installSessionBaseline(
 					previous,
 					syncSteeringUserMessages({
 						...baseline.transcript,
+						goal: baseline.goal !== undefined ? baseline.goal : (baseline.transcript.goal ?? null),
 						compactionPause: readLegacyCompactionPause(baseline.transcript.compactionPause),
 						channelWakePause:
 							baseline.channelWakePause !== undefined
@@ -40,6 +41,7 @@ export function installSessionBaseline(
 								}
 							: null,
 						baselineRevision: (previous?.baselineRevision ?? 0) + 1,
+						baselineToken: token,
 						phase: previous?.pendingPermissions.length ? "awaiting_permission" : baseline.transcript.phase,
 						pendingPermissions: previous?.pendingPermissions ?? [],
 						pendingDialogs: previous?.pendingDialogs ?? [],

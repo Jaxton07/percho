@@ -711,6 +711,11 @@ export class SubagentGroup {
 		this.directory = { cwd, dev: directory.dev, ino: directory.ino };
 	}
 
+	/** A report being consumed by the current parent run isn't pending work. */
+	awaitingReports(): boolean {
+		return this.executions.size > 0 || this.hasPendingReturn();
+	}
+
 	hasActive(): boolean {
 		return (
 			this.executions.size > 0 ||

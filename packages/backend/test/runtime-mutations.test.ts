@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { MutationBook, MutationProtocolError } from "../src/runtime/mutations";
 
 describe("instance mutation admission", () => {
-	it.each(["setSkillEnabled", "mcpConfigUpsert"])(
+	it.each(["setSkillEnabled", "mcpConfigUpsert", "setSessionGoal"])(
 		"readback waits for %s across reconnection without replay",
 		async (method) => {
 			const book = new MutationBook();

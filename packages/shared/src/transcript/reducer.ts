@@ -330,6 +330,7 @@ export const REDUCED_EVENT_TYPES = [
 	"compaction_end",
 	"compaction_pause",
 	"channel_wake_pause",
+	"goal_update",
 	"summarization_retry_scheduled",
 	"summarization_retry_attempt_start",
 	"summarization_retry_finished",
@@ -974,6 +975,19 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			return state;
 		case "channel_wake_pause":
 			return { ...state, channelWakePause: event.pause };
+		case "goal_update": {
+			const goal = event.goal;
+			const next = { ...state, goal };
+			if (goal?.status !== "completed" || (state.goal?.id === goal.id && state.goal.status === "completed"))
+				return next;
+			return appendMessage(next, {
+				kind: "system",
+				id: newMessageId(),
+				text: "",
+				timestamp: Date.now(),
+				goalCompleted: goal.text,
+			});
+		}
 		case "compaction_pause": {
 			const pause = readLegacyCompactionPause(event.pause);
 			return pause

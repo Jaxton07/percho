@@ -1,4 +1,4 @@
-import type { AgentSessionEvent, ExtensionDialogRequest, SessionEvent } from "@percho/shared";
+import type { AgentSessionEvent, ExtensionDialogRequest, SessionEvent, SessionGoal } from "@percho/shared";
 import {
 	appendOptimisticUserMessage,
 	emptyTranscript,
@@ -1821,6 +1821,62 @@ describe("transcript store unseenCompletion", () => {
 		// 新一轮开工清除
 		store.applyEvent("s1", ev("agent_start"), { isActiveViewing: false });
 		expect(entry("s1")?.unseenCompletion).toBe(false);
+	});
+
+	const goal: SessionGoal = { id: "g1", status: "active", text: "Finish CI", elapsedMs: 0 };
+
+	it("目标中间轮次不置未读，后台目标达成只置一次", () => {
+		const store = useTranscriptStore.getState();
+		const completed = { ...goal, status: "completed" } as const;
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", { type: "goal_update", goal: completed });
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+		// 目标可在 agent_end 之前达成；其后的事件不应清除未读。
+		store.applyEvent("s1", { type: "pending_messages", pendingMessages: [] });
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+		store.markCompletionSeen("s1");
+		store.applyEvent("s1", ev("agent_end"));
+		store.applyEvent("s1", { type: "goal_update", goal: completed });
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+	});
+
+	it("最后一轮先结束时，目标达成仍会置未读", () => {
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+		store.applyEvent("s1", { type: "goal_update", goal: { ...goal, status: "completed" } });
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+	});
+
+	it("查看中的目标达成不置未读", () => {
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent(
+			"s1",
+			{ type: "goal_update", goal: { ...goal, status: "completed" } },
+			{ isActiveViewing: true },
+		);
+		store.applyEvent("s1", ev("agent_end"), { isActiveViewing: false });
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+	});
+
+	it("目标暂停后原轮次不置未读，之后的普通聊天照常置未读", () => {
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", { type: "goal_update", goal: { ...goal, status: "paused" } });
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(true);
 	});
 
 	it("markAgentActive 乐观开工清未读；失败回滚不误置", () => {

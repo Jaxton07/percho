@@ -270,6 +270,7 @@ export interface SessionChannelWakeMessage extends SessionMessageOrigin {
 /** 历史会话消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export type SessionMessage =
 	| SessionChannelWakeMessage
+	| (SessionMessageOrigin & { role: "goal-completed"; text: string; timestamp: number })
 	| SessionUserMessage
 	| SessionAssistantMessage
 	| SessionImageMessage
@@ -612,6 +613,7 @@ export type SessionEvent =
 	| StreamGuardTrippedEvent
 	| { type: "subagent_update"; runs: SubagentRunData[] }
 	| { type: "channel_wake_pause"; pause: ChannelWakePause | null }
+	| { type: "goal_update"; goal: SessionGoal | null }
 	| { type: "compaction_pause"; pause?: LegacyCompactionPause | null }
 	/** Percho 附加事件：带身份与附件的待发送列表（SDK 的 queue_update 仍原样转发，只作 SDK 侧事实）。 */
 	| { type: "pending_messages"; pendingMessages: PendingMessage[] };
@@ -642,8 +644,31 @@ export interface SessionNavigationEntry {
 export interface SessionNavigation {
 	entries: SessionNavigationEntry[];
 }
+export interface SessionGoal {
+	id: string;
+	text: string;
+	status: "active" | "paused" | "blocked" | "completed";
+	phase?: "working" | "reviewing" | "waiting" | "approval" | "question";
+	elapsedMs: number;
+	/** Unix timestamp in milliseconds, while the goal is accruing time. */
+	runningSince?: number;
+	reason?: string;
+	pauseReason?: "user" | "limit" | "restart" | "error";
+	failure?: "execution" | "review" | "report" | "storage";
+}
+
+export function goalElapsedMs(goal: SessionGoal, now = Date.now()): number {
+	return goal.elapsedMs + Math.max(0, now - (goal.runningSince ?? now));
+}
+
+export type SessionGoalInput =
+	| { sessionId: string; action: "start"; text: string }
+	| { sessionId: string; action: "update"; goalId: string; text: string }
+	| { sessionId: string; action: "pause" | "resume" | "clear"; goalId: string };
+
 export interface SessionBaseline {
 	channelWakePause?: ChannelWakePause | null;
+	goal?: SessionGoal | null;
 	/** 只对本次注册实例有效，与跨GC图片revision分离。 */
 	hydrationToken: string;
 	meta: SessionMeta;
@@ -654,6 +679,7 @@ export interface SessionBaseline {
 export interface LoadedSessionSummary {
 	subagents?: SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
+	goal?: SessionGoal | null;
 	compactionPause?: LegacyCompactionPause | null;
 	sequence: number;
 	pendingMessages: PendingMessage[];

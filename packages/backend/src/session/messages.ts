@@ -19,6 +19,7 @@ import {
 	type SessionToolCall,
 	SUBAGENT_INPUT_CUSTOM_TYPE,
 } from "@percho/shared";
+import { completedGoal } from "./goal-record";
 import { hasSavedResultRead } from "./legacy-tool-results";
 import { projectUiResults } from "./ui-result-history";
 
@@ -246,7 +247,16 @@ export function toBranchSessionMessages(
 				sourceErrorOmitted: omitted.has(entry.id),
 			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
-		else if (
+		else if (entry.type === "custom") {
+			const goal = completedGoal(entry);
+			if (goal)
+				raw.push({
+					role: "goal-completed",
+					content: goal.text,
+					timestamp: Date.parse(entry.timestamp),
+					sourceEntryId: entry.id,
+				});
+		} else if (
 			entry.type === "custom_message" &&
 			entry.customType === SUBAGENT_INPUT_CUSTOM_TYPE &&
 			entry.display
@@ -312,6 +322,10 @@ export function toSessionMessages(
 	for (const raw of rawMessages as RawMessage[]) {
 		const start = out.length;
 		try {
+			if (raw.role === "goal-completed" && typeof raw.content === "string") {
+				out.push({ role: "goal-completed", text: raw.content, timestamp: raw.timestamp ?? Date.now() });
+				continue;
+			}
 			const parentText = readSubagentInputText(raw);
 			if (parentText !== null) {
 				out.push({
