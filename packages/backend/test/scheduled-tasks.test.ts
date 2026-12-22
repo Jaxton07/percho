@@ -765,6 +765,18 @@ test("revoking project trust while queued blocks that message, without mistaking
 	});
 });
 
+test("a dedicated schedule cannot acquire a second execution owner via a session goal", async () => {
+	const plan = await create();
+	await run(plan.id);
+	await wait(async () => expect((await api.getSchedule()).runs[0]?.status).toBe("done"));
+	const target = (await api.getSchedule()).plans[0]?.target;
+	assert(target);
+	await expect(
+		api.setSessionGoal({ sessionId: target.sessionId, action: "start", text: "Keep going" }),
+	).rejects.toThrow("regular main session");
+	expect(fake.stream).toHaveBeenCalledTimes(1);
+});
+
 test("unloading is reversible, archiving a dedicated target pauses it, and no fallback chat is created", async () => {
 	const plan = await create();
 	await run(plan.id);

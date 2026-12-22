@@ -24,6 +24,7 @@
 |---|---|
 | 跨进程调用与事件 | shared `ipc-channels.ts` → desktop `main/ipc/`、`preload/` |
 | 创建、打开、卸载、归档会话 | backend `pi-backend.ts`、`session/`；renderer `stores/session-loading.ts`、`session-navigation.ts` |
+| 会话目标（/goal） | backend `session/goal.ts`、`goal-model.ts`；renderer `components/composer/goal-start.ts`、`components/chat/GoalPanel.tsx`；[结算边界](sdk.md#运行结束与自动投递) |
 | 目录、工作区、历史回放 | renderer `stores/session-catalog.ts`、`session-workspace.ts`、`transcript.ts`；回放来源在 backend `session/messages.ts` |
 | 输入与消息展示 | renderer `components/composer/`、`components/chat/`；消息派生共用 shared `transcript/` |
 | 权限、信任、工具与协作 | backend `permissions/`、`project/`、`tools/`；频道及子代理自动投递看 `session/automatic-delivery.ts` |

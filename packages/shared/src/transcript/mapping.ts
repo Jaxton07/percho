@@ -50,6 +50,11 @@ export function messagesToUIMessages(
 			ui.push({ kind: "system", id, text: "", timestamp: m.timestamp, channelWake: { topics: m.topics } });
 			continue;
 		}
+		if (m.role === "goal-completed") {
+			flushError();
+			ui.push({ kind: "system", id, text: "", timestamp: m.timestamp, goalCompleted: m.text });
+			continue;
+		}
 		if (m.role === "compaction") {
 			// 重开会话回放的压缩分割线（实时路径由 compaction_start/end 事件产生）。
 			// 不 flushError：与实时同序 —— 溢出恢复的压缩发生在 pending 错误卡落卡之前，

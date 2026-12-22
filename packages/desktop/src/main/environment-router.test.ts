@@ -23,6 +23,40 @@ const status = {
 };
 
 describe("bound environment execution through the public API", () => {
+	it("passes goal mutations through preload and main to exactly the intended session owner", async () => {
+		const router = new EnvironmentRouter();
+		const channel = CHANNEL_TABLE.setSessionGoal.channel;
+		const local = vi.fn(),
+			foreign = vi.fn();
+		router.registerLocal(channel, local);
+		router.attach(remote, { invoke: foreign }, { epoch: status.epoch, generation: status.generation });
+		const ipc = {
+			invoke: async (name: string, args: unknown) =>
+				name === CHANNEL_TABLE.remoteGetStatus.channel ? status : router.invoke(name, args),
+			on: vi.fn(),
+			removeListener: vi.fn(),
+		};
+		const remoteApi = createEnvironmentApi(ipc, remote);
+		const localApi = createEnvironmentApi(ipc, LOCAL_ENVIRONMENT);
+		await remoteApi.getLoadedSessions();
+		foreign.mockClear();
+		const write = {
+			sessionId: "same-id",
+			action: "update",
+			goalId: "original-goal",
+			text: "原文 \n",
+		} as const;
+		await remoteApi.setSessionGoal(write);
+		expect(foreign).toHaveBeenCalledExactlyOnceWith("setSessionGoal", write);
+		expect(local).not.toHaveBeenCalled();
+		await localApi.setSessionGoal({ sessionId: "same-id", action: "clear", goalId: "original-goal" });
+		expect(local).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "same-id",
+			action: "clear",
+			goalId: "original-goal",
+		});
+		expect(foreign).toHaveBeenCalledTimes(1);
+	});
 	it("keeps local and remote calls fixed, including a completion after another call", async () => {
 		const router = new EnvironmentRouter();
 		let finish: (value: string) => void = () => {};

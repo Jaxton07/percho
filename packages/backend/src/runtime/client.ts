@@ -6,6 +6,7 @@ import {
 	type EnvironmentMethod,
 	type MutationReceipt,
 	type MutationReference,
+	REMOTE_METHOD_UNSUPPORTED,
 	REMOTE_OUTCOME_UNKNOWN,
 	REMOTE_PROTOCOL_VERSION,
 	type RuntimeAttachment,
@@ -201,6 +202,9 @@ export class RuntimeClient {
 		const target = this.requireAttachment();
 		const definition = CHANNEL_TABLE[method];
 		if (definition?.scope !== "environment") throw new Error("Unknown execution method");
+		// An older daemon cannot consume the mutation sequence for a method it doesn't recognize.
+		if (method === "setSessionGoal" && !target.info.methods.includes(method))
+			throw new Error(`${REMOTE_METHOD_UNSUPPORTED} Remote runtime does not support ${method}`);
 		definition.validate(args);
 		const mutation =
 			definition.operation === "mutation"

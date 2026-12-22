@@ -107,6 +107,10 @@ export class ScheduledSessions {
 		}
 	}
 
+	ownsSession(id: string) {
+		return this.owners.has(id);
+	}
+
 	ownsSettings(id: string) {
 		const plan = this.owners.get(id);
 		return Boolean(plan?.settings && plan.status !== "deleted");

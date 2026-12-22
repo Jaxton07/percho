@@ -9,6 +9,16 @@ export function SystemMessage({ message }: { message: Extract<UIMessage, { kind:
 	const t = useT();
 	const [expanded, setExpanded] = useState(false);
 	const compact = message.compact;
+	if (message.goalCompleted !== undefined) {
+		return (
+			<details className="text-ui-12 text-ink-dim">
+				<summary className="w-fit cursor-pointer rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-ink">
+					{t("goal.historyCompleted")}
+				</summary>
+				<p className="px-1.5 pt-1 break-words whitespace-pre-wrap select-text">{message.goalCompleted}</p>
+			</details>
+		);
+	}
 	if (!compact) {
 		if (message.channelWake) {
 			return (

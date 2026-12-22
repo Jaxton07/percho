@@ -8,6 +8,7 @@ import {
 	$insertNodes,
 	$isRangeSelection,
 	HISTORY_PUSH_TAG,
+	SKIP_DOM_SELECTION_TAG,
 } from "lexical";
 import {
 	type ClipboardEvent,
@@ -30,7 +31,7 @@ import { $createReferenceNode } from "./ReferenceNode";
 
 export interface ComposerEditorHandle {
 	focus: (position?: number | "end") => void;
-	replaceText: (start: number, end: number, text: string) => void;
+	replaceText: (start: number, end: number, text: string, options?: { keepFocus: boolean }) => void;
 	insertReference: (start: number, end: number, reference: Exclude<ComposerPart, { type: "text" }>) => void;
 	/** 当前选区（UTF-16 偏移）；粘贴时用它把引用插在光标处并替换选区 */
 	selectionRange: () => { start: number; end: number };
@@ -87,14 +88,17 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, Props>(function C
 	useImperativeHandle(
 		ref,
 		() => ({
-			replaceText: (start, end, text) => {
+			replaceText: (start, end, text, options) => {
 				entry.editor.update(
 					() => {
 						$selectComposerRange(start, end);
 						const selection = $getSelection();
 						if ($isRangeSelection(selection)) selection.insertText(text);
 					},
-					{ tag: HISTORY_PUSH_TAG },
+					// When a command hands focus to another editor, do not reclaim it during reconciliation.
+					{
+						tag: options?.keepFocus === false ? [HISTORY_PUSH_TAG, SKIP_DOM_SELECTION_TAG] : HISTORY_PUSH_TAG,
+					},
 				);
 			},
 			insertReference: (start, end, reference) => {

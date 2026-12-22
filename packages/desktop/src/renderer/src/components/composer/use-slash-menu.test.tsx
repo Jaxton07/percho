@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { rememberDailyDirectory } from "../../lib/daily";
+import { GoalPanel } from "../chat/GoalPanel";
+import type { ComposerEditorHandle } from "./ComposerEditor";
 import { useSlashMenu } from "./use-slash-menu";
 
 const fixture = vi.hoisted(() => ({
@@ -11,7 +13,9 @@ const fixture = vi.hoisted(() => ({
 		{ name: "compact", description: "compact", source: "builtin" as const, supported: true },
 	]),
 }));
-vi.mock("../../environment-api", () => ({ getExecutionApi: () => ({ listSlashCommands: fixture.list }) }));
+vi.mock("../../environment-api", () => ({
+	getExecutionApi: () => ({ listSlashCommands: fixture.list, listSlashCommandsForCwd: fixture.list }),
+}));
 vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 
 it("keeps slash input when its remote daily target is retired before command selection", async () => {
@@ -67,6 +71,59 @@ function key(name: string) {
 		preventDefault: () => {},
 	} as unknown as React.KeyboardEvent<HTMLDivElement>;
 }
+
+it.each(["Enter", "Tab", "click"])(
+	"choosing /goal via %s opens the panel without sending",
+	async (method) => {
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		fixture.list.mockResolvedValueOnce([
+			{ name: "goal", description: "Goal", source: "builtin", supported: true },
+		]);
+		const ensureSession = vi.fn(async () => "unexpected-session");
+		const handleSend = vi.fn(async () => {});
+		const setSlashCommand = vi.fn();
+		const replaceText = vi.fn();
+		let actions!: ReturnType<typeof useSlashMenu>;
+		function Probe() {
+			actions = useSlashMenu({
+				activeSessionId: null,
+				cwd: "/synthetic/project",
+				trustVersion: 0,
+				text: "keep /go",
+				slashCommand: null,
+				setText: vi.fn(),
+				setSlashCommand,
+				editorRef: { current: { replaceText, focus: vi.fn() } as unknown as ComposerEditorHandle },
+				ensureSession,
+				runSlashCommand: vi.fn(async () => true),
+				handleSend,
+				showFeedback: vi.fn(),
+				setError: vi.fn(),
+			});
+			return <GoalPanel />;
+		}
+		const host = document.createElement("div");
+		const root = createRoot(host);
+		try {
+			await act(async () => root.render(<Probe />));
+			await act(async () => actions.updateToken("keep /go", 8));
+			const [goal] = actions.slashCommands;
+			if (!goal) throw new Error("Goal command is missing");
+			await act(async () => {
+				if (method === "click") await actions.handleSlashPick(goal);
+				else actions.handleKeyDown(key(method));
+			});
+			expect(host.querySelector('[aria-label="goal.content"]')).not.toBeNull();
+			expect(ensureSession).not.toHaveBeenCalled();
+			expect(handleSend).not.toHaveBeenCalled();
+			expect(setSlashCommand).not.toHaveBeenCalled();
+			expect(replaceText).toHaveBeenCalledExactlyOnceWith(5, 8, "", { keepFocus: false });
+		} finally {
+			await act(async () => root.unmount());
+			vi.unstubAllGlobals();
+		}
+	},
+);
 
 it("wraps slash menu arrow navigation instead of leaving the selection outside the list", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -351,6 +351,25 @@ describe("SSH runtime boundary", () => {
 		).rejects.toThrow("concrete SSH Host alias");
 		expect(fixture.spawn).not.toHaveBeenCalled();
 	});
+	it("accepts a legacy SSH runtime but refuses goal writes without losing ordinary chat", async () => {
+		const info = fixture.info as RuntimeInfo;
+		fixture.info = { ...info, methods: info.methods.filter((method) => method !== "setSessionGoal") };
+		const connection = await SshRuntimeConnection.connect("company", {
+			signal: new AbortController().signal,
+			onEvent: () => {},
+			onClose: () => {},
+		});
+		try {
+			await expect(
+				connection.invoke("setSessionGoal", { sessionId: "same", action: "start", text: "Fix CI" }),
+			).rejects.toThrow("[PERCHO_REMOTE_METHOD_UNSUPPORTED]");
+			await expect(
+				connection.invoke("prompt", { sessionId: "same", text: "ordinary chat" }),
+			).resolves.toEqual({ ok: true });
+		} finally {
+			await connection.disconnect();
+		}
+	});
 	it("accepts a remote runtime that omits optional navigation and directory methods", async () => {
 		const info = fixture.info as RuntimeInfo;
 		fixture.info = {

@@ -19,6 +19,7 @@ interface ReceiptEntry {
 	resultOmitted?: true;
 	error?: string;
 	pending?: Promise<unknown>;
+	pendingSessionId?: string;
 	bytes: number;
 }
 
@@ -58,8 +59,13 @@ export class MutationBook {
 		}
 	}
 	/** A reconnect may race a write admitted in the previous epoch. Never replay it. */
-	async waitForWrites(method: string): Promise<void> {
-		const pending = [...this.entries.values()].filter((entry) => entry.method === method && entry.pending);
+	async waitForWrites(method: string, sessionId?: string): Promise<void> {
+		const pending = [...this.entries.values()].filter(
+			(entry) =>
+				entry.method === method &&
+				entry.pending &&
+				(sessionId === undefined || entry.pendingSessionId === sessionId),
+		);
 		await Promise.allSettled(pending.map((entry) => entry.pending));
 	}
 
@@ -135,6 +141,8 @@ export class MutationBook {
 			entry.state = "rejected";
 			return Promise.reject(new MutationProtocolError("NOT_EXECUTED", validationError));
 		}
+		if (args && typeof args === "object" && "sessionId" in args && typeof args.sessionId === "string")
+			entry.pendingSessionId = args.sessionId;
 		const pending = Promise.resolve()
 			.then(execute)
 			.then(
@@ -168,6 +176,7 @@ export class MutationBook {
 			)
 			.finally(() => {
 				entry.pending = undefined;
+				entry.pendingSessionId = undefined;
 			});
 		entry.pending = pending;
 		return pending;

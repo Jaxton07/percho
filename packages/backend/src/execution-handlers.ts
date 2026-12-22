@@ -1,9 +1,17 @@
-import type { EnvironmentHandlers } from "@percho/shared";
+import { type EnvironmentHandlers, goalElapsedMs, type SessionGoal } from "@percho/shared";
 import { checkoutBranch, getGitBranch, listGitBranches } from "./git";
 import { resolveExistingPath } from "./path-target";
 import type { PiBackend } from "./pi-backend";
 import { builtinCapabilities } from "./project/builtin-extensions";
 import { listProjectDirectories, validateProjectDirectory } from "./project/directory";
+
+/** Settle the running interval on the execution clock without mutating the stored goal. */
+export function projectGoalTime<T extends { goal?: SessionGoal | null }>(snapshot: T): T {
+	const { goal } = snapshot;
+	if (goal?.runningSince === undefined) return snapshot;
+	const now = Date.now();
+	return { ...snapshot, goal: { ...goal, elapsedMs: goalElapsedMs(goal, now), runningSince: now } };
+}
 
 /** Explicit implementations share the existing IPC method identities; there is no backend reflection. */
 export function createExecutionHandlers(
@@ -32,13 +40,14 @@ export function createExecutionHandlers(
 		prompt: ({ sessionId, text, images, document }) => backend.prompt(sessionId, text, images, document),
 		retryLastFailedTurn: ({ sessionId, ref }) => backend.retryLastFailedTurn(sessionId, ref),
 		abort: ({ sessionId }) => backend.abort(sessionId),
+		setSessionGoal: (input) => backend.setSessionGoal(input),
 		setModel: ({ sessionId, provider, modelId }) => backend.setModel(sessionId, provider, modelId),
 		setThinkingLevel: ({ sessionId, level }) => backend.setThinkingLevel(sessionId, level),
 		getPendingInteractions: () => backend.getPendingInteractions(),
-		getLoadedSessions: () => backend.getLoadedSessions(),
+		getLoadedSessions: () => backend.getLoadedSessions().map(projectGoalTime),
 		setViewedSubagent: ({ sessionId }) => backend.setViewedSubagent(sessionId),
 		getSessionBaseline: ({ sessionId, imageMode, historyTurns }) =>
-			backend.getSessionBaseline(sessionId, { imageMode, historyTurns }),
+			projectGoalTime(backend.getSessionBaseline(sessionId, { imageMode, historyTurns })),
 		getSessionHistoryPage: ({ sessionId, cursor }) => backend.getSessionHistoryPage(sessionId, cursor),
 		getSessionNavigation: ({ sessionId }) => backend.getSessionNavigation(sessionId),
 		getSessionMessages: ({ sessionId, imageMode }) => backend.getSessionMessages(sessionId, { imageMode }),

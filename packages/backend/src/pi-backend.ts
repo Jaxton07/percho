@@ -66,6 +66,7 @@ import type {
 	ScheduleSnapshot,
 	SessionCloseIntent,
 	SessionEvent,
+	SessionGoalInput,
 	SessionMediaJob,
 	SessionMessage,
 	SessionMeta,
@@ -147,6 +148,7 @@ import { SessionControlStore } from "./session/control-store";
 import { slimBulkyEvent, slimMessageUpdate } from "./session/event-slim";
 import { ExtensionDialogHost } from "./session/extension-dialog-host";
 import { SessionFileOperations } from "./session/file-operations";
+import { goalExtension, SessionGoals } from "./session/goal";
 import { type SelectedHistory, SessionHistoryPager } from "./session/history-pager";
 import { SessionHydrationGate } from "./session/hydration-gate";
 import { LiveTranscript } from "./session/live-transcript";
@@ -861,14 +863,15 @@ export class PiBackend {
 	}
 
 	/** Add request-only scheduling instructions and observe channel receipts after all context handlers. */
-	private installRequestContext(session: AgentSession): void {
+	private installRequestContext(session: AgentSession, goals?: SessionGoals): void {
 		const transform = session.agent.transformContext;
 		session.agent.transformContext = async (messages, signal) => {
 			this.channelContexts.delete(session);
 			try {
 				const transformed = transform ? await transform(messages, signal) : messages;
 				if (signal?.aborted || this.stopping) return transformed;
-				const result = this.schedules?.turns.requestContext(session.sessionId, transformed) ?? transformed;
+				const scheduled = this.schedules?.turns.requestContext(session.sessionId, transformed) ?? transformed;
+				const result = goals?.active ? await goals.context(scheduled) : scheduled;
 				const candidate = this.channelContexts.get(session);
 				const run = this.automaticRuns.get(session);
 				if (!candidate && (!run || run.human || (run.notified && !run.humanCandidates.size))) return result;
@@ -1179,7 +1182,7 @@ export class PiBackend {
 				if (this.projectLeases.has(id)) return false;
 				const entry = this.registry.get(id);
 				if (!entry || entry.readOnly) return false;
-				if (this.hasActiveSubagents(entry)) return true;
+				if (this.hasActiveWork(entry)) return true;
 				const lease = entry.session.tryAcquireIdleLease();
 				if (!lease) return true;
 				lease.release();
@@ -1235,7 +1238,7 @@ export class PiBackend {
 				const pending = this.getPendingInteractions();
 				const entry = this.registry.get(id);
 				return (
-					!!(entry && (this.sessionDisposals.has(entry) || this.hasActiveSubagents(entry))) ||
+					!!(entry && (this.sessionDisposals.has(entry) || this.hasActiveWork(entry))) ||
 					this.constructionGates.size > 0 ||
 					pending.permissions.some((p) => p.sessionId === id) ||
 					pending.dialogs.some((p) => p.sessionId === id)
@@ -1630,6 +1633,17 @@ export class PiBackend {
 	private readonly failedSkillRefresh = new WeakSet<AgentSession>();
 
 	constructor(private readonly options: PiBackendOptions = {}) {
+		const syncGoalWait = ({ sessionId }: { sessionId: string }) => {
+			const entry = this.registry.get(sessionId);
+			if (entry)
+				this.goals
+					.get(entry.modeRef)
+					?.interaction(entry.gate.listPending().length > 0, entry.dialogs.listPending().length > 0);
+		};
+		this.onPermissionRequest(syncGoalWait);
+		this.onPermissionResolved(syncGoalWait);
+		this.onExtensionDialogRequest(syncGoalWait);
+		this.onExtensionDialogResolved(syncGoalWait);
 		this.media = options.sessionMediaStore ?? new SessionMediaStore(join(getAgentDir(), "media"));
 		this.packages = new PackageAdmin({
 			reloadIdleSessions: (cwd) => this.reloadIdleSessions(cwd),
@@ -1797,13 +1811,15 @@ export class PiBackend {
 			const group = new SubagentGroup({
 				...deps,
 				delivery: this.automaticDelivery,
-				onReturnBlocked: (sessionId) =>
+				onReturnBlocked: (sessionId) => {
+					this.goals.get(modeRef)?.pause("error", "report");
 					this.extensionNotifyEmitter.emit({
 						sessionId,
 						extensionPath: "<inline:subagent-reports>",
 						message: SUBAGENT_REPORT_BLOCKED_NOTICE,
 						level: "warning",
-					}),
+					});
+				},
 				availability: (session) => {
 					if (parentProblem(session) || this.wakePauses.has(session.sessionId)) return "paused";
 					if (
@@ -1967,6 +1983,7 @@ export class PiBackend {
 		factories.push(
 			makeSubagentReportsExtension(() => (modeRef ? this.subagentGroups.get(modeRef) : undefined)),
 		);
+		if (modeRef) factories.push(goalExtension(() => this.goals.get(modeRef)));
 		factories.push(makeTodoReminderExtension());
 		return factories;
 	}
@@ -2044,9 +2061,10 @@ export class PiBackend {
 	}
 
 	private readonly runningSubagents = new Map<string, SubagentRunHandle>();
+	private readonly goals = new WeakMap<PermissionModeRef, SessionGoals>();
 	private readonly subagentGroups = new WeakMap<PermissionModeRef, SubagentGroup>();
-	private hasActiveSubagents(entry: RegisteredSession): boolean {
-		return this.subagentGroups.get(entry.modeRef)?.hasActive() ?? false;
+	private hasActiveWork(entry: RegisteredSession): boolean {
+		return !!this.goals.get(entry.modeRef)?.active || !!this.subagentGroups.get(entry.modeRef)?.hasActive();
 	}
 	/** LAN inspection borrows the running child without registering a desktop view or subscribing to IPC. */
 	readonly lanSubagentSource = new LanSubagentSource({
@@ -2181,6 +2199,7 @@ export class PiBackend {
 			permissionMode: entry.modeRef.current,
 			streaming: entry.session.isStreaming,
 			compacting: entry.session.isCompacting,
+			goal: this.goals.get(entry.modeRef)?.current ?? null,
 			channelWakePause: this.wakePauses.get(entry.session.sessionId) ?? null,
 		}));
 	}
@@ -2244,6 +2263,7 @@ export class PiBackend {
 				todos: this.readTodos(entry),
 			},
 			permissionMode: entry.modeRef.current,
+			goal: this.goals.get(entry.modeRef)?.current ?? null,
 			channelWakePause: this.wakePauses.get(sessionId) ?? null,
 		};
 		if (window && Buffer.byteLength(JSON.stringify(baseline)) > RUNTIME_MESSAGE_BYTES - 4096)
@@ -2840,7 +2860,20 @@ export class PiBackend {
 			endCreate();
 			candidate = session;
 			checkBackgroundProject();
-			this.installRequestContext(session);
+			if (!readOnly)
+				this.goals.set(
+					modeRef,
+					new SessionGoals(
+						session,
+						(goal) => {
+							if (this.registry.get(session.sessionId)?.modeRef === modeRef)
+								this.emitEvent(session.sessionId, { type: "goal_update", goal });
+						},
+						() => this.subagentGroups.get(modeRef)?.awaitingReports() ?? false,
+					),
+				);
+			const goals = this.goals.get(modeRef);
+			this.installRequestContext(session, goals);
 			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
@@ -2867,6 +2900,7 @@ export class PiBackend {
 			candidateDialogs = dialogs;
 			this.assertRunning();
 			const unsubscribe = session.subscribe((event) => {
+				goals?.observe(event);
 				autoNameSession(
 					session,
 					event.type === "message_start" || event.type === "message_end"
@@ -3192,7 +3226,7 @@ export class PiBackend {
 		if (intent === "gc" && entry.session.pendingMessageCount > 0) {
 			return { closed: false };
 		}
-		if (entry.session.isStreaming || this.hasActiveSubagents(entry)) {
+		if (entry.session.isStreaming || this.hasActiveWork(entry)) {
 			// 等审批也在此列（实测 isStreaming 两态都为 true）：用户切走/自动卸载都不能把这一轮掐掉
 			log.warn("closeSession ignored: streaming", sessionId);
 			return { closed: false };
@@ -3213,6 +3247,7 @@ export class PiBackend {
 
 	/** Registered-session-only auxiliary groups; conflict cleanup must not touch holder ids. */
 	private beforeSessionShutdown(entry: RegisteredSession, strict = false): void {
+		this.goals.get(entry.modeRef)?.pause("restart");
 		this.subagentGroups.get(entry.modeRef)?.dispose();
 		this.mcpOwners.get(entry.modeRef)?.close();
 		this.sourceSnapshots.release(this.sourceOwner(entry));
@@ -3812,6 +3847,26 @@ export class PiBackend {
 		});
 	}
 
+	async setSessionGoal(input: SessionGoalInput): Promise<void> {
+		const { sessionId, action } = input;
+		const entry = this.requireWritable(sessionId);
+		const goals = this.goals.get(entry.modeRef);
+		if (!goals || this.schedules?.ownsSession(sessionId))
+			throw new Error("Goals require a regular main session");
+		const starting = action !== "pause" && action !== "clear";
+		if (starting) {
+			this.options.localSessionPaths?.assertCwd(entry.cwd);
+			if (this.options.validateWorkspace) await validateProjectDirectory(entry.cwd);
+		}
+		const check = () => {
+			if (this.requireWritable(sessionId) !== entry || this.sessionDisposals.has(entry))
+				throw new Error("Session changed before goal submission");
+		};
+		check();
+		await goals.apply(input, check, () => this.abort(sessionId));
+		if (starting) await this.resumeAutomaticDelivery(entry);
+	}
+
 	async abort(sessionId: string): Promise<void> {
 		const child = this.runningSubagents.get(sessionId);
 		if (child) {
@@ -3821,6 +3876,7 @@ export class PiBackend {
 		const entry = this.registry.get(sessionId);
 		if (!entry) return;
 		log.info("abort", sessionId);
+		this.goals.get(entry.modeRef)?.pause("user");
 		const saved = this.saveAutomaticPause(sessionId, entry.session.sessionFile, {
 			reason: "stopped",
 			timestamp: Date.now(),
@@ -4578,7 +4634,7 @@ export class PiBackend {
 	async forkSession(sessionId: string, ref: { entryId?: string; text?: string }): Promise<SessionMeta> {
 		const entry = this.requireWritable(sessionId);
 		await this.assertDailyAllowed(entry.cwd);
-		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveWork(entry)) {
 			throw new Error("Cannot fork while the agent is running or context is compacting");
 		}
 		const sourceManager = entry.session.sessionManager;
@@ -4628,7 +4684,7 @@ export class PiBackend {
 		ref: { entryId?: string; text?: string; timestamp?: number },
 	): Promise<{ text: string; images: ImageInput[]; document?: ComposerDocument }> {
 		const entry = this.requireWritable(sessionId);
-		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveWork(entry)) {
 			throw new Error("Cannot recall while the agent is running or context is compacting");
 		}
 		const sm = entry.session.sessionManager;
@@ -4664,6 +4720,7 @@ export class PiBackend {
 		// 持久化回退点：custom entry 不参与 LLM 上下文，只把 leaf 移动写进文件
 		// （否则撤回只存在内存，重启后旧分支回来）
 		sm.appendCustomEntry(PiBackend.RECALLED_MARKER_TYPE, { recalledEntryId: targetId });
+		this.goals.get(entry.modeRef)?.restore();
 		log.info("recall message", sessionId, { targetId });
 		return { text, images, ...(document ? { document } : {}) };
 	}

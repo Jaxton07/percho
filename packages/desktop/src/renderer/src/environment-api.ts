@@ -11,8 +11,11 @@ import {
 	extractSubagentRuns,
 	isReferenceImage,
 	type PiApi,
+	REMOTE_METHOD_UNSUPPORTED,
 	REMOTE_ROUTE_CHANGED,
 	REMOTE_ROUTE_OFFLINE,
+	type SessionEventEnvelope,
+	type SessionGoal,
 	type SessionMeta,
 	SUBSCRIPTION_TABLE,
 	type SubagentRunData,
@@ -127,6 +130,16 @@ export function scopeSessionMeta(value: SessionMeta, environment: EnvironmentRef
 	};
 }
 
+function rebaseGoalTime<T extends { goal?: SessionGoal | null }>(
+	snapshot: T,
+	environment: EnvironmentRef,
+): T {
+	const { goal } = snapshot;
+	// The source has already settled elapsedMs; only the running marker crosses clocks.
+	if (environment.kind !== "ssh" || goal?.runningSince === undefined) return snapshot;
+	return { ...snapshot, goal: { ...goal, runningSince: Date.now() } };
+}
+
 function resultFor(method: string, value: unknown, environment: EnvironmentRef): unknown {
 	if (value == null) return value;
 	switch (method) {
@@ -227,17 +240,17 @@ function resultFor(method: string, value: unknown, environment: EnvironmentRef):
 		}
 		case "getLoadedSessions":
 			return (value as import("@percho/shared").LoadedSessionSummary[]).map((item) => ({
-				...item,
+				...rebaseGoalTime(item, environment),
 				meta: scopeSessionMeta(item.meta, environment),
 				...(item.subagents ? { subagents: item.subagents.map((run) => subagentRun(run, environment)) } : {}),
 			}));
 		case "getSessionBaseline": {
-			const baseline = value as import("@percho/shared").SessionBaseline;
+			const baseline = rebaseGoalTime(value as import("@percho/shared").SessionBaseline, environment);
 			return {
 				...baseline,
 				meta: scopeSessionMeta(baseline.meta, environment),
 				transcript: {
-					...baseline.transcript,
+					...rebaseGoalTime(baseline.transcript, environment),
 					...(baseline.transcript.subagents
 						? { subagents: baseline.transcript.subagents.map((run) => subagentRun(run, environment)) }
 						: {}),
@@ -302,6 +315,11 @@ function eventFor(method: string, value: unknown, environment: EnvironmentRef): 
 			next.event = { ...event, partialResult: toolResult(event.partialResult, environment) };
 		else if (event.type === "tool_execution_end")
 			next.event = { ...event, result: toolResult(event.result, environment) };
+		else if (event.type === "goal_update")
+			next.event = rebaseGoalTime(
+				event as Extract<SessionEventEnvelope["event"], { type: "goal_update" }>,
+				environment,
+			);
 		else if (event.type === "subagent_update" && Array.isArray(event.runs))
 			next.event = {
 				...event,
@@ -392,17 +410,22 @@ export function getExecutionApi(reference: EnvironmentRef | string): Environment
 						"setViewedSubagent",
 					];
 					const blocked = environmentPauseReason(environment);
-					if (definition.operation === "mutation" && blocked && !controls.includes(method))
+					const pauseGoal = method === "setSessionGoal" && record(args) && args.action === "pause";
+					if (definition.operation === "mutation" && blocked && !controls.includes(method) && !pauseGoal)
 						throw new RemoteOperationBlocked(blocked);
 					if (
-						["prompt", "retryLastFailedTurn"].includes(method) &&
+						!pauseGoal &&
+						["prompt", "retryLastFailedTurn", "setSessionGoal"].includes(method) &&
 						record(args) &&
 						typeof args.sessionId === "string"
 					)
 						assertSessionCanSend(args.sessionId);
 				}
 				const call = raw[method as EnvironmentMethod] as (input?: unknown) => Promise<unknown>;
-				if (typeof call !== "function") throw new Error(`Execution environment does not support ${method}`);
+				if (typeof call !== "function") {
+					const prefix = method === "setSessionGoal" ? `${REMOTE_METHOD_UNSUPPORTED} ` : "";
+					throw new Error(`${prefix}Execution environment does not support ${method}`);
+				}
 				let value: unknown;
 				try {
 					value = args === undefined ? await call() : await call(argumentsFor(method, args, environment));

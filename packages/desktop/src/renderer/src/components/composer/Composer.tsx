@@ -75,6 +75,10 @@ export function Composer({
 	/** 信任决策应答后递增：新会话页的斜杠菜单按新决策（信任与否）重拉命令 */
 	const trustVersion = useSessionsStore((s) => s.trustVersion);
 	const agentActive = useTranscriptStore((s) => selectTranscript(s, activeSessionId).agentActive);
+	// 目标核验或等待期间可能没有正在运行的 Agent 工作轮，仍须允许用户停止目标。
+	const goalActive = useTranscriptStore(
+		(s) => selectTranscript(s, activeSessionId).goal?.status === "active",
+	);
 	const subagentsActive = useTranscriptStore(
 		(s) =>
 			selectTranscript(s, activeSessionId).subagents?.some((run) => isActiveSubagent(run.status)) ?? false,
@@ -498,7 +502,7 @@ export function Composer({
 						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
 							<ModelPicker />
 						</div>
-						{(isStreaming || subagentsActive) && !hasContent ? (
+						{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
 							<button
 								type="button"
 								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"

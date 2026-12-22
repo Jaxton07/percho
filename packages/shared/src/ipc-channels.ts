@@ -76,6 +76,7 @@ import type {
 	SessionBaseline,
 	SessionCloseIntent,
 	SessionEventEnvelope,
+	SessionGoalInput,
 	SessionHistoryPage,
 	SessionMessage,
 	SessionMeta,
@@ -149,9 +150,9 @@ export interface ChannelDef<
 export type ChannelCtor<C extends string, S extends ChannelScope = "environment"> = <A, R>(
 	...rules: S extends "desktop"
 		? [fields?: ArgumentRules<A>]
-		: A extends void
+		: undefined extends A
 			? []
-			: [fields: ArgumentRules<A>]
+			: [fields: ArgumentRules<A> | InputRule<A>]
 ) => ChannelDef<C, A, R, S>;
 
 export function ch<const C extends string, const S extends ChannelScope = "environment">(
@@ -159,11 +160,14 @@ export function ch<const C extends string, const S extends ChannelScope = "envir
 	scope: S = "environment" as S,
 	operation: "read" | "mutation" = "mutation",
 ): ChannelCtor<C, S> {
-	const ctor = (fields?: Record<string, import("./request-validation").InputRule<unknown>>) => ({
+	const ctor = (fields?: Record<string, InputRule<unknown>> | InputRule<unknown>) => ({
 		channel,
 		scope,
 		operation,
-		validate: (value: unknown) => validateArguments(fields, value),
+		validate: (value: unknown) => {
+			if (typeof fields?.validate === "function") fields.validate(value);
+			else validateArguments(fields as Record<string, InputRule<unknown>> | undefined, value);
+		},
 	});
 	return ctor as unknown as ChannelCtor<C, S>;
 }
@@ -341,6 +345,26 @@ export const SESSION_CHANNELS = {
 		ref: input.object({ timestamp: input.number, entryId: input.text }),
 	}),
 	abort: ch("session:abort", "environment", "mutation")<{ sessionId: string }, void>({ sessionId: input.id }),
+	setSessionGoal: ch(
+		"session:setGoal",
+		"environment",
+		"mutation",
+	)<SessionGoalInput, void>(
+		input.union<SessionGoalInput>(
+			input.object({ sessionId: input.id, action: input.oneOf("start"), text: input.text }),
+			input.object({
+				sessionId: input.id,
+				action: input.oneOf("update"),
+				goalId: input.id,
+				text: input.text,
+			}),
+			input.object({
+				sessionId: input.id,
+				action: input.oneOf("pause", "resume", "clear"),
+				goalId: input.id,
+			}),
+		),
+	),
 	setThinkingLevel: ch(
 		"session:setThinkingLevel",
 		"environment",

@@ -321,6 +321,13 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 							return;
 						}
 						definition.validate(request.args);
+						// Inventory must stay available: the previous controller's admission hook
+						// may need a user response. Only a full baseline settles an uncertain write.
+						if (request.method === "getSessionBaseline")
+							await mutations.waitForWrites(
+								"setSessionGoal",
+								(request.args as { sessionId: string }).sessionId,
+							);
 						if (request.method === "mcpConfigList") await mutations.waitForWrites("mcpConfigUpsert");
 						if (
 							request.method === "getLoadedResources" ||

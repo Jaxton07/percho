@@ -5,8 +5,11 @@ import {
 	environmentEntityKey,
 	environmentEntityRef,
 	environmentKey,
+	goalElapsedMs,
 	LOCAL_ENVIRONMENT,
+	messagesToUIMessages,
 	reduceEvent,
+	type SessionGoal,
 } from "@percho/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -92,6 +95,7 @@ const fixture = vi.hoisted(() => {
 			getSessionImage: vi.fn(async () => ({ data: "cmVtb3Rl", mimeType: "image/png" })),
 			setViewedSubagent: vi.fn(async () => {}),
 			setSkillEnabled: vi.fn(async () => ({ skills: [], pending: ["busy"], failed: ["other"] })),
+			setSessionGoal: vi.fn(async () => {}),
 			getSessionBaseline: vi.fn(
 				async (): Promise<import("@percho/shared").SessionBaseline> => ({
 					hydrationToken: "open-token",
@@ -1238,6 +1242,166 @@ describe("session ownership through the actual renderer execution boundary", () 
 			"different execution",
 		);
 		expect(fixture.local.abort).not.toHaveBeenCalled();
+	});
+
+	it("routes goal actions and events to their session's environment even when IDs match", async () => {
+		const id = environmentEntityKey(remote, "same-id");
+		const foreign: SessionGoal = {
+			id: "same-goal",
+			status: "active",
+			phase: "working",
+			text: "Fix CI",
+			elapsedMs: 2_000,
+		};
+		const local: SessionGoal = { ...foreign, text: "Local goal", runningSince: 100_000 };
+		disposers.push(
+			subscribeExecutionEnvironments((api) =>
+				api.onEvent(({ sessionId, event }) => useTranscriptStore.getState().applyEvent(sessionId, event)),
+			),
+			registerEnvironment(remote),
+		);
+		await getExecutionApi(id).setSessionGoal({
+			sessionId: id,
+			action: "update",
+			goalId: foreign.id,
+			text: foreign.text,
+		});
+		await getExecutionApi("same-id").setSessionGoal({
+			sessionId: "same-id",
+			action: "start",
+			text: local.text,
+		});
+		for (const cb of fixture.local.events)
+			cb({ sessionId: "same-id", event: { type: "goal_update", goal: local } });
+		for (const cb of fixture.remote.events)
+			cb({ sessionId: "same-id", event: { type: "goal_update", goal: foreign } });
+		expect(fixture.remote.setSessionGoal).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "same-id",
+			action: "update",
+			goalId: foreign.id,
+			text: foreign.text,
+		});
+		expect(fixture.local.setSessionGoal).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "same-id",
+			action: "start",
+			text: local.text,
+		});
+		expect(useTranscriptStore.getState().bySession[id]?.goal).toEqual(foreign);
+		expect(useTranscriptStore.getState().bySession["same-id"]?.goal).toEqual(local);
+	});
+
+	it.each([-3_600_000, 3_600_000])(
+		"reanchors a running SSH goal with a desktop offset of %i ms",
+		async (offset) => {
+			const wire: SessionGoal = {
+				id: "goal",
+				text: "Check progress",
+				status: "active",
+				phase: "working",
+				elapsedMs: 7_000,
+				runningSince: 15_000_000,
+			};
+			const clientNow = (wire.runningSince ?? 0) + offset;
+			const clock = vi.spyOn(Date, "now").mockReturnValue(clientNow);
+			const api = getExecutionApi(remote);
+			const sessionId = environmentEntityKey(remote, "same-id");
+			const received = vi.fn();
+			const off = api.onEvent(received);
+			try {
+				const [baseline, [summary]] = await Promise.all([
+					fixture.remote.getSessionBaseline(),
+					fixture.remote.getLoadedSessions(),
+				]);
+				if (!summary) throw new Error("Missing loaded session");
+				fixture.remote.getSessionBaseline.mockResolvedValueOnce({ ...baseline, goal: wire });
+				fixture.remote.getLoadedSessions.mockResolvedValueOnce([{ ...summary, goal: wire }]);
+				const opened = await api.getSessionBaseline({ sessionId });
+				const [loaded] = await api.getLoadedSessions();
+				const expected = { ...wire, runningSince: clientNow };
+				expect(opened.goal).toEqual(expected);
+				expect(loaded?.goal).toEqual(expected);
+				const emit = (goal: SessionGoal | null, sequence: number) => {
+					for (const cb of fixture.remote.events)
+						cb({ sessionId: "same-id", sequence, event: { type: "goal_update", goal } });
+				};
+				emit(wire, 1);
+				expect(received).toHaveBeenLastCalledWith({
+					sessionId,
+					sequence: 1,
+					event: { type: "goal_update", goal: expected },
+				});
+				clock.mockReturnValue(clientNow + 500);
+				if (!opened.goal) throw new Error("Missing SSH goal");
+				expect(goalElapsedMs(opened.goal)).toBe(7_500);
+				const paused: SessionGoal = { ...wire, status: "paused", elapsedMs: 7_500, runningSince: undefined };
+				emit(paused, 2);
+				expect(received).toHaveBeenLastCalledWith({
+					sessionId,
+					sequence: 2,
+					event: { type: "goal_update", goal: paused },
+				});
+				emit(null, 3);
+				expect(received).toHaveBeenLastCalledWith({
+					sessionId,
+					sequence: 3,
+					event: { type: "goal_update", goal: null },
+				});
+				expect(wire.runningSince).toBe(15_000_000);
+			} finally {
+				off();
+				clock.mockRestore();
+			}
+		},
+	);
+
+	it("reconnects from the authoritative goal summary and history, without repeating a completion event", async () => {
+		const id = environmentEntityKey(remote, "same-id");
+		const goal: SessionGoal = {
+			id: "goal-1",
+			status: "active",
+			phase: "working",
+			text: "Fix CI",
+			elapsedMs: 2_000,
+		};
+		const finished: SessionGoal = { ...goal, status: "completed", phase: undefined, elapsedMs: 4_000 };
+		const history = messagesToUIMessages([{ role: "goal-completed", text: goal.text, timestamp: 500 }]);
+		const baseline = await fixture.remote.getSessionBaseline();
+		const [summary] = await fixture.remote.getLoadedSessions();
+		if (!summary) throw new Error("Missing loaded session");
+		fixture.remote.getSessionBaseline.mockResolvedValueOnce({ ...baseline, goal });
+		await useSessionsStore.getState().openFromHistory(environmentEntityKey(remote, "/same/history.jsonl"));
+		expect(useTranscriptStore.getState().bySession[id]?.goal).toEqual(goal);
+		fixture.remote.getLoadedSessions.mockResolvedValueOnce([{ ...summary, goal: finished, sequence: 8 }]);
+		fixture.remote.getSessionBaseline.mockResolvedValueOnce({
+			...baseline,
+			sequence: 9,
+			transcript: { ...baseline.transcript, goal: finished, messages: history },
+		});
+		const generation = invalidateEnvironmentSessions(remote);
+		const emit = (sequence: number, remoteGoal: SessionGoal) =>
+			acceptSessionEvent(id, sequence, remoteGoal, () =>
+				useTranscriptStore.getState().applyEvent(id, { type: "goal_update", goal: remoteGoal }),
+			);
+		emit(7, goal);
+		await synchronizeEnvironmentSessions(remote, generation, () => {
+			expect(useTranscriptStore.getState().bySession[id]?.goal).toEqual(finished);
+		});
+		emit(10, finished);
+		const getTranscript = () => useTranscriptStore.getState().bySession[id];
+		expect(getTranscript()?.goal).toEqual(finished);
+		expect(getTranscript()?.messages).toEqual([
+			{ kind: "system", id: "h0", text: "", timestamp: 500, goalCompleted: goal.text },
+		]);
+		emit(11, { ...goal, id: "goal-2" });
+		emit(12, { ...finished, id: "goal-2" });
+		emit(13, { ...finished, id: "goal-2" });
+		expect(getTranscript()?.messages).toHaveLength(2);
+		expect(getTranscript()?.messages[1]).toMatchObject({
+			kind: "system",
+			text: "",
+			goalCompleted: goal.text,
+		});
+		expect(fixture.remote.setSessionGoal).not.toHaveBeenCalled();
 	});
 
 	it("merges interleaved source events into separate transcripts without a selected backend", () => {

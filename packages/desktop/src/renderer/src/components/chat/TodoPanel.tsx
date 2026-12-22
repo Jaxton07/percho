@@ -88,7 +88,7 @@ export function TodoPanel() {
 			{/* 同一卡片容器：折叠 = 小胶囊，展开 = 面板。外层宽度 + 内部 grid-rows 高度同步过渡。
 				列表始终按展开后的宽度排版，避免宽度过渡时任务文字反复换行。 */}
 			<div
-				className={`overflow-hidden rounded-xl bg-surface shadow-pop transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
+				className={`todo-panel-card overflow-hidden rounded-xl bg-surface shadow-pop transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
 					expanded ? "w-64" : "w-40"
 				}`}
 			>
@@ -114,13 +114,13 @@ export function TodoPanel() {
 				{/* body 常驻 DOM：grid-rows 0fr→1fr 在卡片内部抽拉，容器 overflow-hidden 裁剪，
 					收起时高度归零、卡片缩回胶囊态（退出动画自然播放） */}
 				<div
-					className={`grid w-64 transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
+					className={`todo-panel-list grid w-64 transition-all duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none ${
 						expanded ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"
 					}`}
 					aria-hidden={!expanded}
 				>
 					<div className="overflow-hidden">
-						<ul className="todo-thin-scroll max-h-72 overflow-y-auto px-1.5 pt-1 pb-1.5">
+						<ul className="todo-panel-items todo-thin-scroll max-h-72 overflow-y-auto px-1.5 pt-1 pb-1.5">
 							{todos.map((todo, i) => (
 								// biome-ignore lint/suspicious/noArrayIndexKey: 全量替换列表无稳定 id，顺序稳定
 								<TodoRow key={i} todo={todo} spinnerPaused={!agentActive} />

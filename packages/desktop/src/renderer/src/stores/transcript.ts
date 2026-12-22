@@ -31,8 +31,12 @@ export type { ActivityEntry, SessionPhase, StreamingState, SubagentRunUi, UIMess
 export type PermissionRequest = SharedPermissionRequest;
 
 export interface SessionEntry extends SessionTranscriptState {
+	/** 目标状态可能先于当前运行结束变更，记录这一轮是否在执行目标。 */
+	goalRun?: boolean;
 	/** 同SID的全量/分页基线replace也必须重置视图窗口。 */
 	baselineRevision?: number;
+	/** Only an installed execution-side snapshot can settle an uncertain remote operation. */
+	baselineToken?: number;
 	/** 待确认的重试，仅用于 IPC 拒绝时安全恢复原卡。 */
 	retryReservation?: { card: UIMessage; index: number };
 	/** 最近一次基线读取失败；成功安装后清除。 */
@@ -120,16 +124,27 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			const current = state.bySession[sessionId];
 			const prev = current ?? emptyTranscript();
 			const next = reduceEvent(prev, event);
-			// 完成未读：agentActive true→false 且当时未被查看 → 置标记；重新开工 → 清除
+			// 目标以内的轮次不是完成；其未读只在目标真正达成时产生。
+			const wasGoalActive = prev.goal?.status === "active";
+			const goalActive = next.goal?.status === "active";
+			const goalRun = Boolean(current?.goalRun || wasGoalActive || goalActive);
+			const goalCompleted =
+				event.type === "goal_update" &&
+				event.goal?.status === "completed" &&
+				(prev.goal?.id !== event.goal.id || prev.goal.status !== "completed");
 			let unseenCompletion = prev.unseenCompletion;
-			if (next.agentActive) unseenCompletion = false;
-			else if (prev.agentActive && !opts?.isActiveViewing) unseenCompletion = true;
+			if (goalCompleted) unseenCompletion = !opts?.isActiveViewing;
+			else if ((!prev.agentActive && next.agentActive) || (!wasGoalActive && goalActive))
+				unseenCompletion = false;
+			else if (!goalRun && prev.agentActive && !next.agentActive && !opts?.isActiveViewing)
+				unseenCompletion = true;
 			if (current && next === prev && unseenCompletion === prev.unseenCompletion) return state;
 			return {
 				bySession: {
 					...state.bySession,
 					[sessionId]: {
 						...next,
+						goalRun: next.agentActive && goalRun,
 						retryReservation: event.type === "agent_start" ? undefined : current?.retryReservation,
 						unseenCompletion,
 						pendingPermissions: current?.pendingPermissions ?? [],
@@ -315,7 +330,8 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			const current = state.bySession[sessionId];
 			const notices =
 				current?.messages.filter(
-					(message) => message.kind === "system" && !message.compact && !message.channelWake,
+					(message) =>
+						message.kind === "system" && !message.compact && !message.channelWake && !message.goalCompleted,
 				) ?? [];
 			const rebuilt = syncSteeringUserMessages({
 				...(current ?? emptyTranscript()),
@@ -327,6 +343,8 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 					...state.bySession,
 					[sessionId]: preserveErrorRetry(current, {
 						messages: rebuilt.messages,
+						goal: current?.goal,
+						baselineToken: current?.baselineToken,
 						baselineRevision: (current?.baselineRevision ?? 0) + 1,
 						streaming: null,
 						phase: "idle",

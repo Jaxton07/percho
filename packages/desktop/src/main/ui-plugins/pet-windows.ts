@@ -37,13 +37,7 @@ export function desktopPetsUnsupported() {
 }
 
 function legacyPoint(name: string, id: string, offset: unknown, owner: BrowserWindow, spec: DesktopPetSpec) {
-	if (
-		id !== "pet" ||
-		(name !== "ds-whale-maid" && name !== "ds-whale-maid-q") ||
-		!offset ||
-		typeof offset !== "object"
-	)
-		return;
+	if (id !== "pet" || name !== "ds-whale-maid" || !offset || typeof offset !== "object") return;
 	const { x, y } = offset as Point;
 	if (!Number.isFinite(x) || !Number.isFinite(y)) return;
 	const content = owner.getContentBounds();
