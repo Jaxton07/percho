@@ -294,6 +294,18 @@ describe("sanitizeSessionMessage", () => {
 });
 
 describe("sanitizeSessionEvent", () => {
+	it("drops Goal control messages even inside an otherwise allowed SDK event", () => {
+		const messages = ["percho.goal", "percho.goal.continue"].map((customType) => ({
+			role: "custom",
+			customType,
+			content: "Private Goal summary",
+			details: { reason: "/private/path" },
+		}));
+		for (const message of messages)
+			expect(sanitizeSessionEvent({ type: "message_start", message } as unknown as SessionEvent)).toBeNull();
+		const agentEnd = sanitizeSessionEvent({ type: "agent_end", messages } as unknown as SessionEvent);
+		expect(agentEnd).toMatchObject({ type: "agent_end", messages: [] });
+	});
 	it("replaces image content blocks in message_start with placeholders", () => {
 		const event = {
 			type: "message_start",

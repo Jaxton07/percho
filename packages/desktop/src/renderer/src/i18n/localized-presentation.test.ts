@@ -28,8 +28,8 @@ vi.mock("../plugins/Slot", () => ({
 	}) => createElement(fallback, props),
 }));
 
+import { summaryLabel } from "../../../chat-presentation/labels";
 import { MetaGroup } from "../components/chat/MetaGroup";
-import { summaryLabel } from "../components/chat/meta-summary-label";
 import { ToolCallCard } from "../components/chat/ToolCallCard";
 import { displayName } from "../components/chat/tool-label";
 import { SlashMenu } from "../components/composer/SlashMenu";
@@ -121,7 +121,7 @@ describe("工具名称中文投影", () => {
 	it("插件 API 单参数调用跟随当前语言", () => {
 		expect(displayName("show_image")).toBe("展示图片");
 		useI18nStore.setState({ language: "en" });
-		expect(displayName("show_image")).toBe("Show_image");
+		expect(displayName("show_image")).toBe("Show image");
 	});
 	it("卡片与摘要统一翻译，切到英文恢复英文", () => {
 		expect(renderToStaticMarkup(createElement(ToolCallCard, { tool }))).toContain("展示图片");
@@ -129,7 +129,7 @@ describe("工具名称中文投影", () => {
 			"读取网页 ×2",
 		);
 		useI18nStore.setState({ language: "en" });
-		expect(renderToStaticMarkup(createElement(ToolCallCard, { tool }))).toContain("Show_image");
+		expect(renderToStaticMarkup(createElement(ToolCallCard, { tool }))).toContain("Show image");
 	});
 	it("单独 show_image 也包在外层折叠中，摘要无工具名，关闭时不挂明细", () => {
 		const items: MetaItem[] = [{ thinking: "", tools: [tool] }];

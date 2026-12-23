@@ -98,16 +98,23 @@ export function useChatReading(sessionId: string, ready: boolean, initial?: Chat
 		const content = contentRef.current;
 		if (!scroll || !content) return;
 		const observer = new ResizeObserver(sync);
-		observer.observe(scroll); // composer, keyboard and viewport
-		observer.observe(content); // Markdown reveal, tool details and other async layout
+		observer.observe(scroll); // keyboard and viewport
+		// Dock clearance only changes padding. The default content-box observation misses it.
+		observer.observe(content, { box: "border-box" });
 		return () => observer.disconnect();
 	}, [ready, sync]);
 
 	function onScroll() {
 		const scroll = scrollRef.current;
 		if (!scroll || Math.abs(scroll.scrollTop - lastTop.current) <= 0.5) return;
-		lastTop.current = scroll.scrollTop;
 		const following = gap(scroll) <= BOTTOM_SLOP;
+		if (following && scroll.scrollTop < lastTop.current) {
+			// Shrinking the dock or expanding the viewport can clamp an old reading position.
+			// An upward scroll landing at the new maximum is not a request to follow.
+			sync();
+			return;
+		}
+		lastTop.current = scroll.scrollTop;
 		position.current = { ...capture(), following };
 		setShowLatest(!following);
 	}

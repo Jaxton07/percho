@@ -14,6 +14,7 @@ import { lanProjectName, navText } from "../navigation-i18n";
 import { useLanStore } from "../store";
 import { ArrowUpIcon } from "./icons";
 import { newSessionText as copy } from "./new-session-copy";
+import { useComposerInputSize } from "./use-composer-input-size";
 import "./new-session-draft.css";
 
 export function NewSessionButton({ onClick }: { onClick: () => void }) {
@@ -132,7 +133,7 @@ function ProjectDraftComposer({
 	const key = `project:${projectId ?? ""}`;
 	const draft = useLanDrafts((state) => state.drafts[key] ?? EMPTY_DRAFT);
 	const connected = useLanStore((state) => state.status === "connected");
-	const area = useRef<HTMLTextAreaElement>(null);
+	const area = useComposerInputSize();
 	const active = useRef(false);
 	useLayoutEffect(() => {
 		active.current = true;
@@ -140,12 +141,6 @@ function ProjectDraftComposer({
 			active.current = false;
 		};
 	}, []);
-	useLayoutEffect(() => {
-		const node = area.current;
-		if (!node) return;
-		node.style.height = "auto";
-		node.style.height = `${Math.min(node.scrollHeight, 96)}px`;
-	});
 
 	const phase = draft.submission?.phase;
 	const pending = phase === "sending" || phase === "unknown";

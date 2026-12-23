@@ -1,12 +1,15 @@
 import {
 	composerDocumentText,
 	LAN_IMAGE_PLACEHOLDER,
+	type LanSessionGoal,
 	REDUCED_EVENT_TYPES,
 	readComposerDocument,
 	type SessionEvent,
+	type SessionGoal,
 	type SessionMessage,
 	SUBAGENT_REPORT_CUSTOM_TYPE,
 } from "@percho/shared";
+import { GOAL_CONTINUATION, GOAL_RECORD } from "../session/goal-record";
 import { hasSavedResultRead } from "../session/legacy-tool-results";
 
 /**
@@ -15,6 +18,38 @@ import { hasSavedResultRead } from "../session/legacy-tool-results";
  * （subagent sessionFile/artifactsDir、mutex extensionPath、show_image paths）。
  * 纯函数；事件帧 stripping 后无残余语义（或非白名单类型）返回 null 丢弃。
  */
+
+/** Whitelist only. Text is the user's submission, not model-produced clarification or diagnostic output. */
+export function sanitizeGoal(
+	goal: SessionGoal | null | undefined,
+	canControl: boolean,
+): LanSessionGoal | null {
+	if (!goal?.id || !Number.isFinite(goal.elapsedMs)) return null;
+	const { id, status, elapsedMs, phase, runningSince, text } = goal;
+	if (status !== "active" && status !== "paused" && status !== "blocked") return null;
+	const view: LanSessionGoal = { id, status, elapsedMs: Math.max(0, elapsedMs), canControl };
+	if (typeof text === "string" && text.trim()) view.text = text;
+	if (status === "active") {
+		if (
+			phase === "working" ||
+			phase === "reviewing" ||
+			phase === "waiting" ||
+			phase === "approval" ||
+			phase === "question"
+		)
+			view.phase = phase;
+		if (
+			phase !== "approval" &&
+			phase !== "question" &&
+			runningSince !== undefined &&
+			Number.isFinite(runningSince) &&
+			runningSince > 0 &&
+			runningSince <= Date.now()
+		)
+			view.runningSince = runningSince;
+	}
+	return view;
+}
 
 const PLACEHOLDER_IMAGE = { data: LAN_IMAGE_PLACEHOLDER, mimeType: "image/x-lan-stripped" };
 
@@ -145,6 +180,12 @@ function sanitizeContentBlocks(content: unknown): unknown {
 	});
 }
 
+function isGoalControlMessage(message: unknown): boolean {
+	if (!message || typeof message !== "object") return false;
+	const { role, customType } = message as { role?: unknown; customType?: unknown };
+	return role === "custom" && (customType === GOAL_RECORD || customType === GOAL_CONTINUATION);
+}
+
 /** pi AgentMessage（user/assistant/toolResult/custom）递归 sanitize；非对象原样返回。 */
 function sanitizeAgentMessage(message: unknown, toolName?: string): unknown {
 	if (!message || typeof message !== "object") return message;
@@ -220,7 +261,9 @@ export function sanitizeSessionMessage(message: SessionMessage): SessionMessage 
 			images: placeholderImages(message.images),
 		};
 	}
-	if (message.role === "channel-wakeup" || message.role === "goal-completed") return message;
+	if (message.role === "goal-completed")
+		return { role: message.role, text: message.text, timestamp: message.timestamp };
+	if (message.role === "channel-wakeup") return message;
 	if (message.role === "compaction") {
 		// 压缩分割线回放：摘要本是模型产出文本（实时事件也原样转发），无本地路径/图片可剥
 		return message;
@@ -262,9 +305,11 @@ export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
 		return { ...event, message: sanitizeAgentMessage(event.message) as typeof event.message };
 	}
 	if (event.type === "message_start" || event.type === "message_update") {
+		if (isGoalControlMessage(event.message)) return null;
 		return { ...event, message: sanitizeAgentMessage(event.message) as typeof event.message };
 	}
 	if (event.type === "turn_end") {
+		if (isGoalControlMessage(event.message)) return null;
 		const { markdownImages: _snapshots, ...publicEvent } = event;
 		return {
 			...publicEvent,
@@ -277,9 +322,9 @@ export function sanitizeSessionEvent(event: SessionEvent): SessionEvent | null {
 	if (event.type === "agent_end") {
 		return {
 			...event,
-			messages: event.messages.map(
-				(message) => sanitizeAgentMessage(message) as (typeof event.messages)[number],
-			),
+			messages: event.messages
+				.filter((message) => !isGoalControlMessage(message))
+				.map((message) => sanitizeAgentMessage(message) as (typeof event.messages)[number]),
 		};
 	}
 	if (event.type === "tool_execution_end") {

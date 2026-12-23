@@ -7,6 +7,7 @@ import {
 	sanitizeProjectionForWire,
 	seedProjection,
 } from "../src/lan/projector";
+import { sanitizeGoal } from "../src/lan/sanitize";
 
 function seeded() {
 	return seedProjection(
@@ -97,6 +98,27 @@ describe("LAN projector（D6：reducer 态 + 派生视图）", () => {
 			kind: "path",
 		});
 		expect(deriveView("session-1", applyPermissionResolved(waiting)).pendingPermission).toBeNull();
+	});
+
+	it("projects Goal timing without copying desktop-only fields or requiring display text", () => {
+		const diagnostic = { id: "goal", text: " ", elapsedMs: 1200, reason: "/local/private", runningSince: 1 };
+		expect(sanitizeGoal({ ...diagnostic, status: "active", phase: "approval" }, true)).toEqual({
+			id: "goal",
+			status: "active",
+			phase: "approval",
+			elapsedMs: 1200,
+			canControl: true,
+		});
+		expect(sanitizeGoal({ ...diagnostic, status: "blocked" }, false)).toEqual({
+			id: "goal",
+			status: "blocked",
+			elapsedMs: 1200,
+			canControl: false,
+		});
+		expect(sanitizeGoal({ ...diagnostic, status: "completed" }, true)).toBeNull();
+		const projection = seeded();
+		projection.state.goal = { ...diagnostic, status: "active" };
+		expect(sanitizeProjectionForWire(projection, 1).state.goal).toBeNull();
 	});
 
 	it("snapshot wire 净化：剥 sourceText + 尾部截断标记", () => {

@@ -3,7 +3,7 @@ import type { ActiveSubagent, MetaItem, UIToolCall } from "@percho/shared";
 export type { ActiveSubagent } from "@percho/shared";
 
 import { useEffect, useMemo, useReducer } from "react";
-import { activityStatus, contributesActivity, STATUS } from "./activity-status";
+import { activityStatus, contributesActivity, nestedToolActivity, STATUS } from "./activity-status";
 
 /** Read the current group's activity, never reconstruct or summarize growing output. */
 export function useActivityStatus(items: MetaItem[], working: boolean, activeSubagent?: ActiveSubagent) {
@@ -54,11 +54,7 @@ export function useActivityStatus(items: MetaItem[], working: boolean, activeSub
 			break;
 		}
 	}
-	const nestedForRoot = tool?.name === "codemode" ? nested : undefined;
-	const child =
-		nestedForRoot?.findLast(
-			(a) => a.rootId === tool?.id && !a.scheduleStatus && contributesActivity(a.name),
-		) ?? nestedForRoot?.findLast((a) => a.rootId === tool?.id && a.scheduleStatus);
+	const child = nestedToolActivity(tool, nested);
 	if (child) name = child.name;
 	const args = child ? child.args : tool?.id ? tool.args : undefined;
 	const scheduleResult = child ? child.scheduleStatus : tool?.scheduleStatus;

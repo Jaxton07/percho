@@ -1,11 +1,11 @@
 import { buildChatRows, type LanSubagentInspection, subagentUiStatus } from "@percho/shared";
 import { useLayoutEffect, useRef } from "react";
 import { t } from "../i18n";
+import { ChatProgress } from "./ChatProgress";
 import { chatCopy } from "./chat-copy";
 import { MessageItem, SubagentMessage } from "./MessageItem";
 import { MetaGroup } from "./MetaGroup";
 import { subagentCopy, subagentStatus } from "./subagent-copy";
-import { TodoStrip } from "./TodoStrip";
 import { useChatReading } from "./use-chat-reading";
 
 export function SubagentBack({ onClick }: { onClick: () => void }) {
@@ -64,14 +64,17 @@ export function SubagentInspection({
 				</p>
 			</div>
 			<div className="lan-chat">
+				{snapshot && (
+					<ChatProgress
+						sessionId={id}
+						inspectChild
+						todos={snapshot.state.todos}
+						active={snapshot.state.agentActive}
+					/>
+				)}
 				<div className="chat-scroll" ref={reading.scrollRef} onScroll={reading.onScroll} tabIndex={-1}>
 					<div className="chat-content" ref={reading.contentRef}>
 						{snapshot?.truncated && <p className="truncated-note">{t("chat.truncated")}</p>}
-						{snapshot && snapshot.state.todos.length > 0 && (
-							<div data-chat-anchor="todos">
-								<TodoStrip todos={snapshot.state.todos} />
-							</div>
-						)}
 						{snapshot && rows.length === 0 && !snapshot.state.agentActive && (
 							<div className="empty">{t("chat.empty")}</div>
 						)}

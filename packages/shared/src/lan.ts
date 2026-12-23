@@ -1,4 +1,4 @@
-import type { PermissionRequest, SessionMessage } from "./session";
+import type { PermissionRequest, SessionGoal, SessionMessage } from "./session";
 import type { TodoItem } from "./todo";
 import type { SessionTranscriptState } from "./transcript";
 
@@ -46,6 +46,17 @@ export interface LanPendingPermission {
 	kind: string;
 }
 
+/** Only the current, unfinished goal and the wall-clock interval it is accruing. */
+export interface LanSessionGoal {
+	id: string;
+	status: "active" | "paused" | "blocked";
+	phase?: SessionGoal["phase"];
+	elapsedMs: number;
+	runningSince?: number;
+	text?: string;
+	canControl: boolean;
+}
+
 export interface LanSessionView {
 	sessionId: string;
 	name: string;
@@ -56,6 +67,7 @@ export interface LanSessionView {
 	currentTool: string | null;
 	assistantTail: string | null;
 	todos: TodoItem[];
+	goal?: LanSessionGoal | null;
 	pendingPermission: { title: string; message: string; kind: string } | null;
 	lastError: string | null;
 	stats: { inputTokens: number; outputTokens: number; cost: number } | null;
@@ -71,7 +83,8 @@ export interface LanSseHelloFrame {
 /** SSE 单会话全量投影视图帧。 */
 export interface LanSseViewFrame {
 	event: "view";
-	data: { sessionId: string; view: LanSessionView; seq: number };
+	/** An unloaded view carries the last read-only Goal, not a live transcript baseline. */
+	data: { sessionId: string; view: LanSessionView; seq: number; unloaded?: true };
 }
 
 /** SSE 会话列表帧。 */
@@ -132,6 +145,7 @@ export interface LanTranscriptHistory {
 	sessionId: string;
 	readOnly?: boolean;
 	canContinue?: boolean;
+	goal?: LanSessionGoal | null;
 	/** sanitize 后的历史消息，尾部 cap 100 条。 */
 	messages: SessionMessage[];
 	/** 被 cap 截断 = true（客户端显示「仅显示最近消息」）。 */
@@ -169,6 +183,12 @@ export interface LanSubagentInspection {
 export interface LanPromptBody {
 	text: string;
 	submissionId?: string;
+}
+
+/** POST /api/sessions/:id/goal: change only the identified existing goal. */
+export interface LanGoalBody {
+	goalId: string;
+	action: "pause" | "resume";
 }
 
 export type LanPromptDisposition = "started" | "queued" | "handled";

@@ -237,12 +237,13 @@ test("a filtered automatic report pauses once and resumes only after a real new 
 		await expect
 			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
 			.toBe("done");
+		// The parent can still be idle between child completion and automatic report delivery.
+		await expect.poll(() => notices).toEqual(["subagent-report-delivery-paused"]);
 		await expect
 			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.agentActive)
 			.toBe(false);
 		expect(parentRequests).toBe(3);
 		expect(received).toBe(0);
-		expect(notices).toEqual(["subagent-report-delivery-paused"]);
 		expect(await readFile(parent.sessionFile as string, "utf8")).not.toContain("percho-subagent-delivery");
 		await writeFile(flag, "no");
 		await app.run(parent.sessionId, "Restore report delivery");

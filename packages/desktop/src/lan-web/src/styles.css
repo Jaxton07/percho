@@ -19,6 +19,7 @@
 	--accent-soft: rgba(109, 40, 217, 0.08);
 	--accent-grad: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%);
 	--ok: #0d9e74;
+	--goal-active: #006da6;
 	--ok-soft: rgba(13, 158, 116, 0.1);
 	--amber: #c2740a;
 	--amber-soft: rgba(194, 116, 10, 0.1);
@@ -55,6 +56,7 @@
 	--accent-soft: rgba(167, 139, 250, 0.12);
 	--accent-grad: linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%);
 	--ok: #34d399;
+	--goal-active: #55baf3;
 	--ok-soft: rgba(52, 211, 153, 0.12);
 	--amber: #f5b53f;
 	--amber-soft: rgba(245, 181, 63, 0.12);
@@ -801,100 +803,6 @@ body {
 	height: calc-size(auto, size);
 }
 
-/* ---- Todo 条（渐变进度） ---- */
-.todo-bar {
-	background: var(--surface);
-	border-radius: 14px;
-	padding: 11px 14px 12px;
-	box-shadow: var(--card-shadow);
-	animation: rise-in 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.todo-bar > summary {
-	list-style: none;
-	cursor: pointer;
-	user-select: none;
-	-webkit-user-select: none;
-}
-.todo-bar > summary::-webkit-details-marker {
-	display: none;
-}
-.todo-top {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	font-size: 12.5px;
-	color: var(--ink-2);
-	font-weight: 600;
-}
-.todo-top .todo-list-icon {
-	color: var(--accent);
-	flex: none;
-}
-.todo-top .cnt {
-	margin-left: auto;
-	font-size: 11px;
-	color: var(--faint);
-	font-variant-numeric: tabular-nums;
-	font-weight: 500;
-}
-.todo-bar[open] > summary .meta-caret {
-	transform: rotate(90deg);
-}
-.todo-track {
-	height: 3px;
-	border-radius: 3px;
-	background: var(--code-bg);
-	margin-top: 9px;
-	overflow: hidden;
-}
-.todo-fill {
-	height: 100%;
-	border-radius: 3px;
-	background: linear-gradient(90deg, #8b5cf6, #c4b5fd, #8b5cf6);
-	background-size: 200% 100%;
-	animation: bar-flow 2.4s linear infinite;
-	transition: width 0.4s ease;
-}
-[data-theme="dark"] .todo-fill {
-	background: linear-gradient(90deg, #7c3aed, #c4b5fd, #7c3aed);
-	background-size: 200% 100%;
-	animation: bar-flow 2.4s linear infinite;
-}
-.todo-items {
-	margin-top: 9px;
-	display: flex;
-	flex-direction: column;
-	gap: 5px;
-}
-.todo-item {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	font-size: 12.5px;
-	color: var(--ink-2);
-}
-.todo-item.done {
-	color: var(--faint);
-	text-decoration: line-through;
-}
-.todo-item .t-ic {
-	flex: none;
-	width: 14px;
-	height: 14px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-}
-.todo-item.doing .t-ic {
-	color: var(--accent);
-}
-.todo-item.done .t-ic {
-	color: var(--ok);
-}
-.todo-item.todo .t-ic {
-	color: var(--faint);
-}
-
 /* ---- 权限卡 ---- */
 .perm-card2 {
 	position: relative;
@@ -1003,32 +911,25 @@ body {
 	margin-top: 10px;
 }
 
-/* ---- Composer（悬浮玻璃条） ---- */
+/* ---- Composer ---- */
 .composer-zone {
-	flex: none;
-	width: min(100%, 760px);
-	box-sizing: border-box;
-	align-self: center;
-	padding: 8px max(14px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom))
-		max(14px, env(safe-area-inset-left));
-	position: relative;
-	z-index: 15;
+	display: grid;
+	min-width: 0;
+	gap: 6px;
 }
-.composer-zone::before {
-	content: "";
-	position: absolute;
-	left: 0;
-	right: 0;
-	top: -28px;
-	height: 36px;
-	pointer-events: none;
-	background: linear-gradient(180deg, transparent, var(--canvas) 90%);
-}
-.queue-hint {
+.queue-hint,
+.composer-readonly,
+.mobile-connection {
+	justify-self: center;
+	max-width: 100%;
+	margin: 0;
+	padding: 3px 10px;
+	border-radius: 8px;
+	background: var(--surface);
 	text-align: center;
-	font-size: 11px;
+	font-size: 0.75rem;
 	color: var(--dim);
-	margin-bottom: 7px;
+	overflow-wrap: anywhere;
 }
 .composer-bar {
 	display: flex;
@@ -1038,8 +939,8 @@ body {
 	backdrop-filter: blur(20px);
 	-webkit-backdrop-filter: blur(20px);
 	border: 1px solid var(--hairline);
-	border-radius: 24px;
-	padding: 6px 6px 6px 16px;
+	border-radius: 28px;
+	padding: 5px 5px 5px 16px;
 	box-shadow: var(--float-shadow);
 }
 .composer-input {
@@ -1060,6 +961,7 @@ body {
 	outline: none;
 }
 .receipt-check {
+	min-width: 44px;
 	min-height: 44px;
 	border: 0;
 	background: transparent;
@@ -1072,8 +974,8 @@ body {
 	color: var(--faint);
 }
 .c-btn {
-	width: 36px;
-	height: 36px;
+	width: 44px;
+	height: 44px;
 	border-radius: 50%;
 	border: 0;
 	flex: none;
@@ -1103,13 +1005,6 @@ body {
 	cursor: default;
 	transform: none;
 }
-.composer-readonly {
-	text-align: center;
-	font-size: 11px;
-	color: var(--faint);
-	padding: 6px 0 4px;
-}
-
 /* ---- toast ---- */
 .toast {
 	position: fixed;
@@ -1310,7 +1205,6 @@ body {
 	.pulse-dot.amber::before,
 	.chip.live .mini-dot,
 	.s-card.live .rail,
-	.todo-fill,
 	.tool-name.running,
 	.tool-state-dot.running,
 	.chat-nav .t2 .work-text,
@@ -1325,7 +1219,6 @@ body {
 		display: none;
 	}
 	.rise-in,
-	.todo-bar,
 	.perm-card2,
 	.toast {
 		/* biome-ignore lint/complexity/noImportantStyles: reduced-motion 无障碍覆盖必须赢过任何 specificity 的动画规则 */

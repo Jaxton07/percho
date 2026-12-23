@@ -1,11 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { createServer, get, request as requestRaw } from "node:http";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { AgentSession } from "@earendil-works/pi-coding-agent";
+import { environmentEntityKey, type SessionEvent, type SessionGoal } from "@percho/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LanConfigService } from "../src/lan/config";
 import type { LanObserverBackend } from "../src/lan/server";
 import { LanObserverServer } from "../src/lan/server";
 import { LanWriteDenied } from "../src/lan/submissions";
+import { latch, textReply, workflow } from "./helpers/subagent-workflow";
 
 const token = Buffer.from("0123456789ab").toString("base64url");
 const servers: LanObserverServer[] = [];
@@ -174,6 +177,284 @@ function sseCollect(url: string, predicate: (text: string) => boolean, timeoutMs
 }
 
 describe("LanObserverServer", () => {
+	it("projects only the current goal for each session in snapshots, history and sequenced views", async () => {
+		const fake = backend();
+		const [{ meta }] = fake.getLoadedSessions();
+		const other = { ...meta, sessionId: "session-2" };
+		const history = { ...meta, sessionId: "hist-1", sessionFile: "/owned/history.jsonl" };
+		const active: SessionGoal = {
+			id: "a",
+			text: "Check CI",
+			status: "active",
+			phase: "working",
+			elapsedMs: 700,
+			runningSince: Date.now() - 2000,
+			reason: "/internal/diagnostic",
+			failure: "review",
+		};
+		let current: SessionGoal | null = active;
+		let emit!: (id: string, event: SessionEvent) => void;
+		const server = await start(0, {
+			...fake,
+			getLoadedSessions: () => [{ meta }, { meta: other }] as ReturnType<typeof fake.getLoadedSessions>,
+			verifySessionCatalog: async (refs) =>
+				refs.map((reference) => {
+					const target = [meta, other, history].find((m) => m.sessionId === reference.sessionId);
+					return target ? { reference, status: "present", meta: target } : { reference, status: "missing" };
+				}),
+			readLanSessionGoal: (target) =>
+				target.sessionId === meta.sessionId ? { goal: current, canControl: true } : undefined,
+			peekLanSessionHistory: async () => ({ messages: [], goal: { ...active, status: "paused" } }),
+			setLanSessionGoal: async () => {
+				throw Error("read must not execute a goal");
+			},
+			onEvent: (handler) => {
+				emit = handler;
+				return () => {};
+			},
+		});
+		const base = `http://127.0.0.1:${server.status().port}`;
+		const snapshot = async () => JSON.parse((await request(`${base}/api/snapshot?t=${token}`)).text);
+		const initial = await snapshot();
+		expect(initial.views.find((v: { sessionId: string }) => v.sessionId === meta.sessionId).goal).toEqual({
+			id: "a",
+			text: "Check CI",
+			status: "active",
+			phase: "working",
+			elapsedMs: 700,
+			runningSince: active.runningSince,
+			canControl: false,
+		});
+		expect(initial.views.find((v: { sessionId: string }) => v.sessionId === other.sessionId).goal).toBeNull();
+		expect(initial.transcripts.every((t: { state: { goal: unknown } }) => t.state.goal == null)).toBe(true);
+		const fromDisk = await request(`${base}/api/sessions/hist-1/transcript?t=${token}`);
+		expect(JSON.parse(fromDisk.text).goal).toEqual({
+			id: "a",
+			text: "Check CI",
+			status: "paused",
+			elapsedMs: 700,
+			canControl: false,
+		});
+		const feed = sseCollect(`${base}/api/stream?t=${token}`, (text) => text.includes('"status":"paused"'));
+		await vi.waitFor(() => expect(server.status().clients).toBe(1));
+		current = { ...active, status: "paused", elapsedMs: 2550 };
+		emit(meta.sessionId, { type: "goal_update", goal: { ...current, reason: "/internal/live-diagnostic" } });
+		const frames = await feed;
+		expect(frames).not.toMatch(/goal_update|internal\/|event: event|"failure"/);
+		const paused = frames
+			.split("\n\n")
+			.map((frame) => /^event: view\ndata: (.*)$/m.exec(frame)?.[1])
+			.flatMap((data) => (data ? [JSON.parse(data)] : []))
+			.at(-1);
+		expect(paused).toMatchObject({
+			sessionId: meta.sessionId,
+			view: { goal: { status: "paused", elapsedMs: 2550 } },
+		});
+		expect(paused.seq).toBeGreaterThan(initial.snapshotSeq);
+		expect(paused.view.goal).not.toHaveProperty("runningSince");
+		current = { ...active, status: "completed" };
+		emit(meta.sessionId, { type: "goal_update", goal: current });
+		const reconnect = await snapshot();
+		expect(reconnect.views.every((v: { goal: unknown }) => v.goal === null)).toBe(true);
+		expect(reconnect.snapshotSeq).toBeGreaterThanOrEqual(paused.seq);
+	});
+
+	it("limits goal writes to the currently authorized loaded session and goal", async () => {
+		const fake = backend();
+		const [{ meta }] = fake.getLoadedSessions();
+		let target = meta;
+		let loaded = true;
+		let current: SessionGoal = { id: "original", text: "Check CI", status: "active", elapsedMs: 0 };
+		let config!: LanConfigService;
+		let beforeAdmission = async () => {};
+		const submit = vi.fn<NonNullable<LanObserverBackend["setLanSessionGoal"]>>(async (_meta, body, admit) => {
+			await beforeAdmission();
+			admit();
+			current = { ...current, status: body.action === "pause" ? "paused" : "active" };
+		});
+		const server = await start(
+			0,
+			{
+				...fake,
+				getLoadedSessions: () => (loaded ? [{ meta: target } as never] : []),
+				verifySessionCatalog: async (refs) =>
+					refs.map((reference) =>
+						reference.sessionId === target.sessionId
+							? { reference, status: "present", meta: target }
+							: { reference, status: "missing" },
+					),
+				checkSessionWritable: () => (!loaded ? "not_found" : target.readOnly ? "read_only" : "ok"),
+				readLanSessionGoal: () => (loaded ? { goal: current, canControl: true } : undefined),
+				setLanSessionGoal: submit,
+			},
+			{
+				onConfig: (value) => {
+					config = value;
+				},
+			},
+		);
+		const base = `http://127.0.0.1:${server.status().port}`;
+		const url = `${base}/api/sessions/${meta.sessionId}/goal`;
+		const auth = { Authorization: `Bearer ${token}` };
+		const pause = { action: "pause", goalId: current.id };
+		expect((await post(url, pause)).status).toBe(401);
+		expect((await post(url, pause, auth)).status).toBe(403);
+		await config.save({ remoteControl: true });
+		expect((await post(url, { ...pause, action: "clear" }, auth)).status).toBe(400);
+		expect((await post(url, { ...pause, goalId: "replaced" }, auth)).status).toBe(409);
+		loaded = false;
+		expect((await post(url, pause, auth)).status).toBe(404);
+		loaded = true;
+		target = { ...meta, readOnly: true };
+		expect((await post(url, pause, auth)).status).toBe(403);
+		target = {
+			...meta,
+			cwd: environmentEntityKey({ kind: "ssh", connectionId: "host", environmentId: "remote" }, "/work"),
+		};
+		expect((await post(url, pause, auth)).status).toBe(404);
+		target = meta;
+		expect(submit).not.toHaveBeenCalled();
+		beforeAdmission = async () => {
+			await config.save({ remoteControl: false });
+			await config.save({ remoteControl: true });
+		};
+		expect((await post(url, pause, auth)).status).toBe(403);
+		expect(current.status).toBe("active");
+		beforeAdmission = async () => {
+			current = { ...current, id: "replacement" };
+		};
+		expect((await post(url, pause, auth)).status).toBe(409);
+		expect(current.status).toBe("active");
+		beforeAdmission = async () => {};
+		const applied = await post(url, { ...pause, goalId: current.id }, auth);
+		expect(applied.status).toBe(200);
+		expect(JSON.parse(applied.text)).toEqual({ ok: true });
+		expect(current.status).toBe("paused");
+		beforeAdmission = async () => {
+			await config.rotateToken();
+		};
+		expect((await post(url, { action: "resume", goalId: current.id }, auth)).status).toBe(401);
+		expect(current.status).toBe("paused");
+	});
+
+	it("uses the real Goal controller, fences SDK admission, and peeks unloaded Goal history without opening it", async () => {
+		const working = latch(),
+			release = latch(),
+			resumeSdk = latch();
+		const app = await workflow(async (context) => {
+			if (context.systemPrompt?.startsWith("[percho:goal-")) return textReply("Private summary");
+			if (JSON.stringify(context.messages).includes("Check the test suite")) {
+				working.resolve();
+				await release.promise;
+			}
+			return textReply("done");
+		});
+		let server: LanObserverServer | undefined;
+		let config!: LanConfigService;
+		try {
+			const { sessionId, sessionFile } = await app.create();
+			if (!sessionFile) throw Error("Expected an isolated persisted session source");
+			await app.run(sessionId, "Seed the conversation");
+			await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check the test suite" });
+			await working.promise;
+			server = await start(0, app.backend, {
+				remoteControl: true,
+				onConfig: (v) => {
+					config = v;
+				},
+			});
+			const base = `http://127.0.0.1:${server.status().port}`;
+			const snapshot = async () => JSON.parse((await request(`${base}/api/snapshot?t=${token}`)).text);
+			const initial = await snapshot();
+			const { id: goalId } = initial.views[0].goal;
+			expect(initial.views[0].goal).toMatchObject({
+				status: "active",
+				canControl: true,
+				text: "Check the test suite",
+			});
+			expect(JSON.stringify(initial)).not.toContain("Private summary");
+			const write = (action: "pause" | "resume") =>
+				post(
+					`${base}/api/sessions/${sessionId}/goal`,
+					{ goalId, action },
+					{ Authorization: `Bearer ${token}` },
+				);
+			expect((await write("pause")).status).toBe(200);
+			expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("paused");
+			const waitingForSdk = latch();
+			const waitForIdle = AgentSession.prototype.waitForIdle;
+			vi.spyOn(AgentSession.prototype, "waitForIdle").mockImplementationOnce(async function (
+				this: AgentSession,
+			) {
+				waitingForSdk.resolve();
+				await resumeSdk.promise;
+				await waitForIdle.call(this);
+			});
+			const pending = write("resume");
+			await Promise.race([
+				waitingForSdk.promise,
+				pending.then((r) => {
+					throw Error(`SDK admission not reached: ${r.status}`);
+				}),
+			]);
+			await config.save({ remoteControl: false });
+			await config.save({ remoteControl: true });
+			resumeSdk.resolve();
+			expect((await pending).status).toBe(403);
+			expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("paused");
+			const unloadedView = sseCollect(`${base}/api/stream?t=${token}`, (raw) =>
+				raw.includes('"unloaded":true'),
+			);
+			await vi.waitFor(() => expect(server?.status().clients).toBe(1));
+			expect(await app.backend.closeSession(sessionId)).toEqual({ closed: true });
+			expect(await unloadedView).toContain('"status":"paused"');
+			const before = await readFile(sessionFile, "utf8");
+			// By-ID history requires a discovered source once the registry no longer has its path.
+			await app.backend.getSessionCatalog().refresh();
+			const history = await request(`${base}/api/sessions/${sessionId}/transcript?t=${token}`);
+			expect(history.status, history.text).toBe(200);
+			expect(JSON.parse(history.text).goal).toMatchObject({
+				id: goalId,
+				status: "paused",
+				canControl: false,
+			});
+			expect(history.text).not.toContain("Private summary");
+			expect((await write("resume")).status).toBe(404);
+			expect(app.backend.getLoadedSessions()).toEqual([]);
+			expect(await readFile(sessionFile, "utf8")).toBe(before);
+			await app.backend.openSession(sessionFile);
+			expect((await write("resume")).status).toBe(200);
+			expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("active");
+			const abort = AgentSession.prototype.abort;
+			vi.spyOn(AgentSession.prototype, "abort").mockImplementationOnce(async function (this: AgentSession) {
+				await abort.call(this);
+				throw new Error("Synthetic cleanup failure after pause");
+			});
+			expect((await write("pause")).status).toBe(503);
+			expect((await snapshot()).views[0].goal.status).toBe("paused");
+
+			// Displace the file only after the history checks so a concurrent catalog scan
+			// cannot index the intentional fault as missing history.
+			const source = app.backend.getLoadedSessions().find(({ meta }) => meta.sessionId === sessionId)?.meta;
+			if (!source) throw new Error("Expected the active Goal source");
+			const displaced = `${sessionFile}.displaced`;
+			await rename(sessionFile, displaced);
+			try {
+				await expect(
+					app.backend.setLanSessionGoal(source, { goalId, action: "resume" }, () => {}),
+				).rejects.toMatchObject({ status: 409 });
+				expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("paused");
+			} finally {
+				await rename(displaced, sessionFile);
+			}
+		} finally {
+			resumeSdk.resolve();
+			release.resolve();
+			await server?.stop();
+			await app.close();
+		}
+	}, 15_000);
+
 	it("retains active projections when catalog verification is uncertain", async () => {
 		const base = backend();
 		let mode = "present";
@@ -329,17 +610,31 @@ describe("LanObserverServer", () => {
 
 	it("retries an occupied expected port and releases its actual port on stop", async () => {
 		const blocker = createServer();
-		await new Promise<void>((resolve) => blocker.listen(0, "0.0.0.0", resolve));
-		const port = (blocker.address() as { port: number }).port;
-		const server = await start(port);
-		expect(server.status().port).toBe(port + 1);
-		await new Promise<void>((resolve) => blocker.close(() => resolve()));
-		const actualPort = server.status().port as number;
-		await server.stop();
-		servers.splice(servers.indexOf(server), 1);
-		const replacement = createServer();
-		await new Promise<void>((resolve) => replacement.listen(actualPort, "0.0.0.0", resolve));
-		await new Promise<void>((resolve) => replacement.close(() => resolve()));
+		const close = (server: ReturnType<typeof createServer>) =>
+			new Promise<void>((resolve) => server.close(() => resolve()));
+		let port: number;
+		// An OS-assigned port can be 65535. Keep room for the retry window.
+		do {
+			if (blocker.listening) await close(blocker);
+			await new Promise<void>((resolve) => blocker.listen(0, "0.0.0.0", resolve));
+			port = (blocker.address() as { port: number }).port;
+		} while (port > 65535 - 19);
+		try {
+			const server = await start(port);
+			const actualPort = server.status().port as number;
+			expect(actualPort).toBeGreaterThan(port);
+			expect(actualPort).toBeLessThanOrEqual(port + 19);
+			await server.stop();
+			servers.splice(servers.indexOf(server), 1);
+			const replacement = createServer();
+			await new Promise<void>((resolve, reject) => {
+				replacement.once("error", reject);
+				replacement.listen(actualPort, "0.0.0.0", resolve);
+			});
+			await close(replacement);
+		} finally {
+			await close(blocker);
+		}
 	});
 
 	it("snapshot carries sanitized transcripts, remoteControl and snapshotSeq", async () => {

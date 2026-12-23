@@ -657,7 +657,10 @@ export interface SessionGoal {
 	failure?: "execution" | "review" | "report" | "storage";
 }
 
-export function goalElapsedMs(goal: SessionGoal, now = Date.now()): number {
+export function goalElapsedMs(
+	goal: Pick<SessionGoal, "elapsedMs" | "runningSince">,
+	now = Date.now(),
+): number {
 	return goal.elapsedMs + Math.max(0, now - (goal.runningSince ?? now));
 }
 

@@ -1,86 +1,107 @@
-import { type PointerEvent, type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
+import "./session-drawer.css";
+import { useSessionDrawerSwipe } from "./use-session-drawer-swipe";
 
-type Swipe = { id: number; x: number; y: number; width: number; distance: number; active: boolean };
+function clearDrag(node: HTMLDialogElement) {
+	delete node.dataset.dragging;
+	node.style.removeProperty("--drawer-translation");
+	node.style.removeProperty("--drawer-opacity");
+}
 
 export function SessionDrawer({
 	open,
 	onClose,
+	edgeSurface,
+	onEdgeOpen,
 	footer,
 	children,
 }: {
 	open: boolean;
 	onClose: () => void;
+	edgeSurface?: RefObject<HTMLElement | null>;
+	onEdgeOpen?: () => void;
 	footer: ReactNode;
 	children: ReactNode;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	const heading = useRef<HTMLHeadingElement>(null);
-	const swipe = useRef<Swipe | null>(null);
+	const body = useRef<HTMLDivElement>(null);
 	const backdropPressed = useRef(false);
+	const [preview, setPreview] = useState(false);
 
 	useLayoutEffect(() => {
 		const node = dialog.current;
-		if (!open || !node) return;
-		node.showModal();
-		node.getBoundingClientRect();
-		node.dataset.visible = "";
-		heading.current?.focus({ preventScroll: true });
-		return () => {
-			if (node.open) node.close();
-		};
+		if (!node) return;
+		if (open) {
+			if (!node.open) node.showModal();
+			// Establish the starting frame: either offscreen or the final drag position.
+			node.getBoundingClientRect();
+			node.dataset.visible = "";
+			clearDrag(node);
+			heading.current?.focus({ preventScroll: true });
+		} else if (node.hasAttribute("data-visible")) {
+			node.close();
+			delete node.dataset.visible;
+			clearDrag(node);
+		}
 	}, [open]);
 
-	function clearDrag(node: HTMLDialogElement) {
-		swipe.current = null;
-		delete node.dataset.dragging;
-		node.style.removeProperty("--drawer-drag");
-		node.style.removeProperty("--drawer-opacity");
-	}
-
-	async function close() {
+	async function dismiss() {
 		const node = dialog.current;
 		if (!node?.open || node.hasAttribute("data-closing")) return;
+		const wasOpen = node.hasAttribute("data-visible");
+		node.getBoundingClientRect();
 		node.dataset.closing = "";
+		if (body.current) body.current.inert = true;
 		delete node.dataset.visible;
 		clearDrag(node);
 		const movement = node
-			.getAnimations?.()
+			.getAnimations()
 			.find((animation) => "transitionProperty" in animation && animation.transitionProperty === "transform");
 		if (movement) await movement.finished.catch(() => {});
-		if (!node.open) return;
+		if (!node.isConnected || !node.open) return;
 		node.close();
 		delete node.dataset.closing;
-		onClose();
+		setPreview(false);
+		if (wasOpen) onClose();
 	}
 
-	function move(event: PointerEvent<HTMLDialogElement>) {
-		const gesture = swipe.current;
-		if (!gesture || gesture.id !== event.pointerId) return;
-		const dx = gesture.x - event.clientX;
-		const dy = Math.abs(gesture.y - event.clientY);
-		if (!gesture.active) {
-			if ((dy > 12 && dy >= dx) || dx < -12) {
-				swipe.current = null;
-				return;
+	useSessionDrawerSwipe(
+		dialog,
+		edgeSurface,
+		!open && Boolean(onEdgeOpen),
+		(direction, distance) => {
+			const node = dialog.current;
+			if (!node || node.hasAttribute("data-closing")) return 0;
+			if (direction === "open" && !node.open) {
+				if (!onEdgeOpen || open) return 0;
+				node.showModal();
+				setPreview(true);
 			}
-			if (dx <= 12 || dx <= dy * 1.25) return;
-			gesture.active = true;
-			event.currentTarget.setPointerCapture(event.pointerId);
-			event.currentTarget.dataset.dragging = "";
-		}
-		gesture.distance = Math.min(gesture.width, Math.max(0, dx));
-		event.currentTarget.style.setProperty("--drawer-drag", `${-gesture.distance}px`);
-		event.currentTarget.style.setProperty("--drawer-opacity", String(1 - gesture.distance / gesture.width));
-	}
-
-	function finish(event: PointerEvent<HTMLDialogElement>, dismissed = false) {
-		const gesture = swipe.current;
-		if (!gesture || gesture.id !== event.pointerId) return;
-		if (gesture.active) event.currentTarget.getBoundingClientRect();
-		if (dismissed && gesture.distance >= Math.min(88, gesture.width * 0.28)) void close();
-		else clearDrag(event.currentTarget);
-	}
+			if (!node.open) return 0;
+			const width = node.offsetWidth;
+			const exposed = Math.min(width, direction === "open" ? distance : Math.max(0, width - distance));
+			node.dataset.dragging = "";
+			node.style.setProperty("--drawer-translation", `${exposed - width}px`);
+			node.style.setProperty("--drawer-opacity", String(exposed / width));
+			return width;
+		},
+		(direction, commit) => {
+			const node = dialog.current;
+			if (!node?.hasAttribute("data-dragging")) return;
+			if (direction === "open") {
+				if (commit && onEdgeOpen) {
+					setPreview(false);
+					onEdgeOpen();
+				} else void dismiss();
+			} else if (commit) void dismiss();
+			else {
+				node.getBoundingClientRect();
+				clearDrag(node);
+			}
+		},
+	);
 
 	return (
 		// biome-ignore lint/a11y/useKeyWithClickEvents: The native dialog uses onCancel for Escape; row buttons already support keyboard activation.
@@ -91,31 +112,15 @@ export function SessionDrawer({
 			ref={dialog}
 			onCancel={(event) => {
 				event.preventDefault();
-				void close();
+				void dismiss();
 			}}
 			onPointerDown={(event) => {
-				if (!event.isPrimary || event.currentTarget.hasAttribute("data-closing")) return;
-				backdropPressed.current = event.target === event.currentTarget;
-				if (event.pointerType !== "touch" || backdropPressed.current) return;
-				swipe.current = {
-					id: event.pointerId,
-					x: event.clientX,
-					y: event.clientY,
-					width: event.currentTarget.clientWidth,
-					distance: 0,
-					active: false,
-				};
-			}}
-			onPointerMove={move}
-			onPointerUp={(event) => finish(event, true)}
-			onPointerCancel={(event) => finish(event)}
-			onLostPointerCapture={(event) => {
-				if (event.target === event.currentTarget) finish(event);
+				if (event.isPrimary) backdropPressed.current = event.target === event.currentTarget;
 			}}
 			onClick={(event) => {
-				if (backdropPressed.current && event.target === event.currentTarget) void close();
+				if (backdropPressed.current && event.target === event.currentTarget) void dismiss();
 				if (event.target instanceof Element && event.target.closest("[data-lan-session-select]"))
-					void close();
+					void dismiss();
 				backdropPressed.current = false;
 			}}
 		>
@@ -123,7 +128,9 @@ export function SessionDrawer({
 				<h2 id="lan-session-menu-title" ref={heading} tabIndex={-1}>
 					{t("list.title")}
 				</h2>
-				<div className="session-drawer-body">{children}</div>
+				<div className="session-drawer-body" ref={body} inert={!open}>
+					{(open || preview) && children}
+				</div>
 				<div className="session-drawer-footer">{footer}</div>
 			</div>
 		</dialog>
