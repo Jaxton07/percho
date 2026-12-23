@@ -6,7 +6,7 @@ import type { UIToolCall } from "./types";
 export type ToolCategory = "read" | "edit" | "explore" | "search" | "bash" | "mcp" | "other" | "subagent";
 
 /**
- * 工具名 → 语义类目：edit/write 同为「编辑」，ls/glob 同为「探索」，grep 单独「搜索」，
+ * 工具名 → 语义类目：edit/write 同为「编辑」，ls/glob/find 同为「探索」，grep 单独「搜索」，
  * MCP 工具（`mcp__<server>__<tool>`）归「mcp」——一个 server 常有几十个工具，逐名成段会把状态行撑爆。
  */
 export function categoryOf(toolName: string): ToolCategory {
@@ -19,6 +19,7 @@ export function categoryOf(toolName: string): ToolCategory {
 			return "edit";
 		case "ls":
 		case "glob":
+		case "find":
 			return "explore";
 		case "grep":
 			return "search";

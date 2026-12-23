@@ -44,6 +44,7 @@ import type {
 	ExtensionEditorTextEvent,
 	ExtensionNotifyEvent,
 	ImageInput,
+	LanGoalBody,
 	LanPromptDisposition,
 	LoadedResources,
 	LoginEventPayload,
@@ -108,6 +109,8 @@ import { SCHEDULE_SKILL } from "./agent-docs";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
 import { isGitUnavailableError } from "./git";
+import { isLocalNavigationSession } from "./lan/navigation";
+import type { LanGoalSourceChange } from "./lan/server";
 import { LanSubagentSource } from "./lan/subagent-source";
 import { LanWriteDenied } from "./lan/submissions";
 import { createLogger } from "./log";
@@ -149,6 +152,7 @@ import { slimBulkyEvent, slimMessageUpdate } from "./session/event-slim";
 import { ExtensionDialogHost } from "./session/extension-dialog-host";
 import { SessionFileOperations } from "./session/file-operations";
 import { goalExtension, SessionGoals } from "./session/goal";
+import { restoredGoalRecord } from "./session/goal-record";
 import { type SelectedHistory, SessionHistoryPager } from "./session/history-pager";
 import { SessionHydrationGate } from "./session/hydration-gate";
 import { LiveTranscript } from "./session/live-transcript";
@@ -164,6 +168,7 @@ import {
 	blockImages,
 	blockText,
 	type RawMessage,
+	readSessionBranchFromContent,
 	readSessionMessagesFromContent,
 	resolveForkEntryId,
 	resolveRecallEntryId,
@@ -1390,6 +1395,7 @@ export class PiBackend {
 	/** 社区包管理；项目相关操作由门面绑定会话上下文。 */
 	readonly packages: PackageAdmin;
 	private readonly eventEmitter = new Emitter<{ sessionId: string; event: SessionEvent; sequence: number }>();
+	private readonly lanGoalSourceChanged = new Emitter<LanGoalSourceChange>();
 	private readonly permissionEmitter = new Emitter<PermissionRequest>();
 	private readonly permissionResolvedEmitter = new Emitter<PermissionResolved>();
 	private readonly trustEmitter = new Emitter<TrustRequest>();
@@ -2951,6 +2957,7 @@ export class PiBackend {
 				else await this.cacheWarming.register(session, register);
 				// 这一代开始了：领取新代次（早报过的会话也在这里拿到最终代次；dispose 后重开会是新的一代）
 				this.channelSubs.noteSessionOpened(session.sessionId);
+				if (goals?.current) this.lanGoalSourceChanged.emit({ kind: "loaded", sessionId: session.sessionId });
 			} catch (error) {
 				this.historyGate.cancel(session.sessionId, this.historyToken(modeRef));
 				try {
@@ -3314,6 +3321,7 @@ export class PiBackend {
 			this.afterSessionDispose(entry);
 			if (!entry.readOnly) await this.traces.stop(entry.session.sessionId, entry.session);
 			this.registry.deleteStrict(entry.session.sessionId);
+			this.notifyLanGoalUnloaded(entry, false);
 		})();
 		this.sessionDisposals.set(entry, disposal);
 		try {
@@ -3376,6 +3384,7 @@ export class PiBackend {
 		// 广播 resolved 让 renderer 撤卡；扩展 Promise 落取消值）
 		try {
 			this.registry.delete(sessionId);
+			this.notifyLanGoalUnloaded(entry, true);
 		} catch (error) {
 			failures.push(error);
 		}
@@ -3847,7 +3856,81 @@ export class PiBackend {
 		});
 	}
 
-	async setSessionGoal(input: SessionGoalInput): Promise<void> {
+	onLanGoalSourceChanged(handler: (change: LanGoalSourceChange) => void): () => void {
+		return this.lanGoalSourceChanged.subscribe(handler);
+	}
+
+	private notifyLanGoalUnloaded(entry: RegisteredSession, keepGoal: boolean): void {
+		const { sessionId, sessionFile } = entry.session;
+		const goals = this.goals.get(entry.modeRef);
+		if (!goals?.current || this.schedules?.ownsSession(sessionId)) return;
+		const goal = keepGoal && sessionFile && goals.writable ? goals.current : null;
+		this.lanGoalSourceChanged.emit({ kind: "unloaded", sessionId, cwd: entry.cwd, sessionFile, goal });
+	}
+
+	private loadedLanGoal(meta: SessionMeta) {
+		if (!isLocalNavigationSession(meta) || this.schedules?.ownsSession(meta.sessionId)) return;
+		const entry = this.registry.get(meta.sessionId);
+		if (!entry || entry.readOnly || entry.cwd !== meta.cwd || entry.session.sessionFile !== meta.sessionFile)
+			return;
+		const goals = this.goals.get(entry.modeRef);
+		if (!goals) return;
+		return { entry, goals };
+	}
+
+	readLanSessionGoal(meta: SessionMeta) {
+		const target = this.loadedLanGoal(meta);
+		if (!target) return;
+		const { entry, goals } = target;
+		const archive = meta.sessionFile
+			? this.archiveService?.peek(meta.sessionId, meta.sessionFile)
+			: undefined;
+		if (this.archiveFrozen.has(entry) || archive?.archived) return;
+		return {
+			goal: goals.current,
+			canControl:
+				goals.writable &&
+				!this.stopping &&
+				!this.sessionDisposals.has(entry) &&
+				!this.projectDeletion?.isDeleting(entry.cwd) &&
+				!archive?.blocked &&
+				this.trustStore.get(entry.cwd) !== false,
+		};
+	}
+
+	async setLanSessionGoal(meta: SessionMeta, body: LanGoalBody, assertAdmission: () => void): Promise<void> {
+		assertAdmission();
+		const target = this.loadedLanGoal(meta);
+		if (!target) throw new LanWriteDenied(404, "session not found");
+		const file = meta.sessionFile;
+		const identity = () => (file ? statSync(file, { bigint: true, throwIfNoEntry: false }) : undefined);
+		const initial = identity();
+		const check = () => {
+			assertAdmission();
+			if (this.loadedLanGoal(meta)?.entry !== target.entry) throw new LanWriteDenied(409, "session changed");
+			if (file && this.fileOperations.has(file)) throw new LanWriteDenied(409, "session busy");
+			const current = identity();
+			if (initial && (!current?.isFile() || current.dev !== initial.dev || current.ino !== initial.ino))
+				throw new LanWriteDenied(409, "session source changed");
+		};
+		if (file && (!initial?.isFile() || (await readSessionHeaderId(file)) !== meta.sessionId))
+			throw new LanWriteDenied(409, "session source changed");
+		check();
+		try {
+			await this.applySessionGoal({ sessionId: meta.sessionId, ...body }, check);
+		} catch (error) {
+			if (error instanceof LanWriteDenied) throw error;
+			// A persisted pause or resume can precede a failure while settling SDK work.
+			throw new LanWriteDenied(503, "goal state could not be confirmed");
+		}
+		if (!target.goals.writable) throw new LanWriteDenied(503, "goal state could not be confirmed");
+	}
+
+	setSessionGoal(input: SessionGoalInput): Promise<void> {
+		return this.applySessionGoal(input);
+	}
+
+	private async applySessionGoal(input: SessionGoalInput, assertAdmission?: () => void): Promise<void> {
 		const { sessionId, action } = input;
 		const entry = this.requireWritable(sessionId);
 		const goals = this.goals.get(entry.modeRef);
@@ -3859,6 +3942,7 @@ export class PiBackend {
 			if (this.options.validateWorkspace) await validateProjectDirectory(entry.cwd);
 		}
 		const check = () => {
+			assertAdmission?.();
 			if (this.requireWritable(sessionId) !== entry || this.sessionDisposals.has(entry))
 				throw new Error("Session changed before goal submission");
 		};
@@ -4594,6 +4678,29 @@ export class PiBackend {
 		return this.sourceSnapshot(entry).branch;
 	}
 
+	/** The HTTP layer verifies this exact source before and after reading; never open or restore a session here. */
+	async peekLanSessionHistory(meta: SessionMeta) {
+		if (!isLocalNavigationSession(meta)) return null;
+		const entry = this.registry.get(meta.sessionId);
+		if (entry) {
+			if (entry.readOnly || entry.cwd !== meta.cwd || entry.session.sessionFile !== meta.sessionFile)
+				return null;
+			return { messages: await this.getSessionMessages(meta.sessionId) };
+		}
+		if (!meta.sessionFile) return null;
+		try {
+			const file = this.options.localSessionPaths?.resolveFile(meta.sessionFile) ?? meta.sessionFile;
+			const content = await readFile(file, "utf8");
+			const branch = readSessionBranchFromContent(content, meta.sessionId);
+			const goal = this.schedules?.ownsSession(meta.sessionId)
+				? null
+				: restoredGoalRecord(branch, meta.sessionId)?.goal;
+			return { messages: toBranchSessionMessages(branch), goal };
+		} catch {
+			return null;
+		}
+	}
+
 	/**
 	 * LAN 历史会话只读透视：活跃会话走 registry（同 getSessionMessages）；
 	 * 未打开的会话纯解析文件（不开 SessionManager，零副作用零写盘）。不存在返回 null。
@@ -4720,7 +4827,12 @@ export class PiBackend {
 		// 持久化回退点：custom entry 不参与 LLM 上下文，只把 leaf 移动写进文件
 		// （否则撤回只存在内存，重启后旧分支回来）
 		sm.appendCustomEntry(PiBackend.RECALLED_MARKER_TYPE, { recalledEntryId: targetId });
-		this.goals.get(entry.modeRef)?.restore();
+		const goals = this.goals.get(entry.modeRef);
+		if (goals) {
+			const previous = goals.current;
+			goals.restore();
+			if (previous !== goals.current) this.lanGoalSourceChanged.emit({ kind: "restored", sessionId });
+		}
 		log.info("recall message", sessionId, { targetId });
 		return { text, images, ...(document ? { document } : {}) };
 	}
@@ -5181,6 +5293,7 @@ export class PiBackend {
 		this.historyGate.dispose();
 		this.sourceSnapshots.dispose();
 		this.eventEmitter.clear();
+		this.lanGoalSourceChanged.clear();
 		this.permissionEmitter.clear();
 		this.permissionResolvedEmitter.clear();
 		this.trustEmitter.clear();

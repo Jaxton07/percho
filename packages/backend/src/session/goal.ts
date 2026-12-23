@@ -18,10 +18,14 @@ import {
 import { createLogger } from "../log";
 import { scheduledRunId } from "../schedule/admission";
 import { reviewGoal, summarizeGoal } from "./goal-model";
-import { type GoalRecord, GOAL_RECORD as RECORD, readGoalRecord } from "./goal-record";
+import {
+	GOAL_CONTINUATION as CONTINUE,
+	type GoalRecord,
+	GOAL_RECORD as RECORD,
+	restoredGoalRecord,
+} from "./goal-record";
 
 const log = createLogger("goal");
-const CONTINUE = "percho.goal.continue";
 const LIMIT = 50;
 type PendingInput = Parameters<NonNullable<PromptOptions["onPendingInput"]>>[0];
 
@@ -70,23 +74,9 @@ export class SessionGoals {
 	/** Opening or recalling a branch installs a full baseline, never a live completion event. */
 	restore() {
 		const { sessionManager, sessionId } = this.session;
-		const last = sessionManager
-			.getBranch()
-			.findLast((entry) => entry.type === "custom" && entry.customType === RECORD);
-		const saved = last && readGoalRecord(last);
-		const own = saved?.owner === sessionId ? saved : undefined;
+		const own = restoredGoalRecord(sessionManager.getBranch(), sessionId);
 		this.goal = own?.goal ?? null;
 		this.summary = own?.summary;
-		if (this.goal?.status === "active") {
-			// Never charge downtime, or acquire authority by reading an old branch.
-			this.goal = {
-				...this.goal,
-				phase: undefined,
-				runningSince: undefined,
-				status: "paused",
-				pauseReason: "restart",
-			};
-		}
 	}
 
 	interaction(approval: boolean, question: boolean) {
@@ -99,6 +89,9 @@ export class SessionGoals {
 
 	get current() {
 		return this.goal;
+	}
+	get writable() {
+		return !!this.api && !this.storageFailed;
 	}
 	get active() {
 		return this.goal?.status === "active";

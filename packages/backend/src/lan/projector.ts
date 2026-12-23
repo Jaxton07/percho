@@ -1,11 +1,13 @@
 import {
 	emptyTranscript,
 	type LanPendingPermission,
+	type LanSessionGoal,
 	type LanSessionView,
 	messagesToUIMessages,
 	reduceEvent,
 	type SessionEvent,
 	type SessionMessage,
+	type SessionMeta,
 	type SessionStats,
 	type SessionTranscriptState,
 	type TodoItem,
@@ -22,6 +24,8 @@ export interface LanViewBase {
 	stats: { inputTokens: number; outputTokens: number; cost: number } | null;
 	lastActivity: number;
 	pendingPermission: LanPendingPermission | null;
+	/** Verified catalog identity, for the live Goal read only. Never serialized. */
+	goalTarget?: { meta: SessionMeta; accessible: boolean };
 }
 
 /** 会话投影：shared reducer 态（单一事实源，sanitize 事件流驱动）+ 非 reducer 底座。 */
@@ -43,6 +47,7 @@ export function seedProjection(
 	stats: SessionStats | null,
 	messages: SessionMessage[],
 	pending: LanPendingPermission | null,
+	goalTarget?: SessionMeta,
 ): SessionProjection {
 	return {
 		state: {
@@ -60,6 +65,7 @@ export function seedProjection(
 				: null,
 			lastActivity: Date.now(),
 			pendingPermission: pending,
+			goalTarget: goalTarget ? { meta: goalTarget, accessible: true } : undefined,
 		},
 	};
 }
@@ -135,7 +141,11 @@ function lastErrorOf(state: SessionTranscriptState): string | null {
 }
 
 /** 投影 → LAN 视图（六状态字段全部从 reducer 态派生，无第二状态机）。 */
-export function deriveView(sessionId: string, projection: SessionProjection): LanSessionView {
+export function deriveView(
+	sessionId: string,
+	projection: SessionProjection,
+	goal?: LanSessionGoal | null,
+): LanSessionView {
 	const { state, base } = projection;
 	return {
 		sessionId,
@@ -147,6 +157,7 @@ export function deriveView(sessionId: string, projection: SessionProjection): La
 		currentTool: currentToolOf(state),
 		assistantTail: assistantTailOf(state),
 		todos: state.todos,
+		goal,
 		pendingPermission: base.pendingPermission,
 		lastError: lastErrorOf(state),
 		stats: base.stats,
@@ -158,8 +169,7 @@ export function deriveView(sessionId: string, projection: SessionProjection): La
 export function sanitizeProjectionForWire(projection: SessionProjection, tailLimit: number) {
 	const messages = projection.state.messages.slice(-tailLimit).map(stripMessage) as UIMessage[];
 	return {
-		...projection,
-		state: { ...projection.state, messages },
+		state: { ...projection.state, messages, goal: null },
 		truncated: projection.state.messages.length > tailLimit,
 	};
 }

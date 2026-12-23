@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type {
 	CreateSessionOptions,
+	LanGoalBody,
 	LanPendingPermission,
 	LanPromptDisposition,
 	LanSessionBrief,
@@ -19,6 +20,7 @@ import type {
 	SessionCatalogReference,
 	SessionCatalogVerification,
 	SessionEvent,
+	SessionGoal,
 	SessionMessage,
 	SessionMeta,
 } from "@percho/shared";
@@ -39,7 +41,7 @@ import {
 	sanitizeProjectionForWire,
 	seedProjection,
 } from "./projector";
-import { sanitizeSessionEvent, sanitizeSessionMessage } from "./sanitize";
+import { sanitizeGoal, sanitizeSessionEvent, sanitizeSessionMessage } from "./sanitize";
 import { LanSubagentHttp, matchSubagentRoute } from "./subagent-http";
 import type { LanSubagentBackendSource } from "./subagent-source";
 import { isSubmissionId, LanSubmissions, LanWriteDenied } from "./submissions";
@@ -62,12 +64,12 @@ const TRANSCRIPT_TAIL_LIMIT = 100;
 const PROMPT_MAX_BYTES = 8 * 1024;
 const BODY_MAX_BYTES = 16 * 1024;
 
-type WriteRoute = { action: "prompt" | "abort" | "perm" | "firstPrompt"; id: string };
+type WriteRoute = { action: "prompt" | "abort" | "goal" | "perm" | "firstPrompt"; id: string };
 
-/** 写端点路由匹配：/api/sessions/:id/prompt|abort、/api/permissions/:id/respond */
+/** 写端点路由匹配：/api/sessions/:id/prompt|abort|goal、/api/permissions/:id/respond */
 function matchWriteRoute(pathname: string): WriteRoute | null {
-	const session = /^\/api\/sessions\/([^/]+)\/(prompt|abort)$/.exec(pathname);
-	if (session?.[1] && (session[2] === "prompt" || session[2] === "abort")) {
+	const session = /^\/api\/sessions\/([^/]+)\/(prompt|abort|goal)$/.exec(pathname);
+	if (session?.[1] && (session[2] === "prompt" || session[2] === "abort" || session[2] === "goal")) {
 		return { action: session[2], id: decodeURIComponent(session[1]) };
 	}
 	const project = /^\/api\/projects\/([\w-]{1,128})\/prompt$/.exec(pathname);
@@ -142,6 +144,8 @@ function readJsonBody(
 }
 
 /** LAN server 所需的 PiBackend 只读/订阅面；方便无 SDK 的单测替身。 */
+type LanLiveGoal = { goal: SessionGoal | null; canControl: boolean };
+
 export interface LanObserverBackend {
 	readonly lanSubagentSource?: LanSubagentBackendSource;
 	querySessionCatalog(query: SessionCatalogQuery): Promise<SessionCatalogPage>;
@@ -150,10 +154,18 @@ export interface LanObserverBackend {
 	getSessionMessages(sessionId: string): Promise<SessionMessage[]>;
 	/** 历史会话只读透视（未打开的会话纯解析文件）；不存在返回 null。 */
 	peekSessionMessages(sessionId: string): Promise<SessionMessage[] | null>;
+	/** Verified local source. Unloaded history is read without activating the session. */
+	peekLanSessionHistory?(
+		meta: SessionMeta,
+	): Promise<{ messages: SessionMessage[]; goal?: SessionGoal | null } | null>;
+	/** Exact loaded local source; undefined if absent or not a regular Goal session. */
+	readLanSessionGoal?(meta: SessionMeta): LanLiveGoal | undefined;
+	setLanSessionGoal?(meta: SessionMeta, body: LanGoalBody, assertAdmission: () => void): Promise<void>;
 	getTodos(sessionId: string): Promise<LanSessionView["todos"]>;
 	getStats(sessionId: string): Promise<NonNullable<LanSessionView["stats"]>>;
 	listActiveSessionRuntime(): Array<{ sessionId: string; streaming: boolean; compacting: boolean }>;
 	onEvent(handler: (sessionId: string, event: SessionEvent) => void): () => void;
+	onLanGoalSourceChanged?(handler: (change: LanGoalSourceChange) => void): () => void;
 	onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
 	onPermissionResolved(
 		handler: (result: { sessionId: string; requestId: string; answered: boolean }) => void,
@@ -182,6 +194,11 @@ export interface LanObserverBackend {
 	abort(sessionId: string): Promise<void>;
 	respondPermission(requestId: string, answer: "allow" | "deny"): void;
 }
+
+export type LanGoalSourceChange = { sessionId: string } & (
+	| { kind: "loaded" | "restored" }
+	| { kind: "unloaded"; cwd: string; sessionFile?: string; goal: SessionGoal | null }
+);
 
 interface SseClient {
 	res: ServerResponse;
@@ -283,9 +300,14 @@ export class LanObserverServer {
 						event: "control",
 						data: { remoteControl: current.remoteControl, seq: ++this.seq },
 					});
+					for (const id of this.projections.keys()) this.dirty.add(id);
 				}
 			}),
 		];
+		const stopGoalSource = this.backend.onLanGoalSourceChanged?.((event) =>
+			this.handleGoalSourceChange(event),
+		);
+		if (stopGoalSource) this.unsubscribers.push(stopGoalSource);
 		this.dirtyTimer = setInterval(() => this.flushDirty(), DIRTY_FLUSH_MS);
 		// 心跳必须是命名事件帧（注释帧 `: ping` 不触发 EventSource 任何 JS 事件），
 		// 客户端 watchdog 靠它判活：静默半开连接（移动端切网后常见）能在 PING_MS*2.5 内主动重连
@@ -428,7 +450,7 @@ export class LanObserverServer {
 				list: this.list,
 				nextCursor: this.nextCursor,
 				complete: this.listComplete,
-				views: [...this.projections].map(([id, projection]) => deriveView(id, projection)),
+				views: [...this.projections].map(([id, projection]) => this.buildView(id, projection)),
 				transcripts,
 				pendingPermissions: this.backend
 					.getPendingPermissionRequests()
@@ -454,11 +476,16 @@ export class LanObserverServer {
 			if (found.status !== "present" || found.meta.readOnly)
 				return this.sendJson(res, 404, { error: "session not found" });
 			const { meta } = found;
-			const messages = await this.backend.peekSessionMessages(transcriptId);
+			const history =
+				meta.sessionId === transcriptId &&
+				isLocalNavigationSession(meta) &&
+				this.backend.peekLanSessionHistory
+					? await this.backend.peekLanSessionHistory(meta)
+					: { messages: await this.backend.peekSessionMessages(transcriptId), goal: null };
 			const current = await this.lookupSession(transcriptId);
 			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 			if (current.status === "missing") return this.sendJson(res, 404, { error: "session not found" });
-			if (!messages || current.status === "unavailable")
+			if (!history?.messages || current.status === "unavailable")
 				return this.sendJson(res, 503, { error: "history unavailable" });
 			if (
 				current.status !== "present" ||
@@ -466,8 +493,20 @@ export class LanObserverServer {
 				current.meta.sessionFile !== meta.sessionFile
 			)
 				return this.sendJson(res, 404, { error: "session not found" });
+			const { messages } = history;
+			const goalTarget =
+				current.meta.sessionId === transcriptId &&
+				current.meta.cwd === meta.cwd &&
+				isLocalNavigationSession(current.meta)
+					? current.meta
+					: undefined;
+			const liveGoal = goalTarget && this.backend.readLanSessionGoal?.(goalTarget);
+			const goal = liveGoal
+				? this.projectLiveGoal(liveGoal)
+				: sanitizeGoal(goalTarget && history.goal, false);
 			const transcript: LanTranscriptHistory = {
 				sessionId: transcriptId,
+				goal,
 				readOnly: meta.readOnly ?? false,
 				canContinue: Boolean(
 					this.backend.resumeLanPrompt && meta.sessionFile && isLocalNavigationSession(meta),
@@ -554,6 +593,36 @@ export class LanObserverServer {
 		const body = await readJsonBody(req);
 		if (!body.ok) throw new LanWriteDenied(400, body.error);
 		assertAllowed();
+		if (route.action === "goal") {
+			const { goalId, action } = body.data;
+			if (typeof goalId !== "string" || !goalId.trim() || (action !== "pause" && action !== "resume"))
+				throw new LanWriteDenied(400, "invalid goal action");
+			const { meta, loaded } = await this.writableTarget(route.id);
+			const { backend } = this;
+			assertAllowed();
+			if (!loaded || !backend.setLanSessionGoal) throw new LanWriteDenied(404, "session not found");
+			const check = () => {
+				assertAllowed();
+				const writable = backend.checkSessionWritable(route.id);
+				if (writable === "read_only") throw new LanWriteDenied(403, "read-only session");
+				if (writable !== "ok") throw new LanWriteDenied(404, "session not found");
+				const live = backend.readLanSessionGoal?.(meta);
+				if (!live?.canControl) throw new LanWriteDenied(403, "goal control unavailable");
+				const goal = live.goal;
+				if (
+					!goal ||
+					goal.id !== goalId ||
+					(action === "pause"
+						? goal.status !== "active"
+						: goal.status !== "paused" && goal.status !== "blocked")
+				)
+					throw new LanWriteDenied(409, "goal changed");
+			};
+			check();
+			await backend.setLanSessionGoal(meta, { goalId, action }, check);
+			this.audit(req, "goal", route.id, `ok: ${action}`);
+			return this.sendJson(res, 200, { ok: true });
+		}
 		if (route.action === "prompt" || route.action === "firstPrompt") {
 			const text = typeof body.data.text === "string" ? body.data.text.trim() : "";
 			if (!text) throw new LanWriteDenied(400, "empty prompt");
@@ -678,9 +747,38 @@ export class LanObserverServer {
 		this.sendRaw(client, `retry: ${SSE_RETRY_MS}\n\n`);
 		this.sendFrame(client, { event: "hello", data: { seq: this.seq } });
 		for (const [sessionId, projection] of this.projections)
-			this.sendFrame(client, this.viewFrame(deriveView(sessionId, projection)));
+			this.sendFrame(client, this.viewFrame(this.buildView(sessionId, projection)));
 		req.on("close", () => this.clients.delete(client));
 		res.on("drain", () => this.flushClient(client));
+	}
+
+	private handleGoalSourceChange(change: LanGoalSourceChange): void {
+		const { sessionId } = change;
+		const projection = this.projections.get(sessionId);
+		if (change.kind === "loaded" && !projection) {
+			void this.prepareLive(sessionId);
+			return;
+		}
+		if (change.kind !== "unloaded") {
+			this.flushGoalView(sessionId);
+			return;
+		}
+		const source = projection?.base.goalTarget;
+		const target = source?.accessible && source.meta;
+		if (!target || target.cwd !== change.cwd || target.sessionFile !== change.sessionFile) return;
+		this.flushDelta(sessionId);
+		const final = this.projections.get(sessionId);
+		this.projections.delete(sessionId);
+		this.dirty.delete(sessionId);
+		if (final)
+			this.broadcast(this.viewFrame(deriveView(sessionId, final, sanitizeGoal(change.goal, false)), true));
+	}
+
+	private flushGoalView(sessionId: string): void {
+		if (!this.projections.get(sessionId)?.base.goalTarget) return;
+		this.flushDelta(sessionId);
+		const projection = this.projections.get(sessionId);
+		if (projection) this.broadcast(this.viewFrame(this.buildView(sessionId, projection)));
 	}
 
 	private handleEvent(sessionId: string, event: SessionEvent): void {
@@ -690,7 +788,14 @@ export class LanObserverServer {
 		) {
 			this.projections.delete(sessionId);
 		}
-		if (this.projections.has(sessionId)) {
+		const projection = this.projections.get(sessionId);
+		if (projection) {
+			if (event.type === "goal_update") {
+				// Invalidate the public view, not the transcript reducer. Read the current
+				// execution state; never trust or relay the raw event payload.
+				this.flushGoalView(sessionId);
+				return;
+			}
 			// 投影与广播同链：sanitize → delta 微批 → projectEvent（reduce + 帧广播一次完成，
 			// 客户端收到的每一帧都已同步进服务端投影，重连快照无缝续接）
 			this.relayEvent(sessionId, event);
@@ -705,7 +810,7 @@ export class LanObserverServer {
 			events = [];
 			this.pendingEvents.set(sessionId, events);
 		}
-		if (events.length < MAX_PENDING_EVENTS_PER_SESSION) events.push(event);
+		if (event.type !== "goal_update" && events.length < MAX_PENDING_EVENTS_PER_SESSION) events.push(event);
 		void this.seedSession(sessionId);
 	}
 
@@ -840,7 +945,22 @@ export class LanObserverServer {
 					this.awaitingFirstPersist.delete(id);
 					return;
 				}
-				if ((await this.lookupSession(id, loaded.get(id))).status === "missing") this.projections.delete(id);
+				const found = await this.lookupSession(id, loaded.get(id));
+				if (found.status === "missing") {
+					this.projections.delete(id);
+					return;
+				}
+				const goalTarget = this.projections.get(id)?.base.goalTarget;
+				if (goalTarget) {
+					const accessible =
+						found.status === "present" &&
+						found.meta.sessionId === id &&
+						found.meta.sessionFile === goalTarget.meta.sessionFile &&
+						found.meta.cwd === goalTarget.meta.cwd &&
+						isLocalNavigationSession(found.meta);
+					if (goalTarget.accessible !== accessible) this.dirty.add(id);
+					goalTarget.accessible = accessible;
+				}
 			}),
 		);
 	}
@@ -894,10 +1014,10 @@ export class LanObserverServer {
 
 	private async seedSessionImpl(sessionId: string): Promise<void> {
 		if (this.projections.has(sessionId)) return;
-		const meta = await this.verifyPresent(sessionId);
+		const first = await this.verifyPresent(sessionId);
 		if (
-			!meta ||
-			meta.readOnly ||
+			!first ||
+			first.readOnly ||
 			!this.backend.getLoadedSessions().some((session) => session.meta.sessionId === sessionId)
 		) {
 			this.pendingEvents.delete(sessionId);
@@ -910,10 +1030,14 @@ export class LanObserverServer {
 			this.backend.getStats(sessionId).catch(() => null),
 			this.backend.getSessionMessages(sessionId).catch(() => []),
 		]);
+		const meta = await this.verifyPresent(sessionId);
 		if (
 			!this.server ||
-			!this.backend.getLoadedSessions().some((item) => item.meta.sessionId === sessionId) ||
-			!(await this.verifyPresent(sessionId))
+			!meta ||
+			meta.readOnly ||
+			meta.sessionFile !== first.sessionFile ||
+			meta.cwd !== first.cwd ||
+			!this.backend.getLoadedSessions().some((item) => item.meta.sessionId === sessionId)
 		) {
 			this.pendingEvents.delete(sessionId);
 			return;
@@ -929,6 +1053,7 @@ export class LanObserverServer {
 			stats,
 			messages.slice(-TRANSCRIPT_TAIL_LIMIT).map(sanitizeSessionMessage),
 			this.pendingPermission(sessionId),
+			meta.sessionId === sessionId && isLocalNavigationSession(meta) ? meta : undefined,
 		);
 		for (const event of this.pendingEvents.get(sessionId) ?? []) {
 			const sanitized = sanitizeSessionEvent(event);
@@ -957,13 +1082,26 @@ export class LanObserverServer {
 	private flushDirty(): void {
 		for (const sessionId of this.dirty) {
 			const projection = this.projections.get(sessionId);
-			if (projection) this.broadcast(this.viewFrame(deriveView(sessionId, projection)));
+			if (projection) this.broadcast(this.viewFrame(this.buildView(sessionId, projection)));
 		}
 		this.dirty.clear();
 	}
 
-	private viewFrame(view: LanSessionView): Extract<LanSseFrame, { event: "view" }> {
-		return { event: "view", data: { sessionId: view.sessionId, view, seq: ++this.seq } };
+	private projectLiveGoal(live: LanLiveGoal) {
+		return sanitizeGoal(
+			live.goal,
+			live.canControl && !!this.backend.setLanSessionGoal && !!this.config.cached()?.remoteControl,
+		);
+	}
+
+	private buildView(sessionId: string, projection: SessionProjection): LanSessionView {
+		const target = projection.base.goalTarget;
+		const live = target?.accessible && this.backend.readLanSessionGoal?.(target.meta);
+		return deriveView(sessionId, projection, live ? this.projectLiveGoal(live) : null);
+	}
+
+	private viewFrame(view: LanSessionView, unloaded?: true): Extract<LanSseFrame, { event: "view" }> {
+		return { event: "view", data: { sessionId: view.sessionId, view, seq: ++this.seq, unloaded } };
 	}
 
 	private listFrame(): Extract<LanSseFrame, { event: "list" }> {

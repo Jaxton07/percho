@@ -2,6 +2,7 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { SessionGoal } from "@percho/shared";
 
 export const GOAL_RECORD = "percho.goal";
+export const GOAL_CONTINUATION = "percho.goal.continue";
 export interface GoalRecord {
 	owner: string;
 	goal: SessionGoal | null;
@@ -24,6 +25,28 @@ export function readGoalRecord(entry: SessionEntry): GoalRecord | undefined {
 	)
 		return;
 	return data;
+}
+
+/** Read only the last record on this branch: a clear, malformed record or foreign owner cannot revive an older goal. */
+export function restoredGoalRecord(
+	branch: readonly SessionEntry[],
+	sessionId: string,
+): GoalRecord | undefined {
+	const last = branch.findLast((entry) => entry.type === "custom" && entry.customType === GOAL_RECORD);
+	const record = last && readGoalRecord(last);
+	if (record?.owner !== sessionId) return;
+	if (record.goal?.status !== "active") return record;
+	// Never charge time after the last durable checkpoint or regain execution by reading history.
+	return {
+		...record,
+		goal: {
+			...record.goal,
+			status: "paused",
+			phase: undefined,
+			runningSince: undefined,
+			pauseReason: "restart",
+		},
+	};
 }
 
 export function completedGoal(entry: SessionEntry) {

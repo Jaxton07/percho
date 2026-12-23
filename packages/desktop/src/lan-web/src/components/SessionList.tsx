@@ -103,36 +103,41 @@ function Group({
 				<FolderIcon open={open} daily={project.kind === "daily"} />
 				<span className="lan-nav-title">{lanProjectName(project)}</span>
 			</button>
-			<div id={id} className="lan-nav-group" hidden={!open}>
-				{group?.sessions?.map((session) => (
-					<SessionRow key={session.sessionId} session={session} onSelect={onSelect} />
-				))}
-				{(!group || group.loading) && (
-					<p className="lan-nav-status" role="status">
-						{navText("loading")}
-					</p>
-				)}
-				{group?.failure && (
-					<DirectoryError
-						retry={() =>
-							void loadLanGroup(project.id, group.failure?.status === 409 ? undefined : group.failure?.cursor)
-						}
-					/>
-				)}
-				{group &&
-					!group.loading &&
-					!group.failure &&
-					(group.cursor ? (
-						<button
-							type="button"
-							className="lan-nav-more"
-							onClick={() => void loadLanGroup(project.id, group.cursor)}
-						>
-							{navText("more")}
-						</button>
-					) : (
-						group.sessions?.length === 0 && <p className="lan-nav-status">{navText("empty")}</p>
+			<div id={id} className="lan-nav-group" data-expanded={open || undefined} inert={!open}>
+				<div className="lan-nav-group-inner">
+					{group?.sessions?.map((session) => (
+						<SessionRow key={session.sessionId} session={session} onSelect={onSelect} />
 					))}
+					{(!group || group.loading) && (
+						<p className="lan-nav-status" role="status">
+							{navText("loading")}
+						</p>
+					)}
+					{group?.failure && (
+						<DirectoryError
+							retry={() =>
+								void loadLanGroup(
+									project.id,
+									group.failure?.status === 409 ? undefined : group.failure?.cursor,
+								)
+							}
+						/>
+					)}
+					{group &&
+						!group.loading &&
+						!group.failure &&
+						(group.cursor ? (
+							<button
+								type="button"
+								className="lan-nav-more"
+								onClick={() => void loadLanGroup(project.id, group.cursor)}
+							>
+								{navText("more")}
+							</button>
+						) : (
+							group.sessions?.length === 0 && <p className="lan-nav-status">{navText("empty")}</p>
+						))}
+				</div>
 			</div>
 		</section>
 	);

@@ -5,15 +5,11 @@
 .mobile-empty.lan-draft-empty {
 	min-height: 0;
 	overflow: hidden;
-	padding-bottom: 0;
-}
-.lan-new-draft::before {
-	content: none;
+	padding-bottom: var(--lan-dock-height, 0px);
 }
 .lan-project-picker {
 	display: flex;
 	justify-content: center;
-	margin-bottom: 8px;
 }
 .lan-project-picker select {
 	box-sizing: border-box;

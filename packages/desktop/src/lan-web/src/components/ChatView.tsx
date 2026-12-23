@@ -2,11 +2,11 @@ import { buildChatRows, type ChatRow, type UIMessage } from "@percho/shared";
 import { type Ref, useEffect, useImperativeHandle } from "react";
 import { t } from "../i18n";
 import { useLanStore } from "../store";
+import { ChatProgress } from "./ChatProgress";
 import { chatCopy } from "./chat-copy";
 import { MessageItem, type RenderSubagents, SubagentMessage } from "./MessageItem";
 import { MetaGroup } from "./MetaGroup";
 import { PermissionCard } from "./PermissionCard";
-import { TodoStrip } from "./TodoStrip";
 import { type ChatReadingPosition, useChatReading } from "./use-chat-reading";
 import "./chat.css";
 
@@ -133,6 +133,7 @@ function Conversation({
 
 	return (
 		<div className="lan-chat">
+			<ChatProgress sessionId={sessionId} todos={transcript.todos} active={transcript.agentActive} />
 			<div
 				className="chat-scroll"
 				ref={reading.scrollRef}
@@ -147,11 +148,6 @@ function Conversation({
 				<div ref={reading.contentRef} className="chat-content">
 					{truncated && <div className="truncated-note">{t("chat.truncated")}</div>}
 					{rows.length === 0 && !transcript.agentActive && <div className="empty">{t("chat.empty")}</div>}
-					{transcript.todos.length > 0 && (
-						<div data-chat-anchor="todos">
-							<TodoStrip todos={transcript.todos} />
-						</div>
-					)}
 					{rows.map((row, i) => {
 						if (row.kind === "turnDiff") return null;
 						return (

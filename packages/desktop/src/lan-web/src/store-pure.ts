@@ -1,6 +1,7 @@
 import {
 	emptyTranscript,
 	type LanSessionBrief,
+	type LanSessionGoal,
 	type LanSessionView,
 	type LanSnapshot,
 	type LanSseFrame,
@@ -28,6 +29,8 @@ export interface LanAppState {
 	remoteControl: boolean;
 	list: LanSessionBrief[];
 	views: Record<string, LanSessionView>;
+	viewSeq: Record<string, number>;
+	historyGoals: Record<string, LanSessionGoal | null>;
 	transcripts: Record<string, SessionTranscriptState>;
 	/** 每会话消息是否被尾部 cap 截断（snapshot truncated）。 */
 	truncated: Record<string, boolean>;
@@ -48,6 +51,8 @@ export const initialLanState: LanAppState = {
 	remoteControl: false,
 	list: [],
 	views: {},
+	viewSeq: {},
+	historyGoals: {},
 	transcripts: {},
 	truncated: {},
 	pendingPerms: {},
@@ -63,6 +68,7 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	for (const view of snap.views) views[view.sessionId] = view;
 	const transcripts: Record<string, SessionTranscriptState> = {};
 	const truncated: Record<string, boolean> = {};
+	const historyGoals: LanAppState["historyGoals"] = {};
 	for (const entry of snap.transcripts) {
 		transcripts[entry.sessionId] = entry.state;
 		truncated[entry.sessionId] = entry.truncated;
@@ -72,6 +78,9 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	if (selected && !transcripts[selected] && state.transcripts[selected] && !state.views[selected]) {
 		transcripts[selected] = state.transcripts[selected];
 		truncated[selected] = state.truncated[selected] ?? false;
+		if (!views[selected] && Object.hasOwn(state.historyGoals, selected)) {
+			historyGoals[selected] = state.historyGoals[selected] ?? null;
+		}
 	}
 	// 未决权限种子（perm 帧的补充；快照权威 → 整体重置）
 	const pendingPerms: Record<string, PermissionRequest[]> = {};
@@ -83,6 +92,8 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	return {
 		list: snap.list,
 		views,
+		viewSeq: {},
+		historyGoals,
 		transcripts,
 		truncated,
 		pendingPerms,
@@ -106,12 +117,24 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 			return frame.data.seq > state.snapshotSeq ? { remoteControl: frame.data.remoteControl } : {};
 		case "list":
 			return frame.data.seq > state.snapshotSeq ? { list: frame.data.list } : {};
-		case "view":
-			// view 帧 = 服务端派生视图快照（六状态字段都从服务端投影派生，客户端 transcript 即权威态，
-			// 无需回写状态位——投影与服务端 reducer 同源，双写只会制造第二事实源）
-			return frame.data.seq > state.snapshotSeq
-				? { views: { ...state.views, [frame.data.sessionId]: frame.data.view } }
-				: {};
+		case "view": {
+			const { sessionId, view, seq, unloaded } = frame.data;
+			if (seq <= Math.max(state.snapshotSeq, state.viewSeq[sessionId] ?? 0)) return {};
+			const viewSeq = { ...state.viewSeq, [sessionId]: seq };
+			if (unloaded) {
+				const { [sessionId]: _old, ...views } = state.views;
+				// Keep the displayed history; reopening must fetch a new live transcript baseline.
+				return { views, viewSeq, historyGoals: { ...state.historyGoals, [sessionId]: view.goal ?? null } };
+			}
+			// View state (including Goal) is authoritative for a loaded conversation. Never write it
+			// back to the transcript reducer or fall back to an older, unloaded history projection.
+			const { [sessionId]: _old, ...historyGoals } = state.historyGoals;
+			return {
+				views: { ...state.views, [sessionId]: view },
+				viewSeq,
+				historyGoals,
+			};
+		}
 		case "event": {
 			const { sessionId, event, seq } = frame.data;
 			// 快照去重边界：效果已含在快照种子内
@@ -146,9 +169,14 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 
 /** 单会话 transcript 按需种子（历史会话点开时拉取；已有种子不覆盖）。 */
 export function seedTranscript(state: LanAppState, entry: LanTranscriptHistory): Partial<LanAppState> {
-	if (state.transcripts[entry.sessionId]) return {};
 	const view = state.views[entry.sessionId];
+	const history =
+		!view && entry.goal !== undefined
+			? { historyGoals: { ...state.historyGoals, [entry.sessionId]: entry.goal } }
+			: {};
+	if (state.transcripts[entry.sessionId]) return history;
 	return {
+		...history,
 		transcripts: {
 			...state.transcripts,
 			[entry.sessionId]: {

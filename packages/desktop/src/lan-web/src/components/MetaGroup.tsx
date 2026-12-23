@@ -1,64 +1,56 @@
-import {
-	categoryOf,
-	dotsFromItems,
-	type MetaItem,
-	type SummarySegment,
-	summarizeCategories,
-} from "@percho/shared";
+import { dotsFromItems, type MetaItem, summarizeCategories, type UIToolCall } from "@percho/shared";
 import { useEffect, useId, useState } from "react";
 import { ThinkingOrb } from "thinking-orbs";
-import { t } from "../i18n";
-import { chatCopy } from "./chat-copy";
+import {
+	activityStatus,
+	contributesActivity,
+	nestedToolActivity,
+	STATUS,
+	translateActivityStatus,
+} from "../../../chat-presentation/activity-status";
+import { summaryLabel, toolNameKey } from "../../../chat-presentation/labels";
+import { tChat } from "./chat-copy";
 import { ToolCard } from "./ToolCard";
 import { useShownWorking } from "./use-shown-working";
 
-function summaryLabel(seg: SummarySegment): string {
-	switch (seg.category) {
-		case "read":
-			return t("meta.read", { n: seg.count });
-		case "edit":
-			return t("meta.edit", { n: seg.count });
-		case "explore":
-			return t("meta.explore", { n: seg.count });
-		case "search":
-			return t("meta.search", { n: seg.count });
-		case "bash":
-			return t("meta.bash", { n: seg.count });
-		case "mcp":
-			return `${seg.server ?? seg.name} ×${seg.count}`;
-		case "subagent":
-			return t("meta.subagents", { n: seg.count });
-		default:
-			return `${seg.name} ×${seg.count}`;
-	}
+function toolActivity(name: string, tool?: UIToolCall, nested?: MetaItem["nestedActivities"]): string {
+	const child = nestedToolActivity(tool, nested);
+	const finished = tool?.state === "done" || tool?.state === "error";
+	const status = child
+		? activityStatus(child.name, child.args, Boolean(child.scheduleStatus), child.scheduleStatus)
+		: activityStatus(name, tool?.id ? tool.args : undefined, finished, tool?.scheduleStatus);
+	// An unrecognized extension name is useful in details, not as a live status.
+	return translateActivityStatus(
+		!status || (status.kind === "legacy" && !toolNameKey(status.name)) ? STATUS.working : status,
+		tChat,
+	);
 }
 
-function toolActivity(name: string): string {
-	const category = categoryOf(name);
-	if (category === "read" || category === "explore" || category === "search" || name === "find")
-		return chatCopy.inspect;
-	if (category === "edit") return chatCopy.edit;
-	if (category === "bash" || name === "codemode") return chatCopy.command;
-	if (name === "webfetch" || name === "web_search") return chatCopy.web;
-	if (name === "subagent") return chatCopy.subagent;
-	return t("meta.working");
-}
-
-/** Only use the sanitized event kind and known tool names, never inspect activity text or args. */
+/** Classify only projected tool fields, never thinking, streaming argument previews or tool output. */
 function activityLabel(items: MetaItem[], subagentActive: boolean): string {
 	for (let i = items.length - 1; i >= 0; i--) {
 		const item = items[i];
 		if (!item) continue;
-		// An execution start can arrive without a matching streaming toolcall_start.
-		const running = item.tools.findLast((tool) => tool.state === "running");
-		if (running) return toolActivity(running.name);
-		const latest = item.activity?.at(-1);
-		if (latest) {
-			if (latest.kind === "tool") return toolActivity(latest.name);
-			return subagentActive ? chatCopy.subagent : chatCopy.thinking;
+		// A projected running tool doesn't require a streaming preview to be shown.
+		const running = item.tools.findLast(
+			(tool) => tool.state === "running" && !tool.activityRootId && contributesActivity(tool.name),
+		);
+		if (running) return toolActivity(running.name, running, item.nestedActivities);
+		const latest = item.activity?.findLast(
+			(entry) => entry.kind === "thinking" || contributesActivity(entry.name),
+		);
+		if (latest?.kind === "tool") {
+			const tool = item.tools.findLast(
+				(candidate) =>
+					!candidate.activityRootId &&
+					candidate.name === latest.name &&
+					(candidate.blockIndex === undefined || latest.id === `c${candidate.blockIndex}`),
+			);
+			return toolActivity(latest.name, tool, item.nestedActivities);
 		}
+		if (latest) return translateActivityStatus(subagentActive ? STATUS.subagent : STATUS.thinking, tChat);
 	}
-	return subagentActive ? chatCopy.subagent : t("meta.working");
+	return translateActivityStatus(subagentActive ? STATUS.subagent : STATUS.working, tChat);
 }
 
 function WorkingAvatar({ isDark }: { isDark: boolean }) {
@@ -104,7 +96,9 @@ export function MetaGroup({
 	const open = expanded && hasDetails;
 	const label = shownWorking
 		? activityLabel(items, subagentActive)
-		: summarizeCategories(items, subagentCount).map(summaryLabel).join(" · ") || t("meta.worked");
+		: summarizeCategories(items, subagentCount)
+				.map((segment) => summaryLabel(tChat, segment))
+				.join(" · ") || tChat("message.worked");
 
 	return (
 		<div className="lan-meta">
@@ -140,7 +134,7 @@ export function MetaGroup({
 							<div key={item.sourceId ?? item.tools[0]?.key ?? i}>
 								{item.thinking && (
 									<details className="meta-thinking">
-										<summary>{t("meta.thinking")}</summary>
+										<summary>{tChat("message.thinking")}</summary>
 										<div className="meta-thinking-body">{item.thinking}</div>
 									</details>
 								)}

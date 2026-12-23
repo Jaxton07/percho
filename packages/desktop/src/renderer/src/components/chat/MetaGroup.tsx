@@ -1,6 +1,7 @@
 import { dotsFromItems, type MetaDot, type MetaItem, summarizeCategories } from "@percho/shared";
 import { Fragment, memo, useMemo } from "react";
 import { ThinkingOrb } from "thinking-orbs";
+import { summaryLabel } from "../../../../chat-presentation/labels";
 import { useT } from "../../i18n";
 import { thinkingViewKey } from "../../lib/session-view-keys";
 import { ExpandArrowIcon } from "../icons";
@@ -10,7 +11,6 @@ import { ActivityStatusRow } from "./ActivityStatusRow";
 import { AskUserReceiptView } from "./AskUserReceiptView";
 import { ChartCard } from "./chart/ChartCard";
 import { ErrorCard } from "./ErrorCard";
-import { summaryLabel } from "./meta-summary-label";
 import { ToolCallCard } from "./ToolCallCard";
 import { type ActiveSubagent, useActivityStatus } from "./use-activity-status";
 import { useShownWorking } from "./use-shown-working";

@@ -1,4 +1,6 @@
 import type { UIToolCall } from "@percho/shared";
+import { toolCardLabel } from "../../../chat-presentation/labels";
+import { tChat } from "./chat-copy";
 import { ChevronRightIcon } from "./icons";
 
 /** 与桌面端 ToolCallCard.summarizeArgs 同逻辑：优先 command/filePath/url 字段，容忍流式不完整 JSON */
@@ -22,8 +24,6 @@ export function summarizeArgs(args: string): string {
 	return trimmed.length < args.length ? `${trimmed}…` : trimmed;
 }
 
-const displayName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
-
 /** 工具调用卡（桌面 ToolCallCard 的纯 CSS 移植版）：默认折叠，折叠态 = 名 + 参数摘要单行截断 */
 export function ToolCard({ tool }: { tool: UIToolCall }) {
 	const summary = summarizeArgs(tool.args);
@@ -35,7 +35,7 @@ export function ToolCard({ tool }: { tool: UIToolCall }) {
 						className={`tool-state-dot${tool.state === "running" ? " running" : tool.state === "error" ? " error" : ""}`}
 					/>
 					<span className={`tool-name${tool.state === "running" ? " running" : ""}`}>
-						{displayName(tool.name)}
+						{toolCardLabel(tool, tChat)}
 					</span>
 					{summary && <span className="tool-args-summary">{summary}</span>}
 					<ChevronRightIcon size={12} className="tool-arrow" />

@@ -1,4 +1,7 @@
 .lan-chat {
+	--lan-chat-tail-space: calc(10px + var(--lan-dock-height, 0px));
+	--lan-latest-bottom-gap: 22px;
+	--lan-latest-height: 44px;
 	position: relative;
 	display: flex;
 	flex: 1;
@@ -13,6 +16,7 @@
 	overflow-x: clip;
 	overscroll-behavior-y: contain;
 	scrollbar-gutter: stable both-edges;
+	scroll-padding-block: var(--lan-progress-clearance, 0px) var(--lan-chat-tail-space);
 }
 
 .lan-chat .chat-content {
@@ -20,6 +24,7 @@
 	max-width: 760px;
 	margin-inline: auto;
 	padding-inline: var(--lan-gutter, 18px);
+	padding-block: calc(14px + var(--lan-progress-clearance, 0px)) var(--lan-chat-tail-space);
 	overflow-wrap: anywhere;
 }
 
@@ -89,10 +94,10 @@
 
 .lan-chat-latest {
 	position: absolute;
-	inset: auto auto 22px 50%;
+	inset: auto auto calc(var(--lan-latest-bottom-gap) + var(--lan-dock-height, 0px)) 50%;
 	transform: translateX(-50%);
 	z-index: 1;
-	min-height: 44px;
+	min-height: var(--lan-latest-height);
 	padding-inline: 16px;
 	color: var(--ink);
 	background: var(--surface);

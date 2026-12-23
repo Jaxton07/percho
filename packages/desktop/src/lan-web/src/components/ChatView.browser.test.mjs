@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +48,8 @@ it.runIf(Boolean(chrome))(
 		let cdp;
 		let server;
 		try {
+			await mkdir(profile);
+			expect(await realpath(profile)).toBe(profile);
 			let history = Array.from({ length: 32 }, (_, i) =>
 				message(
 					i === 19
@@ -57,6 +59,7 @@ it.runIf(Boolean(chrome))(
 				),
 			);
 			let listener;
+			let goal = null;
 			const backend = {
 				querySessionCatalog: async () => ({
 					sessions: [session],
@@ -70,6 +73,21 @@ it.runIf(Boolean(chrome))(
 				getSessionMessages: async () => history,
 				peekSessionMessages: async () => history,
 				getTodos: async () => [],
+				readLanSessionGoal: () => ({ goal, canControl: true }),
+				checkSessionWritable: () => "ok",
+				async setLanSessionGoal(meta, body, assertAllowed) {
+					assertAllowed();
+					expect(meta.sessionId).toBe(session.sessionId);
+					expect(body.goalId).toBe(goal.id);
+					await new Promise((resolve) => setTimeout(resolve, 250));
+					assertAllowed();
+					goal = {
+						...goal,
+						status: body.action === "pause" ? "paused" : "active",
+						runningSince: body.action === "pause" ? undefined : Date.now(),
+					};
+					listener(session.sessionId, { type: "goal_update", goal });
+				},
 				getStats: async () => ({ inputTokens: 0, outputTokens: 0, cost: 0 }),
 				listActiveSessionRuntime: () => [],
 				getPendingPermissionRequests: () => [],
@@ -103,6 +121,7 @@ it.runIf(Boolean(chrome))(
 				chrome,
 				[
 					"--headless=new",
+					"--enable-automation",
 					"--no-first-run",
 					"--disable-background-networking",
 					"--remote-debugging-port=0",
@@ -116,6 +135,9 @@ it.runIf(Boolean(chrome))(
 			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
 			const debuggerPort = Number((await portFile()).split("\n")[0]);
 			cdp = await connect(debuggerPort, { timeoutMs: 4000 });
+			expect((await cdp.send("Browser.getBrowserCommandLine")).arguments).toContain(
+				`--user-data-dir=${profile}`,
+			);
 			await cdp.send("Page.enable");
 			await cdp.send("Runtime.enable");
 			const exceptions = [];
@@ -258,8 +280,44 @@ it.runIf(Boolean(chrome))(
 				result: { content: [] },
 				isError: false,
 			});
+			const command = {
+				type: "toolCall",
+				id: "test-fixture",
+				name: "bash",
+				arguments: { command: "npm test" },
+			};
+			emit({
+				type: "message_update",
+				message: assistant,
+				assistantMessageEvent: {
+					type: "toolcall_start",
+					contentIndex: 2,
+					partial: { content: [{ type: "thinking" }, call, command] },
+				},
+			});
+			emit({
+				type: "message_update",
+				message: assistant,
+				assistantMessageEvent: { type: "toolcall_end", contentIndex: 2, toolCall: command },
+			});
+			emit({
+				type: "tool_execution_start",
+				toolName: "bash",
+				toolCallId: "test-fixture",
+				args: command.arguments,
+			});
+			await poll(`document.querySelector('.lan-meta-label')?.textContent`).toBe("正在运行项目测试");
+			emit({
+				type: "tool_execution_end",
+				toolName: "bash",
+				toolCallId: "test-fixture",
+				result: { content: [] },
+				isError: false,
+			});
 			emit({ type: "agent_end", messages: [] });
-			await poll(`document.querySelector('.lan-meta-label')?.textContent`).toBe("读取 1 个文件");
+			await poll(`document.querySelector('.lan-meta-label')?.textContent`).toBe(
+				"读取 1 个文件 · 执行 1 条命令",
+			);
 			expect(await cdp.eval(`document.querySelector('.lan-meta-avatar canvas')`)).toBeNull();
 			expect((await cdp.eval(positions)).every((n, i) => Math.abs(n - before[i]) <= 1)).toBe(true);
 
@@ -306,6 +364,112 @@ it.runIf(Boolean(chrome))(
 			emit({ type: "message_start", message: { role: "user", content: "Following again", timestamp: 202 } });
 			await poll(`document.body.textContent.includes('Following again')`).toBe(true);
 			await poll(bottom).toBeLessThanOrEqual(2);
+
+			const todos = Array.from({ length: 18 }, (_, i) => ({
+				content: `Fixture task ${i + 1}`,
+				status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending",
+			}));
+			const publishTodos = (list) =>
+				emit({
+					type: "tool_execution_end",
+					toolName: "todo",
+					toolCallId: "todo-fixture",
+					result: { content: [], details: { todos: list } },
+					isError: false,
+				});
+			publishTodos(todos);
+			const todo = `Array.from(document.querySelectorAll('button[aria-expanded]')).find(button => button.textContent.includes('任务清单'))`;
+			await poll(`(${todo})?.textContent`).toMatch(/1\s*\/\s*18/);
+			const point = await cdp.eval(
+				`(() => { const r = (${todo}).getBoundingClientRect(); return {x: r.x + r.width/2, y: r.y + r.height/2}; })()`,
+			);
+			const chatPosition = await cdp.eval(`${scroll}.scrollTop`);
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+			await poll(`(${todo})?.getAttribute('aria-expanded')`).toBe("true");
+			const taskList = `document.getElementById((${todo}).getAttribute('aria-controls')).querySelector('ul')`;
+			await poll(`${taskList}.scrollHeight > ${taskList}.clientHeight && ${taskList}.clientHeight > 0`).toBe(
+				true,
+			);
+			const listPoint = await cdp.eval(
+				`(() => { const r = ${taskList}.getBoundingClientRect(); return {x: r.x + r.width/2, y: r.y + r.height/2}; })()`,
+			);
+			await cdp.send("Input.dispatchMouseEvent", {
+				type: "mouseWheel",
+				...listPoint,
+				deltaX: 0,
+				deltaY: 400,
+			});
+			await poll(`${taskList}.scrollTop`).toBeGreaterThan(0);
+			expect(await cdp.eval(`${scroll}.scrollTop`)).toBeCloseTo(chatPosition, 0);
+			publishTodos(todos.map((todo, i) => (i === 1 ? { ...todo, status: "completed" } : todo)));
+			await poll(`(${todo})?.textContent`).toMatch(/2\s*\/\s*18/);
+			expect(await cdp.eval(`(${todo}).getAttribute('aria-expanded')`)).toBe("true");
+
+			goal = {
+				id: "fixture-goal",
+				text: "Validate mobile reading",
+				status: "active",
+				phase: "working",
+				elapsedMs: 32_000,
+				runningSince: Date.now(),
+			};
+			emit({ type: "goal_update", goal });
+			const goalToggle = `document.querySelector('button[aria-label="展开目标"]')`;
+			const pause = `document.querySelector('button[aria-label="暂停目标"]')`;
+			const resume = `document.querySelector('button[aria-label="继续目标"]')`;
+			const tap = async (element) => {
+				const point = await cdp.eval(
+					`(() => {const r = ${element}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };})()`,
+				);
+				await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+				await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+			};
+			await poll(`Boolean(${goalToggle})`).toBe(true);
+			expect(await cdp.eval(`Boolean(${pause})`)).toBe(false);
+			await tap(goalToggle);
+			await poll(`document.querySelector('section[aria-label="会话目标"] p')?.textContent`).toBe(
+				"Validate mobile reading",
+			);
+			expect(
+				await cdp.eval(
+					`(${todo}).getBoundingClientRect().top > document.querySelector('section[aria-label="会话目标"]').getBoundingClientRect().bottom`,
+				),
+			).toBe(true);
+			await config.save({ remoteControl: true });
+			await poll(`Boolean(${pause})`).toBe(true);
+			await tap(pause);
+			await poll(`(${pause})?.disabled`).toBe(true);
+			await poll(`Boolean(${resume} && !${resume}.disabled)`).toBe(true);
+			const time = `document.querySelector('section[aria-label="会话目标"] time').dateTime`;
+			const pausedTime = await cdp.eval(time);
+			await new Promise((resolve) => setTimeout(resolve, 1050));
+			expect(await cdp.eval(time)).toBe(pausedTime);
+			await tap(resume);
+			await poll(`Boolean(${pause} && !${pause}.disabled)`).toBe(true);
+			await poll(time).not.toBe(pausedTime);
+			await cdp.send("Emulation.setDeviceMetricsOverride", {
+				width: 320,
+				height: 400,
+				deviceScaleFactor: 1,
+				mobile: false,
+			});
+			await cdp.send("Input.dispatchMouseEvent", {
+				type: "mouseWheel",
+				x: 24,
+				y: 230,
+				deltaX: 0,
+				deltaY: -240,
+			});
+			await poll(`(() => {
+				const latest = document.querySelector('.lan-chat-latest');
+				if (!latest) return false;
+				const { x, y, width, height } = latest.getBoundingClientRect();
+				return latest.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+			})()`).toBe(true);
+			goal = { ...goal, status: "completed", runningSince: undefined };
+			emit({ type: "goal_update", goal });
+			await poll(`document.querySelector('section[aria-label="会话目标"]') === null`).toBe(true);
 			await cdp.send("Emulation.setDeviceMetricsOverride", {
 				width: 1024,
 				height: 768,

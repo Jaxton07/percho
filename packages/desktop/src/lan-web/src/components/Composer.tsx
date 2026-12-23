@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
 	EMPTY_DRAFT,
 	finishDraftSubmission,
@@ -9,6 +9,7 @@ import {
 import { t } from "../i18n";
 import { useLanStore } from "../store";
 import { ArrowUpIcon, StopIcon } from "./icons";
+import { useComposerInputSize } from "./use-composer-input-size";
 
 function sendError(error: string) {
 	switch (error) {
@@ -42,18 +43,11 @@ export function Composer({ sessionId }: { sessionId: string }) {
 		access === "read-only";
 	const canContinue = access === "continue" && !hasView;
 	const placeholder = t(canContinue ? "composer.continue" : "composer.placeholder");
-	const area = useRef<HTMLTextAreaElement>(null);
+	const area = useComposerInputSize();
 	const checking = useRef(false);
 	const [abortError, setAbortError] = useState(false);
 	const stopping = useRef(false);
 	const pending = draft.submission?.phase === "sending" || draft.submission?.phase === "unknown";
-
-	useLayoutEffect(() => {
-		const node = area.current;
-		if (!node) return;
-		node.style.height = "auto";
-		node.style.height = `${Math.min(node.scrollHeight, 96)}px`;
-	});
 
 	const send = async () => {
 		if (!connected || readOnly || (!hasView && !canContinue)) return;

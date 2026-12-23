@@ -79,6 +79,46 @@ function deltaFrame(sessionId: string, delta: string, seq: number): LanSseFrame 
 }
 
 describe("lan-web store pure functions", () => {
+	it("keeps the latest per-session Goal when an older view arrives", () => {
+		let state = { ...initialLanState, ...seedSessions(initialLanState, snapshot()) };
+		const goal = { id: "active-goal", status: "paused" as const, elapsedMs: 750, canControl: true };
+		const view = (seq: number, value: typeof goal | null): LanSseFrame => ({
+			event: "view",
+			data: { sessionId: "s1", view: { ...baseView, goal: value }, seq },
+		});
+		state = { ...state, ...applyFrame(state, view(12, goal)) };
+		state = { ...state, ...applyFrame(state, view(11, null)) };
+		expect(state.views.s1?.goal).toEqual(goal);
+		state = { ...state, ...applyFrame(state, view(13, null)) };
+		expect(state.views.s1?.goal).toBeNull();
+	});
+
+	it("preserves a read-only Goal on unload without retaining the live baseline", () => {
+		const state = { ...initialLanState, ...seedSessions(initialLanState, snapshot()) };
+		const goal = { id: "held-goal", status: "paused" as const, elapsedMs: 900, canControl: false };
+		const next = {
+			...state,
+			...applyFrame(state, {
+				event: "view",
+				data: { sessionId: "s1", view: { ...baseView, goal }, seq: 11, unloaded: true },
+			}),
+		};
+		expect(next.views.s1).toBeUndefined();
+		expect(next.transcripts.s1).toBe(state.transcripts.s1);
+		expect(next.historyGoals.s1).toEqual(goal);
+	});
+
+	it("refreshes a history Goal without replacing messages or reviving it after a live view arrives", () => {
+		const goal = { id: "history-goal", status: "paused" as const, elapsedMs: 1_000, canControl: false };
+		const entry = { sessionId: "s1", messages: [], truncated: false, goal };
+		const state = { ...initialLanState, ...seedTranscript(initialLanState, entry) };
+		expect(state.historyGoals.s1).toEqual(goal);
+		const refreshed = { ...state, ...seedTranscript(state, { ...entry, goal: null }) };
+		expect(refreshed.historyGoals.s1).toBeNull();
+		expect(refreshed.transcripts.s1).toBe(state.transcripts.s1);
+		const live = { ...refreshed, ...seedSessions(refreshed, snapshot()) };
+		expect(seedTranscript(live, entry)).toEqual({});
+	});
 	it("snapshot seeds transcripts via messagesToUIMessages", () => {
 		const next = seedSessions(initialLanState, snapshot());
 		expect(next.transcripts?.s1?.messages).toHaveLength(2);

@@ -1,0 +1,271 @@
+/* Floating progress stays inside the chat viewport, not in the message flow. */
+.lan-chat:has(> .lan-progress-stack) {
+	--lan-progress-row: 44px;
+	--lan-progress-gap: 8px;
+	--lan-progress-clearance: calc(var(--lan-progress-row) + var(--lan-progress-gap));
+	--lan-progress-ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+.lan-chat:has(> .lan-progress-stack > :nth-child(2)) {
+	--lan-progress-clearance: calc(2 * (var(--lan-progress-row) + var(--lan-progress-gap)));
+}
+.lan-chat:has(> .lan-chat-latest) {
+	--lan-progress-latest-space: calc(var(--lan-latest-bottom-gap) + var(--lan-latest-height) + 4px);
+}
+.lan-progress-stack {
+	position: absolute;
+	inset: 0 0 auto;
+	z-index: 2;
+	width: min(100%, 760px);
+	max-height: max(0px, calc(100% - var(--lan-dock-height, 0px) - var(--lan-progress-latest-space, 0px)));
+	box-sizing: border-box;
+	margin-inline: auto;
+	padding: 0 var(--lan-gutter, 18px) 12px;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: var(--lan-progress-gap);
+	container-type: inline-size;
+	overflow: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+	pointer-events: none;
+}
+.lan-progress-card {
+	flex: none;
+	overflow: hidden;
+	border-radius: 12px;
+	background: var(--surface);
+	box-shadow: var(--float-shadow);
+	pointer-events: auto;
+	transition: width 300ms var(--lan-progress-ease);
+}
+.lan-progress-head {
+	min-height: var(--lan-progress-row);
+	border: 0;
+	background: transparent;
+	font: inherit;
+	cursor: pointer;
+}
+.lan-progress-card .lan-progress-head:focus-visible {
+	outline: 2px solid var(--ink-2);
+	outline-offset: -3px;
+}
+.lan-progress-reveal {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 300ms var(--lan-progress-ease),
+		opacity 160ms ease-out;
+}
+.lan-progress-card[data-open="true"] > .lan-progress-reveal {
+	grid-template-rows: 1fr;
+	opacity: 1;
+}
+.lan-progress-clip {
+	min-height: 0;
+	overflow: hidden;
+}
+.lan-todo {
+	--lan-todo-wide: min(16rem, 100cqi);
+	width: min(11rem, 100cqi);
+}
+.lan-todo[data-open="true"],
+.lan-todo .lan-progress-reveal {
+	width: var(--lan-todo-wide);
+}
+.lan-todo-head {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	gap: 8px;
+	padding-inline: 12px;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	font-weight: 500;
+	text-align: start;
+}
+.lan-todo-dot {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--dim);
+	opacity: 0.38;
+}
+.lan-todo[data-active="true"] .lan-todo-dot {
+	animation: lan-todo-breathe 2.2s ease-in-out infinite;
+}
+.lan-todo-count {
+	color: var(--dim);
+	font-size: 0.6875rem;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.lan-todo-ring {
+	flex: none;
+	margin-inline-start: auto;
+	transform: rotate(-90deg);
+}
+.lan-todo-track {
+	stroke: var(--hairline-strong);
+}
+.lan-todo-done {
+	stroke: var(--ok);
+	transition: stroke-dashoffset 500ms ease-out;
+}
+.lan-todo-caret {
+	flex: none;
+	color: var(--dim);
+	transition: transform 180ms ease-out;
+}
+.lan-todo[data-open="true"] .lan-todo-caret {
+	transform: rotate(90deg);
+}
+.lan-todo-list {
+	max-height: min(18rem, 34dvh);
+	margin: 0;
+	padding: 4px 6px 6px;
+	list-style: none;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+.lan-todo-list:focus-visible {
+	outline: 2px solid var(--ink-2);
+	outline-offset: -2px;
+}
+.lan-todo-list li {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 4px 8px;
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+	color: var(--ink-2);
+	overflow-wrap: anywhere;
+}
+.lan-todo-list li > svg {
+	flex: none;
+	margin-block-start: 3px;
+	color: var(--dim);
+}
+.lan-todo-list li[data-status="completed"] {
+	color: var(--dim);
+	text-decoration: line-through;
+}
+.lan-todo-list li[data-status="completed"] > svg {
+	color: var(--ok);
+}
+.lan-todo-list li[data-status="in_progress"] {
+	color: var(--ink);
+	font-weight: 500;
+}
+.lan-todo[data-active="true"] .lan-todo-spinner {
+	animation: lan-todo-spin 1s linear infinite;
+	color: var(--ink-2);
+}
+.lan-goal {
+	--lan-goal-wide: min(20rem, 100cqi);
+	width: min(15rem, 100cqi);
+}
+.lan-goal[data-open="true"],
+.lan-goal .lan-progress-reveal {
+	width: var(--lan-goal-wide);
+}
+.lan-goal-header {
+	display: flex;
+	align-items: center;
+}
+.lan-goal-trigger {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	min-width: 0;
+	gap: 8px;
+	padding-inline: 12px 3px;
+	color: var(--ink);
+	font-size: 0.8125rem;
+	font-weight: 500;
+	text-align: start;
+}
+.lan-goal-target {
+	flex: none;
+	color: var(--goal-active);
+}
+.lan-goal-status {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.lan-goal-time {
+	color: var(--ink-2);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.lan-goal:not([data-status="active"]) :is(.lan-goal-target, .lan-goal-time) {
+	color: var(--dim);
+}
+.lan-goal-control {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: var(--lan-progress-row);
+	padding: 0;
+	color: var(--ink-2);
+}
+.lan-goal-control:disabled {
+	color: var(--dim);
+	cursor: default;
+}
+.lan-goal-text,
+.lan-goal-notice {
+	max-height: min(8rem, 24dvh);
+	margin: 0;
+	padding: 6px 12px 10px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	color: var(--ink-2);
+	font-size: 0.8125rem;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.lan-goal-notice {
+	color: var(--danger);
+}
+.lan-progress-sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+@keyframes lan-todo-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+@keyframes lan-todo-breathe {
+	0%,
+	100% {
+		transform: scale(1);
+		opacity: 1;
+	}
+	50% {
+		transform: scale(0.74);
+		opacity: 0.45;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.lan-progress-card,
+	.lan-progress-reveal,
+	.lan-todo-done,
+	.lan-todo-caret {
+		transition: none;
+	}
+	.lan-todo[data-active="true"] :is(.lan-todo-dot, .lan-todo-spinner) {
+		animation: none;
+	}
+}

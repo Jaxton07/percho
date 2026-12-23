@@ -199,8 +199,13 @@ export function readSessionMessagesFromContent(content: string): SessionMessage[
 	return toBranchSessionMessages(readSessionBranchFromContent(content));
 }
 
-export function readSessionBranchFromContent(content: string): SessionEntry[] {
+export function readSessionBranchFromContent(content: string, expectedSessionId?: string): SessionEntry[] {
 	const entries = parseSessionEntries(content);
+	if (
+		expectedSessionId !== undefined &&
+		(entries[0]?.type !== "session" || entries[0].id !== expectedSessionId)
+	)
+		throw new Error("Session source identity changed");
 	// 当前分支：从最后一条 entry（leaf）沿 parentId 回溯
 	const byId = new Map<string, (typeof entries)[number]>();
 	for (const entry of entries) {

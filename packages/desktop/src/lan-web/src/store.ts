@@ -1,4 +1,4 @@
-import type { LanSseFrame, LanSubmissionReceipt, LanTranscriptHistory } from "@percho/shared";
+import type { LanGoalBody, LanSseFrame, LanSubmissionReceipt, LanTranscriptHistory } from "@percho/shared";
 import { create } from "zustand";
 import { clearLanDrafts } from "./drafts";
 import { applyFrame, initialLanState, type LanAppState, seedSessions, seedTranscript } from "./store-pure";
@@ -9,6 +9,9 @@ const TOKEN_KEY = "percho-lan-token";
 const SELECTION_KEY = "percho-lan-selection";
 
 type HistoryStatus = "loading" | "missing" | "unavailable";
+type ProgressPanel = "todo" | "goal";
+type GoalWrite = LanGoalBody &
+	({ state: "sending" | "failed" | "unknown" } | { state: "refreshing"; uncertain: boolean });
 let selectionVersion = 0;
 let connectionVersion = 0;
 const historyRequests = new Map<string, Promise<boolean>>();
@@ -21,6 +24,11 @@ interface LanStore extends LanAppState {
 	/** 历史会话按需拉 transcript（无种子时由 ChatView 触发）。 */
 	historyStatus: Record<string, HistoryStatus>;
 	historyAccess: Record<string, "read-only" | "continue" | "view-only">;
+	progressOpen: Record<string, Partial<Record<ProgressPanel, boolean>>>;
+	toggleProgress: (sessionId: string, panel: ProgressPanel) => void;
+	goalWrites: Record<string, GoalWrite>;
+	serverClockOffset: number;
+	changeGoal: (sessionId: string, body: LanGoalBody) => Promise<void>;
 	loadTranscript: (sessionId: string) => Promise<boolean>;
 	sendPrompt: (
 		sessionId: string,
@@ -43,6 +51,14 @@ export const useLanStore = create<LanStore>((set) => ({
 	token: new URLSearchParams(location.search).get("t") ?? localStorage.getItem(TOKEN_KEY) ?? "",
 	historyStatus: {},
 	historyAccess: {},
+	progressOpen: {},
+	goalWrites: {},
+	serverClockOffset: 0,
+	changeGoal,
+	toggleProgress: (id, panel) =>
+		set(({ progressOpen }) => ({
+			progressOpen: { ...progressOpen, [id]: { ...progressOpen[id], [panel]: !progressOpen[id]?.[panel] } },
+		})),
 	logout: () => {
 		disconnect();
 		selectionVersion++;
@@ -50,7 +66,15 @@ export const useLanStore = create<LanStore>((set) => ({
 		sessionStorage.removeItem(SELECTION_KEY);
 		clearLanDrafts();
 		historyRequests.clear();
-		set({ ...initialLanState, historyStatus: {}, historyAccess: {}, authFailed: true });
+		set({
+			...initialLanState,
+			historyStatus: {},
+			historyAccess: {},
+			progressOpen: {},
+			goalWrites: {},
+			serverClockOffset: 0,
+			authFailed: true,
+		});
 	},
 	setToken: (token) => {
 		localStorage.setItem(TOKEN_KEY, token);
@@ -90,7 +114,9 @@ export const useLanStore = create<LanStore>((set) => ({
 					return false;
 				}
 				if (!res.ok) {
-					status(res.status === 404 || res.status === 403 ? "missing" : "unavailable");
+					const missing = res.status === 404 || res.status === 403;
+					status(missing ? "missing" : "unavailable");
+					if (missing) set((state) => ({ historyGoals: { ...state.historyGoals, [sessionId]: null } }));
 					return false;
 				}
 				const entry = (await res.json()) as LanTranscriptHistory;
@@ -185,6 +211,44 @@ async function postApi(path: string, body: unknown): Promise<string | null> {
 	}
 }
 
+async function changeGoal(sessionId: string, body: LanGoalBody): Promise<void> {
+	const initial = useLanStore.getState();
+	const goal = initial.views[sessionId]?.goal;
+	const previous = initial.goalWrites[sessionId];
+	if (
+		initial.selected !== sessionId ||
+		initial.status !== "connected" ||
+		!initial.remoteControl ||
+		!goal?.canControl ||
+		goal.id !== body.goalId ||
+		body.action !== (goal.status === "active" ? "pause" : "resume") ||
+		previous?.state === "sending" ||
+		previous?.state === "refreshing"
+	)
+		return;
+	const sending: GoalWrite = { ...body, state: "sending" };
+	useLanStore.setState({ goalWrites: { ...initial.goalWrites, [sessionId]: sending } });
+	let result: { ok: true } | { ok: false; uncertain: boolean };
+	try {
+		const response = await request(`/api/sessions/${encodeURIComponent(sessionId)}/goal`, body);
+		result = response.ok ? { ok: true } : { ok: false, uncertain: response.status >= 500 };
+	} catch {
+		result = { ok: false, uncertain: true };
+	}
+	const current = useLanStore.getState();
+	if (current.goalWrites[sessionId] !== sending) return;
+	const next: GoalWrite =
+		!result.ok && !result.uncertain
+			? { ...body, state: "failed" }
+			: { ...body, state: "refreshing", uncertain: !result.ok };
+	useLanStore.setState({ goalWrites: { ...current.goalWrites, [sessionId]: next } });
+	if (next.state === "refreshing") {
+		// Reconcile from a snapshot started after the response, even when one is already in flight.
+		snapshotRequired = true;
+		scheduleSnapshotRefetch({ immediate: true });
+	}
+}
+
 let stream: EventSource | null = null;
 let streamOpen = false;
 let snapshotInFlight = false;
@@ -203,7 +267,7 @@ const STALE_MS = 50_000;
 let watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
 async function fetchSnapshot(): Promise<void> {
-	const token = useLanStore.getState().token;
+	const { token, goalWrites: checkingAtStart } = useLanStore.getState();
 	const generation = connectionVersion;
 	snapshotRequired = false;
 	try {
@@ -224,8 +288,27 @@ async function fetchSnapshot(): Promise<void> {
 				if (needsBaseline(next, frame)) snapshotRequired = true;
 				else next = { ...next, ...applyFrame(next, frame) };
 			}
-			return { ...next, ...(streamOpen && !snapshotRequired ? { status: "connected" as const } : {}) };
+			let goalWrites = next.goalWrites;
+			for (const [id, write] of Object.entries(checkingAtStart)) {
+				if (write.state !== "refreshing" || goalWrites[id] !== write) continue;
+				if (goalWrites === next.goalWrites) goalWrites = { ...goalWrites };
+				const goal = next.views[id]?.goal;
+				const confirmed =
+					goal?.id === write.goalId &&
+					(write.action === "pause" ? goal.status === "paused" : goal.status === "active");
+				if (write.uncertain && !confirmed && goal?.id === write.goalId)
+					goalWrites[id] = { goalId: write.goalId, action: write.action, state: "unknown" };
+				else delete goalWrites[id];
+			}
+			return {
+				...next,
+				goalWrites,
+				serverClockOffset: snap.serverTime - Date.now(),
+				...(streamOpen && !snapshotRequired ? { status: "connected" as const } : {}),
+			};
 		});
+		const current = useLanStore.getState();
+		if (current.selected && !current.views[current.selected]) void current.loadTranscript(current.selected);
 		void restoreSelection();
 	} catch {
 		if (generation === connectionVersion) {
@@ -263,11 +346,27 @@ function onFrame(frame: LanSseFrame): void {
 		scheduleSnapshotRefetch();
 		return;
 	}
-	useLanStore.setState((state) => applyFrame(state, frame));
+	const previous = useLanStore.getState();
+	const delta = applyFrame(previous, frame);
+	useLanStore.setState(delta);
+	const id = previous.selected;
+	if (!id) return;
+	const unloaded =
+		frame.event === "view" && frame.data.unloaded && frame.data.sessionId === id && delta.views;
+	const changedDirectory =
+		frame.event === "list" && delta.list && !previous.views[id] && previous.historyGoals[id];
+	// The list may be paginated. An omitted row alone cannot authorize hiding or keeping its Goal:
+	// let the single-session endpoint confirm access and supply a current historical projection.
+	if (unloaded || changedDirectory) void previous.loadTranscript(id);
 }
 
 function needsBaseline(state: LanAppState, frame: LanSseFrame) {
 	if (frame.event !== "event" && frame.event !== "view" && frame.event !== "perm") return false;
+	if (
+		frame.event === "view" &&
+		(frame.data.unloaded || frame.data.seq <= (state.viewSeq[frame.data.sessionId] ?? 0))
+	)
+		return false;
 	return frame.data.seq > state.snapshotSeq && !state.views[frame.data.sessionId];
 }
 

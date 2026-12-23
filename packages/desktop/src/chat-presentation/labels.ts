@@ -1,14 +1,54 @@
-import type { SummarySegment } from "@percho/shared";
-import type { useT } from "../../i18n";
-import { scheduleToolLabel } from "./schedule-tool-label";
-import { displayName } from "./tool-label";
+import {
+	parseMcpToolName,
+	type ScheduleToolAction,
+	type ScheduleToolStatus,
+	type SummarySegment,
+	scheduleToolAction,
+	type UIToolCall,
+} from "@percho/shared";
+import { type ChatTranslate, zhChat } from "./messages";
+
+export function toolNameKey(name: string) {
+	if (Object.hasOwn(zhChat.tool.names, name))
+		return `tool.names.${name as keyof typeof zhChat.tool.names}` as const;
+}
+
+export function displayName(name: string, t: ChatTranslate): string {
+	const mcp = parseMcpToolName(name);
+	if (mcp) return `${mcp.server} › ${mcp.tool}`;
+	const key = toolNameKey(name);
+	return key ? t(key) : name;
+}
+
+export function scheduleToolLabel(
+	t: ChatTranslate,
+	action: ScheduleToolAction | undefined,
+	running: boolean,
+	status?: ScheduleToolStatus,
+): string {
+	const key = action ?? "generic";
+	if (running) return t(`tool.schedule.running.${key}`);
+	const label = action ? t(`tool.schedule.action.${action}`) : t("tool.names.schedule");
+	return status && status !== "read" ? `${label} · ${t(`tool.schedule.result.${status}`)}` : label;
+}
+
+export function toolCardLabel(tool: UIToolCall, t: ChatTranslate): string {
+	return tool.name === "schedule"
+		? scheduleToolLabel(
+				t,
+				scheduleToolAction(tool.args),
+				tool.state === "running",
+				tool.scheduleStatus ?? (tool.state === "error" ? "error" : undefined),
+			)
+		: displayName(tool.name, t);
+}
 
 /** en 复数单位（zh 模板不含 {unit} 占位，参数传入即被忽略） */
 const pluralUnit = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 /** 汇总段文案：已知类目走 i18n 模板；**MCP 段按 server 归并**（`blender ×3`，工具名留展开明细）；
  *  other 的内置工具名走翻译，第三方工具保留原名 */
-export function summaryLabel(t: ReturnType<typeof useT>, seg: SummarySegment): string {
+export function summaryLabel(t: ChatTranslate, seg: SummarySegment): string {
 	switch (seg.category) {
 		case "read":
 			return t("message.summaryRead", { n: seg.count, unit: pluralUnit(seg.count, "file", "files") });
