@@ -379,18 +379,6 @@ describe("LanObserverServer", () => {
 					{ goalId, action },
 					{ Authorization: `Bearer ${token}` },
 				);
-			const source = app.backend.getLoadedSessions().find(({ meta }) => meta.sessionId === sessionId)?.meta;
-			if (!source) throw new Error("Expected the active Goal source");
-			const displaced = `${sessionFile}.displaced`;
-			await rename(sessionFile, displaced);
-			try {
-				await expect(
-					app.backend.setLanSessionGoal(source, { goalId, action: "pause" }, () => {}),
-				).rejects.toMatchObject({ status: 409 });
-				expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("active");
-			} finally {
-				await rename(displaced, sessionFile);
-			}
 			expect((await write("pause")).status).toBe(200);
 			expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("paused");
 			const waitingForSdk = latch();
@@ -421,19 +409,9 @@ describe("LanObserverServer", () => {
 			expect(await app.backend.closeSession(sessionId)).toEqual({ closed: true });
 			expect(await unloadedView).toContain('"status":"paused"');
 			const before = await readFile(sessionFile, "utf8");
-			const historyUrl = `${base}/api/sessions/${sessionId}/transcript?t=${token}`;
-			let history = await request(historyUrl);
-			// Unload invalidates the catalog asynchronously. Only retry its temporary read failure,
-			// never resubmit a Goal write while waiting for an authoritative view.
-			if (history.status === 503) {
-				await vi.waitFor(
-					async () => {
-						if (history.status === 503) history = await request(historyUrl);
-						expect(history.status, history.text).not.toBe(503);
-					},
-					{ timeout: 3000 },
-				);
-			}
+			// By-ID history requires a discovered source once the registry no longer has its path.
+			await app.backend.getSessionCatalog().refresh();
+			const history = await request(`${base}/api/sessions/${sessionId}/transcript?t=${token}`);
 			expect(history.status, history.text).toBe(200);
 			expect(JSON.parse(history.text).goal).toMatchObject({
 				id: goalId,
@@ -454,6 +432,21 @@ describe("LanObserverServer", () => {
 			});
 			expect((await write("pause")).status).toBe(503);
 			expect((await snapshot()).views[0].goal.status).toBe("paused");
+
+			// Displace the file only after the history checks so a concurrent catalog scan
+			// cannot index the intentional fault as missing history.
+			const source = app.backend.getLoadedSessions().find(({ meta }) => meta.sessionId === sessionId)?.meta;
+			if (!source) throw new Error("Expected the active Goal source");
+			const displaced = `${sessionFile}.displaced`;
+			await rename(sessionFile, displaced);
+			try {
+				await expect(
+					app.backend.setLanSessionGoal(source, { goalId, action: "resume" }, () => {}),
+				).rejects.toMatchObject({ status: 409 });
+				expect(app.backend.getSessionBaseline(sessionId).goal?.status).toBe("paused");
+			} finally {
+				await rename(displaced, sessionFile);
+			}
 		} finally {
 			resumeSdk.resolve();
 			release.resolve();
