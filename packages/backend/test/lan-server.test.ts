@@ -421,8 +421,20 @@ describe("LanObserverServer", () => {
 			expect(await app.backend.closeSession(sessionId)).toEqual({ closed: true });
 			expect(await unloadedView).toContain('"status":"paused"');
 			const before = await readFile(sessionFile, "utf8");
-			const history = await request(`${base}/api/sessions/${sessionId}/transcript?t=${token}`);
-			expect(history.status).toBe(200);
+			const historyUrl = `${base}/api/sessions/${sessionId}/transcript?t=${token}`;
+			let history = await request(historyUrl);
+			// Unload invalidates the catalog asynchronously. Only retry its temporary read failure,
+			// never resubmit a Goal write while waiting for an authoritative view.
+			if (history.status === 503) {
+				await vi.waitFor(
+					async () => {
+						if (history.status === 503) history = await request(historyUrl);
+						expect(history.status, history.text).not.toBe(503);
+					},
+					{ timeout: 3000 },
+				);
+			}
+			expect(history.status, history.text).toBe(200);
 			expect(JSON.parse(history.text).goal).toMatchObject({
 				id: goalId,
 				status: "paused",
