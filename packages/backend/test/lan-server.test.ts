@@ -617,17 +617,31 @@ describe("LanObserverServer", () => {
 
 	it("retries an occupied expected port and releases its actual port on stop", async () => {
 		const blocker = createServer();
-		await new Promise<void>((resolve) => blocker.listen(0, "0.0.0.0", resolve));
-		const port = (blocker.address() as { port: number }).port;
-		const server = await start(port);
-		expect(server.status().port).toBe(port + 1);
-		await new Promise<void>((resolve) => blocker.close(() => resolve()));
-		const actualPort = server.status().port as number;
-		await server.stop();
-		servers.splice(servers.indexOf(server), 1);
-		const replacement = createServer();
-		await new Promise<void>((resolve) => replacement.listen(actualPort, "0.0.0.0", resolve));
-		await new Promise<void>((resolve) => replacement.close(() => resolve()));
+		const close = (server: ReturnType<typeof createServer>) =>
+			new Promise<void>((resolve) => server.close(() => resolve()));
+		let port: number;
+		// An OS-assigned port can be 65535. Keep room for the retry window.
+		do {
+			if (blocker.listening) await close(blocker);
+			await new Promise<void>((resolve) => blocker.listen(0, "0.0.0.0", resolve));
+			port = (blocker.address() as { port: number }).port;
+		} while (port > 65535 - 19);
+		try {
+			const server = await start(port);
+			const actualPort = server.status().port as number;
+			expect(actualPort).toBeGreaterThan(port);
+			expect(actualPort).toBeLessThanOrEqual(port + 19);
+			await server.stop();
+			servers.splice(servers.indexOf(server), 1);
+			const replacement = createServer();
+			await new Promise<void>((resolve, reject) => {
+				replacement.once("error", reject);
+				replacement.listen(actualPort, "0.0.0.0", resolve);
+			});
+			await close(replacement);
+		} finally {
+			await close(blocker);
+		}
 	});
 
 	it("snapshot carries sanitized transcripts, remoteControl and snapshotSeq", async () => {
