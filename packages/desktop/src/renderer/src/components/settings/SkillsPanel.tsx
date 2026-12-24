@@ -61,15 +61,17 @@ function SkillCard({
 				</span>
 			</button>
 			{onChange && (
-				<Switch
-					className="absolute right-3 top-3 aria-disabled:cursor-not-allowed aria-disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint"
-					aria-label={t("settings.skills.toggle", { name: skill.name })}
-					aria-disabled={blocked || undefined}
-					checked={skill.enabled !== false}
-					onCheckedChange={(enabled) => {
-						if (!blocked) onChange(enabled);
-					}}
-				/>
+				<div className="absolute right-3 top-3 flex">
+					<Switch
+						className="aria-disabled:cursor-not-allowed aria-disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint"
+						aria-label={t("settings.skills.toggle", { name: skill.name })}
+						aria-disabled={blocked || undefined}
+						checked={skill.enabled !== false}
+						onCheckedChange={(enabled) => {
+							if (!blocked) onChange(enabled);
+						}}
+					/>
+				</div>
 			)}
 			{opener && (
 				<DetailDialog compact name={skill.name} returnFocus={opener} onClose={() => setOpener(null)}>
