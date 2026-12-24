@@ -24,8 +24,8 @@ export interface LanViewBase {
 	stats: { inputTokens: number; outputTokens: number; cost: number } | null;
 	lastActivity: number;
 	pendingPermission: LanPendingPermission | null;
-	/** Verified catalog identity, for the live Goal read only. Never serialized. */
-	goalTarget?: { meta: SessionMeta; accessible: boolean };
+	/** Verified local catalog identity for source-bound reads. Never serialized. */
+	localSource?: { meta: SessionMeta; accessible: boolean };
 }
 
 /** 会话投影：shared reducer 态（单一事实源，sanitize 事件流驱动）+ 非 reducer 底座。 */
@@ -47,7 +47,7 @@ export function seedProjection(
 	stats: SessionStats | null,
 	messages: SessionMessage[],
 	pending: LanPendingPermission | null,
-	goalTarget?: SessionMeta,
+	localSource?: SessionMeta,
 ): SessionProjection {
 	return {
 		state: {
@@ -65,7 +65,7 @@ export function seedProjection(
 				: null,
 			lastActivity: Date.now(),
 			pendingPermission: pending,
-			goalTarget: goalTarget ? { meta: goalTarget, accessible: true } : undefined,
+			localSource: localSource ? { meta: localSource, accessible: true } : undefined,
 		},
 	};
 }

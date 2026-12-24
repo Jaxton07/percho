@@ -210,3 +210,22 @@ export interface LanWriteResult {
 
 /** sanitize 后图片数据的哨兵值（base64 被剥除）；客户端据此渲染占位而非尝试加载。 */
 export const LAN_IMAGE_PLACEHOLDER = "lan-image-stripped";
+
+const LAN_IMAGE_ID_PATTERN = "([A-Za-z0-9_-]{1,128}):([a-f0-9]{32})";
+const LAN_IMAGE_MARKER = new RegExp(`^lan-image:${LAN_IMAGE_ID_PATTERN}(?![\\s\\S])`);
+const LAN_IMAGE_ROUTE = /^\/api\/sessions\/([A-Za-z0-9_-]{1,128})\/images\/([a-f0-9]{32})(?![\s\S])/;
+
+export function encodeLanImage(sessionId: string, imageId: string): string | undefined {
+	const data = `lan-image:${sessionId}:${imageId}`;
+	return LAN_IMAGE_MARKER.test(data) ? data : undefined;
+}
+
+export function lanImageUrl(data: string): string | undefined {
+	const match = LAN_IMAGE_MARKER.exec(data);
+	return match ? `/api/sessions/${match[1]}/images/${match[2]}` : undefined;
+}
+
+export function matchLanImageRoute(path: string): { sessionId: string; imageId: string } | undefined {
+	const match = LAN_IMAGE_ROUTE.exec(path);
+	return match?.[1] && match[2] ? { sessionId: match[1], imageId: match[2] } : undefined;
+}

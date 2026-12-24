@@ -1,9 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 const BOTTOM_SLOP = 2;
+const SCROLL_SLOP = 0.5;
 const FALLBACK_ANCHORS = 3;
 
 type RowAnchor = { key: string; offset: number };
+type ScrollBounds = { rawTop: number; top: number; max: number };
 
 /** A same-session, in-memory bookmark. Keep it outside ChatView while inspecting a child. */
 export type ChatReadingPosition = {
@@ -13,26 +15,40 @@ export type ChatReadingPosition = {
 	readonly anchors: readonly RowAnchor[];
 };
 
-function gap(scroll: HTMLElement): number {
-	return scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+function clampTop(top: number, max: number): number {
+	return Math.max(0, Math.min(top, max));
 }
 
-function visibleAnchors(scroll: HTMLElement, content: HTMLElement, preferred?: HTMLElement): RowAnchor[] {
+function scrollBounds(scroll: HTMLElement): ScrollBounds {
+	const max = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+	const rawTop = scroll.scrollTop;
+	return { rawTop, top: clampTop(rawTop, max), max };
+}
+
+function visibleAnchors(
+	scroll: HTMLElement,
+	content: HTMLElement,
+	{ rawTop, top }: ScrollBounds,
+	preferred?: HTMLElement,
+): RowAnchor[] {
 	const viewport = scroll.getBoundingClientRect();
+	// WebKit can report an offset outside the scroll range during an elastic gesture.
+	const viewportTop = viewport.top + top - rawTop;
+	const viewportBottom = viewport.bottom + top - rawTop;
 	const target = preferred?.closest<HTMLElement>("[data-chat-anchor]");
 	const anchors: RowAnchor[] = [];
 	if (target?.parentElement === content && target.dataset.chatAnchor) {
 		anchors.push({
 			key: target.dataset.chatAnchor,
-			offset: target.getBoundingClientRect().top - viewport.top,
+			offset: target.getBoundingClientRect().top - viewportTop,
 		});
 	}
 	for (const child of content.children) {
 		if (!(child instanceof HTMLElement) || child === target || !child.dataset.chatAnchor) continue;
 		const rect = child.getBoundingClientRect();
-		if (rect.top >= viewport.bottom) break;
-		if (rect.bottom <= viewport.top) continue;
-		anchors.push({ key: child.dataset.chatAnchor, offset: rect.top - viewport.top });
+		if (rect.top >= viewportBottom) break;
+		if (rect.bottom <= viewportTop) continue;
+		anchors.push({ key: child.dataset.chatAnchor, offset: rect.top - viewportTop });
 		if (anchors.length >= FALLBACK_ANCHORS) break;
 	}
 	return anchors;
@@ -44,7 +60,7 @@ export function useChatReading(sessionId: string, ready: boolean, initial?: Chat
 	const position = useRef<ChatReadingPosition>(
 		initial?.sessionId === sessionId ? initial : { sessionId, following: true, scrollTop: 0, anchors: [] },
 	);
-	const lastTop = useRef(0);
+	const lastScroll = useRef<ScrollBounds | null>(null);
 	const [showLatest, setShowLatest] = useState(false);
 
 	const capture = useCallback(
@@ -52,12 +68,33 @@ export function useChatReading(sessionId: string, ready: boolean, initial?: Chat
 			const scroll = scrollRef.current;
 			const content = contentRef.current;
 			if (!scroll || !content) return position.current;
+			const bounds = scrollBounds(scroll);
 			return {
 				sessionId,
 				following: !preferred && position.current.following,
-				scrollTop: scroll.scrollTop,
-				anchors: visibleAnchors(scroll, content, preferred),
+				scrollTop: bounds.top,
+				anchors: visibleAnchors(scroll, content, bounds, preferred),
 			};
+		},
+		[sessionId],
+	);
+
+	const trackScroll = useCallback(
+		(scroll: HTMLElement, content: HTMLElement, bounds: ScrollBounds) => {
+			const last = lastScroll.current;
+			const { top, max } = bounds;
+			// If a resize shortened the range, being clamped to the new end isn't a gesture.
+			if (!last || Math.abs(top - clampTop(last.top, max)) <= SCROLL_SLOP) return false;
+			// A streamed append may extend the range before the scroll event reaches us.
+			const following = max - top <= BOTTOM_SLOP || (top > last.top && top >= last.max);
+			lastScroll.current = bounds;
+			position.current = {
+				sessionId,
+				following,
+				scrollTop: top,
+				anchors: visibleAnchors(scroll, content, bounds),
+			};
+			return true;
 		},
 		[sessionId],
 	);
@@ -66,29 +103,38 @@ export function useChatReading(sessionId: string, ready: boolean, initial?: Chat
 		const scroll = scrollRef.current;
 		const content = contentRef.current;
 		if (!scroll || !content) return;
+		let bounds = scrollBounds(scroll);
+		// A layout effect can run before the browser dispatches the pending native scroll event.
+		// Don't pull that gesture back to the previous position on a streaming render.
+		const moved = trackScroll(scroll, content, bounds);
 		const bookmark = position.current;
-		if (bookmark.following) {
-			scroll.scrollTop = scroll.scrollHeight;
-		} else {
-			let top = bookmark.scrollTop;
-			for (const anchor of bookmark.anchors) {
-				const row = content.querySelector<HTMLElement>(
-					`:scope > [data-chat-anchor="${CSS.escape(anchor.key)}"]`,
-				);
-				if (!row) continue;
-				top =
-					scroll.scrollTop +
-					row.getBoundingClientRect().top -
-					scroll.getBoundingClientRect().top -
-					anchor.offset;
-				break;
+		if (bookmark.following || !moved) {
+			let target = bookmark.following ? bounds.max : bookmark.scrollTop;
+			if (!bookmark.following) {
+				for (const anchor of bookmark.anchors) {
+					const row = content.querySelector<HTMLElement>(
+						`:scope > [data-chat-anchor="${CSS.escape(anchor.key)}"]`,
+					);
+					if (!row) continue;
+					target =
+						bounds.rawTop +
+						row.getBoundingClientRect().top -
+						scroll.getBoundingClientRect().top -
+						anchor.offset;
+					break;
+				}
 			}
-			if (Math.abs(top - scroll.scrollTop) > 0.5) scroll.scrollTop = top;
+			target = clampTop(target, bounds.max);
+			// Even a redundant scrollTop write can interrupt native momentum.
+			const slop = bookmark.following ? BOTTOM_SLOP : SCROLL_SLOP;
+			if (Math.abs(target - bounds.top) > slop) {
+				scroll.scrollTop = target;
+				bounds = scrollBounds(scroll);
+			}
 		}
-		lastTop.current = scroll.scrollTop;
-		const canReturn = !bookmark.following && gap(scroll) > BOTTOM_SLOP;
-		setShowLatest(canReturn);
-	}, []);
+		lastScroll.current = bounds;
+		setShowLatest(!bookmark.following && bounds.max - bounds.top > BOTTOM_SLOP);
+	}, [trackScroll]);
 
 	// After React replaces a baseline, restore by stable row key before the browser paints.
 	useLayoutEffect(sync);
@@ -106,29 +152,25 @@ export function useChatReading(sessionId: string, ready: boolean, initial?: Chat
 
 	function onScroll() {
 		const scroll = scrollRef.current;
-		if (!scroll || Math.abs(scroll.scrollTop - lastTop.current) <= 0.5) return;
-		const following = gap(scroll) <= BOTTOM_SLOP;
-		if (following && scroll.scrollTop < lastTop.current) {
-			// Shrinking the dock or expanding the viewport can clamp an old reading position.
-			// An upward scroll landing at the new maximum is not a request to follow.
-			sync();
-			return;
-		}
-		lastTop.current = scroll.scrollTop;
-		position.current = { ...capture(), following };
-		setShowLatest(!following);
+		const content = contentRef.current;
+		if (!scroll || !content) return;
+		const bounds = scrollBounds(scroll);
+		if (!trackScroll(scroll, content, bounds)) return;
+		if (position.current.following && bounds.max - bounds.top > BOTTOM_SLOP) sync();
+		else setShowLatest(!position.current.following);
 	}
 
 	function holdForDisclosure(target: HTMLElement) {
 		// The click (including native keyboard activation) precedes the disclosure's layout change.
 		position.current = capture(target);
-		lastTop.current = position.current.scrollTop;
+		if (scrollRef.current) lastScroll.current = scrollBounds(scrollRef.current);
 	}
 
 	const restore = useCallback(
 		(bookmark: ChatReadingPosition) => {
 			if (bookmark.sessionId !== sessionId) return;
 			position.current = bookmark;
+			lastScroll.current = null;
 			sync();
 		},
 		[sessionId, sync],

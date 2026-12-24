@@ -61,6 +61,7 @@ import type {
 	PermissionRequest,
 	PermissionResolved,
 	QuotaInfo,
+	ReferenceImage,
 	ScheduleCommand,
 	ScheduledPlan,
 	ScheduleRun,
@@ -4678,12 +4679,44 @@ export class PiBackend {
 		return this.sourceSnapshot(entry).branch;
 	}
 
+	/** The HTTP layer selects the reference from this exact source's projected branch before calling. */
+	async readLanImageAsset(meta: SessionMeta, image: ReferenceImage) {
+		if (!meta.sessionFile || image.ownerSessionId !== meta.sessionId || !this.canReadLanHistory(meta)) return;
+		const [verified] = await this.verifySessionCatalog([
+			{ sessionId: meta.sessionId, sessionFile: meta.sessionFile },
+		]);
+		const current = verified?.meta;
+		if (
+			verified?.status !== "present" ||
+			!current ||
+			current.sessionId !== meta.sessionId ||
+			current.cwd !== meta.cwd ||
+			current.sessionFile !== meta.sessionFile ||
+			!this.canReadLanHistory(current)
+		)
+			return;
+		return this.media.readLanAsset(meta.sessionId, image);
+	}
+
+	private canReadLanHistory(meta: SessionMeta): boolean {
+		return (
+			isLocalNavigationSession(meta) &&
+			!this.deletingSessions.has(meta.sessionId) &&
+			(!meta.sessionFile || !isSubagentSessionPath(meta.sessionFile))
+		);
+	}
+
 	/** The HTTP layer verifies this exact source before and after reading; never open or restore a session here. */
 	async peekLanSessionHistory(meta: SessionMeta) {
-		if (!isLocalNavigationSession(meta)) return null;
+		if (!this.canReadLanHistory(meta)) return null;
 		const entry = this.registry.get(meta.sessionId);
 		if (entry) {
-			if (entry.readOnly || entry.cwd !== meta.cwd || entry.session.sessionFile !== meta.sessionFile)
+			if (
+				entry.readOnly ||
+				this.sessionDisposals.has(entry) ||
+				entry.cwd !== meta.cwd ||
+				entry.session.sessionFile !== meta.sessionFile
+			)
 				return null;
 			return { messages: await this.getSessionMessages(meta.sessionId) };
 		}
@@ -4695,7 +4728,7 @@ export class PiBackend {
 			const goal = this.schedules?.ownsSession(meta.sessionId)
 				? null
 				: restoredGoalRecord(branch, meta.sessionId)?.goal;
-			return { messages: toBranchSessionMessages(branch), goal };
+			return { messages: toBranchSessionMessages(branch, meta.sessionId), goal };
 		} catch {
 			return null;
 		}

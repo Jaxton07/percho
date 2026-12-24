@@ -199,6 +199,7 @@ body,
 html {
 	-webkit-font-smoothing: antialiased;
 	text-rendering: optimizeLegibility;
+	overscroll-behavior-y: none;
 }
 
 body {
@@ -211,7 +212,6 @@ body {
 		"PingFang SC",
 		"Helvetica Neue",
 		sans-serif;
-	overscroll-behavior: none;
 }
 
 .app {
@@ -643,29 +643,6 @@ body {
 	overflow: auto;
 }
 
-/* ---- 图片占位 ---- */
-.img-tiles {
-	display: flex;
-	gap: 8px;
-	flex-wrap: wrap;
-}
-.img-ph {
-	width: 92px;
-	height: 92px;
-	border-radius: 14px;
-	border: 1px dashed var(--hairline-strong);
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	gap: 6px;
-	color: var(--faint);
-	font-size: 10.5px;
-	text-align: center;
-	padding: 8px;
-	line-height: 1.4;
-}
-
 .truncated-note {
 	align-self: center;
 	font-size: 11px;
@@ -673,15 +650,6 @@ body {
 	border: 1px solid var(--hairline);
 	border-radius: 999px;
 	padding: 3px 12px;
-}
-
-/* ---- 用量行 ---- */
-.usage-line {
-	align-self: center;
-	font-size: 10.5px;
-	color: var(--faint);
-	font-variant-numeric: tabular-nums;
-	letter-spacing: 0.02em;
 }
 
 /* 组内思考行（内层折叠） */

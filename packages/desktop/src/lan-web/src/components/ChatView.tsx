@@ -2,8 +2,8 @@ import { buildChatRows, type ChatRow, type UIMessage } from "@percho/shared";
 import { type Ref, useEffect, useImperativeHandle } from "react";
 import { t } from "../i18n";
 import { useLanStore } from "../store";
+import { BackToLatestButton } from "./BackToLatestButton";
 import { ChatProgress } from "./ChatProgress";
-import { chatCopy } from "./chat-copy";
 import { MessageItem, type RenderSubagents, SubagentMessage } from "./MessageItem";
 import { MetaGroup } from "./MetaGroup";
 import { PermissionCard } from "./PermissionCard";
@@ -26,13 +26,6 @@ interface ChatViewProps {
 	ref?: Ref<ChatViewHandle>;
 	/** Applied when mounting the same session (including when its history is still loading). */
 	initialReadingPosition?: ChatReadingPosition;
-}
-
-/** tokens 千分缩写（12.4k 风格，对齐设计稿用量行） */
-function formatTokens(n: number): string {
-	if (n < 1000) return String(n);
-	const k = n / 1000;
-	return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, "")}k`;
 }
 
 /** Local reducer ids can change on reconnect, and h0 can refer to a different message after truncation.
@@ -87,7 +80,7 @@ function Conversation({
 	initialReadingPosition,
 }: ChatViewProps) {
 	const transcript = useLanStore((s) => s.transcripts[sessionId]);
-	const view = useLanStore((s) => s.views[sessionId]);
+	const hasView = useLanStore((s) => Boolean(s.views[sessionId]));
 	const truncated = useLanStore((s) => s.truncated[sessionId]);
 	const perms = useLanStore((s) => s.pendingPerms[sessionId]);
 	const remoteControl = useLanStore((s) => s.remoteControl);
@@ -181,23 +174,10 @@ function Conversation({
 							<PermissionCard request={request} remoteControl={remoteControl} onRespond={onRespond} />
 						</div>
 					))}
-					{/* 用量行（StatusBar 拆解后 tokens 落点）：有 stats 时显示 */}
-					{view?.stats && (
-						<div className="usage-line">
-							{t("chat.usage", {
-								in: formatTokens(view.stats.inputTokens),
-								out: formatTokens(view.stats.outputTokens),
-							})}
-						</div>
-					)}
-					{!remoteControl && !view && <p className="chat-readonly">{t("chat.historyReadonly")}</p>}
+					{!remoteControl && !hasView && <p className="chat-readonly">{t("chat.historyReadonly")}</p>}
 				</div>
 			</div>
-			{reading.showLatest && (
-				<button type="button" className="lan-chat-latest" onClick={reading.goLatest}>
-					{chatCopy.latest}
-				</button>
-			)}
+			{reading.showLatest && <BackToLatestButton onClick={reading.goLatest} />}
 		</div>
 	);
 }

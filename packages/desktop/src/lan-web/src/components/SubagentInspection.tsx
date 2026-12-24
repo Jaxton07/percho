@@ -1,8 +1,8 @@
 import { buildChatRows, type LanSubagentInspection, subagentUiStatus } from "@percho/shared";
 import { useLayoutEffect, useRef } from "react";
 import { t } from "../i18n";
+import { BackToLatestButton } from "./BackToLatestButton";
 import { ChatProgress } from "./ChatProgress";
-import { chatCopy } from "./chat-copy";
 import { MessageItem, SubagentMessage } from "./MessageItem";
 import { MetaGroup } from "./MetaGroup";
 import { subagentCopy, subagentStatus } from "./subagent-copy";
@@ -114,11 +114,7 @@ export function SubagentInspection({
 						})}
 					</div>
 				</div>
-				{reading.showLatest && (
-					<button type="button" className="lan-chat-latest" onClick={reading.goLatest}>
-						{chatCopy.latest}
-					</button>
-				)}
+				{reading.showLatest && <BackToLatestButton onClick={reading.goLatest} />}
 			</div>
 			<p className="lan-inspection-readonly">{subagentCopy.readonly}</p>
 		</section>

@@ -3,11 +3,8 @@ import { type MetaItem, summarizeCategories, type UIToolCall } from "@percho/sha
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { activityStatus, translateActivityStatus } from "../../../chat-presentation/activity-status";
 import { summaryLabel } from "../../../chat-presentation/labels";
-import {
-	activityStatus,
-	translateActivityStatus,
-} from "../../../renderer/src/components/chat/activity-status";
 import { translate } from "../../../renderer/src/i18n";
 import { MetaGroup } from "./MetaGroup";
 
@@ -28,9 +25,12 @@ vi.mock("thinking-orbs", () => ({
 let host: HTMLDivElement;
 let root: Root;
 let hidden: boolean;
+let motion: EventTarget & { matches: boolean };
 
 beforeEach(() => {
 	hidden = false;
+	motion = Object.assign(new EventTarget(), { matches: true });
+	vi.spyOn(window, "matchMedia").mockReturnValue(motion as unknown as MediaQueryList);
 	vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	host = document.createElement("div");
@@ -87,6 +87,39 @@ it("publishes only the structured activity label and uses generic work when the 
 	await render([{ thinking: "", tools: [tool("read", "running")] }]);
 	expect(host.textContent).toBe("Reviewing relevant content");
 });
+
+function enablePlayback() {
+	motion.matches = false;
+	const tracks: (Animation & { frames: Keyframe[] })[] = [];
+	vi.spyOn(Element.prototype, "animate").mockImplementation((frames) => {
+		let resolve!: (animation: Animation) => void;
+		const finished = new Promise<Animation>((complete) => {
+			resolve = complete;
+		});
+		const track = {
+			frames,
+			currentTime: 0,
+			startTime: 0,
+			playState: "running",
+			finished,
+			play() {
+				this.playState = "running";
+			},
+			pause() {
+				this.playState = "paused";
+			},
+			cancel: vi.fn(),
+			finish() {
+				this.playState = "finished";
+				resolve(this as unknown as Animation);
+			},
+		};
+		const animation = track as unknown as (typeof tracks)[number];
+		tracks.push(animation);
+		return animation;
+	});
+	return tracks;
+}
 
 const activityCases = [
 	["read", "{}", "正在查看相关内容", "Reviewing relevant content"],
@@ -202,11 +235,18 @@ it("localizes expanded tool names and counts completed categories without remoun
 	);
 });
 
-it("keeps the same status line when opening details and when a single tool reaches its terminal state", async () => {
+it("keeps the disclosure and dots, but omits the orb slot from the completed status line", async () => {
+	enablePlayback();
 	await render([{ thinking: "", tools: [tool("read", "running")] }]);
 	const disclosure = host.querySelector("button");
 	const dots = host.querySelector(".lan-meta-dots");
+	const line = disclosure?.querySelector(".lan-meta-line");
 	const canvas = host.querySelector("canvas");
+	expect(Array.from(line?.children ?? [], (node) => node.className)).toEqual([
+		"lan-meta-avatar",
+		"lan-meta-activity",
+	]);
+	expect(dots?.previousElementSibling).toBe(line);
 	expect(canvas?.dataset).toMatchObject({ preset: "connecting", size: "20", theme: "dark", paused: "false" });
 	await act(() => disclosure?.click());
 	expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
@@ -221,6 +261,65 @@ it("keeps the same status line when opening details and when a single tool reach
 	await render([{ thinking: "", tools: [tool("read", "done")] }], false);
 	expect(host.querySelector("button")).toBe(disclosure);
 	expect(host.querySelector("canvas")).toBeNull();
+	expect(disclosure?.querySelector(".lan-meta-line")).toBe(line);
+	expect(Array.from(line?.children ?? [], (node) => node.className)).toEqual(["lan-meta-label"]);
 	expect(disclosure?.textContent).toBe("Read 1 file");
 	expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
+	expect(host.querySelector(".lan-meta-dots i")?.getAttribute("data-state")).toBe("done");
+});
+
+it("keeps only the latest rapid update until the sweep finishes, then resets on end", async () => {
+	const tracks = enablePlayback();
+	const working = (name: string) => render([{ thinking: "", tools: [tool(name, "running")] }]);
+	const button = () => host.querySelector("button");
+	await working("read");
+	const label = button()?.querySelector(".lan-meta-label");
+	expect(tracks[0]?.frames[0]).toHaveProperty("clipPath");
+	await working("write");
+	await working("web_search");
+	expect(button()?.textContent).toBe("Reviewing relevant content");
+	expect(tracks).toHaveLength(1);
+	await act(() => tracks[0]?.finish());
+	expect(tracks[1]?.frames[0]).toHaveProperty("backgroundPosition");
+	expect(label?.classList.contains("activity-status-sweep")).toBe(true);
+	expect(button()?.textContent).toBe("Reviewing relevant content");
+	await working("todo");
+	await act(() => tracks[1]?.finish());
+	expect(button()?.textContent).toBe("Editing TODO content");
+	expect(button()?.querySelectorAll(".lan-meta-label")).toHaveLength(1);
+	expect(button()?.querySelector(".lan-meta-label")).toBe(label);
+	await working("edit");
+	const stale = tracks.at(-1);
+	await render([{ thinking: "", tools: [tool("edit", "done")] }], false);
+	expect(stale?.cancel).toHaveBeenCalled();
+	expect(button()?.textContent).toBe("Edited 1 file");
+	expect(button()?.querySelector(".lan-meta-activity")).toBeNull();
+	await act(() => stale?.finish());
+	expect(button()?.textContent).toBe("Edited 1 file");
+	await working("bash");
+	expect(button()?.textContent).toBe("Running a command");
+	expect(tracks.at(-1)?.frames[0]).toHaveProperty("clipPath");
+});
+
+it("pauses offscreen and settles pending copy immediately when reduced motion is requested", async () => {
+	const tracks = enablePlayback();
+	await render([]);
+	await act(() => tracks[0]?.finish());
+	const sweep = tracks[1];
+	hidden = true;
+	await act(() => document.dispatchEvent(new Event("visibilitychange")));
+	expect(sweep?.playState).toBe("paused");
+	await render([{ thinking: "", tools: [tool("read", "running")] }]);
+	expect(host.querySelector("button")?.textContent).toBe("Working");
+	hidden = false;
+	await act(() => document.dispatchEvent(new Event("visibilitychange")));
+	expect(sweep?.playState).toBe("running");
+	motion.matches = true;
+	await act(() => motion.dispatchEvent(new Event("change")));
+	expect(host.querySelector("button")?.textContent).toBe("Reviewing relevant content");
+	expect(host.querySelector("canvas")?.dataset.paused).toBe("true");
+	expect(host.querySelector(".activity-status-sweep")).toBeNull();
+	expect(sweep?.cancel).toHaveBeenCalled();
+	await act(() => sweep?.finish());
+	expect(tracks).toHaveLength(2);
 });
