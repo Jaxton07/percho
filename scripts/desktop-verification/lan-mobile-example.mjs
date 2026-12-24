@@ -8,6 +8,7 @@ import http from "node:http";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
+import { PNG } from "pngjs";
 import { connect } from "../session-rendering-cdp.mjs";
 import { privateEnvironment } from "./environment.mjs";
 import { openPage, start, stop } from "./instance.mjs";
@@ -137,7 +138,7 @@ const shell = methods("window.pi");
 const element = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
 const row = (selector, text) =>
 	`[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.textContent.trim()===${JSON.stringify(text)})`;
-const visible = (text) => cdp.eval(`document.body.textContent.includes(${JSON.stringify(text)})`);
+const visible = (text) => cdp.eval(`document.body?.textContent?.includes(${JSON.stringify(text)}) ?? false`);
 const composer = element("textarea.composer-input");
 const menu = element("button[aria-controls=lan-session-menu]");
 const newButton = element(".mobile-new-session");
@@ -275,9 +276,19 @@ try {
 		const baseline = await local("getSessionBaseline", { sessionId: id });
 		return !baseline.transcript.agentActive && JSON.stringify(baseline).includes(`Fixture done: ${marker}.`);
 	};
+	const fixtureImage = new PNG({ width: 200, height: 128 });
+	for (let y = 0; y < fixtureImage.height; y++) {
+		for (let x = 0; x < fixtureImage.width; x++) {
+			const inset = x > 46 && x < 154 && y > 24 && y < 104;
+			const ridge = y > 88 - Math.abs(x - 100) * 0.6;
+			const color = inset ? (ridge ? [25, 121, 117, 255] : [120, 207, 237, 255]) : [90, 62, 174, 255];
+			fixtureImage.data.set(color, (y * fixtureImage.width + x) * 4);
+		}
+	}
+	const attachment = { data: PNG.sync.write(fixtureImage).toString("base64"), mimeType: "image/png" };
 	for (let i = 1; i <= 4; i++) {
 		const text = `LAN09_SEED_${i}`;
-		await local("prompt", { sessionId: history.sessionId, text });
+		await local("prompt", { sessionId: history.sessionId, text, ...(i === 4 && { images: [attachment] }) });
 		await wait(`persisted seed turn ${i}`, () => done(history.sessionId, text));
 	}
 	assert.equal(await realpath(history.sessionFile), history.sessionFile);
@@ -434,12 +445,54 @@ try {
 	);
 	assert.equal(await readFile(history.sessionFile, "utf8"), original);
 	assert.equal(receipts.length, 4);
+	await wait("history drawer closed", () => cdp.eval("!document.querySelector('#lan-session-menu').open"));
 	await snapshot("observe-unloaded-320-light");
-	const rail = await cdp.eval(
-		`({ contentTop:document.querySelector('.chat-scroll').getBoundingClientRect().top, menuBottom:(${menu}).getBoundingClientRect().bottom })`,
+	const rail = await cdp.eval(`(() => {
+		const scroll = document.querySelector('.chat-scroll');
+		const button = ${menu};
+		const r = button.getBoundingClientRect();
+		return { top:scroll.getBoundingClientRect().top, overscroll:getComputedStyle(scroll).overscrollBehaviorY,
+			menuHittable:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) };
+	})()`);
+	assert.deepEqual(rail, { top: 0, overscroll: "none", menuHittable: true });
+	assert.equal(await cdp.eval("Boolean(document.querySelector('.usage-line'))"), false);
+	stage = "persisted-lan-image-thumbnail";
+	const tile = element(".lan-image-attachments .lan-image-tile");
+	await wait("historical attachment in DOM", () => cdp.eval(`Boolean(${tile})`));
+	await cdp.eval(`${tile}.scrollIntoView({block:'center'})`);
+	const dimensions = await wait("decoded historical attachment outside the user bubble", () =>
+		cdp.eval(`(() => {
+			const tile = ${tile};
+			const img = tile.querySelector('img');
+			if (!img?.naturalWidth) return false;
+			const bubble = tile.closest('.lan-user-message').querySelector('.m-user');
+			const box = tile.getBoundingClientRect(), text = bubble.getBoundingClientRect();
+			return {width:box.width,height:box.height,naturalWidth:img.naturalWidth,
+				aligned:box.right===text.right,above:text.top>box.bottom,blob:img.src.startsWith('blob:')};
+		})()`),
 	);
-	if (rail.contentTop < rail.menuBottom)
-		report.failures.push({ check: "conversation below corner navigation", ...rail });
+	assert(dimensions.naturalWidth > 100);
+	assert.deepEqual(
+		[dimensions.width, dimensions.height, dimensions.aligned, dimensions.above, dimensions.blob],
+		[64, 64, true, true, true],
+	);
+	const requested = await cdp.eval(
+		"performance.getEntriesByType('resource').find(e=>e.name.includes('/images/'))?.name",
+	);
+	const thumbnailUrl = new URL(requested);
+	assert.equal(thumbnailUrl.origin, origin);
+	assert.equal(thumbnailUrl.search, "");
+	thumbnailUrl.searchParams.set("t", token);
+	const unauthorized = await fetch(thumbnailUrl);
+	assert.equal(unauthorized.status, 401);
+	await unauthorized.body?.cancel();
+	await media("dark", "reduce");
+	await wait("dark preview", () => cdp.eval("document.documentElement.dataset.theme==='dark'"));
+	await snapshot("lan-thumbnail-mobile");
+	await cdp.eval(
+		"{const scroll=document.querySelector('.chat-scroll');scroll.scrollTop=scroll.scrollHeight;} true",
+	);
+	await media("light", "no-preference");
 	stage = "resume-real-model";
 	await shell("lanSetRemoteControl", { enabled: true });
 	await wait("history can continue", () => cdp.eval(`${composer}?.placeholder.startsWith('Continue')`));

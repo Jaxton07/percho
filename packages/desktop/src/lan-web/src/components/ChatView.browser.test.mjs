@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,10 @@ import { LanConfigService } from "../../../../../backend/src/lan/config";
 import { LanObserverServer } from "../../../../../backend/src/lan/server";
 
 const chrome = process.env.LAN_CHAT_CHROME;
+const thumbnailFixture = {
+	mimeType: "image/png",
+	data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNgrPsPRwzEcQBdMhfh6HhcMAAAAABJRU5ErkJggg==",
+};
 const message = (text, timestamp, role = "user") => ({
 	role,
 	text,
@@ -21,7 +25,7 @@ const message = (text, timestamp, role = "user") => ({
 	tools: [],
 	thinking: "",
 });
-const session = {
+const fixtureSession = {
 	sessionId: "reading",
 	cwd: "/fixture",
 	name: "Reading fixture",
@@ -50,6 +54,8 @@ it.runIf(Boolean(chrome))(
 		try {
 			await mkdir(profile);
 			expect(await realpath(profile)).toBe(profile);
+			const session = { ...fixtureSession, sessionFile: join(dir, "reading.jsonl") };
+			await writeFile(session.sessionFile, "fixture source", { flag: "wx" });
 			let history = Array.from({ length: 32 }, (_, i) =>
 				message(
 					i === 19
@@ -58,6 +64,8 @@ it.runIf(Boolean(chrome))(
 					100 + i,
 				),
 			);
+			history[0].images = [thumbnailFixture];
+			history[31].images = [thumbnailFixture];
 			let listener;
 			let goal = null;
 			const backend = {
@@ -72,6 +80,7 @@ it.runIf(Boolean(chrome))(
 				getLoadedSessions: () => [{ meta: session }],
 				getSessionMessages: async () => history,
 				peekSessionMessages: async () => history,
+				peekLanSessionHistory: async () => ({ messages: history }),
 				getTodos: async () => [],
 				readLanSessionGoal: () => ({ goal, canControl: true }),
 				checkSessionWritable: () => "ok",
@@ -172,6 +181,19 @@ it.runIf(Boolean(chrome))(
 				throw new Error(`${error.message}\nPage exceptions: ${exceptions.join("; ")}`, { cause: error });
 			}
 			await poll(bottom).toBeLessThanOrEqual(2);
+			const visibleAttachment = `document.querySelectorAll('.lan-user-message')[31]?.querySelector('.lan-image-tile img')`;
+			await poll(`${visibleAttachment}?.naturalWidth ?? 0`).toBeGreaterThan(0);
+			expect(
+				await cdp.eval(`(() => {
+				const image = ${visibleAttachment};
+				const bubble = image.closest('.lan-user-message').querySelector('.m-user');
+				const tile = image.closest('.lan-image-tile').getBoundingClientRect();
+				const text = bubble.getBoundingClientRect();
+				return image.src.startsWith('blob:') && !bubble.contains(image) && tile.width === 64 &&
+					tile.height === 64 && text.top - tile.bottom === 6 && text.right === tile.right &&
+					!document.querySelector('.lan-chat-row:first-child .lan-image-tile img');
+			})()`),
+			).toBe(true);
 			expect(await cdp.eval(`${scroll}.scrollTop`)).toBeGreaterThan(0);
 			expect(
 				await cdp.eval(
@@ -225,6 +247,8 @@ it.runIf(Boolean(chrome))(
 				args: { path: "/fixture/allowed-detail" },
 			});
 			await poll(`document.querySelector('.lan-meta-label')?.textContent`).toBe("正在查看相关内容");
+			const labelBackground = `getComputedStyle(document.querySelector('.lan-meta-label')).backgroundImage`;
+			await poll(labelBackground).toContain("linear-gradient");
 			await poll(bottom).toBeLessThanOrEqual(2);
 			const frame = `document.querySelector('.lan-meta-avatar canvas')?.toDataURL()`;
 			const first = await cdp.eval(frame);
@@ -245,10 +269,12 @@ it.runIf(Boolean(chrome))(
 				],
 			});
 			await poll(`document.documentElement.dataset.theme`).toBe("dark");
+			await poll(labelBackground).toBe("none");
 			expect(await cdp.eval(stable)).toBe(true);
 
 			const positions = `Array.from(document.querySelectorAll('.lan-meta-head, .lan-meta-label, .lan-meta-avatar')).flatMap(el => { const r = el.getBoundingClientRect(); return [r.x, r.y]; })`;
 			const before = await cdp.eval(positions);
+			const [, , activeOrbX] = before;
 			const { x, y } = await cdp.eval(
 				`(() => { const r = document.querySelector('.lan-meta-head').getBoundingClientRect(); return {x: r.right - 10, y: r.top + 20}; })()`,
 			);
@@ -318,8 +344,14 @@ it.runIf(Boolean(chrome))(
 			await poll(`document.querySelector('.lan-meta-label')?.textContent`).toBe(
 				"读取 1 个文件 · 执行 1 条命令",
 			);
-			expect(await cdp.eval(`document.querySelector('.lan-meta-avatar canvas')`)).toBeNull();
-			expect((await cdp.eval(positions)).every((n, i) => Math.abs(n - before[i]) <= 1)).toBe(true);
+			expect(await cdp.eval(`Boolean(document.querySelector('.lan-meta-avatar'))`)).toBe(false);
+			const { offset, labelX } = await cdp.eval(`(() => {
+				const line = document.querySelector('.lan-meta-line').getBoundingClientRect();
+				const label = document.querySelector('.lan-meta-label').getBoundingClientRect();
+				return { offset: Math.abs(label.left - line.left), labelX: label.left };
+			})()`);
+			expect(offset).toBeLessThanOrEqual(1);
+			expect(Math.abs(labelX - activeOrbX)).toBeLessThanOrEqual(1);
 
 			const anchor = `Array.from(document.querySelectorAll('.m-user')).find(el => el.textContent.startsWith('Reading anchor'))`;
 			const anchorTop = `${anchor}.getBoundingClientRect().top`;
@@ -345,9 +377,24 @@ it.runIf(Boolean(chrome))(
 			expect(server.status().port).toBe(Number(new URL(origin).port));
 			await poll(`document.body.textContent.includes('Replacement prefix')`).toBe(true);
 			expect(Math.abs((await cdp.eval(anchorTop)) - top)).toBeLessThanOrEqual(1);
-			const latest = await cdp.eval(
-				`(() => { const r = document.querySelector('.lan-chat-latest').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
-			);
+			const { point: latest, ...button } = await cdp.eval(`(() => {
+				const button = document.querySelector('.lan-chat-latest');
+				const r = button.getBoundingClientRect();
+				return {
+					point: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+					width: r.width, height: r.height, radius: getComputedStyle(button).borderRadius,
+					rotation: getComputedStyle(button.querySelector('svg')).transform,
+					label: button.getAttribute('aria-label'), text: button.textContent,
+				};
+			})()`);
+			expect(button).toEqual({
+				width: 36,
+				height: 36,
+				radius: "50%",
+				rotation: "matrix(-1, 0, 0, -1, 0, 0)",
+				label: "回到最新",
+				text: "",
+			});
 			await cdp.send("Input.dispatchMouseEvent", {
 				type: "mousePressed",
 				button: "left",
@@ -363,6 +410,15 @@ it.runIf(Boolean(chrome))(
 			await poll(bottom).toBeLessThanOrEqual(2);
 			emit({ type: "message_start", message: { role: "user", content: "Following again", timestamp: 202 } });
 			await poll(`document.body.textContent.includes('Following again')`).toBe(true);
+			await poll(bottom).toBeLessThanOrEqual(2);
+			history.push({ ...message("", 203), images: [thumbnailFixture] });
+			emit({
+				type: "message_start",
+				message: { role: "user", content: [{ type: "image", ...thumbnailFixture }], timestamp: 203 },
+			});
+			const liveAttachment = `document.querySelector('.lan-chat-row:last-child .lan-user-message')`;
+			await poll(`${liveAttachment}?.querySelector('img')?.naturalWidth ?? 0`).toBeGreaterThan(0);
+			expect(await cdp.eval(`${liveAttachment}.querySelector('.m-user') === null`)).toBe(true);
 			await poll(bottom).toBeLessThanOrEqual(2);
 
 			const todos = Array.from({ length: 18 }, (_, i) => ({

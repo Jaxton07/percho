@@ -1,31 +1,37 @@
 import { timingSafeEqual } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type {
-	CreateSessionOptions,
-	LanGoalBody,
-	LanPendingPermission,
-	LanPromptDisposition,
-	LanSessionBrief,
-	LanSessionView,
-	LanSnapshot,
-	LanSseFrame,
-	LanStatus,
-	LanTranscriptHistory,
-	LanTranscriptProjection,
-	LoadedSessionSummary,
-	PermissionRequest,
-	SessionCatalogPage,
-	SessionCatalogQuery,
-	SessionCatalogReference,
-	SessionCatalogVerification,
-	SessionEvent,
-	SessionGoal,
-	SessionMessage,
-	SessionMeta,
+import { setTimeout as delay } from "node:timers/promises";
+import {
+	type CreateSessionOptions,
+	encodeLanImage,
+	isImageInput,
+	type LanGoalBody,
+	type LanPendingPermission,
+	type LanPromptDisposition,
+	type LanSessionBrief,
+	type LanSessionView,
+	type LanSnapshot,
+	type LanSseFrame,
+	type LanStatus,
+	type LanTranscriptHistory,
+	type LanTranscriptProjection,
+	type LoadedSessionSummary,
+	matchLanImageRoute,
+	type PermissionRequest,
+	type ReferenceImage,
+	type SessionCatalogPage,
+	type SessionCatalogQuery,
+	type SessionCatalogReference,
+	type SessionCatalogVerification,
+	type SessionEvent,
+	type SessionGoal,
+	type SessionMessage,
+	type SessionMeta,
 } from "@percho/shared";
 import { LanAuditLog } from "./audit";
 import type { LanConfigService } from "./config";
+import { type LanImageBytes, LanImages } from "./images";
 import {
 	isLocalNavigationSession,
 	LanNavigationDirectory,
@@ -158,6 +164,8 @@ export interface LanObserverBackend {
 	peekLanSessionHistory?(
 		meta: SessionMeta,
 	): Promise<{ messages: SessionMessage[]; goal?: SessionGoal | null } | null>;
+	/** Only called with an asset selected from the verified main-session history. */
+	readLanImageAsset?(meta: SessionMeta, image: ReferenceImage): Promise<LanImageBytes | undefined>;
 	/** Exact loaded local source; undefined if absent or not a regular Goal session. */
 	readLanSessionGoal?(meta: SessionMeta): LanLiveGoal | undefined;
 	setLanSessionGoal?(meta: SessionMeta, body: LanGoalBody, assertAdmission: () => void): Promise<void>;
@@ -237,6 +245,8 @@ export class LanObserverServer {
 	/** Only server-allocated first-send sessions may have a live baseline before a file exists. */
 	private readonly awaitingFirstPersist = new Map<string, { cwd: string; sessionFile?: string }>();
 	private controlVersion = 0;
+	private tokenVersion = 0;
+	private readonly images = new LanImages();
 	/** 每会话待合并的 delta 事件（text/thinking/toolcall delta 50ms 微批）。 */
 	private readonly deltaBatches = new Map<string, { event: SessionEvent; timer: NodeJS.Timeout }>();
 	private list: LanSessionBrief[] = [];
@@ -288,6 +298,8 @@ export class LanObserverServer {
 			this.backend.onPermissionResolved((result) => this.handlePermissionResolved(result)),
 			this.config.onChanged(({ current, previous }) => {
 				if (current.token !== previous.token) {
+					this.tokenVersion++;
+					this.images.clearCache();
 					this.broadcast({ event: "access_revoked", data: null });
 					for (const { res } of this.clients) res.end();
 					this.clients.clear();
@@ -343,6 +355,7 @@ export class LanObserverServer {
 		this.unseedableSessions.clear();
 		this.list = [];
 		this.navigationDirectory?.clear();
+		this.images.clearCache();
 		server?.closeAllConnections?.();
 		if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
@@ -379,6 +392,8 @@ export class LanObserverServer {
 			res.end(this.options.iconPng);
 			return;
 		}
+		const imageRoute = req.method === "GET" ? matchLanImageRoute(path) : undefined;
+		if (imageRoute) return this.serveImage(req, res, imageRoute);
 		const navigationRoute = req.method === "GET" ? matchNavigationRoute(path) : undefined;
 		const subagentRoute = req.method === "GET" ? matchSubagentRoute(path) : undefined;
 		const isGetApi =
@@ -494,16 +509,16 @@ export class LanObserverServer {
 			)
 				return this.sendJson(res, 404, { error: "session not found" });
 			const { messages } = history;
-			const goalTarget =
+			const localSource =
 				current.meta.sessionId === transcriptId &&
 				current.meta.cwd === meta.cwd &&
 				isLocalNavigationSession(current.meta)
 					? current.meta
 					: undefined;
-			const liveGoal = goalTarget && this.backend.readLanSessionGoal?.(goalTarget);
+			const liveGoal = localSource && this.backend.readLanSessionGoal?.(localSource);
 			const goal = liveGoal
 				? this.projectLiveGoal(liveGoal)
-				: sanitizeGoal(goalTarget && history.goal, false);
+				: sanitizeGoal(localSource && history.goal, false);
 			const transcript: LanTranscriptHistory = {
 				sessionId: transcriptId,
 				goal,
@@ -511,7 +526,7 @@ export class LanObserverServer {
 				canContinue: Boolean(
 					this.backend.resumeLanPrompt && meta.sessionFile && isLocalNavigationSession(meta),
 				),
-				messages: messages.slice(-TRANSCRIPT_TAIL_LIMIT).map(sanitizeSessionMessage),
+				messages: this.projectHistory(messages, localSource),
 				truncated: messages.length > TRANSCRIPT_TAIL_LIMIT,
 			};
 			return this.sendJson(res, 200, transcript);
@@ -546,6 +561,131 @@ export class LanObserverServer {
 			return;
 		}
 		this.sendJson(res, 404, { error: "not found" });
+	}
+
+	private projectHistory(messages: SessionMessage[], target?: SessionMeta): SessionMessage[] {
+		const project = target && this.imageProjection(target);
+		return messages.slice(-TRANSCRIPT_TAIL_LIMIT).map((message) => sanitizeSessionMessage(message, project));
+	}
+
+	private imageProjection(target: SessionMeta) {
+		if (!this.backend.peekLanSessionHistory) return;
+		return this.images.project.bind(this.images, target);
+	}
+
+	private sanitizeLive(event: SessionEvent, projection: SessionProjection): SessionEvent | null {
+		const target = projection.base.localSource;
+		const meta = target?.accessible ? target.meta : undefined;
+		const delta = event.type === "message_update" && event.assistantMessageEvent;
+		const streaming = projection.state.streaming;
+		let redactToolDelta = false;
+		if (delta && delta.type === "toolcall_delta") {
+			const name =
+				streaming?.tools[streaming.toolByContentIndex[delta.contentIndex] ?? streaming.activeToolIndex]?.name;
+			redactToolDelta = !name || name === "show_image";
+		}
+		return sanitizeSessionEvent(event, meta && this.imageProjection(meta), redactToolDelta);
+	}
+
+	private async imageSource(sessionId: string): Promise<{ meta: SessionMeta; identity: string } | undefined> {
+		const meta = await this.verifyPresent(sessionId);
+		if (!meta || meta.sessionId !== sessionId || !isLocalNavigationSession(meta)) return;
+		if (meta.sessionFile) {
+			try {
+				const info = await lstat(meta.sessionFile, { bigint: true });
+				if (info.isFile()) return { meta, identity: `${info.dev}:${info.ino}:${info.birthtimeNs}` };
+				return;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+			}
+		}
+		// Only the observer's existing first-persist exception may use a fileless live source.
+		if (this.firstLiveMeta(sessionId, meta)) return { meta, identity: "first-live" };
+	}
+
+	private async serveImage(
+		req: IncomingMessage,
+		res: ServerResponse,
+		{ sessionId, imageId }: NonNullable<ReturnType<typeof matchLanImageRoute>>,
+	): Promise<void> {
+		const token = bearerToken(req); // Never accept the SSE query token here.
+		const server = this.server;
+		const tokenVersion = this.tokenVersion;
+		const authorized = () =>
+			server !== null &&
+			this.server === server &&
+			this.tokenVersion === tokenVersion &&
+			!!token &&
+			this.config.cached()?.token === token;
+		const denied = () => this.sendJson(res, 401, { error: "invalid token" });
+		const missing = () => this.sendJson(res, 404, { error: "image not found" });
+		if (!(await this.authorized(token)) || !authorized()) return denied();
+		if (!this.images.issuedForSession(sessionId, imageId)) return missing();
+		const work = this.images.queue(async () => {
+			if (res.destroyed) return;
+			if (!authorized()) return denied();
+			const source = await this.imageSource(sessionId);
+			if (!authorized()) return denied();
+			if (!source || !this.backend.peekLanSessionHistory) return missing();
+			const { meta } = source;
+			const sameSource = (current: typeof source | undefined) =>
+				current?.meta.cwd === meta.cwd &&
+				current.meta.sessionFile === meta.sessionFile &&
+				(current.identity === source.identity || source.identity === "first-live");
+			const select = async () => {
+				const history = await this.backend.peekLanSessionHistory?.(meta);
+				return authorized() && history ? this.images.find(meta, imageId, history.messages) : undefined;
+			};
+			let image = await select();
+			// The SDK publishes message_start/tool_execution_end just before persisting them.
+			// Wait briefly only when the exact marker is already visible in the live projection.
+			if (!image && authorized() && this.hasLiveImage(sessionId, imageId)) {
+				await delay(100);
+				if (!sameSource(await this.imageSource(sessionId))) return authorized() ? missing() : denied();
+				image = await select();
+			}
+			if (!authorized()) return denied();
+			if (!image) return missing();
+			if (!sameSource(await this.imageSource(sessionId))) return authorized() ? missing() : denied();
+			if (!authorized()) return denied();
+			const thumbnail = await this.images.thumbnail(
+				imageId,
+				image,
+				(reference) =>
+					this.backend.readLanImageAsset?.(meta, reference).catch(() => undefined) ??
+					Promise.resolve(undefined),
+			);
+			if (!authorized()) return denied();
+			// Verify current-branch membership and the catalog/file identity after the asynchronous read/decode.
+			const stillProjected = thumbnail && (await select());
+			const current = await this.imageSource(sessionId);
+			if (res.destroyed) return;
+			if (!authorized()) return denied();
+			if (!thumbnail || !stillProjected || !sameSource(current)) return missing();
+			res.writeHead(200, {
+				"Content-Type": thumbnail.mimeType,
+				"Content-Length": thumbnail.bytes.length,
+				"Cache-Control": "no-store",
+				"X-Content-Type-Options": "nosniff",
+				"Cross-Origin-Resource-Policy": "same-origin",
+			});
+			res.end(thumbnail.bytes);
+		});
+		if (!work) return this.sendJson(res, 503, { error: "image service busy" });
+		await work;
+	}
+
+	private hasLiveImage(sessionId: string, imageId: string): boolean {
+		const marker = encodeLanImage(sessionId, imageId);
+		const state = this.projections.get(sessionId)?.state;
+		const matches = (image: unknown) => isImageInput(image) && image.data === marker;
+		return (
+			!!state &&
+			(state.streaming?.pendingImages.some(({ images }) => images.some(matches)) ||
+				state.messages.some(
+					(message) => (message.kind === "user" || message.kind === "image") && message.images.some(matches),
+				))
+		);
 	}
 
 	private async authorized(token: string | null): Promise<boolean> {
@@ -763,7 +903,7 @@ export class LanObserverServer {
 			this.flushGoalView(sessionId);
 			return;
 		}
-		const source = projection?.base.goalTarget;
+		const source = projection?.base.localSource;
 		const target = source?.accessible && source.meta;
 		if (!target || target.cwd !== change.cwd || target.sessionFile !== change.sessionFile) return;
 		this.flushDelta(sessionId);
@@ -775,7 +915,7 @@ export class LanObserverServer {
 	}
 
 	private flushGoalView(sessionId: string): void {
-		if (!this.projections.get(sessionId)?.base.goalTarget) return;
+		if (!this.projections.get(sessionId)?.base.localSource) return;
 		this.flushDelta(sessionId);
 		const projection = this.projections.get(sessionId);
 		if (projection) this.broadcast(this.viewFrame(this.buildView(sessionId, projection)));
@@ -817,7 +957,9 @@ export class LanObserverServer {
 	/** 已知活跃会话的事件 sanitize 后转发 event 帧；delta 类 50ms 微批拼接，其余即时。
 	 *  帧广播与投影更新同点完成（projectEvent）。 */
 	private relayEvent(sessionId: string, event: SessionEvent): void {
-		const sanitized = sanitizeSessionEvent(event);
+		const projection = this.projections.get(sessionId);
+		if (!projection) return;
+		const sanitized = this.sanitizeLive(event, projection);
 		if (!sanitized) return;
 		const delta = deltaKind(sanitized);
 		if (!delta) {
@@ -950,16 +1092,16 @@ export class LanObserverServer {
 					this.projections.delete(id);
 					return;
 				}
-				const goalTarget = this.projections.get(id)?.base.goalTarget;
-				if (goalTarget) {
+				const source = this.projections.get(id)?.base.localSource;
+				if (source) {
 					const accessible =
 						found.status === "present" &&
 						found.meta.sessionId === id &&
-						found.meta.sessionFile === goalTarget.meta.sessionFile &&
-						found.meta.cwd === goalTarget.meta.cwd &&
+						found.meta.sessionFile === source.meta.sessionFile &&
+						found.meta.cwd === source.meta.cwd &&
 						isLocalNavigationSession(found.meta);
-					if (goalTarget.accessible !== accessible) this.dirty.add(id);
-					goalTarget.accessible = accessible;
+					if (source.accessible !== accessible) this.dirty.add(id);
+					source.accessible = accessible;
 				}
 			}),
 		);
@@ -1051,12 +1193,15 @@ export class LanObserverServer {
 			runtime,
 			todos,
 			stats,
-			messages.slice(-TRANSCRIPT_TAIL_LIMIT).map(sanitizeSessionMessage),
+			this.projectHistory(
+				messages,
+				meta.sessionId === sessionId && isLocalNavigationSession(meta) ? meta : undefined,
+			),
 			this.pendingPermission(sessionId),
 			meta.sessionId === sessionId && isLocalNavigationSession(meta) ? meta : undefined,
 		);
 		for (const event of this.pendingEvents.get(sessionId) ?? []) {
-			const sanitized = sanitizeSessionEvent(event);
+			const sanitized = this.sanitizeLive(event, projection);
 			if (sanitized) projection = applyEvent(projection, sanitized);
 		}
 		this.pendingEvents.delete(sessionId);
@@ -1095,7 +1240,7 @@ export class LanObserverServer {
 	}
 
 	private buildView(sessionId: string, projection: SessionProjection): LanSessionView {
-		const target = projection.base.goalTarget;
+		const target = projection.base.localSource;
 		const live = target?.accessible && this.backend.readLanSessionGoal?.(target.meta);
 		return deriveView(sessionId, projection, live ? this.projectLiveGoal(live) : null);
 	}

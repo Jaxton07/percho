@@ -2,11 +2,12 @@
 	--lan-rail-size: 44px;
 	--lan-gutter: 18px;
 	--lan-rail-top: 14px;
+	--lan-rail-clearance: calc(env(safe-area-inset-top) + var(--lan-rail-top) + var(--lan-rail-size) + 16px);
 	--lan-dock-safe-bottom: env(safe-area-inset-bottom);
 	position: relative;
 	top: var(--lan-keyboard-top, 0px);
 	padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
-	padding-top: calc(env(safe-area-inset-top) + var(--lan-rail-top) + var(--lan-rail-size) + 16px);
+	padding-top: 0;
 	box-sizing: border-box;
 	background: var(--canvas);
 }
@@ -47,7 +48,7 @@
 	justify-items: center;
 	text-align: center;
 	flex: 1;
-	padding: 0 var(--lan-gutter) 52px;
+	padding: var(--lan-rail-clearance) var(--lan-gutter) 52px;
 }
 .mobile-empty h1 {
 	margin: 0;
@@ -78,6 +79,15 @@
 }
 .lan-composer-dock :is(.composer-bar, .receipt-check, select) {
 	pointer-events: auto;
+}
+.mobile-shell .lan-inspection-page {
+	padding-block-start: var(--lan-rail-clearance);
+}
+.mobile-shell .lan-inspection-feedback {
+	inset-block-start: var(--lan-rail-clearance);
+}
+.mobile-error {
+	margin-block-start: var(--lan-rail-clearance);
 }
 .mobile-error button {
 	min-height: 44px;

@@ -63,7 +63,14 @@ it.runIf(Boolean(chrome))(
 		const baseline = {
 			serverTime: 1,
 			list: [session],
-			views: [{ ...session, agentActive: false, todos: [] }],
+			views: [
+				{
+					...session,
+					agentActive: false,
+					todos: [],
+					stats: { inputTokens: 1234, outputTokens: 765, cost: 0 },
+				},
+			],
 			transcripts: [{ sessionId: "dock", state: { ...emptyTranscript(), messages }, truncated: false }],
 			pendingPermissions: [request],
 			remoteControl: true,
@@ -160,8 +167,50 @@ it.runIf(Boolean(chrome))(
 				expect(m.bottom - m.dock).toBeCloseTo(m.height, 0);
 				return m;
 			};
-			// The scroll container goes all the way to the page edge, not just to the capsule.
+			// The scroll container goes edge to edge, including behind the two floating navigation buttons.
+			await poll(`${scroll}.getBoundingClientRect().top`).toBe(0);
 			await poll(`${scroll}.getBoundingClientRect().bottom`).toBe(700);
+			expect(await cdp.eval(`getComputedStyle(${scroll}).overscrollBehaviorY`)).toBe("none");
+			expect(await cdp.eval(`getComputedStyle(document.documentElement).overscrollBehaviorY`)).toBe("none");
+			expect(await cdp.eval(`document.querySelector('.usage-line') === null`)).toBe(true);
+			const edgeSwipe = (yDistance) =>
+				cdp.send("Input.synthesizeScrollGesture", {
+					x: 148,
+					y: 350,
+					yDistance,
+					speed: 540,
+					gestureSourceType: "touch",
+					preventFling: true,
+				});
+			await atBottom();
+			await edgeSwipe(-100);
+			expect(await cdp.eval(bottomGap)).toBeLessThanOrEqual(2);
+			await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 30 } });
+			const nav = "[...document.querySelectorAll('.mobile-menu')]";
+			await poll(`${nav}[0].getBoundingClientRect().top`).toBe(44);
+			await cdp.eval(`${scroll}.scrollTop = 0`);
+			await edgeSwipe(100);
+			await poll(`${scroll}.scrollTop`).toBe(0);
+			expect(await cdp.eval(`window.scrollY`)).toBe(0);
+			const first = "document.querySelector('.m-user')";
+			expect(
+				await cdp.eval(`(() => {
+					const buttons = ${nav};
+					const bubble = ${first};
+					const hit = (el) => {
+						const r = el.getBoundingClientRect();
+						return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+					};
+					return buttons.length === 2 && buttons.every(button =>
+						hit(button) && button.getBoundingClientRect().bottom < bubble.getBoundingClientRect().top
+					) && hit(bubble);
+				})()`),
+			).toBe(true);
+			await cdp.eval(`${scroll}.scrollTop = 85`);
+			// Between the two buttons, a message is hittable above the original scrollport boundary.
+			await poll(`${first}.contains(document.elementFromPoint(215, 52))`).toBe(true);
+			await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0 } });
+			await cdp.eval(`${scroll}.scrollTop = ${scroll}.scrollHeight`);
 			const single = await atBottom();
 			await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 28 } });
 			await poll(`${measure}.height`).toBe(single.height + 18); // 28px inset replaces the normal 10px gap.

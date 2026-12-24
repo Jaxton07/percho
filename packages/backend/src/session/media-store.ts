@@ -185,6 +185,12 @@ export class SessionMediaStore {
 		await this.readOriginal(owner, id, revision);
 	}
 
+	/** LAN receives a private, freshly verified byte buffer from a bound history reference. */
+	async readLanAsset(owner: string, image: ReferenceImage) {
+		if (image.ownerSessionId !== owner) throw new Error("Media owner mismatch");
+		return this.readOriginal(owner, image.id, image.revision);
+	}
+
 	async readForDisplay(owner: string, digest: string) {
 		return this.readOriginal(owner, `asset:${digest}`, digest, true);
 	}

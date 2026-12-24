@@ -2,6 +2,7 @@ import { dotsFromItems, type MetaItem, summarizeCategories, type UIToolCall } fr
 import { useEffect, useId, useState } from "react";
 import { ThinkingOrb } from "thinking-orbs";
 import {
+	type ActivityStatus,
 	activityStatus,
 	contributesActivity,
 	nestedToolActivity,
@@ -9,25 +10,28 @@ import {
 	translateActivityStatus,
 } from "../../../chat-presentation/activity-status";
 import { summaryLabel, toolNameKey } from "../../../chat-presentation/labels";
+import { useActivityStatusPlayback } from "../../../chat-presentation/use-activity-status-playback";
 import { tChat } from "./chat-copy";
+import "./meta-status.css";
 import { ToolCard } from "./ToolCard";
 import { useShownWorking } from "./use-shown-working";
 
-function toolActivity(name: string, tool?: UIToolCall, nested?: MetaItem["nestedActivities"]): string {
+function toolActivity(
+	name: string,
+	tool?: UIToolCall,
+	nested?: MetaItem["nestedActivities"],
+): ActivityStatus {
 	const child = nestedToolActivity(tool, nested);
 	const finished = tool?.state === "done" || tool?.state === "error";
 	const status = child
 		? activityStatus(child.name, child.args, Boolean(child.scheduleStatus), child.scheduleStatus)
 		: activityStatus(name, tool?.id ? tool.args : undefined, finished, tool?.scheduleStatus);
 	// An unrecognized extension name is useful in details, not as a live status.
-	return translateActivityStatus(
-		!status || (status.kind === "legacy" && !toolNameKey(status.name)) ? STATUS.working : status,
-		tChat,
-	);
+	return !status || (status.kind === "legacy" && !toolNameKey(status.name)) ? STATUS.working : status;
 }
 
 /** Classify only projected tool fields, never thinking, streaming argument previews or tool output. */
-function activityLabel(items: MetaItem[], subagentActive: boolean): string {
+function currentActivity(items: MetaItem[], subagentActive: boolean): ActivityStatus {
 	for (let i = items.length - 1; i >= 0; i--) {
 		const item = items[i];
 		if (!item) continue;
@@ -48,16 +52,16 @@ function activityLabel(items: MetaItem[], subagentActive: boolean): string {
 			);
 			return toolActivity(latest.name, tool, item.nestedActivities);
 		}
-		if (latest) return translateActivityStatus(subagentActive ? STATUS.subagent : STATUS.thinking, tChat);
+		if (latest) return subagentActive ? STATUS.subagent : STATUS.thinking;
 	}
-	return translateActivityStatus(subagentActive ? STATUS.subagent : STATUS.working, tChat);
+	return subagentActive ? STATUS.subagent : STATUS.working;
 }
 
-function WorkingAvatar({ isDark }: { isDark: boolean }) {
+function WorkingAvatar({ isDark, reduced }: { isDark: boolean; reduced: boolean }) {
 	// Percho's patched thinking-orbs takes pause ownership out of the library.
-	const [paused, setPaused] = useState(() => document.hidden);
+	const [hidden, setHidden] = useState(() => document.hidden);
 	useEffect(() => {
-		const update = () => setPaused(document.hidden);
+		const update = () => setHidden(document.hidden);
 		document.addEventListener("visibilitychange", update);
 		update();
 		return () => document.removeEventListener("visibilitychange", update);
@@ -67,9 +71,31 @@ function WorkingAvatar({ isDark }: { isDark: boolean }) {
 			state="connecting"
 			size={20}
 			theme={isDark ? "dark" : "light"}
-			paused={paused}
+			paused={hidden || reduced}
 			aria-hidden="true"
 		/>
+	);
+}
+
+function WorkingStatus({ status, isDark }: { status: ActivityStatus; isDark: boolean }) {
+	const { current, reduced, root, words, label } = useActivityStatusPlayback({
+		status,
+		translate: tChat,
+		language: navigator.language,
+	});
+	return (
+		<>
+			<span className="lan-meta-avatar" aria-hidden="true">
+				<WorkingAvatar isDark={isDark} reduced={reduced} />
+			</span>
+			<span ref={root} className="lan-meta-activity">
+				<span ref={words} className="lan-meta-activity-words">
+					<span ref={label} className="lan-meta-label" data-working="">
+						{translateActivityStatus(current, tChat)}
+					</span>
+				</span>
+			</span>
+		</>
 	);
 }
 
@@ -94,11 +120,6 @@ export function MetaGroup({
 	const shownWorking = useShownWorking(working, endImmediately);
 	const hasDetails = items.some((item) => item.thinking || item.tools.length);
 	const open = expanded && hasDetails;
-	const label = shownWorking
-		? activityLabel(items, subagentActive)
-		: summarizeCategories(items, subagentCount)
-				.map((segment) => summaryLabel(tChat, segment))
-				.join(" · ") || tChat("message.worked");
 
 	return (
 		<div className="lan-meta">
@@ -112,12 +133,15 @@ export function MetaGroup({
 				onClick={() => setExpanded(!open)}
 			>
 				<span className="lan-meta-line">
-					<span className="lan-meta-avatar" aria-hidden="true">
-						{shownWorking && <WorkingAvatar isDark={isDark} />}
-					</span>
-					<span className="lan-meta-label" data-working={shownWorking || undefined}>
-						{label}
-					</span>
+					{shownWorking ? (
+						<WorkingStatus status={currentActivity(items, subagentActive)} isDark={isDark} />
+					) : (
+						<span className="lan-meta-label">
+							{summarizeCategories(items, subagentCount)
+								.map((segment) => summaryLabel(tChat, segment))
+								.join(" · ") || tChat("message.worked")}
+						</span>
+					)}
 				</span>
 				{dots.length > 0 && (
 					<span className="lan-meta-dots" aria-hidden="true">

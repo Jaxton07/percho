@@ -1,7 +1,8 @@
 .lan-chat {
+	--lan-chat-top-space: calc(var(--lan-chat-rail-space, 0px) + var(--lan-progress-clearance, 0px));
 	--lan-chat-tail-space: calc(10px + var(--lan-dock-height, 0px));
 	--lan-latest-bottom-gap: 22px;
-	--lan-latest-height: 44px;
+	--lan-latest-height: 36px;
 	position: relative;
 	display: flex;
 	flex: 1;
@@ -9,14 +10,32 @@
 	min-width: 0;
 }
 
+/* Keep the first message below the floating rail, without clipping messages as they scroll past it. */
+.lan-inspection-parent > .lan-chat {
+	--lan-chat-rail-space: var(--lan-rail-clearance, 0px);
+}
+.lan-inspection-parent > .lan-chat > .lan-progress-stack {
+	inset-block-start: var(--lan-chat-rail-space);
+	max-height: max(
+		0px,
+		calc(
+			100% -
+			var(--lan-chat-rail-space) -
+			var(--lan-dock-height, 0px) -
+			var(--lan-progress-latest-space, 0px)
+		)
+	);
+}
+
 .lan-chat .chat-scroll {
 	min-width: 0;
 	/* The reader owns anchoring on every browser, including when React replaces the baseline. */
 	overflow-anchor: none;
 	overflow-x: clip;
-	overscroll-behavior-y: contain;
+	/* Keep native momentum but suppress the edge effect as well as scroll chaining. */
+	overscroll-behavior-y: none;
 	scrollbar-gutter: stable both-edges;
-	scroll-padding-block: var(--lan-progress-clearance, 0px) var(--lan-chat-tail-space);
+	scroll-padding-block: var(--lan-chat-top-space) var(--lan-chat-tail-space);
 }
 
 .lan-chat .chat-content {
@@ -24,7 +43,7 @@
 	max-width: 760px;
 	margin-inline: auto;
 	padding-inline: var(--lan-gutter, 18px);
-	padding-block: calc(14px + var(--lan-progress-clearance, 0px)) var(--lan-chat-tail-space);
+	padding-block: calc(14px + var(--lan-chat-top-space)) var(--lan-chat-tail-space);
 	overflow-wrap: anywhere;
 }
 
@@ -97,18 +116,21 @@
 	inset: auto auto calc(var(--lan-latest-bottom-gap) + var(--lan-dock-height, 0px)) 50%;
 	transform: translateX(-50%);
 	z-index: 1;
-	min-height: var(--lan-latest-height);
-	padding-inline: 16px;
+	display: grid;
+	place-items: center;
+	width: var(--lan-latest-height);
+	height: var(--lan-latest-height);
+	padding: 0;
 	color: var(--ink);
 	background: var(--surface);
 	border: 1px solid var(--hairline-strong);
-	border-radius: 22px;
+	border-radius: 50%;
 	box-shadow: var(--float-shadow);
-	font: inherit;
-	font-size: 13px;
-	font-weight: 600;
-	white-space: nowrap;
 	cursor: pointer;
+}
+
+.lan-chat-latest svg {
+	transform: rotate(180deg);
 }
 
 .lan-meta-head {
@@ -218,5 +240,8 @@
 .lan-chat :is(button, summary):focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
+}
+
+.lan-chat :is(button:not(.lan-chat-latest), summary):focus-visible {
 	border-radius: 6px;
 }

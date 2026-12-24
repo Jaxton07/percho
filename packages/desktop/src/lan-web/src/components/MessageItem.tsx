@@ -1,29 +1,10 @@
-import { LAN_IMAGE_PLACEHOLDER, type SubagentRunUi, type UIMessage } from "@percho/shared";
+import type { SubagentRunUi, UIMessage } from "@percho/shared";
 import type { ReactNode } from "react";
 import { type LanI18nKey, t } from "../i18n";
-import { ImageIcon } from "./icons";
+import { ImageTiles } from "./ImageTiles";
 import { Markdown } from "./Markdown";
 import { SubagentCard } from "./SubagentCard";
 import { ToolCard } from "./ToolCard";
-
-/** 图片占位块（sanitize 后 data 为哨兵值；lan-web 不传输 base64 图片）。UX v2：🖼 emoji → SVG。 */
-function ImageTiles({ count }: { count: number }) {
-	return (
-		<div className="img-tiles">
-			{Array.from({ length: count }, (_, i) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: 占位块完全同构且永不重排
-				<div key={i} className="img-ph">
-					<ImageIcon size={20} />
-					<span>
-						{t("chat.imagePlaceholder")}
-						<br />
-						{t("chat.imageHidden")}
-					</span>
-				</div>
-			))}
-		</div>
-	);
-}
 
 /** Both in-progress and committed subagent rows go through this LAN-only renderer slot. */
 export type RenderSubagents = (runs: SubagentRunUi[]) => ReactNode;
@@ -107,19 +88,19 @@ export function MessageItem({
 	switch (message.kind) {
 		case "user":
 			return (
-				<div className={`m-user${cls}`}>
-					{message.skill && (
-						<div className="skill-tag">
-							/{message.skill.name}
-							{message.skill.args ? ` ${message.skill.args}` : ""}
+				<div className={`lan-user-message${cls}`}>
+					<ImageTiles images={message.images} attachment />
+					{(message.text || message.skill) && (
+						<div className="m-user">
+							{message.skill && (
+								<div className="skill-tag">
+									/{message.skill.name}
+									{message.skill.args ? ` ${message.skill.args}` : ""}
+								</div>
+							)}
+							{message.text}
 						</div>
 					)}
-					{message.images.length > 0 && (
-						<div style={{ marginBottom: message.text ? 6 : 0 }}>
-							<ImageTiles count={message.images.length} />
-						</div>
-					)}
-					{message.text}
 				</div>
 			);
 		case "assistant":
@@ -144,15 +125,10 @@ export function MessageItem({
 		case "image":
 			return (
 				<div className={`m-assistant${cls}`}>
-					<ImageTiles count={message.images.length} />
+					<ImageTiles images={message.images} />
 				</div>
 			);
 		case "subagent":
 			return <SubagentMessage runs={message.runs} render={renderSubagents} />;
 	}
-}
-
-/** 图片占位判定（sanitize 哨兵） */
-export function isStrippedImage(data: string): boolean {
-	return data === LAN_IMAGE_PLACEHOLDER;
 }

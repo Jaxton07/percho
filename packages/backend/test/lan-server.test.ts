@@ -1,8 +1,16 @@
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, get, request as requestRaw } from "node:http";
 import { join } from "node:path";
-import { AgentSession } from "@earendil-works/pi-coding-agent";
-import { environmentEntityKey, type SessionEvent, type SessionGoal } from "@percho/shared";
+import { AgentSession, getAgentDir } from "@earendil-works/pi-coding-agent";
+import {
+	encodeLanImage,
+	environmentEntityKey,
+	LAN_IMAGE_PLACEHOLDER,
+	lanImageUrl,
+	type SessionEvent,
+	type SessionGoal,
+	type SessionMessage,
+} from "@percho/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LanConfigService } from "../src/lan/config";
 import type { LanObserverBackend } from "../src/lan/server";
@@ -64,9 +72,10 @@ async function start(
 		pingMs?: number;
 		onConfig?: (config: LanConfigService) => void;
 		navigation?: ConstructorParameters<typeof LanObserverServer>[2]["navigation"];
+		workingRoot?: string;
 	} = {},
 ): Promise<LanObserverServer> {
-	const root = join(process.cwd(), ".local/tmp/session-archive-catalog/ticket08");
+	const root = options.workingRoot ?? join(process.cwd(), ".local/tmp/session-archive-catalog/ticket08");
 	await mkdir(root, { recursive: true });
 	const dir = await mkdtemp(join(root, "percho-lan-"));
 	dirs.push(dir);
@@ -176,7 +185,222 @@ function sseCollect(url: string, predicate: (text: string) => boolean, timeoutMs
 	});
 }
 
+// A synthetic 640×320 desktop-like image, requiring actual downsampling and re-encoding.
+function screenshot() {
+	const bytes = Buffer.alloc(54 + 640 * 320 * 3, 0xc2);
+	bytes.fill(0, 0, 54);
+	bytes.write("BM");
+	bytes.writeUInt32LE(bytes.length, 2);
+	bytes.writeUInt32LE(54, 10);
+	bytes.writeUInt32LE(40, 14);
+	bytes.writeInt32LE(640, 18);
+	bytes.writeInt32LE(320, 22);
+	bytes.writeUInt16LE(1, 26);
+	bytes.writeUInt16LE(24, 28);
+	return bytes;
+}
+
 describe("LanObserverServer", () => {
+	it("serves only bearer-authorized, source-bound thumbnails projected into history, snapshot and SSE", async () => {
+		const root = process.env.PI_CODING_AGENT_DIR;
+		if (!root || getAgentDir() !== root || !root.includes("/.local/tmp/"))
+			throw new Error("Run the LAN image HTTP test with an isolated PI_CODING_AGENT_DIR");
+		const dir = await mkdtemp(join(root, "lan-image-"));
+		dirs.push(dir);
+		const fake = backend();
+		const [{ meta }] = fake.getLoadedSessions();
+		meta.sessionFile = join(dir, "active.jsonl");
+		const hist = { ...meta, sessionId: "history", sessionFile: join(dir, "history.jsonl") };
+		const child = { ...hist, sessionId: "child", readOnly: true };
+		const other = { ...hist, sessionId: "other" };
+		await Promise.all([meta.sessionFile, hist.sessionFile].map((file) => writeFile(file, "test source")));
+		const original = screenshot();
+		const image = { data: original.toString("base64"), mimeType: "image/bmp" };
+		const asset = {
+			kind: "reference" as const,
+			ownerSessionId: hist.sessionId,
+			id: `asset:${"a".repeat(64)}`,
+			revision: "a".repeat(64),
+			mimeType: image.mimeType,
+			byteLength: original.length,
+		};
+		const small = {
+			data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
+			mimeType: "image/png",
+		};
+		const huge = Buffer.from(small.data, "base64");
+		huge.writeUInt32BE(20000, 16);
+		huge.writeUInt32BE(20000, 20);
+		const user = {
+			role: "user",
+			text: "screenshot",
+			images: [image, small, { ...small, data: huge.toString("base64") }],
+			timestamp: 1,
+		} satisfies SessionMessage;
+		const liveShown = {
+			role: "image",
+			images: [small],
+			paths: ["/private/live.png"],
+			timestamp: 2,
+		} satisfies SessionMessage;
+		const liveMessages: SessionMessage[] = [user];
+		const shown = {
+			role: "image",
+			images: [asset],
+			paths: ["/private/show-image.bmp"],
+			ownerSessionId: hist.sessionId,
+			timestamp: 2,
+		} satisfies SessionMessage;
+		let config!: LanConfigService;
+		let relay: ((id: string, event: SessionEvent) => void) | undefined;
+		let whileReading: (() => Promise<void>) | undefined;
+		const read = vi.fn(async (source, reference) => {
+			expect(source).toBe(hist);
+			expect(reference).toBe(asset);
+			await whileReading?.();
+			return { bytes: original, mimeType: image.mimeType };
+		});
+		const server = await start(
+			0,
+			{
+				...fake,
+				verifySessionCatalog: async (refs) =>
+					refs.map((reference) => {
+						const source = [meta, hist, other, child].find((item) => item.sessionId === reference.sessionId);
+						return source ? { reference, status: "present", meta: source } : { reference, status: "missing" };
+					}),
+				getSessionMessages: async () => liveMessages,
+				peekLanSessionHistory: async (source) => ({ messages: source === hist ? [shown] : liveMessages }),
+				readLanImageAsset: read,
+				onEvent: (handler) => {
+					relay = handler;
+					return () => {};
+				},
+			},
+			{
+				workingRoot: dir,
+				onConfig: (value) => {
+					config = value;
+				},
+			},
+		);
+		const base = `http://127.0.0.1:${server.status().port}`;
+		const headers = { Authorization: `Bearer ${token}` };
+		const getImage = (path: string, sendHeader = true) =>
+			fetch(`${base}${path}`, {
+				headers: sendHeader ? headers : undefined,
+			});
+		const marker = encodeLanImage(meta.sessionId, "0".repeat(32));
+		if (!marker) throw new Error("Invalid image route fixture");
+		const urlOf = (data: string) => {
+			const url = lanImageUrl(data);
+			if (!url) throw new Error("Expected a valid LAN image marker");
+			return url;
+		};
+		for (const invalid of [
+			`${marker}\n`,
+			`${marker}?t=x`,
+			marker.replace(meta.sessionId, "%2e%2e"),
+			LAN_IMAGE_PLACEHOLDER,
+		])
+			expect(lanImageUrl(invalid)).toBeUndefined();
+		const missing = urlOf(marker);
+		expect((await getImage(missing, false)).status).toBe(401);
+		expect((await getImage(`${missing}?t=${token}`, false)).status).toBe(401);
+		expect((await getImage(missing)).status).toBe(404);
+		const snapshot = await (await fetch(`${base}/api/snapshot`, { headers })).text();
+		const [activeMarker, smallMarker, hugeMarker] = JSON.parse(
+			snapshot,
+		).transcripts[0].state.messages[0].images.map((attachment: { data: string }) => attachment.data);
+		const history = await (await fetch(`${base}/api/sessions/history/transcript`, { headers })).text();
+		const historyMarker = JSON.parse(history).messages[0].images[0].data;
+		const activeUrl = urlOf(activeMarker);
+		const historyUrl = urlOf(historyMarker);
+		expect(activeUrl).toMatch(/^\/api\/sessions\/session-1\/images\//);
+		expect(historyUrl).toMatch(/^\/api\/sessions\/history\/images\//);
+		for (const session of ["other", "child", "unknown"])
+			expect((await getImage(historyUrl.replace("/history/", `/${session}/`))).status).toBe(404);
+		expect(read).not.toHaveBeenCalled();
+		let streamReady = false;
+		const sse = await sseCollect(`${base}/api/stream?t=${token}`, (value) => {
+			if (!streamReady && value.includes("event: view")) {
+				streamReady = true;
+				const live = (event: SessionEvent) => relay?.(meta.sessionId, event);
+				live({ type: "agent_start" });
+				live({
+					type: "message_start",
+					message: { role: "user", content: [{ type: "image", ...image }], timestamp: 1 },
+				});
+				live({
+					type: "tool_execution_start",
+					toolName: "show_image",
+					toolCallId: "shown",
+					args: { paths: liveShown.paths },
+				});
+				live({
+					type: "tool_execution_end",
+					toolName: "show_image",
+					toolCallId: "shown",
+					isError: false,
+					result: { content: [{ type: "text", text: liveShown.paths[0] }], details: liveShown },
+				});
+				liveMessages.push(liveShown);
+				live({
+					type: "agent_end",
+					messages: [
+						{ role: "user", content: [{ type: "image", ...image }], timestamp: 1 },
+						{ role: "toolResult", toolName: "read", content: [{ type: "image", ...image }] },
+					],
+				} as SessionEvent);
+			}
+			return value.includes("agent_end");
+		});
+		const seen = [...sse.matchAll(/lan-image:session-1:[a-f0-9]{32}/g)].map(([marker]) => marker);
+		const shownMarker = seen.find((value) => value !== activeMarker);
+		if (!shownMarker) throw new Error("Missing live show_image marker");
+		const shownUrl = urlOf(shownMarker);
+		expect((await getImage(shownUrl)).status).toBe(200);
+		liveMessages.pop();
+		expect((await getImage(shownUrl)).status).toBe(404);
+		expect(sse).toContain(activeMarker);
+		expect(sse).toContain(LAN_IMAGE_PLACEHOLDER);
+		for (const wire of [snapshot, history, sse]) {
+			expect(wire).not.toContain(image.data.slice(0, 100));
+			expect(wire).not.toContain(asset.id);
+			expect(wire).not.toContain(shown.paths[0]);
+			expect(wire).not.toContain(liveShown.paths[0]);
+			expect(wire).not.toContain(small.data);
+		}
+		const reply = await getImage(activeUrl);
+		expect(reply.status).toBe(200);
+		expect(reply.headers.get("cache-control")).toBe("no-store");
+		expect(reply.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(reply.headers.get("content-type")).toMatch(/^image\/(png|jpeg)$/);
+		const bytes = Buffer.from(await reply.arrayBuffer());
+		expect(bytes.length).toBeGreaterThan(20);
+		expect(bytes.length).toBeLessThan(original.length);
+		const tiny = await getImage(urlOf(smallMarker));
+		expect(tiny.status).toBe(200);
+		expect(Buffer.from(await tiny.arrayBuffer()).toString("base64")).not.toBe(small.data);
+		expect((await getImage(urlOf(hugeMarker))).status).toBe(404);
+		expect((await getImage(historyUrl)).status).toBe(200);
+		whileReading = async () => {
+			await rename(hist.sessionFile, `${hist.sessionFile}.deleted`);
+		};
+		expect((await getImage(historyUrl)).status).toBe(404);
+		await rename(`${hist.sessionFile}.deleted`, hist.sessionFile);
+		whileReading = async () => {
+			await rename(hist.sessionFile, `${hist.sessionFile}.deleted`);
+			await writeFile(hist.sessionFile, "a replacement with the same path");
+		};
+		expect((await getImage(historyUrl)).status).toBe(404);
+		await rename(`${hist.sessionFile}.deleted`, hist.sessionFile);
+		whileReading = async () => {
+			await config.rotateToken();
+		};
+		expect((await getImage(historyUrl)).status).toBe(401);
+		expect((await getImage(activeUrl)).status).toBe(401);
+	});
 	it("projects only the current goal for each session in snapshots, history and sequenced views", async () => {
 		const fake = backend();
 		const [{ meta }] = fake.getLoadedSessions();
