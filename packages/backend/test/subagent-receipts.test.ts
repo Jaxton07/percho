@@ -58,16 +58,12 @@ test("one batch lists the shared allowance once and identifies each accepted rou
 });
 
 test("listing 30 historical delegations stays compact while an owned round remains inspectable", async () => {
-	const receipts: ToolResultMessage[] = [];
 	const report = `Diagnostic result ${"x".repeat(2300)}`;
 	const app = await workflow((ctx) => {
 		if (lastUser(ctx).includes("CHILD_REPORT")) return textReply(report);
 		if (ctx.messages.slice(-1).some(isParentReport)) return textReply("reviewed");
-		const result = ctx.messages.slice(lastUserIndex(ctx) + 1).find((m) => m.role === "toolResult");
-		if (result) {
-			if (result.toolName === "subagent_status") receipts.push(result);
+		if (ctx.messages.slice(lastUserIndex(ctx) + 1).some((m) => m.role === "toolResult"))
 			return textReply("parent free");
-		}
 		if (lastUser(ctx).includes("LIST")) return callReply("subagent_status", {}, "list");
 		if (lastUser(ctx).includes("DETAIL"))
 			return callReply("subagent_status", { id: "A1", round: 1 }, "detail");
@@ -93,7 +89,21 @@ test("listing 30 historical delegations stays compact while an owned round remai
 		}
 		await app.run(sessionId, "LIST");
 		await app.run(sessionId, "DETAIL");
-		const list = body(receipts[0]);
+		// Automatic reports can follow a tool result in the same request. The fixture records
+		// requests before deciding how to answer, so match the two receipts by their call IDs.
+		const messages = app.requests.flatMap((ctx) => ctx.messages);
+		const statusReceipt = (id: string) => {
+			const receipt = messages.find(
+				(message): message is ToolResultMessage =>
+					message.role === "toolResult" &&
+					message.toolName === "subagent_status" &&
+					message.toolCallId === id,
+			);
+			if (!receipt) throw new Error(`Missing subagent_status receipt for ${id}`);
+			return receipt;
+		};
+		const listReceipt = statusReceipt("list");
+		const list = body(listReceipt);
 		console.info("list bytes", Buffer.byteLength(list));
 		expect(Buffer.byteLength(list)).toBeLessThan(6000);
 		expect(JSON.parse(list)).toMatchObject({
@@ -102,8 +112,8 @@ test("listing 30 historical delegations stays compact while an owned round remai
 			runs: expect.arrayContaining([expect.objectContaining({ shortId: "A30", round: 1, status: "done" })]),
 		});
 		expect(list).not.toContain("Diagnostic result");
-		expect(JSON.parse(body(receipts[receipts.length - 1]))[0].report).toBe(report);
-		expect((receipts[0].details as { runs: unknown[] }).runs).toHaveLength(30);
+		expect(JSON.parse(body(statusReceipt("detail")))).toMatchObject([{ shortId: "A1", round: 1, report }]);
+		expect((listReceipt.details as { runs: unknown[] }).runs).toHaveLength(30);
 	} finally {
 		await app.close();
 	}
