@@ -9,11 +9,12 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { expect, it, vi } from "vitest";
 import {
+	connectLanPage,
 	isolatedBrowserRun,
 	isolatedChromeFlags,
 	loopbackHttp,
+	navigateLanPage,
 } from "../../../../../../scripts/ci/lan-browser.mjs";
-import { connect } from "../../../../../../scripts/session-rendering-cdp.mjs";
 
 vi.mock("node:http", async (importOriginal) => loopbackHttp(await importOriginal()));
 
@@ -131,7 +132,7 @@ it.runIf(Boolean(chrome))(
 			await once(browser, "spawn");
 			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
 			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
-			cdp = await connect(Number((await portFile()).split("\n")[0]), { timeoutMs: 4000 });
+			cdp = await connectLanPage(Number((await portFile()).split("\n")[0]));
 			const send = (method, params) => cdp.send(method, params);
 			expect((await send("Browser.getBrowserCommandLine")).arguments).toContain(`--user-data-dir=${profile}`);
 			await send("Page.enable");
@@ -151,7 +152,7 @@ it.runIf(Boolean(chrome))(
 			const motion = (value) =>
 				send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
 			await motion("no-preference");
-			await send("Page.navigate", { url: `${origin}/?t=${encodeURIComponent(token)}` });
+			await navigateLanPage(cdp, origin, token);
 			const evaluate = (expression) => cdp.eval(expression);
 			const poll = (expression) => expect.poll(() => evaluate(expression), { timeout: 4000 });
 			const byText = (text) =>

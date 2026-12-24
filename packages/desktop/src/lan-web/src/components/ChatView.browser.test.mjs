@@ -9,11 +9,12 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { expect, it, vi } from "vitest";
 import {
+	connectLanPage,
 	isolatedBrowserRun,
 	isolatedChromeFlags,
 	loopbackHttp,
+	navigateLanPage,
 } from "../../../../../../scripts/ci/lan-browser.mjs";
-import { connect } from "../../../../../../scripts/session-rendering-cdp.mjs";
 
 vi.mock("node:http", async (importOriginal) => loopbackHttp(await importOriginal()));
 
@@ -133,7 +134,7 @@ it.runIf(Boolean(chrome))(
 			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
 			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
 			const debuggerPort = Number((await portFile()).split("\n")[0]);
-			cdp = await connect(debuggerPort, { timeoutMs: 4000 });
+			cdp = await connectLanPage(debuggerPort);
 			expect((await cdp.send("Browser.getBrowserCommandLine")).arguments).toContain(
 				`--user-data-dir=${profile}`,
 			);
@@ -159,7 +160,7 @@ it.runIf(Boolean(chrome))(
 				mobile: false,
 			});
 			await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-			await cdp.send("Page.navigate", { url: `${origin}/?t=${encodeURIComponent(token)}` });
+			await navigateLanPage(cdp, origin, token);
 			const poll = (expression) => expect.poll(() => cdp.eval(expression), { timeout: 7000 });
 			const scroll = `document.querySelector('.chat-scroll')`;
 			const bottom = `(() => { const s = ${scroll}; return s ? s.scrollHeight - s.clientHeight - s.scrollTop : -1; })()`;

@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProcess } from "../performance/process.mjs";
+import { connect } from "../session-rendering-cdp.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const root = join(repo, ".local/tmp/general-optimization/delivery");
@@ -59,6 +60,30 @@ export const isolatedChromeFlags = [
 	"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
 	"--remote-debugging-port=0",
 ];
+
+export function connectLanPage(port) {
+	return connect(port, {
+		select: (target) => target.type === "page" && target.url === "about:blank",
+		timeoutMs: 4000,
+	});
+}
+
+export async function navigateLanPage(cdp, origin, token) {
+	// CDP resolves even when Chrome replaces the document with a network error page.
+	const { errorText } = await cdp.send("Page.navigate", { url: `${origin}/?t=${encodeURIComponent(token)}` });
+	if (errorText) throw new Error(`LAN navigation failed: ${errorText}`);
+	// A successful navigation response can precede the renderer committing the new document.
+	const deadline = Date.now() + 4000;
+	while ((await cdp.eval("location.origin")) !== origin) {
+		if (Date.now() >= deadline) {
+			const { frameTree } = await cdp.send("Page.getFrameTree");
+			throw new Error(
+				`LAN page did not commit: ${new URL(frameTree.frame.url).protocol} (expected ${origin})`,
+			);
+		}
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
 
 export function verifyBrowserReport(report) {
 	const results = report.testResults ?? [];

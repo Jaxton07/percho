@@ -8,8 +8,12 @@ import { fileURLToPath } from "node:url";
 import { emptyTranscript } from "@percho/shared";
 import { build } from "vite";
 import { expect, it } from "vitest";
-import { isolatedBrowserRun, isolatedChromeFlags } from "../../../../../../scripts/ci/lan-browser.mjs";
-import { connect } from "../../../../../../scripts/session-rendering-cdp.mjs";
+import {
+	connectLanPage,
+	isolatedBrowserRun,
+	isolatedChromeFlags,
+	navigateLanPage,
+} from "../../../../../../scripts/ci/lan-browser.mjs";
 
 const chrome = process.env.PERCHO_LAN_CHROME;
 const scroll = "document.querySelector('.chat-scroll')";
@@ -120,7 +124,7 @@ it.runIf(Boolean(chrome))(
 			await once(browser, "spawn");
 			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
 			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
-			cdp = await connect(Number((await portFile()).split("\n")[0]), { timeoutMs: 4000 });
+			cdp = await connectLanPage(Number((await portFile()).split("\n")[0]));
 			expect((await cdp.send("Browser.getBrowserCommandLine")).arguments).toContain(
 				`--user-data-dir=${profile}`,
 			);
@@ -143,7 +147,7 @@ it.runIf(Boolean(chrome))(
 				mobile: true,
 			});
 			await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-			await cdp.send("Page.navigate", { url: `${origin}/?t=fixture` });
+			await navigateLanPage(cdp, origin, "fixture");
 			const poll = (expression) => expect.poll(() => cdp.eval(expression), { timeout: 6000 });
 			try {
 				await poll(`document.querySelectorAll('.m-user').length`).toBe(45);

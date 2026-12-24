@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { verifyBrowserReport } from "./lan-browser.mjs";
+import { navigateLanPage, verifyBrowserReport } from "./lan-browser.mjs";
+
+test("LAN navigation rejects Chrome error pages before waiting for chat rows", async () => {
+	const origin = "http://127.0.0.1:7331";
+	const cdp = {
+		async send(method, params) {
+			assert.equal(method, "Page.navigate");
+			assert.equal(params.url, `${origin}/?t=a%2Bb`);
+			return { errorText: "net::ERR_CONNECTION_REFUSED" };
+		},
+	};
+	await assert.rejects(navigateLanPage(cdp, origin, "a+b"), /net::ERR_CONNECTION_REFUSED/);
+});
 
 const suites = ["ChatView", "FloatingComposer", "SessionDrawer"];
 const report = (statuses) => ({

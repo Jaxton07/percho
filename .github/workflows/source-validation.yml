@@ -24,6 +24,16 @@ jobs:
       - name: Install SDK search and media test tools
         run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep ffmpeg
       - run: npm ci
+      - name: Run isolated LAN browser regression tests
+        if: inputs.lan_browser
+        run: |
+          # Use the Chrome package on ubuntu-latest with its installed sandbox.
+          PERCHO_LAN_CHROME=$(command -v google-chrome || command -v google-chrome-stable) || {
+            echo '::error::The Ubuntu runner does not provide Chrome'
+            exit 1
+          }
+          export PERCHO_LAN_CHROME
+          npm run test:lan-browser
       - run: npm run lint
       - run: npm run typecheck
       - name: Test source and release scripts with private SDK storage
@@ -45,13 +55,3 @@ jobs:
           npm run test
       - name: Verify performance records and owned-process cleanup
         run: npm run test:perf
-      - name: Run isolated LAN browser regression tests
-        if: inputs.lan_browser
-        run: |
-          # Use the Chrome package on ubuntu-latest with its installed sandbox.
-          PERCHO_LAN_CHROME=$(command -v google-chrome || command -v google-chrome-stable) || {
-            echo '::error::The Ubuntu runner does not provide Chrome'
-            exit 1
-          }
-          export PERCHO_LAN_CHROME
-          npm run test:lan-browser
