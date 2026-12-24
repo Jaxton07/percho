@@ -49,6 +49,7 @@ test("relevant PR events share cancellation; ignored edits and labels cannot can
 		assert.ok(evaluate(route.if, event));
 		assert.equal(evaluate(check.name, event), "check");
 		assert.ok(evaluate(summary.if, event));
+		assert.equal(evaluate(summary.name, event), "ci-summary");
 	}
 	for (const event of [context("labeled", { run: 5 }), context("edited", { run: 6 })]) {
 		assert.notEqual(evaluate(workflow.concurrency.group, event), group);
@@ -56,13 +57,16 @@ test("relevant PR events share cancellation; ignored edits and labels cannot can
 		assert.notEqual(evaluate(check.name, event), "check");
 		assert.equal(Boolean(evaluate(check.if, event)), false);
 		assert.equal(Boolean(evaluate(summary.if, event)), false);
+		assert.notEqual(evaluate(summary.name, event), "ci-summary");
 	}
 	assert.ok(evaluate(check.if, opened), "classification failure must still produce check");
+	assert.equal(evaluate(summary.name, opened), "ci-summary");
 	const push = { ...context(""), event_name: "push", ref: "refs/heads/main" };
 	assert.ok(evaluate(route.if, push));
 	assert.ok(evaluate(check.if, push));
 	assert.equal(evaluate(check.name, push), "check");
 	assert.ok(evaluate(summary.if, push));
+	assert.equal(evaluate(summary.name, push), "ci-summary");
 });
 
 test("routing failure produces a failed check, while docs still get a real check", () => {
@@ -106,7 +110,7 @@ test("selected routes retain native checks, desktop build and complete full pack
 	assert.match(jobs["desktop-build"].if, /route == 'standard'/);
 	assert.match(jobs["desktop-build"].if, /desktop_build == 'true'/);
 	assert.ok(jobs["desktop-build"].steps.some((step) => step.run === "npm run build"));
-	for (const name of ["prepare", "runtime", "desktop", "release-bundle"]) {
+	for (const name of ["prepare", "runtime", "runtime-current", "desktop", "release-bundle"]) {
 		assert.ok(jobs[name].needs.includes("route"));
 		assert.match(jobs[name].if, /route == 'full'/);
 	}
@@ -175,18 +179,159 @@ test("Windows freezes its package before acceptance and only the accepted packag
 	assert.ok(workflow.jobs["release-bundle"].needs.includes("desktop"));
 });
 
-test("the full CI summary requires the ordinary same-run package matrix and complete bundle", () => {
+test("ci-summary fails unless every job required for the classified route passed", () => {
 	const summary = workflow.jobs["ci-summary"].steps[0];
-	const allPassed = Object.fromEntries(Object.keys(summary.env).map((key) => [key, "success"]));
-	const report = (overrides) =>
-		spawnSync("bash", ["-e", "-c", summary.run], {
-			env: { ...allPassed, GITHUB_STEP_SUMMARY: devNull, ROUTE: "full", ...overrides },
-		}).status;
-	assert.equal(report({}), 0);
-	assert.equal(report({ DESKTOP_RESULT: "failure", BUNDLE_RESULT: "skipped" }), 1);
-	assert.equal(report({ RUNTIME_RESULT: "failure", DESKTOP_RESULT: "skipped", BUNDLE_RESULT: "skipped" }), 1);
-	assert.equal(report({ PREFLIGHT_RESULT: "failure" }), 1);
-	assert.equal(report({ ROUTE: "standard", DESKTOP_RESULT: "skipped", BUNDLE_RESULT: "skipped" }), 0);
+	const cases = [
+		["docs", "false", []],
+		["standard", "false", ["DOWNLOAD_RESULT", "STORAGE_RESULT"]],
+		["standard", "true", ["DOWNLOAD_RESULT", "STORAGE_RESULT", "BUILD_RESULT"]],
+		[
+			"full",
+			"true",
+			[
+				"DOWNLOAD_RESULT",
+				"STORAGE_RESULT",
+				"PREPARE_RESULT",
+				"RUNTIME_RESULT",
+				"RUNTIME_CURRENT_RESULT",
+				"PREFLIGHT_RESULT",
+				"DESKTOP_RESULT",
+				"BUNDLE_RESULT",
+			],
+		],
+	];
+	for (const [route, desktopBuild, required] of cases) {
+		const expectedToPass = new Set(["ROUTE_RESULT", "CHECK_RESULT", ...required]);
+		const results = Object.fromEntries(
+			Object.keys(summary.env)
+				.filter((key) => key.endsWith("_RESULT"))
+				.map((key) => [key, expectedToPass.has(key) ? "success" : "skipped"]),
+		);
+		const report = (overrides) =>
+			spawnSync("bash", ["-eu", "-c", summary.run], {
+				env: {
+					...results,
+					GITHUB_STEP_SUMMARY: devNull,
+					ROUTE: route,
+					DESKTOP_BUILD: desktopBuild,
+					...overrides,
+				},
+			});
+		const passed = report({});
+		assert.equal(passed.status, 0, `${route}:${desktopBuild}\n${passed.stderr}`);
+		for (const job of expectedToPass) {
+			assert.ok(job in results, `${job} is missing from ci-summary`);
+			for (const result of ["failure", "cancelled", "skipped", ""]) {
+				const failed = report({ [job]: result });
+				assert.equal(failed.status, 1, `${route}:${desktopBuild} must reject ${job}=${result}`);
+			}
+		}
+		for (const job of Object.keys(results).filter((key) => !expectedToPass.has(key))) {
+			assert.equal(
+				report({ [job]: "failure" }).status,
+				1,
+				`${route} must not hide an unexpected ${job} failure`,
+			);
+		}
+		assert.equal(report({ ROUTE: "unknown" }).status, 1);
+		assert.equal(report({ DESKTOP_BUILD: "" }).status, 1);
+	}
+});
+
+test("desktop packaging and Node Current validation can start from the same verified runtime", () => {
+	const {
+		runtime,
+		"runtime-current": current,
+		desktop,
+		"release-bundle": bundle,
+		"ci-summary": summary,
+	} = workflow.jobs;
+	assert.equal(runtime.with.phase, "build");
+	assert.equal(current.uses, runtime.uses);
+	assert.equal(current.with.phase, "node-current");
+	assert.equal(current.with.release_tag, runtime.with.release_tag);
+	assert.ok(current.needs.includes("runtime"));
+	assert.ok(!current.needs.includes("desktop"));
+	assert.ok(desktop.needs.includes("runtime"));
+	assert.ok(!desktop.needs.includes("runtime-current"));
+	for (const job of ["runtime-current", "desktop"]) {
+		assert.ok(bundle.needs.includes(job));
+		assert.ok(summary.needs.includes(job));
+	}
+	assert.equal(readWorkflow(".github/workflows/release.yml").jobs.runtime.with.phase, undefined);
+});
+
+test("runtime phases verify the same-run artifacts without using the Docker cache for packages", () => {
+	const runtime = readWorkflow(".github/workflows/remote-runtime.yml");
+	assert.equal((runtime.on ?? runtime.true).workflow_call.inputs.phase.default, "full");
+	const steps = runtime.jobs["build-and-verify"].steps;
+	const inPhase = (step, phase, outcome = "success") =>
+		!step.if ||
+		Function("inputs", "steps", `return (${step.if})`)({ phase }, { cached_environment: { outcome } });
+	const phases = ["full", "build", "node-current"];
+	const runsIn = (step) => phases.filter((phase) => inPhase(step, phase));
+	const defaultChecks = steps.filter(
+		(step) => step.run?.includes("percho-runtime-build") && step.run.includes("--network none"),
+	);
+	assert.equal(defaultChecks.length, 2);
+	for (const check of defaultChecks) assert.deepEqual(runsIn(check), ["full", "build"]);
+	const compatibility = steps.find((step) => step.name === "Verify the same archive with Node Current");
+	assert.deepEqual(runsIn(compatibility), ["full", "node-current"]);
+	assert.match(compatibility.run, /--network none[\s\S]*check-artifact\.sh/);
+	assert.match(compatibility.run, /--network none[\s\S]*verify-remote-runtime-install\.mjs/);
+
+	const downloads = steps.filter((step) => step.uses?.startsWith("actions/download-artifact"));
+	assert.equal(downloads.length, 2);
+	for (const download of downloads) {
+		assert.deepEqual(runsIn(download), ["node-current"]);
+		assert.equal(download.with["digest-mismatch"], "error");
+		assert.equal(download.with["run-id"], undefined);
+		assert.equal(download.with["github-token"], undefined);
+		assert.ok(steps.indexOf(download) < steps.indexOf(compatibility));
+	}
+	const uploads = steps.filter((step) => step.uses?.startsWith("actions/upload-artifact"));
+	assert.deepEqual(
+		uploads.map((step) => step.with.name).sort(),
+		downloads.map((step) => step.with.name).sort(),
+	);
+	assert.equal(uploads.filter((step) => step.with.name.startsWith("remote-runtime-")).length, 1);
+	const helpers = uploads.find((step) => !step.with.name.startsWith("remote-runtime-"));
+	assert.deepEqual(
+		helpers.with.path
+			.trim()
+			.split("\n")
+			.map((path) => path.split("/").at(-1))
+			.sort(),
+		["installer-bootstrap.mjs", "recovery-projection.mjs"],
+		"ship both bundled helpers used by the isolated installer and reconnect checks",
+	);
+	assert.ok(!inPhase(helpers, "full"));
+	for (const upload of uploads) {
+		assert.equal(upload.with["if-no-files-found"], "error");
+		assert.ok(inPhase(upload, "build"));
+		assert.ok(!inPhase(upload, "node-current"));
+		assert.ok(defaultChecks.every((check) => steps.indexOf(check) < steps.indexOf(upload)));
+	}
+
+	const cache = steps.find((step) => step.id === "cached_environment");
+	assert.deepEqual(runsIn(cache), ["build", "node-current"]);
+	assert.equal(cache.with.context, "scripts/remote-runtime");
+	assert.equal(cache.with.file, "scripts/remote-runtime/Dockerfile");
+	for (const direction of ["cache-from", "cache-to"]) {
+		assert.match(cache.with[direction], /type=gha/);
+		assert.match(cache.with[direction], /matrix\.arch/);
+		assert.match(cache.with[direction], /NODE_VERSION/);
+	}
+	const fallbacks = steps.filter((step) => step.run?.startsWith("docker buildx build --load "));
+	assert.equal(fallbacks.length, 2);
+	for (const phase of ["build", "node-current"]) {
+		assert.equal(fallbacks.filter((step) => inPhase(step, phase, "success")).length, 0);
+		assert.equal(fallbacks.filter((step) => inPhase(step, phase, "failure")).length, 1);
+	}
+	assert.deepEqual(
+		steps.filter((step) => step["continue-on-error"]),
+		[cache],
+	);
 });
 
 test("manual replay only verifies a pinned candidate on Windows and cannot provide full CI or publish", () => {

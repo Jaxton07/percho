@@ -80,6 +80,15 @@ jobs:
     uses: ./.github/workflows/remote-runtime.yml
     with:
       release_tag: ${{ needs.prepare.outputs.tag }}
+      phase: build
+
+  runtime-current:
+    needs: [route, prepare, runtime]
+    if: ${{ needs.route.outputs.route == 'full' }}
+    uses: ./.github/workflows/remote-runtime.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+      phase: node-current
 
   check:
     name: ${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && 'ignored event' || 'check' }}
@@ -140,7 +149,7 @@ jobs:
       windows_preflight_passed: ${{ needs.windows-preflight.result == 'success' }}
 
   release-bundle:
-    needs: [route, prepare, desktop]
+    needs: [route, prepare, runtime, runtime-current, desktop]
     if: ${{ needs.route.outputs.route == 'full' }}
     runs-on: ubuntu-latest
     env:
@@ -166,13 +175,16 @@ jobs:
         run: node scripts/publish-release.mjs .local/release-bundle
 
   ci-summary:
-    needs: [route, check, download-server, local-storage, desktop-build, prepare, runtime, windows-preflight, desktop, release-bundle]
+    # Irrelevant events must not report a skipped job under the required check name.
+    name: ${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && 'ignored summary' || 'ci-summary' }}
+    needs: [route, check, download-server, local-storage, desktop-build, prepare, runtime, runtime-current, windows-preflight, desktop, release-bundle]
     if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
     runs-on: ubuntu-latest
     steps:
-      - name: Report actual validation and artifact status
+      - name: Require all checks for the classified route and report artifacts
         env:
           ROUTE: ${{ needs.route.outputs.route }}
+          DESKTOP_BUILD: ${{ needs.route.outputs.desktop_build }}
           ROUTE_RESULT: ${{ needs.route.result }}
           CHECK_RESULT: ${{ needs.check.result }}
           DOWNLOAD_RESULT: ${{ needs.download-server.result }}
@@ -180,6 +192,7 @@ jobs:
           BUILD_RESULT: ${{ needs.desktop-build.result }}
           PREPARE_RESULT: ${{ needs.prepare.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
+          RUNTIME_CURRENT_RESULT: ${{ needs.runtime-current.result }}
           PREFLIGHT_RESULT: ${{ needs.windows-preflight.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           BUNDLE_RESULT: ${{ needs.release-bundle.result }}
@@ -189,7 +202,7 @@ jobs:
             echo "- Classification: $ROUTE_RESULT ($ROUTE)"
             echo "- Check: $CHECK_RESULT; download server: $DOWNLOAD_RESULT; native storage: $STORAGE_RESULT"
             echo "- Desktop production build: $BUILD_RESULT"
-            echo "- Full validation: prepare=$PREPARE_RESULT, runtime=$RUNTIME_RESULT, Windows preflight=$PREFLIGHT_RESULT, desktop=$DESKTOP_RESULT, bundle=$BUNDLE_RESULT"
+            echo "- Full validation: prepare=$PREPARE_RESULT, runtime=$RUNTIME_RESULT, Node Current=$RUNTIME_CURRENT_RESULT, Windows preflight=$PREFLIGHT_RESULT, desktop=$DESKTOP_RESULT, bundle=$BUNDLE_RESULT"
             if [ "$ROUTE_RESULT" != success ]; then
               echo '- Installers: not verified (classification failed or was cancelled).'
             elif [ "$ROUTE" != full ]; then
@@ -201,11 +214,36 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           # A diagnostic replay is not a dependency and cannot satisfy this gate.
-          if [ "$ROUTE" = full ]; then
-            for result in "$CHECK_RESULT" "$DOWNLOAD_RESULT" "$STORAGE_RESULT" "$PREPARE_RESULT" "$RUNTIME_RESULT" "$PREFLIGHT_RESULT" "$DESKTOP_RESULT" "$BUNDLE_RESULT"; do
-              [ "$result" = success ] || exit 1
-            done
-          fi
+          case "$ROUTE:$DESKTOP_BUILD" in
+            docs:false|standard:false|standard:true|full:true) ;;
+            *) echo "::error::Missing or invalid CI route: $ROUTE:$DESKTOP_BUILD"; exit 1 ;;
+          esac
+          code_checks=success
+          desktop_build=skipped
+          full=skipped
+          if [ "$ROUTE" = docs ]; then code_checks=skipped; fi
+          if [ "$ROUTE:$DESKTOP_BUILD" = standard:true ]; then desktop_build=success; fi
+          if [ "$ROUTE" = full ]; then full=success; fi
+
+          failed=0
+          expect_result() {
+            if [ "$2" != "$3" ]; then
+              echo "::error::$1 was ${2:-missing}; expected $3 for $ROUTE CI"
+              failed=1
+            fi
+          }
+          expect_result route "$ROUTE_RESULT" success
+          expect_result check "$CHECK_RESULT" success
+          expect_result download-server "$DOWNLOAD_RESULT" "$code_checks"
+          expect_result local-storage "$STORAGE_RESULT" "$code_checks"
+          expect_result desktop-build "$BUILD_RESULT" "$desktop_build"
+          expect_result prepare "$PREPARE_RESULT" "$full"
+          expect_result runtime "$RUNTIME_RESULT" "$full"
+          expect_result runtime-current "$RUNTIME_CURRENT_RESULT" "$full"
+          expect_result windows-preflight "$PREFLIGHT_RESULT" "$full"
+          expect_result desktop "$DESKTOP_RESULT" "$full"
+          expect_result release-bundle "$BUNDLE_RESULT" "$full"
+          exit "$failed"
 
   local-storage:
     needs: [route]
