@@ -1457,6 +1457,9 @@ export const zh = {
 		lan: {
 			title: "跨设备互联",
 			hint: "在可信局域网内，用手机实时查看 agent 的运行进度。默认关闭；每次开启会轮换访问令牌。",
+			starting: "启动局域网服务中…",
+			startFailed: "局域网服务未能启动。你仍可以在本机聊天。",
+			retry: "重试",
 			port: "监听端口：{port}",
 			clients: "已连接 {count} 台设备",
 			copy: "复制",

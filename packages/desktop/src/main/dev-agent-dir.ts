@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { type LocalStorageSelection, selectLocalStorage } from "@percho/backend/storage-path";
 import { app } from "electron";
-import { type LocalStorageSelection, selectLocalStorage } from "../../../backend/src/storage/path-policy";
 import { configureAppIdentity, releaseChannel } from "./app-identity";
 
 // Must run before SDK imports. No agent/userData mkdir, seeding, or legacy fallback here.

@@ -4,6 +4,7 @@ import {
 	emptyTranscript,
 	messagesToUIMessages,
 	REDUCED_EVENT_TYPES,
+	type ReducedEventTypeName,
 	reduceEvent,
 	removeOptimisticUserMessage,
 	syncSteeringUserMessages,
@@ -124,8 +125,9 @@ describe("transcript reducer", () => {
 			"queued",
 			"queued",
 		]);
-		results[0] = { ...results[0]!, status: "done", exitCode: 0 };
-		results[4] = { ...results[4]!, status: "running" };
+		if (!results[0] || !results[4]) throw new Error("Missing subagent fixtures");
+		results[0] = { ...results[0], status: "done", exitCode: 0 };
+		results[4] = { ...results[4], status: "running" };
 		update();
 		expect(state.streaming?.subagentRuns.map((r) => r.status)).toEqual([
 			"done",
@@ -1879,15 +1881,17 @@ describe("transcript store unseenCompletion", () => {
 		expect(entry("s1")?.unseenCompletion).toBe(true);
 	});
 
-	it("markAgentActive 乐观开工清未读；失败回滚不误置", () => {
+	it("reserveSend 乐观开工清未读；失败回滚不误置", () => {
 		const store = useTranscriptStore.getState();
 		store.applyEvent("s1", ev("agent_start"), { isActiveViewing: false });
 		store.applyEvent("s1", ev("agent_end"), { isActiveViewing: false });
 		expect(entry("s1")?.unseenCompletion).toBe(true);
-		useTranscriptStore.getState().markAgentActive("s1", true);
+		const rollback = store.reserveSend("s1");
+		expect(rollback).toBeDefined();
 		expect(entry("s1")?.unseenCompletion).toBe(false);
 		// 发送失败回滚 false：不算完成，未读保持 false
-		useTranscriptStore.getState().markAgentActive("s1", false);
+		rollback?.();
+		expect(entry("s1")?.agentActive).toBe(false);
 		expect(entry("s1")?.unseenCompletion).toBe(false);
 	});
 
@@ -1992,21 +1996,30 @@ describe("transcript store 扩展对话框/预填（issue #45）", () => {
 	});
 });
 
-describe("REDUCED_EVENT_TYPES 与 reducer 分支对齐（单一事实源）", () => {
-	it("清单成员逐一过 reducer：载荷缺失抛 TypeError = 分支存在（no-op/漏配分支由专项用例覆盖）", () => {
-		for (const type of REDUCED_EVENT_TYPES) {
-			const state = emptyTranscript();
-			// 最小合成事件：分支只按 type 分发；载荷缺失会抛 TypeError（分支已命中）——
-			// 抛错与正常返回都算「有分支」，default 透传（返回原引用不抛）与漏分支会在此暴露不了，
-			// 故同时断言「非抛错路径返回新对象或原引用且类型合法」由其余 reducer 用例覆盖
-			let threw = false;
-			try {
-				const next = reduceEvent(state, { type } as SessionEvent);
-				expect(next, type).toBeDefined();
-			} catch (error) {
-				threw = error instanceof TypeError; // 载荷缺失 = 分支存在
-				expect(threw, type).toBe(true);
-			}
-		}
+describe("SDK event classification", () => {
+	it("requires every non-transcript SDK event to replay without changing a live turn", () => {
+		// New SDK event kinds must opt into the shared reducer or supply an explicit non-chat replay.
+		const outsideTranscript = {
+			entry_appended: {
+				type: "entry_appended",
+				entry: {
+					type: "session_info",
+					id: "info",
+					parentId: null,
+					timestamp: "2026-01-01T00:00:00Z",
+					name: "renamed",
+				},
+			},
+			session_info_changed: { type: "session_info_changed", name: "renamed" },
+			thinking_level_changed: { type: "thinking_level_changed", level: "low" },
+			bash_execution_update: { type: "bash_execution_update", delta: "line" },
+		} satisfies {
+			[K in Exclude<SessionEvent["type"], ReducedEventTypeName>]: Extract<AgentSessionEvent, { type: K }>;
+		};
+		const live = reduceEvent(emptyTranscript(), { type: "agent_start" });
+		for (const event of Object.values(outsideTranscript))
+			expect(reduceEvent(live, event), event.type).toBe(live);
+		expect(new Set(REDUCED_EVENT_TYPES).size).toBe(REDUCED_EVENT_TYPES.length);
+		expect(reduceEvent(live, { type: "agent_settled", aborted: false }).agentActive).toBe(false);
 	});
 });

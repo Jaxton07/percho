@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
 import { useT } from "../../i18n";
+import { useVisibleMenuItem } from "./use-menu";
 
 /** @ 文件补全面板：纯展示（已过滤列表），受控选中与回调由 Composer 驱动 */
 export function AtMenu({
@@ -15,23 +15,9 @@ export function AtMenu({
 	onPick: (path: string) => void;
 }) {
 	const t = useT();
-	const listRef = useRef<HTMLDivElement>(null);
 	const active = Math.min(selectedIndex, Math.max(files.length - 1, 0));
 
-	// 选中项超出可视区域时跟随滚动（键盘上下移动/鼠标悬停均生效）
-	useEffect(() => {
-		const container = listRef.current;
-		if (!container) return;
-		const item = container.querySelector<HTMLElement>(`[data-index="${active}"]`);
-		if (!item) return;
-		const cRect = container.getBoundingClientRect();
-		const iRect = item.getBoundingClientRect();
-		if (iRect.top < cRect.top) {
-			container.scrollTop -= cRect.top - iRect.top;
-		} else if (iRect.bottom > cRect.bottom) {
-			container.scrollTop += iRect.bottom - cRect.bottom;
-		}
-	}, [active]);
+	const listRef = useVisibleMenuItem(active);
 
 	if (files.length === 0) {
 		return (

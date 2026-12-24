@@ -1,5 +1,5 @@
 import { isActiveSubagent, type LanSubagentReference, type SubagentRunUi } from "@percho/shared";
-import { SubagentAvatar } from "../../../renderer/src/components/chat/subagent-avatar/SubagentAvatar";
+import { SubagentAvatar } from "../../../chat-presentation/subagent-avatar/SubagentAvatar";
 import { subagentCopy, subagentStatus } from "./subagent-copy";
 import "./subagents.css";
 

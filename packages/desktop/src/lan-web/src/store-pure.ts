@@ -75,12 +75,11 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	}
 	// 快照中的目录页不是存在性核验；保留正在读的历史，直到权威读取确认它失效。
 	const selected = state.selected;
-	if (selected && !transcripts[selected] && state.transcripts[selected] && !state.views[selected]) {
+	if (selected && !views[selected] && !transcripts[selected] && state.transcripts[selected]) {
 		transcripts[selected] = state.transcripts[selected];
 		truncated[selected] = state.truncated[selected] ?? false;
-		if (!views[selected] && Object.hasOwn(state.historyGoals, selected)) {
-			historyGoals[selected] = state.historyGoals[selected] ?? null;
-		}
+		const goal = state.views[selected]?.goal ?? state.historyGoals[selected];
+		if (goal !== undefined) historyGoals[selected] = goal && { ...goal, canControl: false };
 	}
 	// 未决权限种子（perm 帧的补充；快照权威 → 整体重置）
 	const pendingPerms: Record<string, PermissionRequest[]> = {};

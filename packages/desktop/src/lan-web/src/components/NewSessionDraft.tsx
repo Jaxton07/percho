@@ -1,6 +1,6 @@
 import type { LanNavigationProject, LanSubmissionReceipt } from "@percho/shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ComposeIcon } from "../../../renderer/src/components/icons";
+import { ComposeIcon } from "../../../chat-presentation/ComposeIcon";
 import {
 	EMPTY_DRAFT,
 	finishDraftSubmission,

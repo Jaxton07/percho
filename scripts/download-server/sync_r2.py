@@ -7,11 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 
-import boto3
-from botocore.config import Config
-
-from sync_releases import FILES, REPO, open_url, release_manifest, sync_release
+from sync_releases import FILES, REPO, download, open_url, release_manifest
 
 VERSION_CACHE = "public, max-age=31536000, immutable"
 
@@ -24,12 +22,20 @@ def object_keys(client, bucket):
     }
 
 
-def publish(client, bucket, directories):
+def verified_head(client, bucket, key, asset):
+    head = client.head_object(Bucket=bucket, Key=key)
+    if (head["ContentLength"] == asset["size"]
+            and head.get("Metadata", {}).get("sha256") == asset["digest"].removeprefix("sha256:")):
+        return head
+    return None
+
+
+def publish(client, bucket, directories, restore=None):
     """Upload complete versions, refresh latest, then remove older version objects."""
-    manifests = [json.loads((directory / "release.json").read_text()) for directory in directories]
-    manifests.sort(key=lambda item: item["published_at"])
-    current = manifests[-1]
-    keep = {item["tag"] for item in manifests}
+    versions = [(directory, json.loads((directory / "release.json").read_text())) for directory in directories]
+    versions.sort(key=lambda item: item[1]["published_at"])
+    current = versions[-1][1]
+    keep = {manifest["tag"] for _, manifest in versions}
     if len(keep) > 2:
         raise ValueError("R2 accepts at most two retained versions")
     keys = object_keys(client, bucket)
@@ -38,8 +44,8 @@ def publish(client, bucket, directories):
         if previous["published_at"] > current["published_at"]:
             raise ValueError("Refusing to replace a newer R2 release")
 
-    for directory in directories:
-        manifest = json.loads((directory / "release.json").read_text())
+    current_heads = {}
+    for directory, manifest in versions:
         tag = manifest["tag"]
         if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
             raise ValueError(f"Invalid release tag: {tag}")
@@ -50,14 +56,19 @@ def publish(client, bucket, directories):
                 raise ValueError(f"Missing SHA256: {name}")
             digest = asset["digest"].removeprefix("sha256:")
             key = f"releases/{tag}/{name}"
-            if key in keys:
-                head = client.head_object(Bucket=bucket, Key=key)
-                if head["ContentLength"] == asset["size"] and head["Metadata"].get("sha256") == digest:
-                    continue
+            head = verified_head(client, bucket, key, asset) if key in keys else None
+            if head is not None:
+                if manifest is current:
+                    current_heads[name] = head
+                continue
             path = directory / name
+            if restore is not None:
+                restore(tag, name, path)
+            actual_digest = hashlib.sha256()
             with path.open("rb") as source:
-                actual_digest = hashlib.file_digest(source, "sha256").hexdigest()
-            if path.stat().st_size != asset["size"] or actual_digest != digest:
+                while chunk := source.read(1024 * 1024):
+                    actual_digest.update(chunk)
+            if path.stat().st_size != asset["size"] or actual_digest.hexdigest() != digest:
                 raise ValueError(f"Local file failed integrity check: {name}")
             print(f"Uploading {key}", flush=True)
             client.upload_file(str(path), bucket, key, ExtraArgs={
@@ -66,9 +77,13 @@ def publish(client, bucket, directories):
                 "CacheControl": VERSION_CACHE,
                 "Metadata": {"sha256": digest},
             })
-            head = client.head_object(Bucket=bucket, Key=key)
-            if head["ContentLength"] != asset["size"] or head["Metadata"].get("sha256") != digest:
+            head = verified_head(client, bucket, key, asset)
+            if head is None:
                 raise ValueError(f"Uploaded file failed verification: {key}")
+            if manifest is current:
+                current_heads[name] = head
+            if restore is not None:
+                path.unlink()
         # Mark a version complete only after all five installers have been verified.
         client.put_object(Bucket=bucket, Key=f"releases/{tag}/release.json",
                           Body=(directory / "release.json").read_bytes(),
@@ -76,10 +91,9 @@ def publish(client, bucket, directories):
 
     for name in FILES:
         source = f"releases/{current['tag']}/{name}"
-        head = client.head_object(Bucket=bucket, Key=source)
         client.copy_object(Bucket=bucket, Key=f"latest/{name}",
                            CopySource={"Bucket": bucket, "Key": source},
-                           MetadataDirective="REPLACE", Metadata=head["Metadata"],
+                           MetadataDirective="REPLACE", Metadata=current_heads[name]["Metadata"],
                            ContentType="application/octet-stream", CacheControl="no-store",
                            ContentDisposition=f'attachment; filename="{name}"')
     # Each object replacement is atomic; the five latest links update sequentially.
@@ -94,7 +108,33 @@ def publish(client, bucket, directories):
     print(f"R2 latest: {current['tag']}; retained: {', '.join(sorted(keep))}", flush=True)
 
 
+def sync_selected(client, bucket, root, releases):
+    """Use GitHub manifests as the authority, staging only installers that need repair."""
+    root.mkdir(parents=True, exist_ok=True)
+    sources = {
+        (release["tag_name"], asset["name"]): asset
+        for release in releases for asset in release["assets"]
+    }
+
+    def restore(tag, name, path):
+        print(f"Downloading {tag}/{name}", flush=True)
+        download(sources[tag, name], path)
+
+    with tempfile.TemporaryDirectory(prefix="r2-sync-", dir=root) as staging:
+        directories = []
+        for release in releases:
+            manifest = release_manifest(release)
+            directory = Path(staging) / manifest["tag"]
+            directory.mkdir()
+            (directory / "release.json").write_text(json.dumps(manifest))
+            directories.append(directory)
+        publish(client, bucket, directories, restore=restore)
+
+
 def main():
+    import boto3
+    from botocore.config import Config
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
@@ -110,18 +150,7 @@ def main():
                           config=Config(request_checksum_calculation="when_required",
                                         response_checksum_validation="when_required"))
     bucket = os.environ["R2_BUCKET"]
-    keys = object_keys(client, bucket)
-    for release in reversed(selected):
-        prefix = f"releases/{release['tag_name']}/"
-        if all(prefix + name in keys for name in (*FILES, "release.json")):
-            directory = args.root / "releases" / release["tag_name"]
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "release.json").write_text(json.dumps(release_manifest(release)))
-            print(f"Reusing complete R2 release {release['tag_name']}", flush=True)
-        else:
-            sync_release(release, args.root)
-    publish(client, bucket,
-            [args.root / "releases" / release["tag_name"] for release in selected])
+    sync_selected(client, bucket, args.root, selected)
 
 
 if __name__ == "__main__":

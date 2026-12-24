@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from sync_releases import FILES
-from sync_r2 import publish
+from sync_r2 import publish, sync_selected
 
 
 class MemoryS3:
@@ -16,6 +17,7 @@ class MemoryS3:
         self.uploads = 0
         self.fail_upload = None
         self.fail_copy = None
+        self.corrupt_upload = None
 
     def get_paginator(self, name):
         return self
@@ -38,6 +40,8 @@ class MemoryS3:
             raise RuntimeError("upload failed")
         self.uploads += 1
         self.put_object(Bucket=bucket, Key=key, Body=Path(filename).read_bytes(), **ExtraArgs)
+        if key == self.corrupt_upload:
+            self.objects[key]["Metadata"].clear()
 
     def copy_object(self, *, Bucket, Key, CopySource, MetadataDirective, **kwargs):
         if Key == self.fail_copy:
@@ -50,7 +54,7 @@ class MemoryS3:
 
 class R2Tests(unittest.TestCase):
     def setUp(self):
-        temporary_root = Path(__file__).resolve().parents[2] / ".local/tmp/r2-sync-tests"
+        temporary_root = Path(__file__).resolve().parents[2] / ".local/tmp/general-optimization/delivery/r2-tests"
         temporary_root.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=temporary_root)
         self.addCleanup(self.temporary.cleanup)
@@ -122,6 +126,69 @@ class R2Tests(unittest.TestCase):
             (directory / name).unlink()
         self.publish(directory)
         self.assertEqual(self.client.uploads, count)
+
+    def sync_from_clean_runner(self, *directories, bad_download=None):
+        releases = []
+        by_url = {}
+        for directory in directories:
+            manifest = json.loads((directory / "release.json").read_text())
+            assets = manifest["assets"]
+            for asset in assets:
+                name = asset["name"]
+                url = f"https://example.invalid/{directory.name}/{name}"
+                asset["browser_download_url"] = url
+                by_url[url] = (directory / name).read_bytes() if name != bad_download else b"bad download"
+            releases.append({"tag_name": directory.name, "html_url": manifest["github_url"],
+                             "published_at": manifest["published_at"], "assets": assets})
+        with tempfile.TemporaryDirectory(dir=self.root) as empty, patch(
+            "sync_releases.open_url", side_effect=lambda url: io.BytesIO(by_url[url])
+        ) as fetch:
+            sync_selected(self.client, "test-bucket", Path(empty), releases)
+            self.assertEqual(list(Path(empty).iterdir()), [])
+            return [call.args[0] for call in fetch.call_args_list]
+
+    def test_clean_runner_only_repairs_unverified_installers(self):
+        directory = self.release(0)
+        self.publish(directory)
+        keys = self.client.objects
+        prefix = f"releases/{directory.name}/"
+        self.assertEqual(self.sync_from_clean_runner(directory), [])
+        del keys[prefix + "release.json"]
+        self.assertEqual(self.sync_from_clean_runner(directory), [])
+        self.assertIn(prefix + "release.json", keys)
+        del keys[prefix + FILES[0]]
+        keys[prefix + FILES[1]]["Body"] += b"wrong size"
+        keys[prefix + FILES[2]]["Metadata"]["sha256"] = "0" * 64
+        keys[prefix + FILES[3]]["Metadata"].clear()
+        uploads = self.client.uploads
+        self.assertEqual(self.sync_from_clean_runner(directory), [
+            f"https://example.invalid/{directory.name}/{name}" for name in FILES[:4]
+        ])
+        self.assertEqual(self.client.uploads, uploads + 4)
+        self.assertEqual(self.sync_from_clean_runner(directory), [])
+        for name in FILES:
+            self.assertEqual(keys[f"latest/{name}"]["Body"], (directory / name).read_bytes())
+
+    def test_clean_runner_preserves_latest_and_old_version_until_repairs_verify(self):
+        first, second, third = [self.release(index) for index in range(3)]
+        self.publish(first, second)
+        keys = self.client.objects
+        broken = f"releases/{second.name}/{FILES[-1]}"
+        keys[broken]["Metadata"].clear()
+        preserved = {key: copy.deepcopy(value) for key, value in keys.items()
+                     if key.startswith((f"releases/{first.name}/", "latest/"))}
+        with self.assertRaisesRegex(ValueError, "Size or SHA256 mismatch"):
+            self.sync_from_clean_runner(second, third, bad_download=FILES[-1])
+        self.client.corrupt_upload = broken
+        with self.assertRaisesRegex(ValueError, "Uploaded file failed verification"):
+            self.sync_from_clean_runner(second, third)
+        self.assertNotIn(f"releases/{third.name}/release.json", keys)
+        for key, value in preserved.items():
+            self.assertEqual(keys[key], value)
+        self.client.corrupt_upload = None
+        self.sync_from_clean_runner(second, third)
+        self.assertEqual(json.loads(keys["latest/release.json"]["Body"])["tag"], third.name)
+        self.assertFalse(any(key.startswith(f"releases/{first.name}/") for key in keys))
 
     def test_corrupt_local_file_does_not_publish(self):
         directory = self.release(0)

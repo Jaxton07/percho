@@ -7,11 +7,8 @@ import {
 	type StorageInspection,
 	type StorageProgress,
 } from "@percho/backend";
+import { type LocalStorageSelection, validateStorageSelection } from "@percho/backend/storage-path";
 import type { StorageStartupAction, StorageStartupState } from "@percho/shared";
-import {
-	type LocalStorageSelection,
-	validateStorageSelection,
-} from "../../../backend/src/storage/path-policy";
 
 export class StorageStartupController {
 	state: StorageStartupState;

@@ -1,12 +1,12 @@
 import { join } from "node:path";
-import { createExecutionHandlers, PackageCatalog, type PiBackend } from "@percho/backend";
-import { PACKAGE_CATALOG_CHANNELS, PACKAGES_CHANNELS } from "@percho/shared";
+import { PackageCatalog } from "@percho/backend";
+import { type EnvironmentHandlers, PACKAGE_CATALOG_CHANNELS, PACKAGES_CHANNELS } from "@percho/shared";
 import { app } from "electron";
 import catalogPin from "../../../build/package-catalog-pin.json";
 import { registerInvokeHandlers } from "./invoke";
 
-export function registerPackagesIpc(backend: PiBackend): void {
-	registerInvokeHandlers(PACKAGES_CHANNELS, createExecutionHandlers(backend));
+export function registerPackagesIpc(execution: EnvironmentHandlers): void {
+	registerInvokeHandlers(PACKAGES_CHANNELS, execution);
 
 	const resources = app.isPackaged ? process.resourcesPath : join(__dirname, "../../resources");
 	const catalog = new PackageCatalog({

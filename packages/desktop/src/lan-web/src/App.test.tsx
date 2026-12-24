@@ -196,3 +196,46 @@ it("keeps the historical draft after an unknown receipt, pauses writes on discon
 	expect(container.textContent).not.toContain("Saved while desktop was closed");
 	expect(sends).toBe(1);
 });
+
+it("keeps the selected history during temporary failures, then removes its content, goal, and composer on confirmed loss", async () => {
+	sessionStorage.setItem("percho-lan-selection", "old");
+	let historyStatus = 200;
+	vi.stubGlobal("fetch", async (path: string) => {
+		const { pathname } = new URL(path, location.origin);
+		if (pathname === "/api/snapshot")
+			return Response.json({
+				serverTime: Date.now(),
+				list: [oldSession],
+				views: [],
+				transcripts: [],
+				remoteControl: true,
+				snapshotSeq: 1,
+			});
+		if (pathname === "/api/sessions/old/transcript")
+			return historyStatus === 200
+				? Response.json({
+						...history,
+						canContinue: true,
+						goal: { id: "g1", status: "paused", elapsedMs: 100, canControl: false },
+					})
+				: new Response(null, { status: historyStatus });
+		throw new Error(`Unexpected LAN request: ${pathname}`);
+	});
+	await start();
+	await act(() => vi.advanceTimersByTimeAsync(2000));
+	expect(container.querySelector(".lan-progress-stack")).not.toBeNull();
+	expect(container.querySelector(".composer-input")).not.toBeNull();
+
+	historyStatus = 503;
+	await act(() => Stream.current.frame("list", { list: [], seq: 2 }));
+	expect(container.textContent).toContain("Saved while desktop was closed");
+	expect(container.textContent).toContain("Unable to load the conversation");
+	expect(container.querySelector(".composer-input")).not.toBeNull();
+
+	historyStatus = 404;
+	await click("Retry");
+	expect(container.textContent).toContain("This conversation is no longer available");
+	expect(container.textContent).not.toContain("Saved while desktop was closed");
+	expect(container.querySelector(".lan-progress-stack")).toBeNull();
+	expect(container.querySelector(".composer-input")).toBeNull();
+});

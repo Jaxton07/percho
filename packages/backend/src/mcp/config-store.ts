@@ -221,13 +221,33 @@ export async function listMcpServers(options: {
 	return result;
 }
 
+export interface McpConfigMutationContext {
+	projectTrusted: boolean;
+	checkProject?: () => void;
+	canReadProject?: () => boolean;
+}
+
+function mutateConfig(
+	cwd: string | undefined,
+	context: McpConfigMutationContext,
+	commit: () => Promise<void>,
+): Promise<McpConfigListResult> {
+	return serialize(async () => {
+		context.checkProject?.();
+		await commit();
+		return listMcpServers({ cwd, projectTrusted: context.canReadProject?.() ?? context.projectTrusted });
+	});
+}
+
+function requireProjectWrite(cwd: string | undefined, context: McpConfigMutationContext): void {
+	if (!cwd) throw new Error("项目级配置需要 cwd");
+	if (!context.projectTrusted) throw new Error("项目未受信，不能写项目级 mcp.json");
+}
+
 /** 新增/编辑一个 server（source = scope）；返回写入后的列表（面板一次调用拿到新状态） */
 export async function upsertMcpServer(
 	input: McpUpsertInput,
-	context: {
-		projectTrusted: boolean;
-		checkProject?: () => void;
-	},
+	context: McpConfigMutationContext,
 ): Promise<McpConfigListResult> {
 	const name = input.name;
 	const hasCommand = typeof input.command === "string" && input.command.trim().length > 0;
@@ -241,12 +261,8 @@ export async function upsertMcpServer(
 		input.url === undefined &&
 		input.description === undefined &&
 		input.exposure === undefined;
-	if (input.scope === "project") {
-		if (!input.cwd) throw new Error("项目级配置需要 cwd");
-		if (!context.projectTrusted) throw new Error("项目未受信，不能写项目级 mcp.json");
-	}
-	return serialize(async () => {
-		context.checkProject?.();
+	if (input.scope === "project") requireProjectWrite(input.cwd, context);
+	return mutateConfig(input.cwd, context, async () => {
 		const path = input.scope === "project" ? projectMcpPath(input.cwd as string) : globalMcpPath();
 		const store = mcpStore(path);
 		const otherPath =
@@ -328,26 +344,20 @@ export async function upsertMcpServer(
 			draft.mcpServers = servers;
 			validate(draft);
 		});
-
-		return listMcpServers({
-			cwd: input.cwd,
-			projectTrusted: context.projectTrusted,
-		});
 	});
 }
 
 /** 删除一个 server（按 name + scope）；文件不存在/条目不存在都算成功（幂等） */
-export async function removeMcpServer(input: {
-	scope: "user" | "project";
-	cwd?: string;
-	name: string;
-	projectTrusted?: boolean;
-}): Promise<void> {
-	if (input.scope === "project" && !input.cwd) throw new Error("项目级配置需要 cwd");
-	await serialize(async () => {
+export async function removeMcpServer(
+	input: { scope: "user" | "project"; cwd?: string; name: string },
+	context: McpConfigMutationContext = { projectTrusted: false },
+): Promise<McpConfigListResult> {
+	if (input.scope === "project") requireProjectWrite(input.cwd, context);
+	return mutateConfig(input.cwd, context, async () => {
 		const path = input.scope === "project" ? projectMcpPath(input.cwd as string) : globalMcpPath();
 		const store = mcpStore(path);
 		await store.update((draft) => {
+			context.checkProject?.();
 			if (!record(draft) || (draft.mcpServers !== undefined && !record(draft.mcpServers)))
 				throw new Error("mcpServers 必须是对象");
 			// Removal is a repair operation: remaining legacy errors must not lock it out.
@@ -359,7 +369,7 @@ export async function removeMcpServer(input: {
 /** Validate and merge an entire pasted batch before one atomic write. */
 export async function importMcpServers(
 	input: { json: string; cwd?: string },
-	context: { projectTrusted: boolean },
+	context: McpConfigMutationContext,
 ): Promise<McpConfigListResult> {
 	const parsed: unknown = parseMcpJson(input.json);
 	if (!record(parsed)) throw new Error("导入配置必须是对象");
@@ -367,7 +377,7 @@ export async function importMcpServers(
 	if (!record(entries) || Object.keys(entries).length === 0) throw new Error("mcpServers 必须是非空对象");
 	const importErrors = validateMcpConfigs({ mcpServers: entries });
 	if (importErrors.length) throw new Error(importErrors.join("\n"));
-	return serialize(async () => {
+	return mutateConfig(input.cwd, context, async () => {
 		const other =
 			input.cwd && context.projectTrusted
 				? await mcpStore(projectMcpPath(input.cwd)).readStrict()
@@ -402,6 +412,5 @@ export async function importMcpServers(
 			const errors = validateMcpConfigs(draft, other);
 			if (errors.length) throw new Error(errors.join("\n"));
 		});
-		return listMcpServers({ cwd: input.cwd, projectTrusted: context.projectTrusted });
 	});
 }

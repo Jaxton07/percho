@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { constants } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runProcess } from "../performance/process.mjs";
+
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const root = join(repo, ".local/tmp/general-optimization/delivery");
+const suites = ["ChatView", "FloatingComposer", "SessionDrawer"].map((name) => `${name}.browser.test.mjs`);
+
+export async function isolatedBrowserRun() {
+	const agent = process.env.PI_CODING_AGENT_DIR;
+	assert(agent && isAbsolute(agent), "Run the LAN browser suites with npm run test:lan-browser");
+	const instance = dirname(agent);
+	assert.equal(await realpath(root), root);
+	assert.equal(dirname(instance), root);
+	assert.match(basename(instance), /^lan-browser-/);
+	assert.equal(agent, join(instance, "agent"));
+	assert.equal(await realpath(agent), agent);
+	const { getAgentDir, getSessionsDir } = await import(
+		/* @vite-ignore */ new URL(
+			"../../node_modules/@earendil-works/pi-coding-agent/dist/config.js",
+			import.meta.url,
+		).href
+	);
+	assert.equal(await realpath(getAgentDir()), agent);
+	assert.equal(await realpath(getSessionsDir()), join(agent, "sessions"));
+	return instance;
+}
+
+// Restrict real LAN HTTP/SSE fixtures to loopback without changing production listeners.
+export function loopbackHttp(http) {
+	return {
+		...http,
+		createServer(...args) {
+			const server = http.createServer(...args);
+			const listen = server.listen.bind(server);
+			server.listen = (port, host) => {
+				assert.equal(host, "0.0.0.0");
+				return listen(port, "127.0.0.1");
+			};
+			return server;
+		},
+	};
+}
+
+export const isolatedChromeFlags = [
+	"--headless=new",
+	"--enable-automation",
+	"--no-first-run",
+	"--disable-background-networking",
+	"--disable-component-update",
+	"--disable-sync",
+	"--disable-breakpad",
+	"--disable-crashpad-for-testing",
+	"--use-mock-keychain",
+	"--no-proxy-server",
+	"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+	"--remote-debugging-port=0",
+];
+
+export function verifyBrowserReport(report) {
+	const results = report.testResults ?? [];
+	const counts = { passed: 0, skipped: 0, failed: 0 };
+	for (const result of results) {
+		for (const test of result.assertionResults) {
+			if (test.status === "passed") counts.passed++;
+			else if (["pending", "skipped", "todo", "disabled"].includes(test.status)) counts.skipped++;
+			else counts.failed++;
+		}
+	}
+	console.log(
+		`LAN browser cases: ${counts.passed} passed, ${counts.skipped} skipped, ${counts.failed} failed`,
+	);
+	assert.equal(report.success, true, "Browser test run was not successful");
+	assert.deepEqual(results.map(({ name }) => basename(name)).sort(), suites.toSorted());
+	for (const result of results) {
+		assert(
+			result.assertionResults.some(({ status }) => status === "passed"),
+			`${result.name} ran no cases`,
+		);
+	}
+	assert.equal(counts.skipped + counts.failed, 0, "Every selected browser case must pass");
+	return counts;
+}
+
+async function main() {
+	assert(
+		["linux", "darwin"].includes(process.platform),
+		"The isolated LAN browser launcher needs Linux or macOS",
+	);
+	const chrome = process.env.PERCHO_LAN_CHROME;
+	assert(chrome && isAbsolute(chrome), "Set PERCHO_LAN_CHROME to the absolute path of a Chrome executable");
+	await access(chrome, constants.X_OK);
+	const vitest = join(repo, "node_modules/vitest/vitest.mjs");
+	await access(vitest, constants.R_OK);
+	await mkdir(root, { recursive: true, mode: 0o700 });
+	assert.equal(
+		await realpath(root),
+		root,
+		"LAN browser scratch root must not resolve outside the repository",
+	);
+	const dir = await mkdtemp(join(root, "lan-browser-"));
+	const logFile = join(dir, "vitest.log");
+	const reportFile = join(dir, "vitest.json");
+	const agent = join(dir, "agent");
+	const abort = new AbortController();
+	const interrupt = () => abort.abort(new Error("LAN browser check interrupted"));
+	process.on("SIGINT", interrupt);
+	process.on("SIGTERM", interrupt);
+	let cleanupFailed = false;
+	try {
+		await mkdir(join(agent, "sessions"), { recursive: true, mode: 0o700 });
+		let executionError;
+		try {
+			await runProcess({
+				cwd: join(repo, "packages/desktop"),
+				args: [
+					vitest,
+					"run",
+					...suites,
+					"--maxWorkers=1",
+					"--reporter=default",
+					"--reporter=json",
+					`--outputFile.json=${reportFile}`,
+				],
+				env: { ...process.env, PI_CODING_AGENT_DIR: agent, PERCHO_LAN_CHROME: chrome },
+				logFile,
+				signal: abort.signal,
+				timeoutMs: 240_000,
+			});
+		} catch (error) {
+			executionError = error;
+			cleanupFailed = error.cleanupResult?.completed === false;
+		}
+		try {
+			verifyBrowserReport(JSON.parse(await readFile(reportFile, "utf8")));
+		} catch (error) {
+			throw executionError ?? error;
+		}
+		if (executionError) throw executionError;
+	} catch (error) {
+		const log = await readFile(logFile, "utf8").catch(() => "");
+		if (log) console.error(log);
+		throw error;
+	} finally {
+		process.off("SIGINT", interrupt);
+		process.off("SIGTERM", interrupt);
+		if (!cleanupFailed) await rm(dir, { recursive: true, force: true });
+	}
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+	await main().catch((error) => {
+		console.error(error.message);
+		process.exitCode = 1;
+	});
+}

@@ -20,6 +20,7 @@ jobs:
     outputs:
       route: ${{ steps.classify.outputs.route }}
       desktop_build: ${{ steps.classify.outputs.desktop_build }}
+      lan_browser: ${{ steps.classify.outputs.lan_browser }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,9 +37,12 @@ jobs:
         env:
           ROUTE: ${{ steps.classify.outputs.route }}
           DESKTOP_BUILD: ${{ steps.classify.outputs.desktop_build }}
+          LAN_BROWSER: ${{ steps.classify.outputs.lan_browser }}
         run: |
           case "$ROUTE" in docs|standard|full) ;; *) exit 1 ;; esac
           case "$DESKTOP_BUILD" in true|false) ;; *) exit 1 ;; esac
+          case "$LAN_BROWSER" in true|false) ;; *) exit 1 ;; esac
+          if [ "$ROUTE" = docs ] && [ "$LAN_BROWSER" != false ]; then exit 1; fi
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$ROUTE" != full ]; then exit 1; fi
 
   download-server:
@@ -90,37 +94,25 @@ jobs:
       release_tag: ${{ needs.prepare.outputs.tag }}
       phase: node-current
 
+  source:
+    needs: [route]
+    if: ${{ needs.route.outputs.route != 'docs' }}
+    uses: ./.github/workflows/source-validation.yml
+    with:
+      lan_browser: ${{ needs.route.outputs.lan_browser == 'true' }}
+
   check:
     name: ${{ github.event_name == 'pull_request' && ((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base)) && 'ignored event' || 'check' }}
-    needs: route
+    needs: [route, source]
     if: ${{ always() && (github.event_name != 'pull_request' || !((github.event.action == 'labeled' && github.event.label.name != 'ci:full') || (github.event.action == 'edited' && !github.event.changes.base))) }}
     runs-on: ubuntu-latest
     steps:
       - name: Require a successful classification
         if: ${{ needs.route.result != 'success' }}
         run: exit 1
-      - uses: actions/checkout@v7
-        if: ${{ needs.route.outputs.route != 'docs' }}
-      - uses: actions/setup-node@v7
-        if: ${{ needs.route.outputs.route != 'docs' }}
-        with:
-          node-version: 22
-          cache: npm
-      # SDK find/grep tests must not depend on downloading tools during execution.
-      - name: Install SDK search and media test tools
-        if: ${{ needs.route.outputs.route != 'docs' }}
-        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep ffmpeg
-      - if: ${{ needs.route.outputs.route != 'docs' }}
-        run: npm ci
-      - if: ${{ needs.route.outputs.route != 'docs' }}
-        run: npm run lint
-      - if: ${{ needs.route.outputs.route != 'docs' }}
-        run: npm run typecheck
-      - if: ${{ needs.route.outputs.route != 'docs' }}
-        run: npm run test
-      - name: Verify performance records and owned-process cleanup
-        if: ${{ needs.route.outputs.route != 'docs' }}
-        run: npm run test:perf
+      - name: Require source validation for code changes
+        if: ${{ needs.route.outputs.route != 'docs' && needs.source.result != 'success' }}
+        run: exit 1
 
   desktop-build:
     needs: [route]
@@ -151,28 +143,10 @@ jobs:
   release-bundle:
     needs: [route, prepare, runtime, runtime-current, desktop]
     if: ${{ needs.route.outputs.route == 'full' }}
-    runs-on: ubuntu-latest
-    env:
-      PERCHO_BUILD_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      PERCHO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: remote-runtime-*
-          path: .local/release-bundle
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: desktop-*
-          path: .local/release-bundle
-          merge-multiple: true
-      - name: Verify complete Beta release without publishing
-        run: node scripts/publish-release.mjs .local/release-bundle
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.tag }}
+      source_commit: ${{ github.sha }}
 
   ci-summary:
     # Irrelevant events must not report a skipped job under the required check name.

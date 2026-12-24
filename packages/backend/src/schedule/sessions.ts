@@ -58,6 +58,11 @@ function settingsOf(entry: WritableRegisteredSession): ScheduleSettings | undefi
 	return { provider: model.provider, modelId: model.id, thinkingLevel, permission: entry.modeRef.current };
 }
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const settingsKey = ({ sessionFile, sessionId }: ScheduleSession) => `${sessionFile}\0${sessionId}`;
+interface ColdSettings {
+	pending: boolean;
+	result: Promise<ScheduleSettings | undefined>;
+}
 
 /** All execution goes through ordinary SDK sessions. The scheduler owns the plan;
  * only the SDK knows when a queued message actually enters a provider request. */
@@ -66,7 +71,7 @@ export class ScheduledSessions {
 	readonly turns = new ScheduledTurns((id, patch) => this.record(id, patch));
 	private owners = new Map<string, ScheduledPlan>();
 	private readonly edits = new Map<string, Promise<unknown>>();
-	private readonly coldSettings = new Map<string, Promise<ScheduleSettings | undefined>>();
+	private readonly coldSettings = new Map<string, ColdSettings>();
 	private readonly opening = new Map<string, { planId: string; session: ScheduleSession }>();
 
 	constructor(private readonly host: Host) {
@@ -126,20 +131,36 @@ export class ScheduledSessions {
 		);
 	}
 
-	private async current(target?: ScheduleSession) {
+	private async current(target?: ScheduleSession, purpose: "display" | "validate" = "display") {
 		if (!target) return;
 		const entry = this.host.registry.get(target.sessionId);
 		if (entry) return entry.readOnly ? undefined : settingsOf(entry);
-		// Several alarms can reference the same unloaded chat. Read its actual SDK
-		// projection once, never opening a session or running project extensions.
-		const cached = this.coldSettings.get(target.sessionFile);
-		if (cached) return cached;
-		const read = this.host.readSettings(target).catch(() => {
-			this.coldSettings.delete(target.sessionFile);
-			return undefined;
-		});
-		this.coldSettings.set(target.sessionFile, read);
-		return read;
+		// Display snapshots can reuse a settled projection. Validation may only
+		// share a read in flight; the persisted source can change while unloaded.
+		const key = settingsKey(target);
+		const cached = this.coldSettings.get(key);
+		if (cached && (cached.pending || purpose === "display")) return cached.result;
+		const read: ColdSettings = {
+			pending: true,
+			result: this.host
+				.readSettings(target)
+				.catch(() => {
+					if (this.coldSettings.get(key) === read) this.coldSettings.delete(key);
+					return undefined;
+				})
+				.finally(() => {
+					read.pending = false;
+				}),
+		};
+		this.coldSettings.set(key, read);
+		return read.result;
+	}
+
+	private invalidateColdSettings({ session }: WritableRegisteredSession) {
+		if (session.sessionFile)
+			this.coldSettings.delete(
+				settingsKey({ sessionFile: session.sessionFile, sessionId: session.sessionId }),
+			);
 	}
 
 	async snapshot(): Promise<ScheduleSnapshot> {
@@ -187,13 +208,13 @@ export class ScheduledSessions {
 				throw new Error(scheduleIssue("identityChanged"));
 		}
 		if (draft.mode !== "wake") await this.host.model(draft.settings);
-		else await this.host.model(await this.current(target));
+		else await this.host.model(await this.current(target, "validate"));
 	}
 
 	// A chat is never restored or created for a settings change. An old result opened
 	// later takes its current values from the same owner before it can accept input.
 	async syncOpened(entry: WritableRegisteredSession) {
-		if (entry.session.sessionFile) this.coldSettings.delete(entry.session.sessionFile);
+		this.invalidateColdSettings(entry);
 		const plan = this.owners.get(entry.session.sessionId);
 		if (plan?.settings && plan.status !== "deleted") {
 			try {
@@ -227,7 +248,7 @@ export class ScheduledSessions {
 	}
 
 	async settingsChanged(entry: WritableRegisteredSession, change: Partial<ScheduleSettings>) {
-		if (entry.session.sessionFile) this.coldSettings.delete(entry.session.sessionFile);
+		this.invalidateColdSettings(entry);
 		const plan = this.owners.get(entry.session.sessionId);
 		if (plan?.settings && plan.status !== "deleted") {
 			await this.edit(plan.id, this.engine.updateSettings(plan.id, change), change.permission);

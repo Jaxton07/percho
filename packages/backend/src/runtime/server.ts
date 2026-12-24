@@ -328,7 +328,8 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 								"setSessionGoal",
 								(request.args as { sessionId: string }).sessionId,
 							);
-						if (request.method === "mcpConfigList") await mutations.waitForWrites("mcpConfigUpsert");
+						if (request.method === "mcpConfigList")
+							await mutations.waitForWrites(["mcpConfigUpsert", "mcpConfigImport", "mcpConfigRemove"]);
 						if (
 							request.method === "getLoadedResources" ||
 							request.method === "listSlashCommands" ||

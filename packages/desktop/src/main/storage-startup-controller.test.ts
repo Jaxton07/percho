@@ -1,9 +1,9 @@
 import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { selectLocalStorage } from "@percho/backend/storage-path";
 import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { selectLocalStorage } from "../../../backend/src/storage/path-policy";
 import { privateDirectory } from "../../../backend/src/storage/private-directory";
 import { StorageStartupController } from "./storage-startup-controller";
 

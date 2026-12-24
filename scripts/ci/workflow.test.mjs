@@ -15,9 +15,10 @@ function readWorkflow(path) {
 const workflow = readWorkflow(".github/workflows/ci.yml");
 
 // Evaluate the workflow's actual expressions against representative Actions contexts.
-function evaluate(template, github) {
+function evaluate(template, github, { inputs = {}, needs = {} } = {}) {
 	const expression = template.match(/^\$\{\{\s*((?:(?!\}\})[\s\S])*?)\s*\}\}$/);
-	const run = (source) => Function("github", "always", `return (${source})`)(github, () => true);
+	const run = (source) =>
+		Function("github", "inputs", "needs", "always", `return (${source})`)(github, inputs, needs, () => true);
 	if (expression) return run(expression[1]);
 	return template.replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, source) => run(source));
 }
@@ -70,7 +71,7 @@ test("relevant PR events share cancellation; ignored edits and labels cannot can
 });
 
 test("routing failure produces a failed check, while docs still get a real check", () => {
-	const { route, check } = workflow.jobs;
+	const { route, check, source } = workflow.jobs;
 	assert.ok(route.steps.some((step) => step.run?.includes("node scripts/ci/pr-route.mjs")));
 	assert.ok(route.steps.some((step) => step.run?.includes("scripts/ci/windows-replay.test.mjs")));
 	assert.equal(route.steps.find((step) => step.uses?.startsWith("actions/checkout")).with["fetch-depth"], 0);
@@ -81,11 +82,100 @@ test("routing failure produces a failed check, while docs still get a real check
 			(step) => step.if?.includes("needs.route.result != 'success'") && step.run?.includes("exit 1"),
 		),
 	);
-	assert.ok(
-		check.steps.some(
-			(step) => step.if?.includes("needs.route.outputs.route != 'docs'") && step.run === "npm run test",
-		),
+	assert.ok(check.needs.includes("source"));
+	const requireSource = check.steps.find(
+		(step) => step.name === "Require source validation for code changes",
 	);
+	assert.equal(requireSource.run, "exit 1");
+	for (const classified of ["docs", "standard", "full"]) {
+		for (const result of ["success", "failure", "cancelled", "skipped"]) {
+			const needs = { route: { outputs: { route: classified } }, source: { result } };
+			assert.equal(evaluate(source.if, {}, { needs }), classified !== "docs");
+			assert.equal(evaluate(requireSource.if, {}, { needs }), classified !== "docs" && result !== "success");
+		}
+	}
+});
+
+test("CI and direct releases use the same tools, source checks and required LAN gate", () => {
+	const ciSource = workflow.jobs.source;
+	const release = readWorkflow(".github/workflows/release.yml");
+	assert.equal(ciSource.uses, release.jobs.check.uses);
+	assert.equal(release.jobs.check.with.lan_browser, true);
+	assert.ok(release.jobs.build.needs.includes("check"));
+	assert.ok(workflow.jobs.desktop.needs.includes("check"));
+	for (const value of ["true", "false"]) {
+		const needs = { route: { outputs: { lan_browser: value } } };
+		assert.equal(evaluate(ciSource.with.lan_browser, {}, { needs }), value === "true");
+	}
+	const source = readWorkflow(ciSource.uses);
+	assert.deepEqual(source.permissions, { contents: "read" });
+	const { steps } = source.jobs.validate;
+	for (const command of [
+		"npm ci",
+		"npm run lint",
+		"npm run typecheck",
+		"npm run test",
+		"npm run test:perf",
+	]) {
+		const checks = steps.filter(({ run }) => run?.split("\n").includes(command));
+		assert.equal(checks.length, 1, command);
+		assert.equal(checks[0].if, undefined, command);
+	}
+	assert.ok(steps.some(({ run }) => /apt-get install .*fd-find ripgrep ffmpeg/.test(run ?? "")));
+	const browser = steps.find((step) => step.run?.includes("npm run test:lan-browser"));
+	assert.equal(browser.if, "inputs.lan_browser");
+	assert.equal(browser["continue-on-error"], undefined);
+	assert.match(browser.run, /command -v google-chrome[\s\S]*exit 1[\s\S]*export PERCHO_LAN_CHROME/);
+});
+
+test("preview stays read-only; direct release and CI each verify the same bundle exactly once", () => {
+	const release = readWorkflow(".github/workflows/release.yml");
+	const { preview, publish } = release.jobs;
+	const ciBundle = workflow.jobs["release-bundle"];
+	assert.deepEqual(release.permissions, { contents: "read" });
+	assert.deepEqual(preview.permissions, { contents: "read" });
+	assert.deepEqual(publish.permissions, { contents: "write" });
+	assert.equal(ciBundle.permissions, undefined);
+	for (const task of [preview, publish]) {
+		assert.deepEqual(task.needs, ["prepare", "build"]);
+		assert.equal(task.uses, ciBundle.uses);
+	}
+	for (const [eventName, requested, shouldPublish] of [
+		["workflow_dispatch", false, false],
+		["workflow_dispatch", true, true],
+		["push", undefined, true],
+	]) {
+		const github = { event_name: eventName };
+		const context = { inputs: { publish: requested } };
+		assert.equal(evaluate(preview.if, github, context), !shouldPublish);
+		assert.equal(evaluate(`\${{ ${publish.if} }}`, github, context), shouldPublish);
+	}
+	const bundle = readWorkflow(ciBundle.uses);
+	const inputs = (bundle.on ?? bundle.true).workflow_call.inputs;
+	const { steps } = bundle.jobs.bundle;
+	const downloads = steps.filter(({ uses }) => uses?.startsWith("actions/download-artifact"));
+	assert.deepEqual(
+		downloads.map(({ with: options }) => options.pattern),
+		["remote-runtime-*", "desktop-*"],
+	);
+	assert.ok(downloads.every(({ with: options }) => options["digest-mismatch"] === "error"));
+	for (const [task, shouldPublish] of [
+		[ciBundle, false],
+		[preview, false],
+		[publish, true],
+	]) {
+		const context = { inputs: { publish: task.with.publish ?? inputs.publish.default } };
+		const selected = steps.filter(
+			({ if: when, run }) =>
+				run?.includes("scripts/publish-release.mjs") &&
+				(!when || evaluate(when.startsWith("${{") ? when : `\${{ ${when} }}`, {}, context)),
+		);
+		assert.equal(selected.length, 1);
+		assert.equal(selected[0].run.endsWith("--publish"), shouldPublish);
+		assert.equal(Boolean(selected[0].env?.GH_TOKEN), shouldPublish);
+		assert.ok(downloads.every((step) => steps.indexOf(step) < steps.indexOf(selected[0])));
+	}
+	for (const name of ["website", "download-mirror"]) assert.ok(release.jobs[name].needs.includes("publish"));
 });
 
 test("the run reports actual artifact verification and job results even on failure", () => {

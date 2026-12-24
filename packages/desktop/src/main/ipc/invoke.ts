@@ -36,6 +36,7 @@ export function registerInvokeHandlers<T extends Record<string, AnyChannelDef>>(
 				}
 				return result;
 			}
+			def.validate(args);
 			return handler(args, event);
 		});
 	}

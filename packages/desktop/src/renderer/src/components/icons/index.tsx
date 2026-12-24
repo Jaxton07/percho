@@ -518,23 +518,6 @@ export function CoffeeIcon({ size = 14, className }: IconProps) {
 	);
 }
 
-/** codex 风格「新会话」编辑图标 */
-export function ComposeIcon({ size = 14, className }: IconProps) {
-	return (
-		<svg
-			className={className}
-			width={size}
-			height={size}
-			viewBox="0 0 24 24"
-			{...strokeProps}
-			aria-hidden="true"
-		>
-			<path d="M12 20h9" />
-			<path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
-		</svg>
-	);
-}
-
 /** Diff 侧栏开关（右栏面板图形；字形占满 viewBox，与新会话铅笔视觉同尺寸） */
 export function DiffIcon({ size = 15, className }: IconProps) {
 	return (

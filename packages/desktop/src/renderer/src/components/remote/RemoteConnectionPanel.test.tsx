@@ -1227,6 +1227,37 @@ it("captures the record revision when removal is confirmed", async () => {
 	expect(forget).toHaveBeenCalledWith({ epoch: "run", generation: 1, connectionId: "b", recordRevision: 4 });
 });
 
+it("does not start a connection from an add dialog belonging to an earlier visit", async () => {
+	const { connect } = await mount(true);
+	const { catalog } = useRemoteConnectionStore.getState();
+	let finish!: () => void;
+	remoteAdd.mockImplementationOnce(
+		() =>
+			new Promise((resolve) => {
+				finish = () =>
+					resolve({
+						connectionId: "added",
+						catalog: {
+							...catalog,
+							revision: catalog.revision + 1,
+							records: [...catalog.records, { connectionId: "added", alias: "new-host", revision: 1 }],
+						},
+					});
+			}),
+	);
+	await click(button("remote.ux.add"));
+	await click(document.querySelector('input[value="new-host"]'));
+	await click(button("remote.ux.addConnect"));
+	await act(async () => {
+		useLocalSettingsStore
+			.getState()
+			.openRemoteManagement({ kind: "ssh", connectionId: "b", environmentId: "env-b" });
+	});
+	await click(button("remote.ux.add"));
+	await act(async () => finish());
+	expect(connect).not.toHaveBeenCalled();
+	expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+});
 it("uses the latest catalog on submit and retry, and locks the add dialog while saving", async () => {
 	const { connect } = await mount(true);
 	const { catalog, status } = useRemoteConnectionStore.getState();

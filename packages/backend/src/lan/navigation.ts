@@ -7,9 +7,14 @@ import {
 	type LanNavigationProject,
 	type LanNavigationProjects,
 	type LanNavigationSessionProject,
+	type LoadedSessionSummary,
+	type PermissionRequest,
+	type SessionCatalogPage,
+	type SessionCatalogQuery,
+	type SessionCatalogReference,
+	type SessionCatalogVerification,
 	type SessionMeta,
 } from "@percho/shared";
-import type { LanObserverBackend } from "./server";
 
 export interface LocalLanNavigationTarget {
 	project: LanNavigationProject;
@@ -22,14 +27,13 @@ export interface LocalLanNavigationSource {
 	visibilityRevision?(): number;
 }
 
-type Backend = Pick<
-	LanObserverBackend,
-	| "querySessionCatalog"
-	| "verifySessionCatalog"
-	| "listActiveSessionRuntime"
-	| "getPendingPermissionRequests"
-	| "getLoadedSessions"
->;
+export interface LanNavigationBackend {
+	querySessionCatalog(query: SessionCatalogQuery): Promise<SessionCatalogPage>;
+	verifySessionCatalog(references: SessionCatalogReference[]): Promise<SessionCatalogVerification[]>;
+	getLoadedSessions(): LoadedSessionSummary[];
+	listActiveSessionRuntime(): Array<{ sessionId: string; streaming: boolean; compacting: boolean }>;
+	getPendingPermissionRequests(): PermissionRequest[];
+}
 type Continuation = {
 	projectId: string;
 	pinKey: string;
@@ -83,7 +87,7 @@ export class LanNavigationDirectory {
 	private readonly cursors = new Map<string, Continuation>();
 
 	constructor(
-		private readonly backend: Backend,
+		private readonly backend: LanNavigationBackend,
 		private readonly source: LocalLanNavigationSource,
 	) {}
 

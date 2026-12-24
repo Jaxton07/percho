@@ -1,18 +1,23 @@
-// Opt in: LAN_CHAT_CHROME=/path/to/chrome bash .local/tmp/lan-web-implementation/run-isolated.sh npm run test -w packages/desktop -- ChatView.browser
+// Run with PERCHO_LAN_CHROME=/absolute/path/to/chrome npm run test:lan-browser.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import {
+	isolatedBrowserRun,
+	isolatedChromeFlags,
+	loopbackHttp,
+} from "../../../../../../scripts/ci/lan-browser.mjs";
 import { connect } from "../../../../../../scripts/session-rendering-cdp.mjs";
-import { LanConfigService } from "../../../../../backend/src/lan/config";
-import { LanObserverServer } from "../../../../../backend/src/lan/server";
 
-const chrome = process.env.LAN_CHAT_CHROME;
+vi.mock("node:http", async (importOriginal) => loopbackHttp(await importOriginal()));
+
+const chrome = process.env.PERCHO_LAN_CHROME;
 const thumbnailFixture = {
 	mimeType: "image/png",
 	data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGNgrPsPRwzEcQBdMhfh6HhcMAAAAABJRU5ErkJggg==",
@@ -38,14 +43,9 @@ const fixtureSession = {
 it.runIf(Boolean(chrome))(
 	"reads and follows the production LAN page using touch, keyboard, real SSE and a replacement baseline",
 	async () => {
-		const agent = await realpath(process.env.PI_CODING_AGENT_DIR ?? "/");
-		const isolated = dirname(agent);
-		const expected = fileURLToPath(
-			new URL("../../../../../../.local/tmp/lan-web-implementation/", import.meta.url),
-		);
-		expect(`${dirname(isolated)}/`).toBe(expected);
-		expect(basename(agent)).toBe("agent");
-		expect(basename(isolated)).toMatch(/^test\./);
+		const isolated = await isolatedBrowserRun();
+		const { LanConfigService } = await import("../../../../../backend/src/lan/config");
+		const { LanObserverServer } = await import("../../../../../backend/src/lan/server");
 		const dir = await mkdtemp(join(isolated, "lan-chat-"));
 		const profile = join(dir, "chrome");
 		let browser;
@@ -126,19 +126,9 @@ it.runIf(Boolean(chrome))(
 			server = new LanObserverServer(backend, config, { pageHtml, pingMs: 500 });
 			await server.start();
 			const origin = `http://127.0.0.1:${server.status().port}`;
-			browser = spawn(
-				chrome,
-				[
-					"--headless=new",
-					"--enable-automation",
-					"--no-first-run",
-					"--disable-background-networking",
-					"--remote-debugging-port=0",
-					`--user-data-dir=${profile}`,
-					"about:blank",
-				],
-				{ stdio: "ignore" },
-			);
+			browser = spawn(chrome, [...isolatedChromeFlags, `--user-data-dir=${profile}`, "about:blank"], {
+				stdio: "ignore",
+			});
 			await once(browser, "spawn");
 			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
 			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");

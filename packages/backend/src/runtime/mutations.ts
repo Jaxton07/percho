@@ -59,10 +59,11 @@ export class MutationBook {
 		}
 	}
 	/** A reconnect may race a write admitted in the previous epoch. Never replay it. */
-	async waitForWrites(method: string, sessionId?: string): Promise<void> {
+	async waitForWrites(methods: string | readonly string[], sessionId?: string): Promise<void> {
+		const selected = typeof methods === "string" ? [methods] : methods;
 		const pending = [...this.entries.values()].filter(
 			(entry) =>
-				entry.method === method &&
+				selected.includes(entry.method) &&
 				entry.pending &&
 				(sessionId === undefined || entry.pendingSessionId === sessionId),
 		);

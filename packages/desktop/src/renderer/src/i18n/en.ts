@@ -1506,6 +1506,9 @@ export const en: Messages = {
 		lan: {
 			title: "Cross-device",
 			hint: "View live agent progress from your phone on a trusted local network. Off by default; the access token rotates every time it is enabled.",
+			starting: "Starting local network service…",
+			startFailed: "The local network service couldn’t start. You can still chat on this computer.",
+			retry: "Retry",
 			port: "Listening port: {port}",
 			clients: "{count} connected device(s)",
 			copy: "Copy",

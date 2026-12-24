@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import type { LoadSkillsResult } from "@earendil-works/pi-coding-agent";
 import {
 	type ComposerDocument,
 	type LoadedSkill,
@@ -7,7 +8,6 @@ import {
 	SKILL_UNAVAILABLE,
 } from "@percho/shared";
 import { JsonStore } from "../json-store";
-import type { LoadSkillsResult } from "../pi-backend";
 import { pathKey, skillIdentity, skillIdForIdentity } from "./skill-identity";
 
 function packagedSource(path: string): { key: string; directory: boolean } | undefined {

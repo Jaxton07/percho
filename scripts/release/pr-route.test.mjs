@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 const script = resolve("scripts/ci/pr-route.mjs");
-const tempRoot = resolve(".local/tmp/ci-policy");
+const tempRoot = resolve(".local/tmp/general-optimization/delivery/ci-policy");
 mkdirSync(tempRoot, { recursive: true });
 
 function fixture(run) {
@@ -97,7 +97,7 @@ for (const path of [
 // Replay the changed paths from #233 and #236 without requiring their commits in the checkout.
 const providers = "packages/desktop/src/renderer/src/components/settings/providers";
 const modelContract = "packages/desktop/test/model-thinking-sdk-contract.test.ts";
-for (const [name, paths, expectedRoute, desktopBuild] of [
+for (const [name, paths, expectedRoute, desktopBuild, lanBrowser = false] of [
 	[
 		"model thinking editor (#233)",
 		[
@@ -119,6 +119,7 @@ for (const [name, paths, expectedRoute, desktopBuild] of [
 		["docs/build-release.md", "package-lock.json", "packages/desktop/package.json"],
 		"full",
 		true,
+		true,
 	],
 ]) {
 	test(`${name}: ${expectedRoute}, desktop_build=${desktopBuild}`, () =>
@@ -128,7 +129,10 @@ for (const [name, paths, expectedRoute, desktopBuild] of [
 			f.git("commit", "-qm", name);
 			const result = route(f);
 			assert.equal(result.status, 0, result.stderr);
-			assert.equal(result.output.trim(), `route=${expectedRoute}\ndesktop_build=${desktopBuild}`);
+			assert.equal(
+				result.output.trim(),
+				`route=${expectedRoute}\ndesktop_build=${desktopBuild}\nlan_browser=${lanBrowser}`,
+			);
 		}));
 }
 
@@ -183,6 +187,7 @@ for (const path of [
 	`${lanWeb}/src/components/chat.css`,
 	`${lanWeb}/index.html`,
 	"packages/desktop/src/chat-presentation/use-activity-status-playback.ts",
+	"packages/desktop/src/chat-presentation/subagent-avatar/SubagentAvatar.tsx",
 	"packages/desktop/src/renderer/src/components/settings/SkillsPanel.tsx",
 ]) {
 	test(`audited UI ${path} uses standard with a desktop build`, () =>
@@ -190,7 +195,10 @@ for (const path of [
 			f.put(path);
 			f.git("add", ".");
 			f.git("commit", "-qm", "UI");
-			assert.equal(route(f).output.trim(), "route=standard\ndesktop_build=true");
+			assert.equal(
+				route(f).output.trim(),
+				`route=standard\ndesktop_build=true\nlan_browser=${!path.includes("SkillsPanel")}`,
+			);
 		}));
 }
 
@@ -200,7 +208,7 @@ test("known LAN browser and component tests do not require a desktop build", () 
 		f.put(`${lanWeb}/src/components/ChatView.reading.test.tsx`);
 		f.git("add", ".");
 		f.git("commit", "-qm", "LAN tests");
-		assert.equal(route(f).output.trim(), "route=standard\ndesktop_build=false");
+		assert.equal(route(f).output.trim(), "route=standard\ndesktop_build=false\nlan_browser=true");
 	}));
 
 for (const risky of [
@@ -219,7 +227,7 @@ for (const risky of [
 			f.put(risky);
 			f.git("add", ".");
 			f.git("commit", "-qm", "mixed LAN changes");
-			assert.equal(route(f).output.trim(), "route=full\ndesktop_build=true");
+			assert.equal(route(f).output.trim(), "route=full\ndesktop_build=true\nlan_browser=true");
 		}));
 }
 
@@ -266,7 +274,7 @@ test("main push always selects full", () =>
 		f.put("README.md");
 		f.git("add", ".");
 		f.git("commit", "-qm", "docs");
-		assert.match(route(f, {}, "push").output, /^route=full$/m);
+		assert.equal(route(f, {}, "push").output.trim(), "route=full\ndesktop_build=true\nlan_browser=true");
 	}));
 
 test("full label upgrades a fork PR and appears in the summary", () =>
@@ -343,7 +351,6 @@ test("README community image follows the docs route", () =>
 		f.git("commit", "-qm", "docs");
 		const result = route(f);
 		assert.equal(result.status, 0, result.stderr);
-		assert.match(result.output, /^route=docs$/m);
-		assert.match(result.output, /^desktop_build=false$/m);
+		assert.equal(result.output.trim(), "route=docs\ndesktop_build=false\nlan_browser=false");
 		assert.match(result.summary, new RegExp(result.head));
 	}));

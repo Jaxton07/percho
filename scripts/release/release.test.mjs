@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { finished } from "node:stream/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { createPackage, uncache } from "@electron/asar";
@@ -18,7 +19,7 @@ import { verifyApp } from "./verify-app.mjs";
 const release = releasePlan("0.6.6-beta.1", "a".repeat(40));
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 async function fixture(t) {
-	const parent = join(root, ".local/tmp/release-tests");
+	const parent = join(root, ".local/tmp/general-optimization/delivery/release-tests");
 	await mkdir(parent, { recursive: true });
 	const directory = await mkdtemp(join(parent, "case-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
@@ -216,7 +217,8 @@ test("actual asar metadata and external resources are verified", async (t) => {
 		await json(join(sdk, "package.json"), { version: PI_SDK_VERSION });
 	}
 	const archive = join(resources, "app.asar");
-	await createPackage(source, archive);
+	// @electron/asar returns the output stream after end(), not after its writes finish.
+	await finished(await createPackage(source, archive));
 	const projectDir = join(root, "packages/desktop");
 	const require = createRequire(join(projectDir, "package.json"));
 	const { getConfig } = require("app-builder-lib/out/util/config/config.js");
@@ -290,7 +292,7 @@ test("actual asar metadata and external resources are verified", async (t) => {
 	await writeFile(template, "fixture");
 	// A correct resource override does not conceal a wrong bundled dependency.
 	await json(join(source, "node_modules/@earendil-works/pi-codemode/package.json"), { version: "0.0.0" });
-	await createPackage(source, archive);
+	await finished(await createPackage(source, archive));
 	uncache(archive);
 	await assert.rejects(verify(), /Packaged node_modules\/@earendil-works\/pi-codemode/);
 });
@@ -353,12 +355,24 @@ if (basename(process.argv[1]) === "git") {
 		await writeFile(join(bin, name), cli);
 		await chmod(join(bin, name), 0o700);
 	}
-	for (const mode of ["public", "incomplete", "success"]) {
+	const bad = await fixture(t);
+	await bundle(bad);
+	const asset = files.find((name) => name.endsWith(".dmg"));
+	assert.ok(asset);
+	const brokenAsset = join(bad, asset);
+	await writeFile(brokenAsset, Buffer.alloc((await stat(brokenAsset)).size));
+	for (const mode of ["bad-preview", "bad-publish", "preview", "public", "incomplete", "success"]) {
+		const broken = mode.startsWith("bad-");
+		const preview = mode.endsWith("preview");
 		const calls = join(directory, `calls-${mode}.jsonl`);
 		const exec = promisify(execFile);
 		const operation = exec(
 			process.execPath,
-			[join(root, "scripts/publish-release.mjs"), directory, "--publish"],
+			[
+				join(root, "scripts/publish-release.mjs"),
+				broken ? bad : directory,
+				...(preview ? [] : ["--publish"]),
+			],
 			{
 				env: {
 					...process.env,
@@ -372,6 +386,16 @@ if (basename(process.argv[1]) === "git") {
 				},
 			},
 		);
+		if (broken || preview) {
+			if (broken) await assert.rejects(operation, /Asset hash .*\.dmg/);
+			else assert.equal(JSON.parse((await operation).stdout).verified, true);
+			await assert.rejects(
+				stat(calls),
+				{ code: "ENOENT" },
+				"Rejected bundles and previews must not invoke gh",
+			);
+			continue;
+		}
 		if (mode === "success") await operation;
 		else await assert.rejects(operation, mode === "public" ? /public release/ : /Incomplete draft/);
 		const commands = (await readFile(calls, "utf8"))

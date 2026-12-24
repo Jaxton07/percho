@@ -1,4 +1,10 @@
-import { type ChatRow, previewExcerpt, type SessionNavigationEntry } from "@percho/shared";
+import {
+	type ChatRow,
+	type ChatRowsProjection,
+	previewExcerpt,
+	type SessionNavigationEntry,
+} from "@percho/shared";
+import { arrayItemView } from "./array-item-view";
 
 /**
  * 对话 Minimap 的数据与几何（#110）。
@@ -46,7 +52,20 @@ export function railNodes(
 	rows: readonly ChatRow[],
 	navigation: readonly SessionNavigationEntry[] | null,
 ): RailNode[] {
+	return buildRailLayout(rows, navigation).nodes;
+}
+
+interface RailLayout {
+	nodes: RailNode[];
+	liveReplyIndex: number;
+}
+
+export function buildRailLayout(
+	rows: readonly ChatRow[],
+	navigation: readonly SessionNavigationEntry[] | null,
+): RailLayout {
 	const loaded: RailNode[] = [];
+	let liveReplyIndex = -1;
 	let firstEntryId: string | undefined;
 	rows.forEach((row, index) => {
 		if (row.kind !== "message") return;
@@ -56,7 +75,10 @@ export function railNodes(
 			const last = loaded.at(-1);
 			if (last && last.reply === undefined) {
 				const preview = excerptOf(message);
-				if (preview.hasText) last.reply = preview.excerpt;
+				if (preview.hasText) {
+					last.reply = preview.excerpt;
+					if (row.streaming) liveReplyIndex = loaded.length - 1;
+				}
 			}
 			return;
 		}
@@ -65,11 +87,11 @@ export function railNodes(
 		if (firstEntryId === undefined && entryId) firstEntryId = entryId;
 		loaded.push({ key: row.key, excerpt: excerptOf(message).excerpt, index, entryId });
 	});
-	if (!navigation?.length) return loaded;
+	if (!navigation?.length) return { nodes: loaded, liveReplyIndex };
 	// 已加载首条在索引中的位置之前，才是未加载部分；找不到（索引过期或非持久消息）就不补，避免错位
 	const cut =
 		firstEntryId === undefined ? -1 : navigation.findIndex((entry) => entry.entryId === firstEntryId);
-	if (cut <= 0) return loaded;
+	if (cut <= 0) return { nodes: loaded, liveReplyIndex };
 	const unloaded = navigation.slice(0, cut).map((entry) => ({
 		key: `nav:${entry.entryId}`,
 		excerpt: entry.excerpt,
@@ -77,13 +99,29 @@ export function railNodes(
 		index: -1,
 		entryId: entry.entryId,
 	}));
-	return [...unloaded, ...loaded];
+	return { nodes: [...unloaded, ...loaded], liveReplyIndex: liveReplyIndex < 0 ? -1 : liveReplyIndex + cut };
+}
+
+const markersOf = new WeakMap<readonly RailNode[], readonly RailNode[]>();
+
+/** Only the one live reply preview can change while marker geometry and labels stay fixed. */
+export function railWithLiveReply(layout: RailLayout, body: ChatRowsProjection["body"]): readonly RailNode[] {
+	const { nodes, liveReplyIndex } = layout;
+	const node = nodes[liveReplyIndex];
+	if (!node || !body) return nodes;
+	const reply = excerptOf(body.row.message).excerpt;
+	if (reply === node.reply) return nodes;
+	const updated = arrayItemView(nodes, liveReplyIndex, { ...node, reply });
+	markersOf.set(updated, nodes);
+	return updated;
 }
 
 /**
  * 比较刻度实际渲染的内容：流式回复变化不重绘，重装后的标题和加载状态仍须更新。
  */
 export function sameMarkers(a: readonly RailNode[], b: readonly RailNode[]): boolean {
+	a = markersOf.get(a) ?? a;
+	b = markersOf.get(b) ?? b;
 	if (a === b) return true;
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) {
@@ -125,8 +163,8 @@ export function turnsInView(
 		}
 		return found;
 	};
-	const firstLoaded = nodes.findIndex((node) => node.index >= 0);
-	if (firstLoaded < 0) return null;
+	const firstLoaded = owner(-1) + 1;
+	if (firstLoaded === nodes.length) return null;
 	// 视口在首条已加载用户消息之前（首屏是更早的助手回复）：归到第一个已加载节点
 	const from = Math.max(firstLoaded, owner(firstRow));
 	const to = Math.max(from, owner(lastRow));

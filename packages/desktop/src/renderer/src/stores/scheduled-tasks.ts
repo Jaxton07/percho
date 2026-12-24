@@ -34,6 +34,16 @@ export type ScheduledDestination =
 			preparingRunId?: string;
 	  };
 
+/** 与工作台的聊天展示分支一致；计划页、历史页和准备页不展示聊天。 */
+export function visibleChatId(
+	active: string | null,
+	channel: boolean,
+	destination: ScheduledDestination | null,
+) {
+	if (!destination) return channel ? null : active;
+	return destination.page === "chat" && !destination.preparingRunId ? active : null;
+}
+
 interface ScheduledTasksState {
 	snapshot: ScheduleSnapshot;
 	ownedSessions: ReadonlySet<string>;

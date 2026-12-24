@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type ScheduleChange, type ScheduleDraft, scheduleIssue, scheduleTimes } from "@percho/shared";
 import { Type } from "typebox";
 import { SCHEDULE_SKILL } from "../agent-docs";
-import type { ToolDefinition } from "../pi-backend";
 import type { WritableRegisteredSession } from "../session/registry";
 import { ScheduleStateConflict } from "./engine";
 import { SCHEDULE_FAILURE_TOOL, SCHEDULE_SUCCESS_TOOL } from "./results";

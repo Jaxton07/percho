@@ -165,13 +165,12 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		goalText?: string;
 		draft: DraftEntry;
 		generation: number | undefined;
-		wasActive: boolean;
 	}): Promise<void> => {
-		const { content, document, goalText, draft, generation, wasActive } = sent;
+		const { content, document, goalText, draft, generation } = sent;
 		let sessionId = options.activeSessionId;
 		let recoveryKey = options.draftKey;
 		let optimisticId: string | null = null;
-		let markedActive = false;
+		let rollback: (() => void) | undefined;
 		setPending(options.draftKey, true);
 		setError(null);
 		try {
@@ -200,10 +199,9 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				(await runSlashCommand(content, sessionId))
 			)
 				return;
-			useTranscriptStore.getState().markAgentActive(sessionId, true);
-			markedActive = true;
+			rollback = useTranscriptStore.getState().reserveSend(sessionId);
 			optimisticId =
-				wasActive || (!document && content.startsWith("/"))
+				!rollback || (!document && content.startsWith("/"))
 					? null
 					: useTranscriptStore
 							.getState()
@@ -216,9 +214,9 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				images: draft.images.length ? draft.images : undefined,
 			});
 		} catch (error) {
-			if (sessionId && markedActive) {
+			if (sessionId && rollback) {
 				if (optimisticId) useTranscriptStore.getState().removeOptimisticUser(sessionId, optimisticId);
-				useTranscriptStore.getState().markAgentActive(sessionId, wasActive);
+				rollback();
 			}
 			const newGeneration = useSessionsStore.getState().newSessionDraft?.generation;
 			restoreRejectedDraft(
@@ -325,7 +323,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		try {
 			const generation = useSessionsStore.getState().newSessionDraft?.generation;
 			const draft = takeDraft(options.draftKey);
-			await sendNow({ content, document, goalText, draft, generation, wasActive: agentActive });
+			await sendNow({ content, document, goalText, draft, generation });
 		} finally {
 			sendGuard.current.release();
 		}

@@ -20,6 +20,7 @@ import type {
 	ChannelActor,
 	ChannelCommittedPost,
 	ChannelFence,
+	ChannelMaintenanceOutcome,
 	ChannelManageParams,
 	ChannelManageResult,
 	ChannelMessage,
@@ -292,11 +293,7 @@ export class ChannelService {
 	): Promise<void> {
 		return this.call("prepareMaintenance", [sessionId, opId, kind, source]);
 	}
-	completeMaintenance(
-		sessionId: string,
-		opId: string,
-		outcome: "archived" | "active" | "deleted",
-	): Promise<void> {
+	completeMaintenance(sessionId: string, opId: string, outcome: ChannelMaintenanceOutcome): Promise<void> {
 		return this.call("completeMaintenance", [sessionId, opId, outcome]);
 	}
 	pendingMaintenance(): Promise<ChannelFence[]> {

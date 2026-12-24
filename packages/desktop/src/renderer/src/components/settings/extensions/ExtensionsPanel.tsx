@@ -13,7 +13,6 @@ import {
 	updatableNpmPackageName,
 } from "@percho/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getExecutionApi } from "../../../environment-api";
 import { useEnvironment } from "../../../environment-context";
 import { useI18nStore, useT } from "../../../i18n";
 import {
@@ -21,19 +20,17 @@ import {
 	PACKAGE_CONNECTION_UNAVAILABLE,
 	packageUpdateKey,
 } from "../../../lib/package-updates";
-import { statusForEnvironment } from "../../../lib/remote-connection-status";
 import { useEdgeFade } from "../../../lib/use-edge-fade";
-import { getCatalogStore, useCatalogStore } from "../../../stores/catalog";
-import { usePackageCatalogStore } from "../../../stores/package-catalog";
+import { useCatalogStore } from "../../../stores/catalog";
 import { useProjectVisibilityStore } from "../../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../../stores/projects";
-import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../../stores/session-catalog";
 import { RefreshIcon } from "../../icons";
 import { Select } from "../../ui/Select";
 import { Tooltip } from "../../ui/Tooltip";
 import { card, grid, primaryAction as installAction, pill } from "../plugin-card-styles";
 import { DetailDialog } from "./DetailDialog";
+import { usePackageBrowser } from "./use-package-browser";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 
 type Detail =
@@ -41,12 +38,16 @@ type Detail =
 	| { kind: "builtin"; pkg: BuiltinCapabilityInfo }
 	| { kind: "catalog"; pkg: CatalogPackage };
 const EMPTY_PROJECTS: readonly SessionCatalogProject[] = [];
-const CATALOG_PAGE_SIZE = 50;
+
 const action = "rounded-lg px-2 py-1 text-ui-12 font-medium text-ink-dim hover:bg-hover disabled:opacity-40";
 const updateAction = `${pill} bg-package-update text-on-package-update transition-colors hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-package-update disabled:cursor-not-allowed disabled:opacity-40`;
 const installedPill = `${pill} bg-hover text-ink-dim`;
 
 export function ExtensionsPanel() {
+	const browser = usePackageBrowser();
+	return <EnvironmentExtensions key={environmentKey(useEnvironment())} browser={browser} />;
+}
+function EnvironmentExtensions({ browser }: { browser: ReturnType<typeof usePackageBrowser> }) {
 	const t = useT();
 	const language = useI18nStore((s) => s.language);
 	const scrollRef = useRef<HTMLElement>(null);
@@ -79,10 +80,19 @@ export function ExtensionsPanel() {
 	const reconcileRemoval = useCatalogStore((s) => s.reconcileRemoval);
 	const checkUpdates = useCatalogStore((s) => s.checkUpdates);
 	const batch = useCatalogStore((s) => s.updatingBatch);
-	const catalogSnapshot = usePackageCatalogStore((s) => s.snapshot);
-	const catalogStatus = usePackageCatalogStore((s) => s.status);
-	const loadCatalog = usePackageCatalogStore((s) => s.load);
-	const catalogRefreshing = catalogStatus === "refreshing";
+	const {
+		catalogSnapshot,
+		catalogStatus,
+		loadCatalog,
+		catalogRefreshing,
+		catalogQuery,
+		catalogType,
+		catalogMatches,
+		catalogLimit,
+		setCatalogQuery,
+		setCatalogType,
+		loadMore,
+	} = browser;
 	const catalogRefreshLabel = t(
 		catalogRefreshing
 			? "settings.extensions.catalogRefreshing"
@@ -90,23 +100,6 @@ export function ExtensionsPanel() {
 				? "settings.extensions.retry"
 				: "settings.extensions.catalogRefresh",
 	);
-	const [catalogQuery, setCatalogQuery] = useState("");
-	const [catalogType, setCatalogType] = useState("");
-	const [catalogLimit, setCatalogLimit] = useState(CATALOG_PAGE_SIZE);
-	const catalogMatches = useMemo(() => {
-		if (!catalogSnapshot) return undefined;
-		const query = catalogQuery.toLowerCase().trim();
-		const terms = query ? query.split(/\s+/) : [];
-		const matches = catalogSnapshot.packages.filter((pkg) => {
-			if (catalogType && !pkg.types.includes(catalogType)) return false;
-			if (!terms.length) return true;
-			const searchable = `${pkg.name} ${pkg.description} ${pkg.author}`.toLowerCase();
-			return terms.every((term) => searchable.includes(term));
-		});
-		const exact = query ? matches.findIndex((pkg) => pkg.name === query) : -1;
-		if (exact > 0) matches.unshift(...matches.splice(exact, 1));
-		return matches;
-	}, [catalogSnapshot, catalogQuery, catalogType]);
 	const installing = useCatalogStore((s) => s.installingNames);
 	const installErrors = useCatalogStore((s) => s.installErrors);
 	const installUnknown = useCatalogStore((s) => s.installUnknown);
@@ -133,56 +126,28 @@ export function ExtensionsPanel() {
 	const [confirm, setConfirm] = useState(false);
 	const [warning, setWarning] = useState(false);
 	const [retained, setRetained] = useState<string[]>([]);
-	const trustAttempt = useRef(0);
-	const currentEnvironment = useRef(environmentKey(environment));
-	currentEnvironment.current = environmentKey(environment);
-	useEffect(
-		() => () => {
-			trustAttempt.current++;
-		},
-		[],
-	);
-	const checkProjectTrust = async (path: string) => {
-		const attempt = ++trustAttempt.current;
-		const original = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
-		try {
-			const trusted = await getExecutionApi(environment).ensureProjectTrust({ cwd: path });
-			const current = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
-			const connected =
-				environment.kind === "local" ||
-				(original.state === "connected" &&
-					!!original.environment &&
-					sameEnvironment(original.environment, environment) &&
-					current.state === "connected" &&
-					original.generation === current.generation &&
-					original.instanceId === current.instanceId &&
-					original.epoch === current.epoch &&
-					!!current.environment &&
-					sameEnvironment(current.environment, environment));
-			if (
-				trusted &&
-				connected &&
-				attempt === trustAttempt.current &&
-				currentEnvironment.current === environmentKey(environment) &&
-				getCatalogStore(environment).getState().selectedProjectPath === path
-			)
-				void refreshInventory();
-		} catch {
-			// The inventory's existing read error remains visible; a trust check does not repair it.
-		}
+	const requestTrust = useCatalogStore((s) => s.checkProjectTrust);
+	const trustAttempt = useRef<AbortController | null>(null);
+	useEffect(() => () => trustAttempt.current?.abort(), []);
+	const checkProjectTrust = (path: string) => {
+		trustAttempt.current?.abort();
+		trustAttempt.current = new AbortController();
+		return requestTrust(path, trustAttempt.current.signal);
 	};
 	const previousFocus = useRef<HTMLElement | null>(null);
 	useEffect(() => {
+		let current = true;
 		void refreshInventory().then(() => {
-			if (tab === "loaded") void checkUpdates();
+			if (current && tab === "loaded") void checkUpdates();
 		});
+		return () => {
+			current = false;
+		};
 	}, [refreshInventory, checkUpdates, tab]);
 	useEffect(() => {
 		if (tab === "builtin") void refreshBuiltins();
 	}, [tab, refreshBuiltins]);
-	useEffect(() => {
-		void loadCatalog();
-	}, [loadCatalog]);
+
 	// Project changes invalidate the detail target and its pending confirmation.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset when the project identity changes
 	useEffect(() => {
@@ -351,7 +316,6 @@ export function ExtensionsPanel() {
 					onChange={(e) => {
 						if (tab === "browse") {
 							setCatalogQuery(e.target.value);
-							setCatalogLimit(CATALOG_PAGE_SIZE);
 						} else {
 							setQuery(e.target.value);
 							setRetained([]);
@@ -363,11 +327,7 @@ export function ExtensionsPanel() {
 						ariaLabel={t("settings.extensions.card.type")}
 						className="max-w-[80px]"
 						value={catalogType}
-						onChange={(value) => {
-							if (value === catalogType) return;
-							setCatalogType(value);
-							setCatalogLimit(CATALOG_PAGE_SIZE);
-						}}
+						onChange={setCatalogType}
 						options={(["", "extension", "skill", "prompt", "theme"] as const).map((id) => ({
 							value: id,
 							label: t(`settings.extensions.type.${id || "all"}`),
@@ -394,7 +354,7 @@ export function ExtensionsPanel() {
 							onChange={(value) => {
 								const path = value || null;
 								if (path === project) return;
-								trustAttempt.current++;
+								trustAttempt.current?.abort();
 								setProject(path);
 								if (path) void checkProjectTrust(path);
 								setRetained([]);
@@ -729,11 +689,7 @@ export function ExtensionsPanel() {
 							})}
 						</ul>
 						{catalogMatches && catalogMatches.length > catalogLimit && (
-							<button
-								type="button"
-								className={`${action} mt-3`}
-								onClick={() => setCatalogLimit((limit) => limit + CATALOG_PAGE_SIZE)}
-							>
+							<button type="button" className={`${action} mt-3`} onClick={loadMore}>
 								{t("settings.extensions.loadMore", { count: catalogMatches.length - catalogLimit })}
 							</button>
 						)}

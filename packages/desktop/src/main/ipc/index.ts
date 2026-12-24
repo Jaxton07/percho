@@ -1,6 +1,16 @@
-import type { PiBackend } from "@percho/backend";
-import { IpcChannels, LOCAL_ENVIRONMENT, REMOTE_CHANNELS, UI_WORKBENCH_TRUST_COPY } from "@percho/shared";
+import { createExecutionHandlers, type PiBackend } from "@percho/backend";
+import {
+	COLLABORATION_CHANNELS,
+	EXTENSION_DIALOG_CHANNELS,
+	IpcChannels,
+	LOCAL_ENVIRONMENT,
+	MCP_CHANNELS,
+	REMOTE_CHANNELS,
+	SETTINGS_CHANNELS,
+	UI_WORKBENCH_TRUST_COPY,
+} from "@percho/shared";
 import { app, dialog } from "electron";
+import { ensureDailyDir } from "../daily";
 import { setEnvironmentUiAuthorization } from "../environment-ui-state";
 import type { LanObserverHandle } from "../lan";
 import { initializeNativeNotifications, nativeNotifications } from "../native-notifications";
@@ -14,17 +24,15 @@ import { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
 import { loadUiState } from "../ui-state";
 import { onUpdateState } from "../updater";
 import { registerAppIpc } from "./app";
-import { registerExtensionDialogIpc } from "./extension-dialogs";
 import { registerInvokeHandlers } from "./invoke";
 import { registerLanIpc } from "./lan";
 import { registerPackagesIpc } from "./packages";
 import { forward, sendToRenderer } from "./send";
 import { registerSessionsIpc } from "./sessions";
-import { registerSettingsIpc } from "./settings";
 import { registerUiPluginManagementIpc, registerUiPluginsIpc } from "./ui-plugins";
 
 /**
- * IPC 注册组合入口：按域拆在 ./sessions ./settings ./packages ./app ./ui-plugins 五个文件，
+ * IPC 注册组合入口：仅需转发的执行域直接使用同一张处理表，
  * 这里只做拼装 + backend/updater 事件转发到 renderer。
  */
 export function registerIpc(
@@ -90,11 +98,14 @@ export function registerIpc(
 			return remoteConnectionManager.reconnect(command);
 		},
 	});
-	registerSessionsIpc(backend);
-	registerSettingsIpc(backend);
-	registerPackagesIpc(backend);
-	registerAppIpc(backend);
-	registerExtensionDialogIpc(backend);
+	const execution = createExecutionHandlers(backend, { getDailyDir: ensureDailyDir });
+	registerSessionsIpc(backend, execution);
+	registerInvokeHandlers(MCP_CHANNELS, execution);
+	registerInvokeHandlers(SETTINGS_CHANNELS, execution);
+	registerInvokeHandlers(COLLABORATION_CHANNELS, execution);
+	registerInvokeHandlers(EXTENSION_DIALOG_CHANNELS, execution);
+	registerPackagesIpc(execution);
+	registerAppIpc(backend, execution);
 	registerUiPluginsIpc(uiPluginsManager, trust);
 	registerUiPluginManagementIpc(uiPluginsManager, trust);
 	registerLanIpc(lan);

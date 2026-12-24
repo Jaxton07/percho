@@ -57,6 +57,7 @@ export function App() {
 	const status = useLanStore((s) => s.status);
 	const seeded = useLanStore((s) => s.seeded);
 	const selected = useLanStore((s) => s.selected);
+	const historyMissing = useLanStore((s) => s.selected !== null && s.historyStatus[s.selected] === "missing");
 	const select = useLanStore((s) => s.select);
 	const remoteControl = useLanStore((s) => s.remoteControl);
 	const respondPermission = useLanStore((s) => s.respondPermission);
@@ -223,7 +224,9 @@ export function App() {
 									}}
 								/>
 							) : (
-								selected && remoteControl && <Composer key={`composer:${selected}`} sessionId={selected} />
+								selected &&
+								remoteControl &&
+								!historyMissing && <Composer key={`composer:${selected}`} sessionId={selected} />
 							)}
 						</ComposerDock>
 					)}

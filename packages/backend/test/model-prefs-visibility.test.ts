@@ -1,18 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isModelVisible } from "@percho/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JsonStore } from "../src/json-store";
 import { ModelPrefsService } from "../src/settings/model-prefs";
+import { recordInstance } from "./helpers/record-instance";
 
 const dirs: string[] = [];
 async function makeService() {
-	const root = fileURLToPath(
-		new URL("../../../.local/tmp/issues-100-101-stage2/model-prefs", import.meta.url),
-	);
-	await mkdir(root, { recursive: true });
-	const dir = await mkdtemp(join(root, "prefs-"));
+	const dir = recordInstance();
 	dirs.push(dir);
 	const path = join(dir, "model-prefs.json");
 	return { path, service: new ModelPrefsService(path) };
@@ -25,13 +21,17 @@ afterEach(async () => {
 
 describe("ModelPrefsService provider defaults", () => {
 	it("空批量保持零写盘，但仍按队列读取先前修改", async () => {
-		const { service } = await makeService();
-		const write = vi.spyOn(JsonStore.prototype, "write");
-		const changed = service.setProviderModelsHidden("p", true);
+		const { path, service } = await makeService();
+		await service.setProviderModelsHidden("p", true);
+		const before = '{"hiddenModels":{},"subagentModels":{},"hiddenProviders":["p"]}';
+		await writeFile(path, before);
+		await service.setModelsHidden("p", [" ", ""], false);
+		expect(await readFile(path, "utf8")).toBe(before);
+		const changed = service.setProviderModelsHidden("q", true);
 		const empty = service.setModelsHidden("p", ["", " "], false);
 		await changed;
-		expect((await empty).hiddenProviders).toEqual(["p"]);
-		expect(write).toHaveBeenCalledTimes(1);
+		expect((await empty).hiddenProviders).toEqual(["p", "q"]);
+		expect((await new ModelPrefsService(path).getPrefs()).hiddenProviders).toEqual(["p", "q"]);
 	});
 
 	it("零目录建立默认隐藏，白名单例外与新增模型策略重启后保留", async () => {
@@ -156,6 +156,43 @@ describe("ModelPrefsService provider defaults", () => {
 		expect(await new ModelPrefsService(path).getPrefs()).toEqual(expected);
 	});
 
+	it.each(["{broken", "null", "[]", '{"unrelated":true}'])(
+		"bad input %s is displayable but cannot be replaced",
+		async (source) => {
+			const { path, service } = await makeService();
+			await writeFile(path, source);
+			const before = await service.getPrefs();
+			await expect(service.setModelHidden("p", "m", true)).rejects.toThrow();
+			expect(await readFile(path, "utf8")).toBe(source);
+			expect(await service.getPrefs()).toEqual(before);
+			await writeFile(path, '{"subagentModels":{"scout":"p/m"}}');
+			await service.setModelHidden("p", "m", true);
+			expect(await new ModelPrefsService(path).getPrefs()).toEqual({
+				hiddenModels: { p: ["m"] },
+				subagentModels: { scout: "p/m" },
+			});
+		},
+	);
+
+	it("merges independent and concurrent updates after a cached read, retaining compatible and unknown fields", async () => {
+		const { path, service } = await makeService();
+		await service.getPrefs();
+		await writeFile(
+			path,
+			'{"subagentModels":{"scout":" p/m "},"subagentPreferBuiltin":false,"future":{"value":3}}',
+		);
+		const other = new ModelPrefsService(path);
+		await Promise.all([service.setModelHidden("p", "m", true), other.setSubagentThinking("scout", "high")]);
+		const expected = {
+			hiddenModels: { p: ["m"] },
+			subagentModels: { scout: "p/m" },
+			subagentPreferBuiltin: false,
+			subagentThinking: { scout: "high" },
+		};
+		expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ ...expected, future: { value: 3 } });
+		expect(await new ModelPrefsService(path).getPrefs()).toEqual(expected);
+	});
+
 	it("快速全藏/例外/全显/再全藏按调用顺序持久化，无旧例外复活", async () => {
 		const { path, service } = await makeService();
 		await Promise.all([
@@ -176,7 +213,7 @@ describe("ModelPrefsService provider defaults", () => {
 		const before = await service.getPrefs();
 		const text = await readFile(path, "utf8");
 		await rm(path);
-		await mkdir(path); // rename 到目录失败，避免 chmod 在不同权限/平台下不可靠
+		await mkdir(path); // 文件读取失败，避免 chmod 在不同权限/平台下不可靠
 		await expect(service.setProviderModelsHidden("p", true)).rejects.toThrow();
 		expect(await service.getPrefs()).toEqual(before);
 		await rm(path, { recursive: true });
@@ -198,7 +235,7 @@ describe("ModelPrefsService provider defaults", () => {
 		const started = new Promise<void>((r) => {
 			entered = r;
 		});
-		vi.spyOn(JsonStore.prototype, "write").mockImplementationOnce(async () => {
+		vi.spyOn(JsonStore.prototype, "update").mockImplementationOnce(async () => {
 			entered();
 			await blocked;
 			throw new Error("injected write failure");

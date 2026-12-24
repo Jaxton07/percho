@@ -7,6 +7,7 @@ import { useDraftStore } from "../stores/drafts";
 import { EventConflator } from "../stores/event-conflator";
 import { acceptInteractionEvent, useInteractionStore } from "../stores/interactions";
 import { useProjectsStore } from "../stores/projects";
+import { useScheduledTasksStore, visibleChatId } from "../stores/scheduled-tasks";
 import { acceptSessionEvent, onSessionBoundaryReset } from "../stores/session-event-boundary";
 import { retrySessionHistory } from "../stores/session-history";
 import { useSessionsStore } from "../stores/sessions";
@@ -32,8 +33,11 @@ export function useSessionEventBridge({
 				useTranscriptStore.getState().applyEvent(sessionId, event, {
 					// 频道可保留后台活跃会话，只有会话内容实际显示时才算正在查看。
 					isActiveViewing:
-						useChannelNavigation.getState().content === "conversation" &&
-						useSessionsStore.getState().activeSessionId === sessionId,
+						visibleChatId(
+							useSessionsStore.getState().activeSessionId,
+							useChannelNavigation.getState().content === "channel",
+							useScheduledTasksStore.getState().destination,
+						) === sessionId,
 				});
 				if (event.type === "agent_settled") void retrySessionHistory(sessionId);
 			},

@@ -33,6 +33,8 @@ export type PermissionRequest = SharedPermissionRequest;
 export interface SessionEntry extends SessionTranscriptState {
 	/** 目标状态可能先于当前运行结束变更，记录这一轮是否在执行目标。 */
 	goalRun?: boolean;
+	/** 仅首发持有；运行事件和新基线接管后，旧拒绝不能回写。 */
+	sendReservation?: symbol;
 	/** 同SID的全量/分页基线replace也必须重置视图窗口。 */
 	baselineRevision?: number;
 	/** Only an installed execution-side snapshot can settle an uncertain remote operation. */
@@ -89,8 +91,7 @@ interface TranscriptStore {
 	bySession: Record<string, SessionEntry>;
 	/** isActiveViewing：事件到达时该会话是否正被查看（活跃 tab 且 chat 视图），由调用方判定避免依赖 sessions store */
 	applyEvent: (sessionId: string, event: SessionEvent, opts?: { isActiveViewing?: boolean }) => void;
-	/** 乐观置 agent 运行状态（发送消息后立即置 true，失败/结束后置 false 修正） */
-	markAgentActive: (sessionId: string, active: boolean) => void;
+	reserveSend: (sessionId: string) => (() => void) | undefined;
 	beginErrorRetry: (sessionId: string, card: UIMessage) => void;
 	rollbackErrorRetry: (sessionId: string, card: UIMessage) => void;
 	/** 发送瞬间插入乐观用户气泡（返回本地 id，供发送失败时撤回；详见 shared/transcript/pending-user.ts） */
@@ -145,6 +146,8 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 					[sessionId]: {
 						...next,
 						goalRun: next.agentActive && goalRun,
+						sendReservation:
+							next.agentActive && event.type !== "agent_start" ? current?.sendReservation : undefined,
 						retryReservation: event.type === "agent_start" ? undefined : current?.retryReservation,
 						unseenCompletion,
 						pendingPermissions: current?.pendingPermissions ?? [],
@@ -154,22 +157,32 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			};
 		});
 	},
-	markAgentActive: (sessionId, active) => {
+	reserveSend: (sessionId) => {
+		const token = Symbol();
+		let reserved = false;
 		set((state) => {
-			const current = state.bySession[sessionId];
-			if (!current) return state;
+			const entry = state.bySession[sessionId] ?? EMPTY_ENTRY;
+			if (entry.agentActive) return state;
+			reserved = true;
 			return {
 				bySession: {
 					...state.bySession,
-					// 乐观开工同时清未读；失败回滚 false 不算"完成"，不动未读标记
-					[sessionId]: {
-						...current,
-						agentActive: active,
-						unseenCompletion: active ? false : current.unseenCompletion,
-					},
+					[sessionId]: { ...entry, agentActive: true, unseenCompletion: false, sendReservation: token },
 				},
 			};
 		});
+		if (!reserved) return;
+		return () =>
+			set((state) => {
+				const entry = state.bySession[sessionId];
+				if (entry?.sendReservation !== token) return state;
+				return {
+					bySession: {
+						...state.bySession,
+						[sessionId]: { ...entry, agentActive: false, sendReservation: undefined },
+					},
+				};
+			});
 	},
 	beginErrorRetry: (sessionId, card) => {
 		set((state) => {
@@ -186,6 +199,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						messages,
 						agentActive: true,
 						unseenCompletion: false,
+						sendReservation: undefined,
 						retryReservation: { card, index },
 					},
 				},

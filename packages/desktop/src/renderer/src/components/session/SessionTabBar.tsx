@@ -27,6 +27,7 @@ import { useWorkspaceRemoval } from "../../lib/workspace-actions";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { loadReferencedSessionMetadata, useProjectsStore } from "../../stores/projects";
+import { useScheduledTasksStore, visibleChatId } from "../../stores/scheduled-tasks";
 import {
 	resolveWorkspaceSessions,
 	useSessionWorkspaceStore,
@@ -242,7 +243,8 @@ export function SessionTabBar() {
 	const sessions = useSessionsStore((s) => s.sessions);
 	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
 	const content = useChannelNavigation((s) => s.content);
-	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
+	const destination = useScheduledTasksStore((s) => s.destination);
+	const activeSessionId = visibleChatId(backgroundSessionId, content === "channel", destination);
 	const activateNewSessionDraft = useSessionsStore((s) => s.activateNewSessionDraft);
 
 	const cwd = useSessionsStore(selectActiveCwd);

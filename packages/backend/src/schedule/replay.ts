@@ -1,6 +1,6 @@
 import { open, stat } from "node:fs/promises";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ScheduleRun, scheduleIssue } from "@percho/shared";
-import type { SessionEntry } from "../pi-backend";
 import { catalogFingerprint } from "../session/catalog-summary";
 import { scheduledRunId } from "./admission";
 import {

@@ -1,8 +1,8 @@
 import type { SlashCommandInfo } from "@percho/shared";
-import { useEffect, useRef } from "react";
 import { useT } from "../../i18n";
 import { filterCommands, SOURCE_ORDER } from "./slash-filter";
 import { slashPresentation } from "./slash-label";
+import { useVisibleMenuItem } from "./use-menu";
 
 /** 斜杠命令补全面板：纯展示，分组（内置/模板/skill/扩展），受控选中与回调由 Composer 驱动 */
 export function SlashMenu({
@@ -20,7 +20,6 @@ export function SlashMenu({
 	onPick: (command: SlashCommandInfo) => void;
 }) {
 	const t = useT();
-	const listRef = useRef<HTMLDivElement>(null);
 	const filtered = filterCommands(commands, query, t);
 	const groups = SOURCE_ORDER.map((source) => ({
 		source,
@@ -29,20 +28,7 @@ export function SlashMenu({
 	const flat = groups.flatMap((g) => g.items);
 	const active = Math.min(selectedIndex, Math.max(flat.length - 1, 0));
 
-	// 选中项超出可视区域时跟随滚动（键盘上下移动/鼠标悬停均生效）
-	useEffect(() => {
-		const container = listRef.current;
-		if (!container) return;
-		const item = container.querySelector<HTMLElement>(`[data-index="${active}"]`);
-		if (!item) return;
-		const cRect = container.getBoundingClientRect();
-		const iRect = item.getBoundingClientRect();
-		if (iRect.top < cRect.top) {
-			container.scrollTop -= cRect.top - iRect.top;
-		} else if (iRect.bottom > cRect.bottom) {
-			container.scrollTop += iRect.bottom - cRect.bottom;
-		}
-	}, [active]);
+	const listRef = useVisibleMenuItem(active);
 
 	if (flat.length === 0) {
 		return (

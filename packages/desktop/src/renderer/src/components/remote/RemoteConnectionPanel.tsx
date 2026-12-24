@@ -4,8 +4,6 @@ import {
 	isRemoteConnectionBusy,
 	type RemoteConnectionRecord,
 	type RemoteConnectionStatus,
-	type RemoteRecordCommand,
-	type RemoteTokenCommand,
 	type SshPreflight,
 	sameEnvironment,
 } from "@percho/shared";
@@ -14,7 +12,6 @@ import { useT } from "../../i18n";
 import { useProjectsStore } from "../../stores/projects";
 import {
 	isRemoteProjectReady,
-	type RemoteProjectEntry,
 	statusForEnvironment,
 	useRemoteConnectionStore,
 } from "../../stores/remote-connection";
@@ -30,20 +27,8 @@ import { RemoteModal } from "./RemoteModal";
 import { RemoteModelReminder } from "./RemoteModelReminder";
 import { RemoteProjectPicker } from "./RemoteProjectPicker";
 import { remoteAvailability } from "./remote-availability";
+import { useManagementVisit } from "./use-management-visit";
 import "./remote.css";
-
-type Dialog =
-	| { type: "add" }
-	| { type: "details"; record: RemoteConnectionRecord }
-	| { type: "project"; entry: RemoteProjectEntry }
-	| {
-			type: "stop" | "remove";
-			record: RemoteConnectionRecord;
-			command: RemoteRecordCommand;
-	  }
-	| { type: "target"; record: RemoteConnectionRecord; command: RemoteTokenCommand }
-	| { type: "operations" }
-	| { type: "reset"; token: string };
 
 function detailsSnapshot(
 	record: RemoteConnectionRecord,
@@ -92,22 +77,6 @@ function nodeFailureAdvice(phase?: RemoteConnectionStatus["failedPhase"]) {
 
 function focusListEntry() {
 	document.querySelector<HTMLElement>(".remote-list-header button:not(:disabled)")?.focus();
-}
-
-// A confirmation shown in a previous visit must not reopen on return.
-const shownTokens = new Set<string>();
-function observedConfirmations(store: ReturnType<typeof useRemoteConnectionStore.getState>) {
-	const confirmations = new Map<string, { record: RemoteConnectionRecord; token: string }>();
-	for (const record of store.catalog.records) {
-		const status = remoteAvailability(store, record.connectionId).status;
-		if (!status?.targetConfirmation) continue;
-		const { token } = status.targetConfirmation;
-		confirmations.set(JSON.stringify([status.epoch, record.connectionId, status.generation, token]), {
-			record,
-			token,
-		});
-	}
-	return confirmations;
 }
 
 export function RemoteConnectionPanel({
@@ -177,14 +146,23 @@ function ManagementVisit({
 	const store = useRemoteConnectionStore();
 	const { status, catalog } = store;
 	const addedProjects = useProjectsStore((state) => state.addedProjects);
-	const [dialog, setDialog] = useState<Dialog | null>(null);
 	const [menu, setMenu] = useState<{ id: string; anchor: MenuAnchor } | null>(null);
-	const [error, setError] = useState("");
-	const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
-	const [working, setWorking] = useState(false);
-	const dialogRef = useRef(dialog);
-	dialogRef.current = dialog;
-	const workRef = useRef<symbol | null>(null);
+	const {
+		dialog,
+		setDialog,
+		working,
+		error,
+		setError,
+		rowErrors,
+		run,
+		start,
+		closeDialog,
+		confirm,
+		pendingDialog,
+		pendingTarget,
+		connectRecord,
+		add,
+	} = useManagementVisit(store);
 	const listRef = useRef<HTMLUListElement>(null);
 	const visibleTarget =
 		target?.kind === "ssh"
@@ -197,115 +175,10 @@ function ManagementVisit({
 		);
 		row?.scrollIntoView?.({ block: "nearest" });
 	}, [visibleTarget]);
-	useEffect(() => {
-		return () => {
-			const child = dialogRef.current;
-			if (child?.type === "project") child.entry.cancelValidation();
-			workRef.current = null;
-		};
-	}, []);
-	const [initialConfirmations] = useState(() => observedConfirmations(store));
-	useEffect(() => {
-		let next: Dialog | undefined;
-		for (const [key, confirmation] of observedConfirmations(store)) {
-			if (shownTokens.has(key)) continue;
-			shownTokens.add(key);
-			if (shownTokens.size > 128) {
-				const oldest = shownTokens.values().next().value;
-				if (oldest) shownTokens.delete(oldest);
-			}
-			if (
-				next ||
-				initialConfirmations.has(key) ||
-				dialogRef.current ||
-				document.querySelectorAll('[role="dialog"][aria-modal="true"]').length > 1
-			)
-				continue;
-			try {
-				next = {
-					type: "target",
-					record: confirmation.record,
-					command: { ...store.capture(confirmation.record.connectionId), token: confirmation.token },
-				};
-			} catch {
-				/* state changed before capture */
-			}
-		}
-		if (next) setDialog(next);
-	}, [store, initialConfirmations]);
-	const run = async (action: () => Promise<void>, close = false) => {
-		if (working) return;
-		const originalDialog = dialog;
-		const work = Symbol();
-		workRef.current = work;
-		const closeOriginal = () =>
-			setDialog((currentDialog) => (currentDialog === originalDialog ? null : currentDialog));
-		setWorking(true);
-		setError("");
-		try {
-			await action();
-			if (close && workRef.current === work) closeOriginal();
-		} catch (e) {
-			if (workRef.current === work) setError(e instanceof Error ? e.message : String(e));
-		} finally {
-			if (workRef.current === work) {
-				workRef.current = null;
-				setWorking(false);
-			}
-		}
-	};
-	const start = (record: RemoteConnectionRecord, action: () => Promise<void>) => {
-		const { connectionId } = record;
-		setRowErrors((errors) => ({ ...errors, [connectionId]: "" }));
-		void Promise.resolve()
-			.then(action)
-			.catch((e: unknown) => {
-				const latest = remoteAvailability(useRemoteConnectionStore.getState(), connectionId);
-				const message = e instanceof Error ? e.message : String(e);
-				const reason = latest.failure?.error;
-				if (!reason || !message.includes(reason)) {
-					setRowErrors((errors) => ({ ...errors, [connectionId]: message }));
-				}
-			});
-	};
-	const closeDialog = () => {
-		if (working) return;
-		setDialog(null);
-		setError("");
-	};
+
 	const connect = (record: RemoteConnectionRecord) => {
 		setMenu(null);
-		const latest = remoteAvailability(useRemoteConnectionStore.getState(), record.connectionId);
-		if (!latest.pending && latest.status?.state !== "connected")
-			start(record, () => store.connect(record.connectionId));
-	};
-	const confirm = (type: "stop" | "remove", record: RemoteConnectionRecord) => {
-		setMenu(null);
-		try {
-			setDialog({ type, record, command: store.capture(record.connectionId) });
-		} catch (e) {
-			setError(String(e));
-		}
-	};
-	const pendingDialog = (record: RemoteConnectionRecord) => {
-		const pending = remoteAvailability(store, record.connectionId).status?.targetConfirmation;
-		if (!pending) return;
-		try {
-			setDialog({
-				type: "target",
-				record,
-				command: { ...store.capture(record.connectionId), token: pending.token },
-			});
-		} catch (e) {
-			setError(String(e));
-		}
-	};
-	const add = async (alias: string) => {
-		if (dialog?.type !== "add") return;
-		const id = await store.add(alias);
-		setDialog(null);
-		const record = useRemoteConnectionStore.getState().catalog.records.find((r) => r.connectionId === id);
-		if (record) connect(record);
+		connectRecord(record);
 	};
 	const detailRecord =
 		dialog?.type === "details"
@@ -325,15 +198,7 @@ function ManagementVisit({
 	const detailFailure = detailAvailability?.failure;
 	const detailAdvice = nodeFailureAdvice(detailFailure?.failedPhase);
 	const detailUpdate = detailStatus?.runtimeUpdate ?? detailFailure?.runtimeUpdate;
-	const targetStatus =
-		dialog?.type === "target" ? remoteAvailability(store, dialog.record.connectionId).status : undefined;
-	const pendingTarget =
-		dialog?.type === "target" &&
-		targetStatus?.epoch === dialog.command.epoch &&
-		targetStatus?.generation === dialog.command.generation &&
-		targetStatus?.targetConfirmation?.token === dialog.command.token
-			? targetStatus.targetConfirmation
-			: undefined;
+
 	const targetMissing =
 		target?.kind === "ssh" &&
 		!catalog.records.some(
@@ -574,7 +439,10 @@ function ManagementVisit({
 														{
 															key: "stop",
 															label: t("remote.stopService"),
-															onSelect: () => confirm("stop", record),
+															onSelect: () => {
+																setMenu(null);
+																confirm("stop", record);
+															},
 														},
 													]
 												: [
@@ -590,7 +458,10 @@ function ManagementVisit({
 												label: t("remote.forget"),
 												disabled: busy,
 												separatorBefore: true,
-												onSelect: () => confirm("remove", record),
+												onSelect: () => {
+													setMenu(null);
+													confirm("remove", record);
+												},
 											},
 										]}
 									/>
