@@ -181,6 +181,15 @@ describe("内置 slash 命令中文投影", () => {
 		expect(filterCommands(commands, "comp", t)).toEqual(commands);
 		expect(filterCommands(commands, "压缩", translator("en"))).toEqual([]);
 	});
+	it("目标按中文名和 /goal 匹配，不改写同名扩展", () => {
+		const goal: SlashCommandInfo = { name: "goal", source: "builtin", description: "Goal", supported: true };
+		const commands = [goal, { ...goal, source: "extension" as const }];
+		expect(filterCommands(commands, "目", t)).toEqual([goal]);
+		expect(filterCommands(commands, "目标", t)).toEqual([goal]);
+		expect(filterCommands(commands, "go", t)).toEqual(commands);
+		expect(slashPresentation(goal, t)).toMatchObject({ label: "目标", description: "设置或查看会话目标" });
+		expect(slashPresentation(goal, translator("en")).label).toBe("goal");
+	});
 	it("菜单显示中文和原执行标识，说明与参数不再显示英文", () => {
 		const html = renderToStaticMarkup(
 			createElement(SlashMenu, {

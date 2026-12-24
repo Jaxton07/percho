@@ -11,6 +11,63 @@ const strokeProps = {
 	strokeWidth: 2,
 } as const;
 
+export function TargetIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M20.8 9.3a9.3 9.3 0 1 1-6.1-6.1" />
+			<path d="M16.9 11.1A5 5 0 1 1 12.9 7" />
+			<path d="M12 12l6-6m-1 1V4.6l3-3V4h2.4l-3 3H17Z" />
+			<circle cx="12" cy="12" r=".8" />
+		</svg>
+	);
+}
+
+export function CompactIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M4 4l6 6m0-5v5H5m15 10-6-6m0 5v-5h5" />
+		</svg>
+	);
+}
+
+export function SkillIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="m12 2 8.5 5v10L12 22l-8.5-5V7L12 2Z" />
+			<path d="m3.5 7 8.5 5 8.5-5M12 12v10m-8.5-10 8.5 5 8.5-5" />
+		</svg>
+	);
+}
+
 export function FilterIcon({ size = 14, className }: IconProps) {
 	return (
 		<svg

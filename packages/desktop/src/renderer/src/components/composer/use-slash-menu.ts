@@ -14,6 +14,7 @@ import { getSettingsStore } from "../../stores/settings";
 import type { ComposerEditorHandle } from "./ComposerEditor";
 import { GoalStartError, openComposerGoal } from "./goal-start";
 import { extractSlashToken, filterCommands, type SlashToken } from "./slash-filter";
+import { skillLabel } from "./slash-label";
 
 const NO_COMMANDS: SlashCommandInfo[] = [];
 
@@ -139,7 +140,7 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			options.editorRef.current?.insertReference(token.start, token.end, {
 				type: "skill",
 				id: command.skillId,
-				label: command.name.replace(/^skill:/, ""),
+				label: skillLabel(command.name),
 			});
 			setSlashToken(null);
 			setSlashDismissed(true);

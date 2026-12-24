@@ -13,7 +13,7 @@ import {
 import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { startGoal } from "../composer/goal-start";
-import { TrashIcon } from "../icons";
+import { TargetIcon, TrashIcon } from "../icons";
 import "./goal-panel.css";
 
 const actionClass =
@@ -310,27 +310,6 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 				</div>
 			</section>
 		</div>
-	);
-}
-
-function TargetIcon() {
-	return (
-		<svg
-			width="18"
-			height="18"
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			strokeWidth="1.8"
-			strokeLinejoin="round"
-			strokeLinecap="round"
-			aria-hidden="true"
-		>
-			<path d="M20.8 9.3a9.3 9.3 0 1 1-6.1-6.1" />
-			<path d="M16.9 11.1A5 5 0 1 1 12.9 7" />
-			<path d="M12 12l6-6m-1 1V4.6l3-3V4h2.4l-3 3H17Z" />
-			<circle cx="12" cy="12" r=".8" />
-		</svg>
 	);
 }
 

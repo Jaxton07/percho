@@ -891,6 +891,7 @@ export const zh = {
 		noMatch: "没有匹配的命令",
 		argPlaceholder: "输入参数…",
 		builtin: {
+			goal: { label: "目标", description: "设置或查看会话目标" },
 			compact: { label: "压缩", description: "压缩会话上下文", argumentHint: "[关注重点]" },
 			name: { label: "重命名", description: "设置会话名称", argumentHint: "<名称>" },
 			export: { label: "导出", description: "导出会话（.html/.jsonl）", argumentHint: "[路径]" },
@@ -1143,7 +1144,6 @@ export const zh = {
 		...zhChat.tool,
 	},
 	goal: {
-		command: "设置或查看会话目标",
 		title: "会话目标",
 		start: "启动目标",
 		update: "更新",

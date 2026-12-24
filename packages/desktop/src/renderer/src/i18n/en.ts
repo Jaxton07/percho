@@ -927,6 +927,7 @@ export const en: Messages = {
 		noMatch: "No matching commands",
 		argPlaceholder: "Type arguments…",
 		builtin: {
+			goal: { label: "goal", description: "Set or view the session goal" },
 			compact: { label: "compact", description: "Compress session context", argumentHint: "[focus]" },
 			name: { label: "name", description: "Set session display name", argumentHint: "<name>" },
 			export: { label: "export", description: "Export session (.html/.jsonl)", argumentHint: "[path]" },
@@ -1181,7 +1182,6 @@ export const en: Messages = {
 		...enChat.tool,
 	},
 	goal: {
-		command: "Set or view the session goal",
 		title: "Session goal",
 		start: "Start goal",
 		update: "Update",
