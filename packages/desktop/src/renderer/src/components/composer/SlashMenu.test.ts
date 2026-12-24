@@ -18,6 +18,17 @@ describe("filterCommands", () => {
 	it("空 query 返回全部且顺序不变", () => {
 		expect(filterCommands(commands, "")).toEqual(commands);
 	});
+	it("空 query 也按菜单分组排序，并保留组内顺序", () => {
+		const mixed = [
+			cmd("help", "extension"),
+			cmd("compact", "builtin"),
+			cmd("skill:mindmap", "skill"),
+			cmd("summary", "template"),
+			cmd("rename", "builtin"),
+		];
+
+		expect(filterCommands(mixed, "")).toEqual([mixed[1], mixed[4], mixed[3], mixed[2], mixed[0]]);
+	});
 	it("非 skill 命令维持前缀匹配，不误伤 skill", () => {
 		expect(filterCommands(commands, "comp")).toEqual([cmd("compact", "builtin")]);
 		expect(filterCommands(commands, "hel")).toEqual([cmd("help", "extension")]);
