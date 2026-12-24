@@ -295,6 +295,17 @@ test("runtime phases verify the same-run artifacts without using the Docker cach
 		downloads.map((step) => step.with.name).sort(),
 	);
 	assert.equal(uploads.filter((step) => step.with.name.startsWith("remote-runtime-")).length, 1);
+	const helpers = uploads.find((step) => !step.with.name.startsWith("remote-runtime-"));
+	assert.deepEqual(
+		helpers.with.path
+			.trim()
+			.split("\n")
+			.map((path) => path.split("/").at(-1))
+			.sort(),
+		["installer-bootstrap.mjs", "recovery-projection.mjs"],
+		"ship both bundled helpers used by the isolated installer and reconnect checks",
+	);
+	assert.ok(!inPhase(helpers, "full"));
 	for (const upload of uploads) {
 		assert.equal(upload.with["if-no-files-found"], "error");
 		assert.ok(inPhase(upload, "build"));
