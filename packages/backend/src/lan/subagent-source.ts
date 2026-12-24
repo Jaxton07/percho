@@ -331,9 +331,7 @@ export class LanSubagentSource implements LanSubagentBackendSource {
 			? live.snapshot()
 			: {
 					...emptyTranscript(),
-					messages: messagesToUIMessages(
-						toBranchSessionMessages(branch ?? []).map((message) => sanitizeSessionMessage(message)),
-					),
+					messages: messagesToUIMessages(toBranchSessionMessages(branch ?? []).map(sanitizeSessionMessage)),
 					todos: todosFromBranch(branch ?? []),
 				};
 		if (

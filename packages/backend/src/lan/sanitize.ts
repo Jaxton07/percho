@@ -270,8 +270,16 @@ function sanitizeAgentMessage(message: unknown, toolName?: string, project?: Ima
 	return out ?? message;
 }
 
-/** 历史消息 sanitize（snapshot transcripts 用）。 */
-export function sanitizeSessionMessage(message: SessionMessage, project?: ImageProjection): SessionMessage {
+/** 净化历史消息，默认不签发图片标记。保持单参数，可直接交给 Array.map。 */
+export function sanitizeSessionMessage(message: SessionMessage): SessionMessage {
+	return projectLanSessionMessage(message, undefined);
+}
+
+/** 只有已核验会话来源的调用方才能传入图片投影。 */
+export function projectLanSessionMessage(
+	message: SessionMessage,
+	project: ImageProjection | undefined,
+): SessionMessage {
 	const { entryId: _entry, historyId: _history, ...display } = message;
 	message = display;
 	if (message.role === "user") {

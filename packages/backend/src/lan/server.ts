@@ -47,7 +47,7 @@ import {
 	sanitizeProjectionForWire,
 	seedProjection,
 } from "./projector";
-import { sanitizeGoal, sanitizeSessionEvent, sanitizeSessionMessage } from "./sanitize";
+import { projectLanSessionMessage, sanitizeGoal, sanitizeSessionEvent } from "./sanitize";
 import { LanSubagentHttp, matchSubagentRoute } from "./subagent-http";
 import type { LanSubagentBackendSource } from "./subagent-source";
 import { isSubmissionId, LanSubmissions, LanWriteDenied } from "./submissions";
@@ -565,7 +565,9 @@ export class LanObserverServer {
 
 	private projectHistory(messages: SessionMessage[], target?: SessionMeta): SessionMessage[] {
 		const project = target && this.imageProjection(target);
-		return messages.slice(-TRANSCRIPT_TAIL_LIMIT).map((message) => sanitizeSessionMessage(message, project));
+		return messages
+			.slice(-TRANSCRIPT_TAIL_LIMIT)
+			.map((message) => projectLanSessionMessage(message, project));
 	}
 
 	private imageProjection(target: SessionMeta) {

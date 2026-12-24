@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, get, request as requestRaw } from "node:http";
 import { join } from "node:path";
-import { AgentSession, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { fileURLToPath } from "node:url";
+import { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
 	encodeLanImage,
 	environmentEntityKey,
@@ -202,10 +203,11 @@ function screenshot() {
 
 describe("LanObserverServer", () => {
 	it("serves only bearer-authorized, source-bound thumbnails projected into history, snapshot and SSE", async () => {
-		const root = process.env.PI_CODING_AGENT_DIR;
-		if (!root || getAgentDir() !== root || !root.includes("/.local/tmp/"))
-			throw new Error("Run the LAN image HTTP test with an isolated PI_CODING_AGENT_DIR");
-		const dir = await mkdtemp(join(root, "lan-image-"));
+		// This test uses a stub backend; neither session files nor server config come from the SDK.
+		const root = fileURLToPath(new URL("../../../.local/tmp/lan-image-http", import.meta.url));
+		await mkdir(root, { recursive: true });
+		expect(await realpath(root)).toBe(root);
+		const dir = await mkdtemp(join(root, "sessions-"));
 		dirs.push(dir);
 		const fake = backend();
 		const [{ meta }] = fake.getLoadedSessions();
@@ -278,7 +280,7 @@ describe("LanObserverServer", () => {
 				},
 			},
 			{
-				workingRoot: dir,
+				workingRoot: root,
 				onConfig: (value) => {
 					config = value;
 				},
