@@ -10,20 +10,27 @@ mkdirSync(tempRoot, { recursive: true });
 
 function fixture(run) {
 	const dir = mkdtempSync(join(tempRoot, "git-"));
-	const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+	const env = {
+		...process.env,
+		HOME: dir,
+		XDG_CONFIG_HOME: dir,
+		GIT_CONFIG_GLOBAL: join(dir, "gitconfig"),
+		GIT_CONFIG_NOSYSTEM: "1",
+	};
+	const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
 	const put = (path, content = "content") => {
 		mkdirSync(dirname(join(dir, path)), { recursive: true });
 		writeFileSync(join(dir, path), content);
 	};
 	try {
-		git("init", "-q");
+		git("init", "-q", "--template=");
 		git("config", "user.email", "test@example.invalid");
 		git("config", "user.name", "Test");
 		put("seed", "base");
 		git("add", ".");
 		git("commit", "-qm", "base");
 		const base = git("rev-parse", "HEAD");
-		run({ dir, git, put, base });
+		run({ dir, env, git, put, base });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -41,7 +48,7 @@ function route(f, event = {}, eventName = "pull_request") {
 		cwd: f.dir,
 		encoding: "utf8",
 		env: {
-			...process.env,
+			...f.env,
 			GITHUB_EVENT_NAME: eventName,
 			GITHUB_EVENT_PATH: eventPath,
 			GITHUB_OUTPUT: output,
@@ -166,6 +173,53 @@ for (const path of ["services/usage-worker/src/index.js", "services/usage-worker
 			const result = route(f);
 			assert.match(result.output, /^route=standard$/m);
 			assert.match(result.output, /^desktop_build=false$/m);
+		}));
+}
+
+const lanWeb = "packages/desktop/src/lan-web";
+const lanChat = `${lanWeb}/src/components/ChatView.tsx`;
+for (const path of [
+	lanChat,
+	`${lanWeb}/src/components/chat.css`,
+	`${lanWeb}/index.html`,
+	"packages/desktop/src/chat-presentation/use-activity-status-playback.ts",
+	"packages/desktop/src/renderer/src/components/settings/SkillsPanel.tsx",
+]) {
+	test(`audited UI ${path} uses standard with a desktop build`, () =>
+		fixture((f) => {
+			f.put(path);
+			f.git("add", ".");
+			f.git("commit", "-qm", "UI");
+			assert.equal(route(f).output.trim(), "route=standard\ndesktop_build=true");
+		}));
+}
+
+test("known LAN browser and component tests do not require a desktop build", () =>
+	fixture((f) => {
+		f.put(`${lanWeb}/src/components/ChatView.browser.test.mjs`);
+		f.put(`${lanWeb}/src/components/ChatView.reading.test.tsx`);
+		f.git("add", ".");
+		f.git("commit", "-qm", "LAN tests");
+		assert.equal(route(f).output.trim(), "route=standard\ndesktop_build=false");
+	}));
+
+for (const risky of [
+	"packages/backend/src/lan/server.ts",
+	"packages/shared/src/lan.ts",
+	"package-lock.json",
+	"packages/desktop/electron-builder.yml",
+	"scripts/build-remote-runtime.mjs",
+	`${lanWeb}/vite.config.ts`,
+	`${lanWeb}/public/manifest.webmanifest`,
+	`${lanWeb}/src/components/Unreviewed.tsx`,
+]) {
+	test(`LAN UI mixed with ${risky} still uses full validation`, () =>
+		fixture((f) => {
+			f.put(lanChat);
+			f.put(risky);
+			f.git("add", ".");
+			f.git("commit", "-qm", "mixed LAN changes");
+			assert.equal(route(f).output.trim(), "route=full\ndesktop_build=true");
 		}));
 }
 

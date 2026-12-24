@@ -3,6 +3,10 @@ name: Remote runtime artifacts
 on:
   workflow_call:
     inputs:
+      phase:
+        description: full (release), build (Node 22), or node-current (verify same-run artifacts)
+        type: string
+        default: full
       release_tag:
         type: string
         default: ""
@@ -25,14 +29,62 @@ jobs:
     env:
       PLATFORM: ${{ matrix.platform }}
       ARTIFACT_ARCH: ${{ matrix.arch }}
+      NODE22_VERSION: '22.19.0'
+      NODE_CURRENT_VERSION: '26.12.1'
       PERCHO_BUILD_RELEASE_TAG: ${{ inputs.release_tag }}
       PERCHO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
     steps:
+      - name: Validate phase
+        if: inputs.phase != 'full' && inputs.phase != 'build' && inputs.phase != 'node-current'
+        run: |
+          echo '::error::Invalid runtime phase; expected full, build, or node-current'
+          exit 1
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The tokenless artifact API is scoped to this workflow run. CI schedules
+      # node-current only after the Node 22 job has verified and uploaded both.
+      - name: Download verified runtime for this architecture
+        if: inputs.phase == 'node-current'
+        uses: actions/download-artifact@v8
+        with:
+          name: remote-runtime-${{ matrix.arch }}
+          path: .local/runtime-${{ matrix.arch }}
+          digest-mismatch: error
+      - name: Download verified installer bootstrap for this architecture
+        if: inputs.phase == 'node-current'
+        uses: actions/download-artifact@v8
+        with:
+          name: runtime-bootstrap-${{ matrix.arch }}
+          path: .local/runtime-${{ matrix.arch }}
+          digest-mismatch: error
       - uses: docker/setup-buildx-action@v4
-      - name: Prepare target Linux build environment
-        run: docker buildx build --load --platform "$PLATFORM" -t percho-runtime-build -f scripts/remote-runtime/Dockerfile scripts/remote-runtime
+      - name: Prepare cached CI environment (Dockerfile only)
+        id: cached_environment
+        if: inputs.phase != 'full'
+        # If cache import/export is unavailable, the matching uncached build
+        # below remains mandatory. Nothing that builds or checks a package is optional.
+        continue-on-error: true
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          NODE_VERSION: ${{ inputs.phase == 'node-current' && env.NODE_CURRENT_VERSION || env.NODE22_VERSION }}
+        with:
+          context: scripts/remote-runtime
+          file: scripts/remote-runtime/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: NODE_VERSION=${{ env.NODE_VERSION }}
+          tags: ${{ inputs.phase == 'node-current' && 'percho-runtime-current' || 'percho-runtime-build' }}
+          load: true
+          github-token: ''
+          cache-from: type=gha,version=2,scope=percho-runtime-${{ matrix.arch }}-node${{ env.NODE_VERSION }},timeout=1m
+          cache-to: type=gha,version=2,scope=percho-runtime-${{ matrix.arch }}-node${{ env.NODE_VERSION }},mode=min,timeout=1m,ignore-error=true
+      - name: Prepare target Linux build environment without remote cache
+        if: inputs.phase == 'full' || (inputs.phase == 'build' && steps.cached_environment.outcome == 'failure')
+        run: docker buildx build --load --platform "$PLATFORM" --build-arg NODE_VERSION="$NODE22_VERSION" -t percho-runtime-build -f scripts/remote-runtime/Dockerfile scripts/remote-runtime
       - name: Build locked runtime with target dependencies
+        if: inputs.phase != 'node-current'
         run: |
           # The read-only source bind must already contain the nested tmpfs mountpoint.
           mkdir -p ".local/runtime-${ARTIFACT_ARCH}" node_modules
@@ -43,6 +95,7 @@ jobs:
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}:/output" \
             percho-runtime-build node /source/scripts/build-remote-runtime.mjs --out /output
       - name: Verify actual package without checkout or external network
+        if: inputs.phase != 'node-current'
         run: |
           docker run --rm --platform "$PLATFORM" --network none \
             --tmpfs /runtime:mode=0700,exec --tmpfs /state:mode=0700 \
@@ -50,6 +103,7 @@ jobs:
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}:/artifacts:ro" \
             percho-runtime-build sh /verify/remote-runtime/check-artifact.sh
       - name: Verify desktop installer against the target archive
+        if: inputs.phase != 'node-current'
         run: |
           docker run --rm --platform "$PLATFORM" --network none \
             --tmpfs /state:mode=0700,exec \
@@ -57,9 +111,11 @@ jobs:
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}/installer-bootstrap.mjs:/bootstrap.mjs:ro" \
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}:/artifacts:ro" \
             percho-runtime-build node /verify/verify-remote-runtime-install.mjs
-      - name: Prepare Node Current compatibility environment
-        run: docker buildx build --load --platform "$PLATFORM" --build-arg NODE_VERSION=26.12.1 -t percho-runtime-current -f scripts/remote-runtime/Dockerfile scripts/remote-runtime
+      - name: Prepare Node Current compatibility environment without remote cache
+        if: inputs.phase == 'full' || (inputs.phase == 'node-current' && steps.cached_environment.outcome == 'failure')
+        run: docker buildx build --load --platform "$PLATFORM" --build-arg NODE_VERSION="$NODE_CURRENT_VERSION" -t percho-runtime-current -f scripts/remote-runtime/Dockerfile scripts/remote-runtime
       - name: Verify the same archive with Node Current
+        if: inputs.phase != 'build'
         run: |
           docker run --rm --platform "$PLATFORM" --network none \
             --tmpfs /runtime:mode=0700,exec --tmpfs /state:mode=0700 \
@@ -72,7 +128,16 @@ jobs:
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}/installer-bootstrap.mjs:/bootstrap.mjs:ro" \
             -v "$PWD/.local/runtime-${ARTIFACT_ARCH}:/artifacts:ro" \
             percho-runtime-current node /verify/verify-remote-runtime-install.mjs
+      - name: Upload installer bootstrap for the Node Current job
+        if: inputs.phase == 'build'
+        uses: actions/upload-artifact@v7
+        with:
+          name: runtime-bootstrap-${{ matrix.arch }}
+          path: .local/runtime-${{ matrix.arch }}/installer-bootstrap.mjs
+          include-hidden-files: true
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
+        if: inputs.phase != 'node-current'
         with:
           name: remote-runtime-${{ matrix.arch }}
           include-hidden-files: true
