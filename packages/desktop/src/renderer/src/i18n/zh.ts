@@ -955,6 +955,7 @@ export const zh = {
 	},
 	pendingActions: {
 		ariaLabel: "待处理事项",
+		desktopSummary: "待处理 · {count}",
 		status: "有 {count} 项待处理",
 		sourceScheduled: "定时任务 · {name}",
 		sourceSessionProject: "会话 · {project} · {name}",
@@ -965,7 +966,6 @@ export const zh = {
 		openSession: "去会话",
 		openActionAria: "{label}：{title}",
 		itemAria: "{source}：{title}",
-		more: "还有 {count} 项待处理 · 展开",
 		collapse: "收起待处理列表",
 		processing: "处理中…",
 		confirm: "确认",
@@ -1414,6 +1414,9 @@ export const zh = {
 		backgroundClear: "清除背景",
 		backgroundDim: "遮罩浓度",
 		channelWatch: "跨会话消息频道",
+		desktopPendingActions: "桌面待办浮窗",
+		desktopPendingActionsHint:
+			"待处理的审批和提问默认显示在屏幕右上角，前后台都可见。拖动胶囊可移动并记住位置。不依赖系统通知权限。关闭后仍可在会话内处理请求。",
 		preventIdleSleep: "Percho 运行时阻止闲置睡眠",
 		preventIdleSleepHint:
 			"即使窗口隐藏，也让电脑保持唤醒以等待定时任务，屏幕仍可关闭。这会增加耗电，不能覆盖主动睡眠、合盖、低电量或系统策略，也不能唤醒已睡眠的电脑。",

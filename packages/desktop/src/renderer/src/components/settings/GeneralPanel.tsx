@@ -22,6 +22,8 @@ export function GeneralPanel() {
 	const setLanguage = useI18nStore((s) => s.setLanguage);
 	const channelWatchEnabled = useSettingsStore((s) => s.channelWatchEnabled);
 	const setChannelWatchEnabled = useSettingsStore((s) => s.setChannelWatchEnabled);
+	const desktopPendingActionsEnabled = useUiPreferencesStore((s) => s.desktopPendingActionsEnabled);
+	const setDesktopPendingActionsEnabled = useUiPreferencesStore((s) => s.setDesktopPendingActionsEnabled);
 	const preventIdleSleep = useUiPreferencesStore((s) => s.preventIdleSleep);
 	const preventIdleSleepSaving = useUiPreferencesStore((s) => s.preventIdleSleepSaving);
 	const setPreventIdleSleep = useUiPreferencesStore((s) => s.setPreventIdleSleep);
@@ -29,6 +31,12 @@ export function GeneralPanel() {
 	return (
 		<div className="flex flex-col gap-6">
 			<TaskNotificationSettings />
+			<SettingsSwitchRow
+				title={t("settings.desktopPendingActions")}
+				hint={t("settings.desktopPendingActionsHint")}
+				checked={desktopPendingActionsEnabled}
+				onCheckedChange={setDesktopPendingActionsEnabled}
+			/>
 			<SettingsSwitchRow
 				title={t("settings.preventIdleSleep")}
 				hint={t("settings.preventIdleSleepHint")}

@@ -1032,8 +1032,37 @@ export const SETTINGS_CHANNELS = {
 	)<{ requestId: string; answer: TrustAnswer }, void>({ requestId: input.id, answer: input.number }),
 } as const;
 
+export type PendingActionsWindowCommand =
+	| { kind: "prepare" }
+	| { kind: "layout"; token: string; width: number; height: number }
+	| { kind: "hit"; token: string; active: boolean }
+	| { kind: "dragStart" | "dragMove" | "dragEnd"; token: string; x: number; y: number }
+	| { kind: "dragCancel" | "restore" | "close"; token: string };
+
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
+	windowPendingActions: ch(
+		"pendingActions:window",
+		"desktop",
+	)<{ command: PendingActionsWindowCommand }, string | boolean | null>({
+		command: input.union<PendingActionsWindowCommand>(
+			input.object({ kind: input.oneOf("prepare") }),
+			input.object({
+				kind: input.oneOf("layout"),
+				token: input.id,
+				width: input.nonNegativeInt,
+				height: input.nonNegativeInt,
+			}),
+			input.object({ kind: input.oneOf("hit"), token: input.id, active: input.boolean }),
+			input.object({
+				kind: input.oneOf("dragStart", "dragMove", "dragEnd"),
+				token: input.id,
+				x: input.number,
+				y: input.number,
+			}),
+			input.object({ kind: input.oneOf("dragCancel", "restore", "close"), token: input.id }),
+		),
+	}),
 	getMemoryModel: ch("memory:model", "desktop", "read")<void, import("./session").SessionModelRef>(),
 	previewMemory: ch(
 		"memory:preview",

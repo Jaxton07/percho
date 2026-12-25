@@ -1,4 +1,16 @@
-import { useEffect, useId, useRef, useState } from "react";
+import {
+	type MouseEvent,
+	type RefObject,
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import { createPortal } from "react-dom";
+import perchoIcon from "../../../../../build/icon.svg?url";
+import perchoCapsuleIcon from "../../assets/icons/percho-capsule.svg?url";
 import { useI18nStore, useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
 import {
@@ -8,28 +20,30 @@ import {
 	type PendingItem,
 } from "../../lib/pending-actions";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { pushToast } from "../../stores/toasts";
-import { ArrowRightIcon, ChevronDownIcon, HelpIcon, InfoIcon, SparklesIcon, WarningIcon } from "../icons";
+import { ChevronRightIcon, HelpIcon, InfoIcon, SparklesIcon, WarningIcon } from "../icons";
+import type { DesktopPendingActions } from "./useDesktopPendingActions";
+import "./pending-actions.css";
 
-const MAX_VISIBLE_LAYERS = 3;
-
-function Glyph({ item }: { item: PendingItem }) {
-	if (item.glyph === "approval") return <WarningIcon size={16} />;
-	if (item.glyph === "question") return <HelpIcon size={16} />;
-	if (item.glyph === "memory") return <SparklesIcon size={16} />;
-	return <InfoIcon size={16} />;
-}
-
-function toneClass(tone: PendingItem["tone"]): string {
-	if (tone === "warning") return "text-warn";
-	if (tone === "accent") return "text-accent";
-	return "text-ink-dim";
-}
-
-function actionClass(tone: PendingAction["tone"]): string {
-	return tone === "primary"
-		? "pointer-events-auto inline-flex h-7 items-center whitespace-nowrap rounded-full bg-ink px-3.5 text-ui-11 font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40 disabled:hover:bg-ink focus-visible:ring-2 focus-visible:ring-ink-faint focus-visible:outline-none"
-		: "pointer-events-auto inline-flex h-7 items-center whitespace-nowrap rounded-full border border-border bg-surface px-3 text-ui-11 font-medium text-ink-2 transition-colors hover:bg-hover disabled:opacity-40 disabled:hover:bg-surface focus-visible:ring-2 focus-visible:ring-ink-faint focus-visible:outline-none";
+function PendingAppIcon({ item }: { item?: PendingItem }) {
+	const Glyph = item
+		? { approval: WarningIcon, question: HelpIcon, memory: SparklesIcon, generic: InfoIcon }[item.glyph]
+		: null;
+	return (
+		<span
+			aria-hidden="true"
+			className={`pending-actions-app-icon relative shrink-0 ${item ? "size-9" : "size-5"}`}
+		>
+			<img src={item ? perchoIcon : perchoCapsuleIcon} alt="" draggable={false} className="size-full" />
+			{Glyph && (
+				<span
+					data-tone={item?.tone}
+					className="pending-actions-glyph absolute right-0 bottom-0 grid size-4 place-items-center rounded-full"
+				>
+					<Glyph size={10} />
+				</span>
+			)}
+		</span>
+	);
 }
 
 function PendingCard({
@@ -51,85 +65,60 @@ function PendingCard({
 	const openLabel = item.openLabel ?? t("pendingActions.openSession");
 	const busy = busyActionId !== undefined;
 	return (
-		// biome-ignore lint/a11y/useKeyWithClickEvents: pointer shortcut; keyboard entry is the explicit open-session button
 		<li
 			data-pending-item={item.id}
 			aria-label={t("pendingActions.itemAria", { source: item.source, title: item.title })}
-			onClick={(event) => {
-				if (event.target instanceof Element && event.target.closest("button")) return;
-				onOpen(item);
-			}}
-			className="pending-card-enter pointer-events-auto relative z-30 flex h-[120px] w-full flex-col rounded-[18px] bg-surface/75 p-3 shadow-pop backdrop-blur-xl transition-colors duration-200 hover:bg-surface/85 motion-reduce:transition-none"
+			className="pending-actions-card pending-actions-material relative flex w-full shrink-0 flex-col gap-1.5 px-3 py-1.5"
 		>
-			<div className="flex items-start gap-3">
-				<span
-					className={`flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-surface/80 shadow-soft ${toneClass(item.tone)}`}
-				>
-					<Glyph item={item} />
-				</span>
+			<div className="pointer-events-none flex items-start gap-2.5">
+				<PendingAppIcon item={item} />
 				<div className="min-w-0 flex-1">
-					<div className="flex items-center gap-2 text-ui-11 leading-4">
-						<span className="min-w-0 truncate font-medium text-ink-2">{item.source}</span>
-						<span className="ml-auto shrink-0 text-ink-faint">
-							{formatPendingAge(item.createdAt, now, language, t)}
-						</span>
+					<div className="pending-actions-muted flex items-center gap-2 text-ui-11 leading-4">
+						<span className="min-w-0 truncate font-medium">{item.source}</span>
+						<span className="ml-auto shrink-0">{formatPendingAge(item.createdAt, now, language, t)}</span>
 					</div>
-					<h3 className="mt-0.5 truncate text-ui-13 leading-snug font-semibold text-ink">{item.title}</h3>
-					{item.detail &&
-						(item.detail.kind === "code" ? (
-							<p className="mt-1 inline-block max-w-full truncate rounded-md bg-hover/70 px-1.5 py-0.5 font-mono text-ui-11 leading-4 text-ink-2">
-								{item.detail.text}
-							</p>
-						) : (
-							<p className="mt-1 truncate text-ui-11 leading-4 text-ink-dim">{item.detail.text}</p>
-						))}
+					<h3 className="mt-0.5 truncate text-ui-13 leading-snug font-semibold">{item.title}</h3>
+					{item.detail && (
+						<p
+							className={`pending-actions-muted mt-0.5 truncate text-ui-11 leading-4 ${item.detail.kind === "code" ? "font-mono" : ""}`}
+						>
+							{item.detail.text}
+						</p>
+					)}
 				</div>
 			</div>
-			<div className="mt-auto flex min-h-7 items-center gap-2">
-				<button
-					type="button"
-					data-pending-open={item.id}
-					aria-label={t("pendingActions.openActionAria", { label: openLabel, title: item.title })}
-					onClick={(event) => {
-						event.stopPropagation();
-						onOpen(item);
-					}}
-					className="pointer-events-auto -ml-1.5 inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2 text-ui-11 font-medium text-ink-2 transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ink-faint focus-visible:outline-none"
-				>
-					<ArrowRightIcon size={12} />
-					<span>{openLabel}</span>
-				</button>
+			<button
+				type="button"
+				data-pending-open={item.id}
+				aria-label={t("pendingActions.openActionAria", { label: openLabel, title: item.title })}
+				onClick={() => onOpen(item)}
+				className="pending-actions-card-target absolute inset-0 rounded-[inherit]"
+			/>
+			<div className="pointer-events-none relative flex min-h-6 items-center justify-end gap-1.5">
 				{item.unavailableReason ? (
-					<span className="ml-auto min-w-0 truncate text-right text-ui-11 text-ink-faint">
+					<span className="pending-actions-muted min-w-0 truncate text-right text-ui-11">
 						{item.unavailableReason}
 					</span>
 				) : (
-					<div className="ml-auto flex shrink-0 items-center gap-1.5">
-						{item.actions.map((action) => {
-							const active = busyActionId === action.id;
-							return (
-								<button
-									key={action.id}
-									type="button"
-									disabled={busy}
-									onClick={(event) => {
-										event.stopPropagation();
-										onAction(item, action);
-									}}
-									className={actionClass(action.tone)}
-								>
-									{active ? (
-										<>
-											<span className="mr-1.5 inline-block size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent align-[-2px] motion-reduce:animate-none" />
-											{t("pendingActions.processing")}
-										</>
-									) : (
-										action.label
-									)}
-								</button>
-							);
-						})}
-					</div>
+					item.actions.map((action) => (
+						<button
+							key={action.id}
+							type="button"
+							disabled={busy}
+							onClick={() => onAction(item, action)}
+							data-tone={action.tone}
+							className="pending-actions-control pending-actions-response pointer-events-auto inline-flex h-6 items-center whitespace-nowrap rounded-full px-2.5 text-ui-11 font-medium"
+						>
+							{busyActionId === action.id ? (
+								<>
+									<span className="mr-1.5 inline-block size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent align-[-2px] motion-reduce:animate-none" />
+									{t("pendingActions.processing")}
+								</>
+							) : (
+								action.label
+							)}
+						</button>
+					))
 				)}
 			</div>
 		</li>
@@ -159,7 +148,8 @@ function ExpandedPendingList({
 		<ul
 			ref={listRef}
 			id={listId}
-			className="edge-fade m-0 flex min-h-0 w-full list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+			data-pending-hit
+			className="pending-actions-list edge-fade m-0 flex min-h-0 w-full list-none flex-col gap-2 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
 		>
 			{items.map((item) => (
 				<PendingCard
@@ -176,204 +166,409 @@ function ExpandedPendingList({
 	);
 }
 
+type SurfaceError = { id: string; kind: "response" | "restore"; detail?: string };
+
+function useWindowLayout({ mount, layout }: DesktopPendingActions, enabled: boolean) {
+	const sent = useRef<{ mount: HTMLElement; width: number; height: number }>(undefined);
+	const measure = useCallback(() => {
+		if (!enabled) return;
+		const rect = mount.getBoundingClientRect();
+		const width = Math.ceil(rect.width);
+		const height = Math.ceil(rect.height);
+		const previous = sent.current;
+		if (
+			!width ||
+			!height ||
+			(previous?.mount === mount && previous.width === width && previous.height === height)
+		)
+			return;
+		sent.current = { mount, width, height };
+		layout(width, height);
+	}, [mount, layout, enabled]);
+	// The opener may be inactive while React commits a change to the popup. Do not
+	// wait for a background ResizeObserver tick to resize the native window.
+	useLayoutEffect(measure);
+	useLayoutEffect(() => {
+		const view = mount.ownerDocument.defaultView as (Window & typeof globalThis) | null;
+		if (!enabled || !view?.ResizeObserver) return;
+		const observer = new view.ResizeObserver(measure);
+		observer.observe(mount, { box: "border-box" });
+		return () => observer.disconnect();
+	}, [mount, measure, enabled]);
+}
+
+function fitsViewport(mount: HTMLElement, view: Window): boolean {
+	const { width, height } = mount.getBoundingClientRect();
+	// Tiny work areas are clamped by the native host (16px screen inset).
+	const clampToWorkArea = (value: number, available: number) =>
+		available ? Math.min(Math.ceil(value), Math.max(1, available - 32)) : Math.ceil(value);
+	return (
+		view.innerWidth >= clampToWorkArea(width, view.screen.availWidth) &&
+		view.innerHeight >= clampToWorkArea(height, view.screen.availHeight)
+	);
+}
+
+function useCapsuleEntrance(mount: HTMLElement, entering: boolean): boolean {
+	const [entered, setEntered] = useState(false);
+	useLayoutEffect(() => {
+		const view = mount.ownerDocument.defaultView;
+		if (!entering || entered || !view) return;
+		let frame = 0;
+		const reveal = () => {
+			if (frame || !fitsViewport(mount, view)) return;
+			if (view.matchMedia("(prefers-reduced-motion: reduce)").matches) setEntered(true);
+			else frame = view.requestAnimationFrame(() => setEntered(true));
+		};
+		view.addEventListener("resize", reveal);
+		reveal();
+		return () => {
+			view.removeEventListener("resize", reveal);
+			if (frame) view.cancelAnimationFrame(frame);
+		};
+	}, [mount, entering, entered]);
+	return entered;
+}
+
+function usePanelDisclosure(mount: HTMLDivElement) {
+	const [expanded, setExpanded] = useState(false);
+	const [present, setPresent] = useState(false);
+	const [shown, setShown] = useState(false);
+	const panel = useRef<HTMLDivElement>(null);
+	const label = useRef<HTMLSpanElement>(null);
+	const summaryText = useRef<HTMLSpanElement>(null);
+	const collapseText = useRef<HTMLSpanElement>(null);
+	const view = mount.ownerDocument.defaultView;
+
+	const collapse = useCallback(() => {
+		setExpanded(false);
+		setShown(false);
+	}, []);
+	const toggle = () => {
+		if (expanded) collapse();
+		else {
+			setPresent(true);
+			setExpanded(true);
+		}
+	};
+
+	const measureLabels = useCallback(() => {
+		const element = label.current;
+		const summarySpan = summaryText.current;
+		const collapseSpan = collapseText.current;
+		if (!element || !summarySpan || !collapseSpan) return;
+		element.style.setProperty("--summary-width", `${summarySpan.getBoundingClientRect().width}px`);
+		element.style.setProperty("--collapse-width", `${collapseSpan.getBoundingClientRect().width}px`);
+	}, []);
+	useLayoutEffect(measureLabels);
+	useLayoutEffect(() => {
+		const summarySpan = summaryText.current;
+		const collapseSpan = collapseText.current;
+		const Observer = (view as (Window & typeof globalThis) | null)?.ResizeObserver;
+		if (!Observer || !summarySpan || !collapseSpan) return;
+		const observer = new Observer(measureLabels);
+		observer.observe(summarySpan);
+		observer.observe(collapseSpan);
+		return () => observer.disconnect();
+	}, [view, measureLabels]);
+
+	useLayoutEffect(() => {
+		if (!expanded || !view) return;
+		const reveal = () => {
+			if (fitsViewport(mount, view)) setShown(true);
+		};
+		// IPC returning does not mean Chromium has painted the new viewport.
+		// Reserve the larger rectangle while the capsule and cards still look collapsed.
+		view.addEventListener("resize", reveal);
+		reveal();
+		return () => view.removeEventListener("resize", reveal);
+	}, [expanded, mount, view]);
+
+	useLayoutEffect(() => {
+		if (expanded || !present || shown) return;
+		const moving = [...(label.current?.getAnimations?.() ?? []), ...(panel.current?.getAnimations?.() ?? [])];
+		if (!view || moving.length === 0) {
+			setPresent(false);
+			return;
+		}
+		let active = true;
+		let frame = 0;
+		void Promise.allSettled(moving.map((animation) => animation.finished)).then(() => {
+			// Leave one paint at the settled capsule size before moving the native frame.
+			if (active) frame = view.requestAnimationFrame(() => setPresent(false));
+		});
+		return () => {
+			active = false;
+			if (frame) view.cancelAnimationFrame(frame);
+		};
+	}, [expanded, present, shown, view]);
+	return { expanded, present, shown, panel, label, summaryText, collapseText, toggle, collapse };
+}
+
+const CAPSULE_DRAG_THRESHOLD = 5;
+
+function useCapsuleDrag(
+	desktop: DesktopPendingActions,
+	button: RefObject<HTMLButtonElement | null>,
+	togglePanel: () => void,
+	enabled: boolean,
+) {
+	const suppressClick = useRef(false);
+	useLayoutEffect(() => {
+		const capsule = button.current;
+		if (!enabled || !capsule) return;
+		const doc = capsule.ownerDocument;
+		const lifetime = new AbortController();
+		const { signal } = lifetime;
+		let press: { pointerId: number; x: number; y: number; dragging: boolean } | undefined;
+
+		capsule.addEventListener(
+			"pointerdown",
+			(event) => {
+				if (!event.isPrimary || event.button !== 0 || press) return;
+				suppressClick.current = false;
+				capsule.setPointerCapture(event.pointerId);
+				press = { pointerId: event.pointerId, x: event.screenX, y: event.screenY, dragging: false };
+			},
+			{ signal },
+		);
+
+		// Keep tracking in the popup document even if Chromium retargets a move
+		// to its body when the cursor outruns the capsule or the window moves.
+		doc.addEventListener(
+			"pointermove",
+			(event) => {
+				if (!press || press.pointerId !== event.pointerId) return;
+				const { screenX: x, screenY: y } = event;
+				if (!press.dragging) {
+					if (Math.hypot(x - press.x, y - press.y) < CAPSULE_DRAG_THRESHOLD) return;
+					press.dragging = true;
+					suppressClick.current = true;
+					desktop.dragStart(Math.round(press.x), Math.round(press.y));
+				}
+				desktop.dragMove(Math.round(x), Math.round(y));
+			},
+			{ capture: true, signal },
+		);
+		doc.addEventListener(
+			"pointerup",
+			(event) => {
+				if (!press || press.pointerId !== event.pointerId) return;
+				const { dragging } = press;
+				// Pointerup implicitly releases capture; its lostpointercapture is not a cancellation.
+				press = undefined;
+				if (dragging) desktop.dragEnd(Math.round(event.screenX), Math.round(event.screenY));
+			},
+			{ capture: true, signal },
+		);
+
+		const cancel = (event: PointerEvent) => {
+			if (!press || press.pointerId !== event.pointerId) return;
+			if (press.dragging) desktop.dragCancel();
+			press = undefined;
+		};
+		doc.addEventListener("pointercancel", cancel, { capture: true, signal });
+		doc.addEventListener("lostpointercapture", cancel, { capture: true, signal });
+		return () => {
+			lifetime.abort();
+			if (press?.dragging) desktop.dragCancel();
+		};
+	}, [desktop, button, enabled]);
+
+	return (event: MouseEvent<HTMLButtonElement>) => {
+		if (!enabled) return;
+		if (suppressClick.current && event.detail !== 0) {
+			suppressClick.current = false;
+			event.preventDefault();
+			return;
+		}
+		togglePanel();
+	};
+}
+
 export function PendingActionsStack({
 	items,
 	onOpen,
-	offsetBelowBackButton = false,
-}: PendingActionsStackProps & { offsetBelowBackButton?: boolean }) {
+	desktop,
+	exiting = false,
+	onExited,
+}: PendingActionsStackProps & { desktop: DesktopPendingActions; exiting?: boolean; onExited?(): void }) {
 	const t = useT();
 	const language = useI18nStore((state) => state.language);
-	const [expanded, setExpanded] = useState(false);
+	const [now, setNow] = useState(Date.now);
+	const busy = useRef(new Set<string>());
 	const [busyById, setBusyById] = useState<Record<string, string>>({});
-	const [now, setNow] = useState(() => Date.now());
-	const listId = useId();
-	const containerRef = useRef<HTMLElement>(null);
-	const expandButtonRef = useRef<HTMLButtonElement>(null);
-	const collapseButtonRef = useRef<HTMLButtonElement>(null);
-	const toggleFocusRef = useRef<"expand" | "collapse" | null>(null);
-	const lastFocusedIdRef = useRef<string | null>(null);
-	const previousIdsRef = useRef<string[]>([]);
+	const [error, setError] = useState<SurfaceError>();
+	const restoring = useRef(false);
+	const toggle = useRef<HTMLButtonElement>(null);
+	const section = useRef<HTMLElement>(null);
+	const focusedItem = useRef<string | undefined>(undefined);
+	const previousIds = useRef<string[]>([]);
+	const panelId = useId();
+	const doc = desktop.mount.ownerDocument;
+	const summary = t("pendingActions.desktopSummary", { count: items.length });
+	const collapseLabel = t("pendingActions.collapse");
+	const title = t("pendingActions.ariaLabel");
+	const {
+		expanded,
+		present,
+		shown,
+		panel,
+		label,
+		summaryText,
+		collapseText,
+		toggle: togglePanel,
+		collapse,
+	} = usePanelDisclosure(desktop.mount);
+	const entered = useCapsuleEntrance(desktop.mount, !exiting && items.length > 0);
+	const onCapsuleClick = useCapsuleDrag(desktop, toggle, togglePanel, !exiting);
+	useWindowLayout(desktop, !exiting);
 
+	useLayoutEffect(() => {
+		if (!exiting || !onExited) return;
+		const fade = toggle.current
+			?.getAnimations?.()
+			.find((animation) => "transitionProperty" in animation && animation.transitionProperty === "opacity");
+		if (!fade) {
+			onExited();
+			return;
+		}
+		let active = true;
+		const finish = () => {
+			if (active) onExited();
+		};
+		void fade.finished.then(finish, finish);
+		return () => {
+			active = false;
+		};
+	}, [exiting, onExited]);
+
+	useLayoutEffect(() => {
+		doc.title = title;
+	}, [doc, title]);
 	useEffect(() => {
-		if (!items.length) return;
+		if (!expanded || exiting) return;
 		setNow(Date.now());
 		const timer = setInterval(() => setNow(Date.now()), 60_000);
-		return () => clearInterval(timer);
-	}, [items.length]);
-
-	useEffect(() => {
-		if (items.length <= 1) setExpanded(false);
-	}, [items.length]);
-
-	useEffect(() => {
-		const clearFocus = (event: PointerEvent) => {
-			if (containerRef.current?.contains(event.target as Node)) return;
-			lastFocusedIdRef.current = null;
+		const keydown = (event: KeyboardEvent) => {
+			if (event.defaultPrevented || event.key !== "Escape") return;
+			event.preventDefault();
+			collapse();
+			toggle.current?.focus({ preventScroll: true });
 		};
-		document.addEventListener("pointerdown", clearFocus, true);
-		return () => document.removeEventListener("pointerdown", clearFocus, true);
-	}, []);
-
+		doc.addEventListener("keydown", keydown);
+		return () => {
+			clearInterval(timer);
+			doc.removeEventListener("keydown", keydown);
+		};
+	}, [doc, expanded, collapse, exiting]);
 	useEffect(() => {
-		const target = toggleFocusRef.current;
-		if (!target) return;
-		toggleFocusRef.current = null;
-		if (expanded && items.length > 1) {
-			collapseButtonRef.current?.focus({ preventScroll: true });
-			return;
-		}
-		const expand = expandButtonRef.current;
-		if (expand) {
-			expand.focus({ preventScroll: true });
-			return;
-		}
-		containerRef.current?.querySelector<HTMLButtonElement>("[data-pending-open]")?.focus({
-			preventScroll: true,
-		});
-	}, [expanded, items.length]);
-
-	useEffect(() => {
-		const currentIds = items.map((item) => item.id);
-		const previousIds = previousIdsRef.current;
-		previousIdsRef.current = currentIds;
-		const focusedId = lastFocusedIdRef.current;
-		if (!focusedId) return;
-		const container = containerRef.current;
-		const active = document.activeElement;
-		const activeInside =
-			active instanceof HTMLElement && active !== document.body && Boolean(container?.contains(active));
-		const removed = !currentIds.includes(focusedId);
-		if (!removed && activeInside) return;
-		lastFocusedIdRef.current = null;
-		if (!currentIds.length || !container || activeInside) return;
-		const removedIndex = previousIds.indexOf(focusedId);
-		const nextId = removed
-			? currentIds[Math.min(Math.max(removedIndex, 0), currentIds.length - 1)]
-			: currentIds[0];
-		const button = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-pending-open]")).find(
-			(candidate) => candidate.closest<HTMLElement>("[data-pending-item]")?.dataset.pendingItem === nextId,
-		);
-		button?.focus({ preventScroll: true });
-	}, [items]);
+		const ids = items.map((item) => item.id);
+		const previous = previousIds.current;
+		previousIds.current = ids;
+		const id = focusedItem.current;
+		if (!expanded || !id || ids.includes(id)) return;
+		focusedItem.current = undefined;
+		if (!doc.hasFocus()) return;
+		const next = ids[Math.min(Math.max(previous.indexOf(id), 0), ids.length - 1)];
+		const button = Array.from(
+			section.current?.querySelectorAll<HTMLButtonElement>("[data-pending-open]") ?? [],
+		).find((candidate) => candidate.dataset.pendingOpen === next);
+		(button ?? toggle.current)?.focus({ preventScroll: true });
+	}, [doc, expanded, items]);
 
 	if (!items.length) return null;
-	const topItem = items[0];
-	if (!topItem) return null;
-
-	const showExpanded = expanded && items.length > 1;
-	const behind = Math.min(items.length - 1, MAX_VISIBLE_LAYERS - 1);
 	const runAction = async (item: PendingItem, action: PendingAction) => {
-		if (busyById[item.id]) return;
+		if (exiting || busy.current.has(item.id)) return;
+		busy.current.add(item.id);
 		setBusyById((current) => ({ ...current, [item.id]: action.id }));
+		setError((current) => (current?.id === item.id ? undefined : current));
 		try {
 			await action.run();
-		} catch (error) {
-			pushToast("warning", "interaction.responseFailed", errText(error));
+		} catch (failure) {
+			setError({ id: item.id, kind: "response", detail: errText(failure) });
 		} finally {
+			busy.current.delete(item.id);
 			setBusyById((current) => {
-				if (current[item.id] !== action.id) return current;
 				const next = { ...current };
 				delete next[item.id];
 				return next;
 			});
 		}
 	};
+	const openFromDesktop = async (item: PendingItem) => {
+		if (exiting || restoring.current) return;
+		restoring.current = true;
+		setError((current) => (current?.id === item.id ? undefined : current));
+		try {
+			if (await desktop.restore()) onOpen(item);
+			else setError({ id: item.id, kind: "restore" });
+		} catch (failure) {
+			setError({ id: item.id, kind: "restore", detail: errText(failure) });
+		} finally {
+			restoring.current = false;
+		}
+	};
 
-	return (
+	return createPortal(
 		<section
-			ref={containerRef}
-			aria-label={t("pendingActions.ariaLabel")}
+			ref={section}
+			aria-label={title}
+			data-pending-disclosure="desktop"
+			data-open={shown}
+			data-entered={entered}
+			data-exiting={exiting}
+			inert={exiting}
+			className="pending-actions-surface flex flex-col items-end"
 			onFocusCapture={(event) => {
-				const card = (event.target as Element | null)?.closest?.<HTMLElement>("[data-pending-item]");
-				lastFocusedIdRef.current = card?.dataset.pendingItem ?? null;
+				focusedItem.current = (event.target as Element).closest<HTMLElement>(
+					"[data-pending-item]",
+				)?.dataset.pendingItem;
 			}}
-			onBlurCapture={(event) => {
-				const next = event.relatedTarget;
-				if (next instanceof Node && !event.currentTarget.contains(next)) lastFocusedIdRef.current = null;
-			}}
-			className={`pointer-events-none absolute left-4 z-30 flex w-[372px] max-w-[calc(100%-2rem)] flex-col ${
-				offsetBelowBackButton ? "top-12 max-h-[calc(100%-4rem)]" : "top-4 max-h-[calc(100%-2rem)]"
-			}`}
 		>
-			<span className="sr-only" role="status" aria-live="polite">
-				{t("pendingActions.status", { count: items.length })}
-			</span>
-			{showExpanded ? (
-				<div className="flex min-h-0 w-full flex-col items-start gap-2">
-					<ExpandedPendingList
-						listId={listId}
-						items={items}
-						now={now}
-						language={language}
-						busyById={busyById}
-						onOpen={onOpen}
-						onAction={(target, action) => void runAction(target, action)}
-					/>
-					<button
-						ref={collapseButtonRef}
-						type="button"
-						aria-expanded={true}
-						aria-controls={listId}
-						onClick={() => {
-							toggleFocusRef.current = "expand";
-							setExpanded(false);
-						}}
-						className="pointer-events-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-surface/80 px-2.5 py-1 text-ui-11 text-ink-dim shadow-soft backdrop-blur-xl transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-ink-faint focus-visible:outline-none"
-					>
-						<span>{t("pendingActions.collapse")}</span>
-						<span className="rotate-180 transition-transform duration-200 motion-reduce:transition-none">
-							<ChevronDownIcon size={10} />
-						</span>
-					</button>
-				</div>
-			) : (
-				<div className="flex w-full flex-col items-start">
-					<ul id={listId} className="relative m-0 w-full list-none p-0" style={{ paddingBottom: behind * 9 }}>
-						{Array.from({ length: behind }, (_, index) => {
-							const layer = index + 1;
-							return (
-								<li
-									key={layer}
-									aria-hidden="true"
-									className="pointer-events-none absolute top-0 left-1/2 h-[120px] list-none rounded-[18px] bg-surface/70 shadow-pop backdrop-blur-xl transition-transform duration-200 ease-out motion-reduce:transition-none"
-									style={{
-										width: `calc(100% - ${layer * 12}px)`,
-										transform: `translate(-50%, ${layer * 9}px)`,
-										zIndex: 30 - layer * 10,
-									}}
-								/>
-							);
-						})}
-						<PendingCard
-							key={topItem.id}
-							item={topItem}
+			<button
+				ref={toggle}
+				type="button"
+				aria-controls={panelId}
+				aria-expanded={expanded}
+				aria-label={expanded ? collapseLabel : summary}
+				disabled={exiting}
+				data-pending-hit
+				onClick={onCapsuleClick}
+				className="pending-actions-toggle pending-actions-material inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-full py-1 pl-1.5 pr-2.5 text-ui-12 font-medium"
+			>
+				<PendingAppIcon />
+				<span ref={label} className="pending-actions-toggle-label" aria-hidden="true">
+					<span ref={summaryText}>{summary}</span>
+					<span ref={collapseText}>{collapseLabel}</span>
+				</span>
+				<ChevronRightIcon size={12} className="pending-actions-chevron" />
+			</button>
+			<div id={panelId} hidden={!present} inert={!shown} className="pending-actions-panel-envelope">
+				{present && (
+					<div ref={panel} className="pending-actions-panel flex flex-col">
+						{error && items.some((item) => item.id === error.id) && (
+							<p
+								role="alert"
+								data-pending-hit
+								className="pending-actions-error pending-actions-material max-h-20 shrink-0 overflow-auto rounded-xl p-2 text-ui-12 wrap-break-word"
+							>
+								{t(error.kind === "response" ? "interaction.responseFailed" : "toast.sessionOpenFailed")}
+								{error.detail ? `: ${error.detail}` : null}
+							</p>
+						)}
+						<ExpandedPendingList
+							listId={`${panelId}-items`}
+							items={items}
 							now={now}
 							language={language}
-							busyActionId={busyById[topItem.id]}
-							onOpen={onOpen}
-							onAction={(target, action) => void runAction(target, action)}
+							busyById={busyById}
+							onOpen={(item) => void openFromDesktop(item)}
+							onAction={(item, action) => void runAction(item, action)}
 						/>
-					</ul>
-					{items.length > 1 && (
-						<button
-							ref={expandButtonRef}
-							type="button"
-							aria-expanded={false}
-							aria-controls={listId}
-							onClick={() => {
-								toggleFocusRef.current = "collapse";
-								setExpanded(true);
-							}}
-							className="pointer-events-auto mt-1 inline-flex items-center gap-1 rounded-full bg-surface/80 px-2.5 py-1 text-ui-11 text-ink-dim shadow-soft backdrop-blur-xl transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-ink-faint focus-visible:outline-none"
-						>
-							<span>{t("pendingActions.more", { count: items.length - 1 })}</span>
-							<span className="transition-transform duration-200 motion-reduce:transition-none">
-								<ChevronDownIcon size={10} />
-							</span>
-						</button>
-					)}
-				</div>
-			)}
-		</section>
+					</div>
+				)}
+			</div>
+		</section>,
+		desktop.mount,
 	);
 }

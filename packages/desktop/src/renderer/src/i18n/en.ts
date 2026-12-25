@@ -1021,6 +1021,7 @@ export const en: Messages = {
 	},
 	pendingActions: {
 		ariaLabel: "Pending items",
+		desktopSummary: "Pending · {count}",
 		status: "{count} pending items",
 		sourceScheduled: "Scheduled · {name}",
 		sourceSessionProject: "Session · {project} · {name}",
@@ -1031,7 +1032,6 @@ export const en: Messages = {
 		openSession: "Open session",
 		openActionAria: "{label}: {title}",
 		itemAria: "{source}: {title}",
-		more: "{count} more pending · Expand",
 		collapse: "Collapse pending list",
 		processing: "Working…",
 		confirm: "Confirm",
@@ -1462,6 +1462,9 @@ export const en: Messages = {
 		backgroundClear: "Remove",
 		backgroundDim: "Overlay opacity",
 		channelWatch: "Cross-session message channels",
+		desktopPendingActions: "Desktop pending actions",
+		desktopPendingActionsHint:
+			"Show pending approvals and questions in the top-right corner by default, even when Percho is active. Drag the pill to move it and save its position. No system notification permission is required. You can still answer requests in their sessions when this is off.",
 		preventIdleSleep: "Prevent idle sleep while Percho is running",
 		preventIdleSleepHint:
 			"Keeps the computer awake for scheduled tasks, even when Percho is hidden. The screen can still turn off. This uses more battery and cannot override manual sleep, lid closure, low battery, or system policy, or wake a sleeping computer.",

@@ -10,6 +10,7 @@ import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-u
 import { setIdleSleepPrevention } from "../idle-sleep-prevention";
 import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
+import { pendingActionsWindowCommand } from "../pending-actions-window";
 import {
 	beginIsolatedSessionSwitchProbe,
 	finishIsolatedSessionSwitchProbe,
@@ -52,6 +53,7 @@ export function registerAppIpc(backend: PiBackend, execution: EnvironmentHandler
 	registerInvokeHandlers(APP_CHANNELS, {
 		...execution,
 		...mediaHandlers(backend),
+		windowPendingActions: ({ command }, event) => pendingActionsWindowCommand(command, event),
 		getMemoryModel: () => backend.getMemoryModel(),
 		previewMemory: ({ range }) => backend.previewMemory(range),
 		memorySource: ({ id }) => backend.memorySource(id),

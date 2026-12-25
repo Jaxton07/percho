@@ -48,6 +48,22 @@ beforeEach(() => {
 });
 
 describe("useUiPreferencesStore", () => {
+	it("defaults to desktop pending actions independently of native notifications and respects opting out", async () => {
+		piMock.loadUiState.mockResolvedValue({ taskNotificationsEnabled: false });
+		await useUiPreferencesStore.getState().init();
+		expect(useUiPreferencesStore.getState().desktopPendingActionsEnabled).toBe(true);
+
+		useUiPreferencesStore.getState().setDesktopPendingActionsEnabled(false);
+		expect(piMock.saveUiState).toHaveBeenCalledExactlyOnceWith({
+			state: { desktopPendingActionsEnabled: false },
+		});
+		expect(useUiPreferencesStore.getState().taskNotificationsEnabled).toBe(false);
+
+		piMock.loadUiState.mockResolvedValue({ desktopPendingActionsEnabled: false });
+		await useUiPreferencesStore.getState().init();
+		expect(useUiPreferencesStore.getState().desktopPendingActionsEnabled).toBe(false);
+	});
+
 	it("keeps idle sleep prevention opt-in and preserves the previous setting if saving fails", async () => {
 		piMock.loadUiState.mockResolvedValue({});
 		await useUiPreferencesStore.getState().init();

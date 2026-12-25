@@ -175,7 +175,6 @@ export default function App() {
 								>
 									<main className="relative min-h-0 flex-1">
 										<RegionHost region={UI_REGIONS.CornerTopLeft} leading={<ScheduledBackButton />} />
-										<PendingActionsOverlay offsetBelowBackButton />
 									</main>
 									<DockSlot sessionId={scheduledDestination.sessionId} hideComposer />
 								</div>
@@ -198,11 +197,6 @@ export default function App() {
 										<main className="relative min-h-0 flex-1">
 											{showSessionIntro ? <EmptyState /> : <MessageList scheduledRun={scheduledRun} />}
 											<CornerStack key={activeSessionId} />
-											<PendingActionsOverlay
-												offsetBelowBackButton={Boolean(
-													scheduledDestination?.page === "chat" || hasParentRelation,
-												)}
-											/>
 											{/* 返回父会话入口与左上贡献共用定位容器。 */}
 											<RegionHost
 												region={UI_REGIONS.CornerTopLeft}
@@ -233,6 +227,7 @@ export default function App() {
 			{/* 悬浮贡献层：内容列之后、设置弹窗之前（z-20 < z-40，插件层永在弹窗之下） */}
 			<RegionHost region={UI_REGIONS.AppOverlay} />
 			<DesktopPets />
+			<PendingActionsOverlay />
 			<SettingsDialog />
 			<SessionMediaMaintenanceDialog />
 			<RemoteAttentionBanner />
