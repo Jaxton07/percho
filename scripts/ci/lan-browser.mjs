@@ -54,7 +54,8 @@ export const isolatedChromeFlags = [
 	"--disable-component-update",
 	"--disable-sync",
 	"--disable-breakpad",
-	"--disable-crashpad-for-testing",
+	// This test-only switch crashes Chrome's Linux network service (net::ERR_ABORTED).
+	...(process.platform === "darwin" ? ["--disable-crashpad-for-testing"] : []),
 	"--use-mock-keychain",
 	"--no-proxy-server",
 	"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
@@ -150,7 +151,13 @@ async function main() {
 					"--reporter=json",
 					`--outputFile.json=${reportFile}`,
 				],
-				env: { ...process.env, PI_CODING_AGENT_DIR: agent, PERCHO_LAN_CHROME: chrome },
+				env: {
+					...process.env,
+					PI_CODING_AGENT_DIR: agent,
+					PERCHO_LAN_CHROME: chrome,
+					// Linux Crashpad stores reports under XDG config, outside --user-data-dir.
+					XDG_CONFIG_HOME: join(dir, "config"),
+				},
 				logFile,
 				signal: abort.signal,
 				timeoutMs: 240_000,
