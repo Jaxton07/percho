@@ -159,6 +159,28 @@ describe("SettingsService provider mutations", () => {
 		expect(refresh).toHaveBeenCalledWith({ allowNetwork: false });
 	});
 
+	it("keeps model fields the form does not manage on update", async () => {
+		const { settings } = await seedProxy();
+		const config = JSON.parse(files.get("/agent/models.json") ?? "{}");
+		Object.assign(config.providers.proxy.models[0], {
+			name: "Old name",
+			compat: { forceAdaptiveThinking: true },
+		});
+		files.set("/agent/models.json", JSON.stringify(config));
+
+		await settings.updateCustomProvider({
+			id: "proxy",
+			baseUrl: "https://proxy.example/v1",
+			api: "openai-completions",
+			models: [{ id: "gpt-5" }, { id: "gpt-5-mini" }],
+		});
+
+		const [kept, added] = JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy.models;
+		// 表单管理的字段仍可清空，手写字段保留
+		expect(kept).toEqual({ id: "gpt-5", compat: { forceAdaptiveThinking: true } });
+		expect(added).toEqual({ id: "gpt-5-mini" });
+	});
+
 	it("clears the display name when emptied on update", async () => {
 		const { settings } = await seedProxy();
 		await settings.updateCustomProvider({
