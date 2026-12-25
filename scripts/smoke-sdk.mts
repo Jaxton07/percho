@@ -67,7 +67,7 @@ check("1i 独立刷新 Skill 提示补丁已应用", typeof mod.AgentSession.pro
 	const dts = readFileSync(join(pkgRoot, "dist/core/agent-session.d.ts"), "utf8");
 	const exports = readFileSync(join(pkgRoot, "dist/index.d.ts"), "utf8");
 	const mcpDts = readFileSync(join(pkgRoot, "dist/extensions/mcp/index.d.ts"), "utf8");
-	check("1j 已受理输入提供按身份撤销的句柄", /onPendingInput\?: .*message: UserMessage; cancel\(\): void/.test(dts));
+	check("1j 支持不发聊天消息的目标运行和建档", typeof mod.AgentSession.prototype.requestHostTurn === "function" && typeof mod.AgentSession.prototype.appendHostEntry === "function" && /onAccepted: \(trigger: \{ message: CustomMessage; cancel\(\): void/.test(dts));
 	check("1e MCP 运行态观察声明及根类型导出存在", /onStatus\?: \(snapshot: McpRuntimeSnapshot\) => void/.test(mcpDts) && /type McpRuntimeSnapshot/.test(exports));
 	check("1f MCP 官方校验函数根导出存在", typeof mod.validateMcpServerConfig === "function" && /validateMcpServerConfig/.test(exports));
 	check(

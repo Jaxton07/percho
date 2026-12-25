@@ -17,9 +17,12 @@ export function autoNameSession(session: AgentSession, event: AgentSessionEvent)
 					.map((p) => ("text" in p ? p.text : ""))
 					.join(" ");
 	const invocation = parseExpandedSkillInvocation(text);
-	const firstLine = invocation
-		? (formatSkillCommand(invocation).split("\n")[0] ?? "").trim()
-		: (text.trim().split("\n")[0] ?? "").trim();
+	nameSessionFromText(session, invocation ? formatSkillCommand(invocation) : text);
+}
+
+export function nameSessionFromText(session: AgentSession, text: string): void {
+	if (session.sessionManager.getSessionName()) return;
+	const firstLine = (text.trim().split("\n")[0] ?? "").trim();
 	if (!firstLine) return;
 	session.setSessionName(firstLine.length > 30 ? `${firstLine.slice(0, 30)}…` : firstLine);
 }

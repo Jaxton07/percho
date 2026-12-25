@@ -72,7 +72,7 @@ function projectImages(images: unknown, kind?: LanImageKind, project?: ImageProj
  * LAN 事件白名单 = shared reducer 处理集（REDUCED_EVENT_TYPES 单一事实源）减去 LAN 不需要的：
  * - auto_retry_*：GUI 重试提示是桌面增值信息，LAN 视图不消费
  * - stream_guard_tripped：GUI-only 合成事件（LAN 端 agent_end 已表达「回复终止」）
- * - channel_wake_pause / goal_update：桌面控制状态，诊断可能包含本机路径，不向 LAN 转发
+ * - channel_wake_pause / goal_update：桌面控制状态不转发；goal_update 只单独投影用户提交
  *
  * pending_messages 转发但脱敏：手机端用它算“有排队”角标，附件换成占位、文档剥掉。
  */
@@ -324,6 +324,11 @@ export function sanitizeSessionEvent(
 	project?: ImageProjection,
 	redactToolDelta?: boolean,
 ): SessionEvent | null {
+	if (event.type === "goal_update") {
+		if (!event.submission) return null;
+		const { id, text, timestamp } = event.submission;
+		return { type: "goal_update", goal: null, submission: { id, text, timestamp } };
+	}
 	if (event.type === "tool_execution_start" && ["tool_result_read", "show_image"].includes(event.toolName))
 		return { ...event, args: {} };
 	if (event.type === "subagent_update") return { ...event, runs: event.runs.map(publicSubagentRun) };

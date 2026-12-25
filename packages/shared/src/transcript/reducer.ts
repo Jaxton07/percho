@@ -27,6 +27,7 @@ import {
 	updateToolActivity,
 } from "./helpers";
 import { buildRoundErrorCard, isLlmErrorRound } from "./llm-errors";
+import { goalSubmissionMessage } from "./mapping";
 import { syncSteeringUserMessages } from "./pending-user";
 import type {
 	CompactionUiState,
@@ -976,8 +977,13 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "channel_wake_pause":
 			return { ...state, channelWakePause: event.pause };
 		case "goal_update": {
-			const goal = event.goal;
-			const next = { ...state, goal };
+			const { goal, submission } = event;
+			let next: SessionTranscriptState = { ...state, goal };
+			if (
+				submission &&
+				!state.messages.some((m) => m.kind === "user" && m.goalSubmissionId === submission.id)
+			)
+				next = appendMessage(next, goalSubmissionMessage(submission));
 			if (goal?.status !== "completed" || (state.goal?.id === goal.id && state.goal.status === "completed"))
 				return next;
 			return appendMessage(next, {

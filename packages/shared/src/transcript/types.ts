@@ -67,6 +67,7 @@ interface UIBaseMessage {
 export type UIMessage =
 	| (UIBaseMessage & {
 			kind: "user";
+			goalSubmissionId?: string;
 			fromParentAgent?: true;
 			document?: ComposerDocument;
 			images: DisplayImage[];

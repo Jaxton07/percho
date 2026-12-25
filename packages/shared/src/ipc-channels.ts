@@ -351,7 +351,12 @@ export const SESSION_CHANNELS = {
 		"mutation",
 	)<SessionGoalInput, void>(
 		input.union<SessionGoalInput>(
-			input.object({ sessionId: input.id, action: input.oneOf("start"), text: input.text }),
+			input.object({
+				sessionId: input.id,
+				action: input.oneOf("start"),
+				text: input.text,
+				source: input.optional(input.oneOf("composer")),
+			}),
 			input.object({
 				sessionId: input.id,
 				action: input.oneOf("update"),

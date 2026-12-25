@@ -1,5 +1,5 @@
 diff --git a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
-index cf5c420..885c908 100644
+index cf5c420..4e9af97 100644
 --- a/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
 +++ b/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js
 @@ -46,7 +46,7 @@ export function agentLoopContinue(context, config, signal, streamFn) {
@@ -41,7 +41,7 @@ index cf5c420..885c908 100644
                  const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
                  if (nextTurnSnapshot) {
                      currentContext = nextTurnSnapshot.context ?? currentContext;
-@@ -117,33 +119,112 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+@@ -117,33 +119,115 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
                  }
                  await emit({ type: "turn_start" });
              }
@@ -49,6 +49,7 @@ index cf5c420..885c908 100644
 +            let leased = retryLease ?? [...initialPending, ...preparedMessages, ...pendingMessages];
 +            let readyMessages = leased;
 +            let publishedCandidates = leased;
++            let transientMessages;
 +            retryLease = undefined;
 +            initialPending = [];
 +            pendingMessages = [];
@@ -70,7 +71,9 @@ index cf5c420..885c908 100644
 +                    reasoning: update?.thinkingLevel === undefined ? config.reasoning
 +                        : update.thinkingLevel === "off" ? undefined : update.thinkingLevel };
 +                publishedCandidates = update?.messages ?? leased;
-+                readyMessages = publishedCandidates.filter((_m, i) => !config.getPublishedPendingMessage?.(leased[i]));
++                transientMessages = update?.transientMessages;
++                readyMessages = publishedCandidates.filter((_m, i) => !transientMessages?.includes(leased[i]) &&
++                    !config.getPublishedPendingMessage?.(leased[i]));
 +            }
              // Process prepared and queued messages before the next assistant response.
 -            for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
@@ -105,7 +108,7 @@ index cf5c420..885c908 100644
 -                };
 +            if (config.preparePendingRequest) {
 +                for (const raw of leased) {
-+                    if (!config.getPublishedPendingMessage?.(raw)) {
++                    if (!transientMessages?.includes(raw) && !config.getPublishedPendingMessage?.(raw)) {
 +                        const index = leased.indexOf(raw);
 +                        const candidate = publishedCandidates[index];
 +                        config.recordPublishedPendingMessage?.(raw, publishedByCandidate.get(candidate) ?? candidate);
@@ -146,7 +149,7 @@ index cf5c420..885c908 100644
 +                        dispatchStarted = true;
 +                        config.commitPendingMessages?.(leased);
 +                        return true;
-+                    } : undefined);
++                    } : undefined, transientMessages);
 +                }
 +            }
 +            catch (error) {
@@ -175,16 +178,22 @@ index cf5c420..885c908 100644
              newMessages.push(message);
              if (message.stopReason === "error" || message.stopReason === "aborted") {
                  lastCompletedTurn = {
-@@ -262,7 +343,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
+@@ -262,23 +346,27 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
   * Stream an assistant response from the LLM.
   * This is where AgentMessage[] gets transformed to Message[] for the LLM.
   */
 -async function streamAssistantResponse(context, config, signal, emit, streamFunction) {
-+async function streamAssistantResponse(context, config, signal, emit, streamFunction, beforeDispatch) {
-     // Apply context transform if configured (AgentMessage[] → AgentMessage[])
+-    // Apply context transform if configured (AgentMessage[] → AgentMessage[])
++async function streamAssistantResponse(context, config, signal, emit, streamFunction, beforeDispatch, transientMessages) {
++    // Transient controls are visible only to the host's transform, never to conversion or later turns.
      let messages = context.messages;
      if (config.transformContext) {
-@@ -273,12 +354,15 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+-        messages = await config.transformContext(messages, signal);
++        messages = await config.transformContext(transientMessages?.length ? [...messages, ...transientMessages] : messages, signal);
++        if (transientMessages?.length) messages = messages.filter((message) => !transientMessages.includes(message));
+     }
+     // Convert to LLM-compatible messages (AgentMessage[] → Message[])
+     const llmMessages = await config.convertToLlm(messages);
      const llmContext = normalizeContext({ messages: llmMessages });
      // Resolve API key (important for expiring tokens)
      const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
@@ -397,10 +406,10 @@ index e34d91a..857b052 100644
      }
      async runWithLifecycle(executor) {
 diff --git a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts b/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
-index 7555969..50c5e6c 100644
+index 7555969..7c02272 100644
 --- a/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
 +++ b/node_modules/@earendil-works/pi-agent-core/dist/types.d.ts
-@@ -147,7 +147,11 @@ export interface PrepareRequestContext {
+@@ -147,7 +147,16 @@ export interface PrepareRequestContext {
      thinkingLevel: ThinkingLevel;
  }
  /** Replacement runtime state for the provider request being prepared. */
@@ -408,12 +417,17 @@ index 7555969..50c5e6c 100644
 +export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages"> & { action?: "end" };
 +/** Percho: candidate inputs have not been consumed or published. */
 +export type PreparePendingRequest = (request: PrepareRequestContext & { pendingMessages: AgentMessage[] }, signal?: AbortSignal) =>
-+    Promise<(AgentLoopTurnUpdate & { pendingMessages?: AgentMessage[]; action?: "end" | "retry" }) | void>;
++    Promise<(AgentLoopTurnUpdate & {
++        pendingMessages?: AgentMessage[];
++        /** Subset of pendingMessages carried only to this request's context transform, never published. */
++        transientMessages?: AgentMessage[];
++        action?: "end" | "retry";
++    }) | void>;
 +
  /**
   * Called immediately before every conversational provider request, including the first.
   * Pending messages have already been appended and emitted when this callback runs.
-@@ -229,6 +233,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+@@ -229,6 +238,12 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
       * replace the runtime values for this and later requests in the run. This hook does not poll queues.
       */
      prepareRequest?: PrepareRequest;

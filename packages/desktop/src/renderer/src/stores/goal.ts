@@ -1,4 +1,4 @@
-import { REMOTE_METHOD_UNSUPPORTED } from "@percho/shared";
+import { REMOTE_METHOD_UNSUPPORTED, type SessionGoal } from "@percho/shared";
 import { create } from "zustand";
 import type { MessageKey } from "../i18n";
 import { isRemoteWriteUncertain, RemoteOperationBlocked } from "../lib/remote-operation-feedback";
@@ -20,6 +20,7 @@ export interface GoalDraft {
 	open: boolean;
 	focus?: number;
 	creating?: boolean;
+	completedSubmissionId?: string;
 	edits?: { goalId?: string; text: string };
 	operation?: GoalOperation;
 	error?: MessageKey;
@@ -35,6 +36,21 @@ export function goalPanelKey(sessionId: string | undefined, generation?: number)
 	return sessionId === undefined ? `draft:${generation}` : `session:${sessionId}`;
 }
 
+export function goalPanelContentId(sessionId: string): string {
+	return `goal-panel-content-${encodeURIComponent(sessionId)}`;
+}
+
+export function isCompletedGoalPreview(
+	goal: SessionGoal | null | undefined,
+	draft: GoalDraft | undefined,
+): goal is SessionGoal & { status: "completed"; submissionId: string } {
+	return (
+		goal?.status === "completed" &&
+		goal.submissionId !== undefined &&
+		goal.submissionId === draft?.completedSubmissionId
+	);
+}
+
 export function changeGoalDraft(key: string, change: (draft: GoalDraft) => GoalDraft | undefined): void {
 	useGoalDraftStore.setState((state) => {
 		const draft = change(state.panels[key] ?? closed);
@@ -43,6 +59,30 @@ export function changeGoalDraft(key: string, change: (draft: GoalDraft) => GoalD
 		if (draft) panels[key] = draft;
 		else delete panels[key];
 		return { panels };
+	});
+}
+
+function updatePanelOpen(draft: GoalDraft, open: boolean): GoalDraft | undefined {
+	if (!open && !draft.edits && !draft.creating && !draft.operation && !draft.error) return undefined;
+	return { ...draft, open };
+}
+
+export function setGoalPanelOpen(key: string, open: boolean): void {
+	changeGoalDraft(key, (draft) => updatePanelOpen(draft, open));
+}
+
+/** A message controls only the latest goal, and never opens or focuses a creation draft. */
+export function toggleGoalSubmission(sessionId: string, submissionId: string): void {
+	const goal = useTranscriptStore.getState().bySession[sessionId]?.goal;
+	if (goal?.submissionId !== submissionId) return;
+	changeGoalDraft(goalPanelKey(sessionId), (draft) => {
+		if (goal.status !== "completed") return updatePanelOpen({ ...draft, focus: undefined }, !draft.open);
+		// The preview is independent: closing it restores any unfinished replacement as it was.
+		return {
+			...draft,
+			focus: undefined,
+			completedSubmissionId: isCompletedGoalPreview(goal, draft) ? undefined : submissionId,
+		};
 	});
 }
 
@@ -55,6 +95,7 @@ export function openGoal(sessionId: string | undefined, generation?: number): vo
 		open: true,
 		focus: ++focusSequence,
 		creating: !current,
+		completedSubmissionId: undefined,
 	}));
 }
 

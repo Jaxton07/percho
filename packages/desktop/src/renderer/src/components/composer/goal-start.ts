@@ -51,7 +51,11 @@ export function openComposerGoal(sessionId: string | undefined): void {
 }
 
 /** Explicit submission from the capsule or from /goal with arguments. */
-export async function startGoal(sessionId: string | undefined, text: string): Promise<void> {
+export async function startGoal(
+	sessionId: string | undefined,
+	text: string,
+	source?: "composer",
+): Promise<void> {
 	if (!text.trim()) return;
 	assertGoalSupported(sessionId);
 	if (sessionId === undefined && !useSessionsStore.getState().newSessionDraft)
@@ -64,9 +68,22 @@ export async function startGoal(sessionId: string | undefined, text: string): Pr
 	if (awaitingGoalSnapshot(operation, baselineToken)) throw new GoalStartError("goal.unknown");
 	if (goal && goal.status !== "completed") throw new GoalStartError("goal.exists");
 	try {
-		await getExecutionApi(target).setSessionGoal({ sessionId: target, action: "start", text });
+		await getExecutionApi(target).setSessionGoal({
+			sessionId: target,
+			action: "start",
+			text,
+			...(source && { source }),
+		});
 	} catch (error) {
 		if (error instanceof Error && error.message.includes(REMOTE_METHOD_UNSUPPORTED))
+			throw new GoalStartError("goal.unsupported");
+		// Older SSH runtimes support goals but reject the new composer source field before execution.
+		if (
+			source === "composer" &&
+			environmentEntityRef(target).environment.kind === "ssh" &&
+			error instanceof Error &&
+			error.message.includes("Invalid execution request arguments")
+		)
 			throw new GoalStartError("goal.unsupported");
 		if (isRemoteWriteUncertain(error)) {
 			// Typed /goal has no panel request. Give it the same reconnect fence so
