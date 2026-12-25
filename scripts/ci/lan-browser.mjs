@@ -84,6 +84,8 @@ export async function navigateLanPage(cdp, origin, token) {
 		}
 		await new Promise((resolve) => setTimeout(resolve, 50));
 	}
+	// The fixture is the first page of a visit. A horizontal swipe must not go back to about:blank.
+	await cdp.send("Page.resetNavigationHistory");
 }
 
 export function verifyBrowserReport(report) {
@@ -179,7 +181,8 @@ async function main() {
 	} finally {
 		process.off("SIGINT", interrupt);
 		process.off("SIGTERM", interrupt);
-		if (!cleanupFailed) await rm(dir, { recursive: true, force: true });
+		// Remove all profiles only after runProcess has reaped the browser process group.
+		if (!cleanupFailed) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
 	}
 }
 

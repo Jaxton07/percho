@@ -225,14 +225,14 @@ it.runIf(Boolean(chrome))(
 			await poll(`Boolean(document.elementFromPoint(6, ${touchY})?.closest('.chat-scroll'))`).toBe(true);
 			const touch = (type, x, y) =>
 				cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
-			await cdp.send("Input.synthesizeScrollGesture", {
-				x: 6,
-				y: touchY,
-				yDistance: 60,
-				speed: 220,
-				gestureSourceType: "touch",
-				preventFling: true,
-			});
+			// Move the finger directly on the gutter, not via the platform's synthetic gesture source.
+			await touch("touchStart", 6, touchY);
+			await touch("touchMove", 6, touchY + 30);
+			await touch("touchMove", 6, touchY + 60);
+			await poll(bottomGap).toBeGreaterThan(10);
+			// Hold still before lifting so a fling cannot compete with the next wheel gesture.
+			await cdp.eval(`new Promise(resolve => setTimeout(resolve, 160))`);
+			await touch("touchEnd");
 			await poll(bottomGap).toBeGreaterThan(10);
 			await cdp.send("Input.dispatchMouseEvent", {
 				type: "mouseWheel",

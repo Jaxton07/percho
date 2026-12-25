@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -535,7 +535,6 @@ it.runIf(Boolean(chrome))(
 				await exited;
 			}
 			await server?.stop();
-			await rm(dir, { recursive: true, force: true });
 		}
 	},
 	45000,
