@@ -62,7 +62,23 @@ export const isolatedChromeFlags = [
 	"--remote-debugging-port=0",
 ];
 
-export function connectLanPage(port) {
+export async function connectLanPage(browser, profile) {
+	// The first cold launch on a hosted runner can take longer than a page interaction.
+	const deadline = Date.now() + 20_000;
+	const portFile = join(profile, "DevToolsActivePort");
+	let port;
+	while (!port) {
+		if (browser.exitCode !== null || browser.signalCode !== null)
+			throw new Error(`Chrome exited before DevTools was ready: ${browser.signalCode ?? browser.exitCode}`);
+		if (Date.now() >= deadline) throw new Error("Chrome did not expose its DevTools port within 20s");
+		try {
+			const content = await readFile(portFile, "utf8");
+			port = Number(content.match(/^(\d+)\n/)?.[1]);
+		} catch (error) {
+			if (error.code !== "ENOENT") throw error;
+		}
+		if (!port) await new Promise((resolve) => setTimeout(resolve, 100));
+	}
 	return connect(port, {
 		select: (target) => target.type === "page" && target.url === "about:blank",
 		timeoutMs: 4000,

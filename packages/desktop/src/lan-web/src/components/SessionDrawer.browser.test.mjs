@@ -130,9 +130,7 @@ it.runIf(Boolean(chrome))(
 				{ stdio: "ignore" },
 			);
 			await once(browser, "spawn");
-			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
-			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
-			cdp = await connectLanPage(Number((await portFile()).split("\n")[0]));
+			cdp = await connectLanPage(browser, profile);
 			const send = (method, params) => cdp.send(method, params);
 			expect((await send("Browser.getBrowserCommandLine")).arguments).toContain(`--user-data-dir=${profile}`);
 			await send("Page.enable");

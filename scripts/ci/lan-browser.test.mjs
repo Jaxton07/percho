@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { navigateLanPage, verifyBrowserReport } from "./lan-browser.mjs";
+import { connectLanPage, navigateLanPage, verifyBrowserReport } from "./lan-browser.mjs";
+
+test("LAN startup reports a Chrome exit instead of polling a missing port file", async () => {
+	await assert.rejects(connectLanPage({ exitCode: 1, signalCode: null }, "unused"), /Chrome exited.*1/);
+});
 
 test("LAN navigation rejects Chrome error pages before waiting for chat rows", async () => {
 	const origin = "http://127.0.0.1:7331";
