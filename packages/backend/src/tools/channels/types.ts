@@ -87,10 +87,12 @@ export interface ChannelReadResult {
 	nextCursor?: string;
 	unread: number;
 }
+export type ChannelMaintenanceOutcome = "archived" | "active" | "deleted-traces-pending" | "deleted";
+
 export interface ChannelFence {
 	sessionId: string;
 	opId: string;
 	kind: "archive" | "delete";
 	source: string;
-	state: "archive" | "delete" | "archived" | "deleted";
+	state: "archive" | "delete" | "archived" | "deleted-traces-pending" | "deleted";
 }

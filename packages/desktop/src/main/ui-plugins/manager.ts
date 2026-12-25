@@ -55,7 +55,9 @@ export class UiPluginManager {
 	/** 持久化配置缓存（updateConfig 后刷新；scanAll 时叠加） */
 	private config: UiPluginsConfig = defaultUiPluginsConfig();
 	/** 热重载 watcher（startWatcher 启动；will-quit 时关闭） */
-	private watchers: FSWatcher[] = [];
+	private watcher?: FSWatcher;
+	private watcherRetry?: NodeJS.Timeout;
+	private retryDelay = 500;
 	/** 插件名 → 防抖重建定时器（连续保存只重建一次） */
 	private rebuildTimers = new Map<string, NodeJS.Timeout>();
 	/** 配置提交与扫描发布共用一条串行链，旧扫描不能在新提交之后回灌缓存。 */
@@ -448,48 +450,69 @@ export class UiPluginManager {
 	 * 内置插件只从随包资源构建，忽略旧导出副本。
 	 */
 	startWatcher(onChange: (name: string) => void): void {
-		if (this.watchers.length > 0) return;
+		if (this.watcher || this.watcherRetry || this.safeMode) return;
+		const retry = (error?: unknown) => {
+			if (error) log.error("插件目录监听失败，将自动重试，仍可手动重建", error);
+			this.watcherRetry = setTimeout(() => {
+				this.watcherRetry = undefined;
+				this.startWatcher(onChange);
+			}, this.retryDelay);
+			this.retryDelay = Math.min(this.retryDelay * 2, 30000);
+		};
 		try {
-			this.watchers.push(
-				watch(pluginsDir(), { recursive: true }, (_event, filename) => {
-					if (typeof filename !== "string") return;
-					const rel = filename.split(/[\\/]/);
-					const name = rel[0];
-					if (!name || !NAME_RE.test(name) || this.builtinNames.has(name)) return;
-					const rest = rel.slice(1);
-					if (rest[0] === "dist" || (rest.length === 0 && !this.infos.has(name))) return;
-					this.scheduleRebuild(name, onChange);
-				}),
-			);
-		} catch (err) {
-			log.error("fs.watch failed（热重载不可用，手动重建不受影响）", err);
+			const current = watch(pluginsDir(), { recursive: true }, (_event, filename) => {
+				if (this.watcher !== current || typeof filename !== "string") return;
+				this.retryDelay = 500;
+				const [name, folder] = filename.split(/[\\/]/);
+				if (!name || !NAME_RE.test(name) || this.builtinNames.has(name)) return;
+				if (folder === "dist" || (!folder && !this.infos.has(name))) return;
+				this.scheduleRebuild(name, onChange);
+			});
+			this.watcher = current;
+			const lost = (error?: unknown) => {
+				if (this.watcher !== current) return;
+				this.watcher = undefined;
+				if (error) current.close();
+				retry(error);
+			};
+			current.on("error", lost);
+			current.once("close", lost);
+		} catch (error) {
+			retry(error);
 		}
 	}
 
 	/** 300ms 防抖：连续保存只重建一次；删除时也通知工作台卸载贡献，避免残留桌宠窗口 */
 	private scheduleRebuild(name: string, onChange: (name: string) => void): void {
 		clearTimeout(this.rebuildTimers.get(name));
-		this.rebuildTimers.set(
-			name,
-			setTimeout(() => {
-				this.rebuildTimers.delete(name);
-				void (async () => {
-					await this.scanAll(); // 可能插件被删/改名/plugin.json 变更
-					await this.enqueueDirectoryWork(async () => {
-						if (this.canUseState(name)) await this.ensureBuiltInner(name, false);
-					});
-					onChange(name);
-				})();
-			}, 300),
-		);
+		// 定时器同时标记本次构建的所有权；新保存、禁用、删除或退出会撤销它。
+		const current = () => this.rebuildTimers.get(name) === timer;
+		const timer = setTimeout(async () => {
+			try {
+				await this.scanAll();
+				if (!current()) return;
+				await this.enqueueDirectoryWork(async () => {
+					if (current() && this.canUseState(name)) await this.ensureBuiltInner(name, false);
+				});
+				if (current()) onChange(name);
+			} catch (error) {
+				log.error("插件自动重建失败", error);
+			} finally {
+				if (current()) this.rebuildTimers.delete(name);
+			}
+		}, 300);
+		this.rebuildTimers.set(name, timer);
 	}
 
 	/** 关闭 watcher 并清防抖定时器（app will-quit 时调用） */
 	disposeWatcher(): void {
 		for (const timer of this.rebuildTimers.values()) clearTimeout(timer);
 		this.rebuildTimers.clear();
-		for (const w of this.watchers) w.close();
-		this.watchers = [];
+		clearTimeout(this.watcherRetry);
+		this.watcherRetry = undefined;
+		const current = this.watcher;
+		this.watcher = undefined;
+		current?.close();
 		for (const reader of this.feedReaders) reader.cancel();
 		this.pluginFeeds.dispose();
 	}
@@ -502,6 +525,10 @@ export class UiPluginManager {
 					? { ...command, kind: "set-builtin-enabled" }
 					: command,
 			);
+			if (command.kind === "set-plugin-enabled" && !command.enabled) {
+				clearTimeout(this.rebuildTimers.get(command.name));
+				this.rebuildTimers.delete(command.name);
+			}
 			await this.scanAllInner();
 		});
 	}

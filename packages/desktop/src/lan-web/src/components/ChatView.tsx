@@ -99,7 +99,8 @@ function Conversation({
 
 	// 历史会话：无 transcript 种子时按需拉取（GET /api/sessions/:id/transcript）
 	useEffect(() => {
-		if (seeded && !transcript) void loadTranscript(sessionId);
+		if (seeded && !transcript && useLanStore.getState().historyStatus[sessionId] !== "missing")
+			void loadTranscript(sessionId);
 	}, [seeded, transcript, sessionId, loadTranscript]);
 
 	if (!transcript) {
@@ -126,6 +127,14 @@ function Conversation({
 
 	return (
 		<div className="lan-chat">
+			{historyStatus === "unavailable" && (
+				<div className="mobile-error" role="status">
+					{t("chat.unavailable")}{" "}
+					<button type="button" onClick={() => void loadTranscript(sessionId)}>
+						{t("chat.retry")}
+					</button>
+				</div>
+			)}
 			<ChatProgress sessionId={sessionId} todos={transcript.todos} active={transcript.agentActive} />
 			<div
 				className="chat-scroll"

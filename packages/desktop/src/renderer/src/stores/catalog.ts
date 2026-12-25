@@ -37,6 +37,7 @@ interface CatalogStore {
 	setExtensionsTab: (tab: CatalogStore["extensionsTab"]) => void;
 	selectedProjectPath: string | null;
 	setSelectedProjectPath: (path: string | null) => void;
+	checkProjectTrust: (path: string, signal: AbortSignal) => Promise<void>;
 	inventory: PackageInventory | null;
 	inventoryLoading: boolean;
 	inventoryError: string | null;
@@ -68,6 +69,7 @@ function message(error: unknown): string {
 function createCatalogStore(environment: EnvironmentRef) {
 	return create<CatalogStore>((set, get) => {
 		let inventorySeq = 0;
+		let projectRevision = 0;
 		let builtinsSeq = 0;
 		let updatesRequest: { names: string[]; promise: Promise<void> } | undefined;
 		const readConnection = () =>
@@ -235,6 +237,7 @@ function createCatalogStore(environment: EnvironmentRef) {
 			builtinsError: null,
 			setSelectedProjectPath: (path) => {
 				if (path === get().selectedProjectPath) return;
+				projectRevision++;
 				set({ selectedProjectPath: path, inventory: null, inventoryError: null });
 				void get()
 					.refreshInventory()
@@ -242,6 +245,24 @@ function createCatalogStore(environment: EnvironmentRef) {
 						if (get().selectedProjectPath === path && get().extensionsTab === "loaded")
 							void get().checkUpdates();
 					});
+			},
+			checkProjectTrust: async (path, signal) => {
+				const context = captureContext();
+				const revision = projectRevision;
+				if (context.projectPath !== path || signal.aborted) return;
+				try {
+					const trusted = await getExecutionApi(environment).ensureProjectTrust({ cwd: path });
+					if (
+						trusted &&
+						!signal.aborted &&
+						revision === projectRevision &&
+						get().selectedProjectPath === path &&
+						context.isConnected()
+					)
+						await get().refreshInventory();
+				} catch {
+					// Keep the inventory read error visible; refusing trust never repairs it.
+				}
 			},
 			refreshInventory: async () => {
 				const seq = ++inventorySeq;

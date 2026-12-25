@@ -19,6 +19,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const host = vi.hoisted(() => ({
 	root: "",
+	watch: vi.fn(),
 	open: vi.fn(),
 	confirm: vi.fn(),
 	trash: vi.fn(),
@@ -26,6 +27,10 @@ const host = vi.hoisted(() => ({
 	send: vi.fn(),
 	sendToWindow: vi.fn(),
 	handlers: {} as Record<string, (args: unknown, event?: IpcMainInvokeEvent) => Promise<unknown>>,
+}));
+vi.mock("node:fs", async (original) => ({
+	...(await original<typeof import("node:fs")>()),
+	watch: host.watch,
 }));
 vi.mock("electron", () => ({
 	app: { getPath: () => host.root, getLocale: () => "en" },
@@ -72,6 +77,7 @@ function choose(path: string) {
 
 beforeEach(async () => {
 	vi.resetAllMocks();
+	host.watch.mockImplementation((await vi.importActual<typeof import("node:fs")>("node:fs")).watch);
 	trustPrompt.mockResolvedValue(true);
 	await mkdir(fixtures, { recursive: true });
 	host.root = await mkdtemp(join(fixtures, "desktop-"));
@@ -101,6 +107,60 @@ beforeEach(async () => {
 	registerUiPluginManagementIpc(manager, trust);
 });
 
+it("recovers the single source watcher and discards stale notifications", async () => {
+	vi.useFakeTimers();
+	try {
+		const listeners: Array<(event: string, path: string) => void> = [];
+		const watchers: Array<EventEmitter & { close: ReturnType<typeof vi.fn> }> = [];
+		host.watch
+			.mockImplementationOnce(() => {
+				throw new Error("startup");
+			})
+			.mockImplementation((_root, _options, listener) => {
+				const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+				watchers.push(watcher);
+				listeners.push(listener);
+				return watcher;
+			});
+		const notify = vi.fn();
+		manager.startWatcher(notify);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(watchers).toHaveLength(1);
+		watchers[0]?.emit("error", new Error("lost"));
+		watchers[0]?.emit("close");
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(watchers).toHaveLength(2);
+		watchers[1]?.emit("close");
+		await vi.advanceTimersByTimeAsync(4000);
+		manager.startWatcher(notify);
+		expect(watchers).toHaveLength(3);
+		const scan = vi.spyOn(manager, "scanAll").mockRejectedValueOnce(new Error("scan")).mockResolvedValue([]);
+		listeners[0]?.("change", "stale/src/index.ts");
+		const change = () => listeners[2]?.("change", "demo/src/index.ts");
+		change();
+		await vi.advanceTimersByTimeAsync(310);
+		expect(notify).not.toHaveBeenCalled();
+		change();
+		change();
+		await vi.advanceTimersByTimeAsync(310);
+		expect(notify).toHaveBeenCalledExactlyOnceWith("demo");
+		let finish!: () => void;
+		scan.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = () => resolve([]);
+			}),
+		);
+		change();
+		await vi.advanceTimersByTimeAsync(310);
+		manager.disposeWatcher();
+		finish();
+		await vi.advanceTimersByTimeAsync(10000);
+		expect(notify).toHaveBeenCalledOnce();
+		expect(watchers[2]?.close).toHaveBeenCalledOnce();
+	} finally {
+		vi.useRealTimers();
+	}
+});
 afterEach(async () => {
 	window.emit("closed");
 	manager.disposeWatcher();

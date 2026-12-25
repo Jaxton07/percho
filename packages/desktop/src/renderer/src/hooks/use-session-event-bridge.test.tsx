@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChannelNavigation } from "../stores/channel-navigation";
+import { useScheduledTasksStore } from "../stores/scheduled-tasks";
 import { useSessionsStore } from "../stores/sessions";
 import { useTranscriptStore } from "../stores/transcript";
 import { useSessionEventBridge } from "./use-session-event-bridge";
@@ -65,12 +66,24 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	await act(async () => root.unmount());
+	useScheduledTasksStore.setState({ destination: null });
 	useChannelNavigation.getState().showConversation();
 	vi.unstubAllGlobals();
 });
 
 it("频道显示时相同后台会话完成仍标记未查看", () => {
 	useChannelNavigation.getState().openChannel(target);
+	start();
+	end();
+	expect(unseen()).toBe(true);
+});
+
+it.each([
+	{ page: "plans" },
+	{ page: "history", planId: "plan" },
+	{ page: "chat", from: { page: "plans" }, sessionId: "s2", preparingRunId: "run" },
+] as const)("任务页面遮挡聊天时保留完成提醒 $page", (destination) => {
+	useScheduledTasksStore.setState({ destination });
 	start();
 	end();
 	expect(unseen()).toBe(true);

@@ -148,11 +148,9 @@ export interface ChannelDef<
 
 /** 已知 channel 字面量的 args/ret 构造器（第二段显式泛型） */
 export type ChannelCtor<C extends string, S extends ChannelScope = "environment"> = <A, R>(
-	...rules: S extends "desktop"
-		? [fields?: ArgumentRules<A>]
-		: undefined extends A
-			? []
-			: [fields: ArgumentRules<A> | InputRule<A>]
+	...rules: undefined extends A
+		? []
+		: [fields: ArgumentRules<A> | (S extends "desktop" ? "domain" : InputRule<A>)]
 ) => ChannelDef<C, A, R, S>;
 
 export function ch<const C extends string, const S extends ChannelScope = "environment">(
@@ -160,11 +158,13 @@ export function ch<const C extends string, const S extends ChannelScope = "envir
 	scope: S = "environment" as S,
 	operation: "read" | "mutation" = "mutation",
 ): ChannelCtor<C, S> {
-	const ctor = (fields?: Record<string, InputRule<unknown>> | InputRule<unknown>) => ({
+	// 无参数必须传 undefined；复杂桌面载荷需显式交给领域入口解析。
+	const ctor = (fields?: Record<string, InputRule<unknown>> | InputRule<unknown> | "domain") => ({
 		channel,
 		scope,
 		operation,
 		validate: (value: unknown) => {
+			if (fields === "domain") return;
 			if (typeof fields?.validate === "function") fields.validate(value);
 			else validateArguments(fields as Record<string, InputRule<unknown>> | undefined, value);
 		},
@@ -782,9 +782,12 @@ export const LAN_CHANNELS = {
 	/** 读取局域网观察服务状态（URL/二维码只在启用并监听后提供） */
 	lanGetStatus: ch("lan:getStatus", "desktop")<void, LanStatus>(),
 	/** 启用或停止局域网只读观察服务；启用时轮换访问 token */
-	lanSetEnabled: ch("lan:setEnabled", "desktop")<{ enabled: boolean }, LanStatus>(),
+	lanSetEnabled: ch("lan:setEnabled", "desktop")<{ enabled: boolean }, LanStatus>({ enabled: input.boolean }),
 	/** 远程控制二级开关（独立于观察开关；未开观察时允许配置但不生效） */
-	lanSetRemoteControl: ch("lan:setRemoteControl", "desktop")<{ enabled: boolean }, LanStatus>(),
+	lanSetRemoteControl: ch(
+		"lan:setRemoteControl",
+		"desktop",
+	)<{ enabled: boolean }, LanStatus>({ enabled: input.boolean }),
 } as const;
 
 /** 扩展对话框域：renderer 应答（请求/结算/通知为 main→renderer 单向事件，在 index.ts 转发） */
@@ -1027,17 +1030,22 @@ export const SETTINGS_CHANNELS = {
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
 	getMemoryModel: ch("memory:model", "desktop", "read")<void, import("./session").SessionModelRef>(),
-	previewMemory: ch("memory:preview", "desktop", "read")<
-		{ range: import("./memory").MemoryRange },
-		import("./memory").MemoryPreview
-	>(),
-	memorySource: ch("memory:source", "desktop", "read")<{ id: string }, string | null>(),
-	memoryLog: ch("memory:log", "desktop", "read")<{ id: string }, import("./memory").MemoryLogEntry[]>(),
+	previewMemory: ch(
+		"memory:preview",
+		"desktop",
+		"read",
+	)<{ range: import("./memory").MemoryRange }, import("./memory").MemoryPreview>("domain"),
+	memorySource: ch("memory:source", "desktop", "read")<{ id: string }, string | null>({ id: input.text }),
+	memoryLog: ch(
+		"memory:log",
+		"desktop",
+		"read",
+	)<{ id: string }, import("./memory").MemoryLogEntry[]>({ id: input.text }),
 	getMemory: ch("memory:get", "desktop", "read")<void, import("./memory").MemorySnapshot>(),
-	memoryCommand: ch("memory:command", "desktop")<
-		{ command: import("./memory").MemoryCommand },
-		import("./memory").MemorySnapshot
-	>(),
+	memoryCommand: ch(
+		"memory:command",
+		"desktop",
+	)<{ command: import("./memory").MemoryCommand }, import("./memory").MemorySnapshot>("domain"),
 	/** Resolve only after the verified loopback callback listeners are ready. */
 	startLoginCallback: ch(
 		"loginCallback:start",
@@ -1059,17 +1067,26 @@ export const APP_CHANNELS = {
 	>(),
 	beginSessionSwitchProbe: ch("app:beginSessionSwitchProbe", "desktop", "mutation")<void, void>(),
 	finishSessionSwitchProbe: ch("app:finishSessionSwitchProbe", "desktop", "read")<void, SessionSwitchProbe>(),
-	setTaskNotificationNavigationReady: ch("notifications:navigationReady", "desktop")<
-		{ ready: boolean },
-		void
-	>(),
-	setNotificationLanguage: ch("notifications:language", "desktop")<{ language: "zh" | "en" }, void>(),
+	setTaskNotificationNavigationReady: ch(
+		"notifications:navigationReady",
+		"desktop",
+	)<{ ready: boolean }, void>({ ready: input.boolean }),
+	setNotificationLanguage: ch(
+		"notifications:language",
+		"desktop",
+	)<{ language: "zh" | "en" }, void>({ language: input.oneOf("zh", "en") }),
 	testTaskNotification: ch("notifications:test", "desktop")<
 		void,
 		import("./task-notifications").NotificationSendResult
 	>(),
-	showComposerEditMenu: ch("composer:editMenu", "desktop")<{ token: string; x: number; y: number }, void>(),
-	cancelComposerEditMenu: ch("composer:cancelEditMenu", "desktop")<{ token: string }, void>(),
+	showComposerEditMenu: ch(
+		"composer:editMenu",
+		"desktop",
+	)<{ token: string; x: number; y: number }, void>({ token: input.text, x: input.number, y: input.number }),
+	cancelComposerEditMenu: ch(
+		"composer:cancelEditMenu",
+		"desktop",
+	)<{ token: string }, void>({ token: input.text }),
 	listProjectDirectories: ch(
 		"project:listDirectories",
 		"environment",
@@ -1083,7 +1100,13 @@ export const APP_CHANNELS = {
 		"read",
 	)<{ path: string }, string>({ path: input.text }),
 	/** 弹保存对话框并写文件；用户取消返回 null，成功返回写入路径 */
-	saveFileDialog: ch("file:saveDialog", "desktop")<{ defaultName: string; content: string }, string | null>(),
+	saveFileDialog: ch(
+		"file:saveDialog",
+		"desktop",
+	)<{ defaultName: string; content: string }, string | null>({
+		defaultName: input.text,
+		content: input.text,
+	}),
 	/** 目录选择对话框（取消返回 null） */
 	pickDirectory: ch("project:pickDirectory", "desktop")<void, string | null>(),
 	getGitBranch: ch(
@@ -1103,16 +1126,22 @@ export const APP_CHANNELS = {
 		"mutation",
 	)<{ cwd: string; branch: string }, string>({ cwd: input.id, branch: input.text }),
 
-	prepareMedia: ch("app:prepareMedia", "desktop")<
+	prepareMedia: ch(
+		"app:prepareMedia",
+		"desktop",
+	)<
 		{ sessionId: string; target: string; asset?: string; choose?: boolean },
 		import("./chat-media").MediaTicket | { problem: import("./chat-media").MediaProblem } | null
-	>(),
-	mediaAction: ch("app:mediaAction", "desktop")<
+	>("domain"),
+	mediaAction: ch(
+		"app:mediaAction",
+		"desktop",
+	)<
 		{ url: string; action: "release" | "save" | "reveal" | "open" },
 		import("./chat-media").MediaTicket | null
-	>(),
+	>("domain"),
 	/** 用系统浏览器打开链接（仅 http(s)，防 file:// 协议滥用） */
-	openExternal: ch("app:openExternal", "desktop")<{ url: string }, void>(),
+	openExternal: ch("app:openExternal", "desktop")<{ url: string }, void>({ url: input.text }),
 	/** 解析文件路径为绝对路径（相对/`~`/`file://`/带 `:行:列` 锚点均可；不存在抛错） */
 	resolvePath: ch(
 		"app:resolvePath",
@@ -1120,19 +1149,25 @@ export const APP_CHANNELS = {
 		"read",
 	)<{ target: string; cwd: string | null }, string>({ target: input.text, cwd: input.nullable(input.id) }),
 	/** 用系统默认应用打开文件（路径解析同上；打开失败把系统报错抛给渲染端） */
-	openPath: ch("app:openPath", "desktop")<{ target: string; cwd: string | null }, void>(),
+	openPath: ch(
+		"app:openPath",
+		"desktop",
+	)<{ target: string; cwd: string | null }, void>({ target: input.text, cwd: input.nullable(input.text) }),
 	/** 在系统文件管理器中显示该文件（macOS = 访达；路径解析同上） */
-	revealPath: ch("app:revealPath", "desktop")<{ target: string; cwd: string | null }, void>(),
+	revealPath: ch(
+		"app:revealPath",
+		"desktop",
+	)<{ target: string; cwd: string | null }, void>({ target: input.text, cwd: input.nullable(input.text) }),
 	/** 应用信息（版本/运行时版本/仓库地址，设置关于页用） */
 	getAppInfo: ch("app:getInfo", "desktop")<void, AppInfo>(),
 	/** 本机日常聊天工作台目录（懒创建）；独立远端宿主返回 null，不创建目录。 */
 	getDailyDir: ch("app:getDailyDir", "environment", "read")<void, string | null>(),
 	/** 读取持久化 UI 状态（上次使用的模型/思考级别/主题/背景；无数据返回 null） */
 	loadEnvironmentUiState: ch("environmentUi:load", "desktop")<void, EnvironmentUiState | null>(),
-	saveEnvironmentUiState: ch("environmentUi:save", "desktop")<{ state: EnvironmentUiState }, void>(),
+	saveEnvironmentUiState: ch("environmentUi:save", "desktop")<{ state: EnvironmentUiState }, void>("domain"),
 	loadUiState: ch("uiState:load", "desktop")<void, UiState | null>(),
 	/** 持久化 UI 状态（主进程合并写入 userData/ui-state.json，传补丁即可） */
-	saveUiState: ch("uiState:save", "desktop")<{ state: Partial<UiState> }, void>(),
+	saveUiState: ch("uiState:save", "desktop")<{ state: Partial<UiState> }, void>("domain"),
 	/** 弹图选框选背景图并拷贝进 userData/backgrounds/；取消返回 null */
 	pickBackgroundImage: ch("background:pick", "desktop")<void, string | null>(),
 	/** 检查更新（纯检查：发现新版只提示不下载） */
@@ -1163,7 +1198,7 @@ export const APP_CHANNELS = {
 
 /** UI 插件域：配置读写 / 列表 / 构建 / 代码读取 / 目录打开（参数校验在 handler 内） */
 export const UI_PLUGINS_CHANNELS = {
-	uiPluginsPet: ch("uiPlugins:pet", "desktop")<DesktopPetCommand, string | null>(),
+	uiPluginsPet: ch("uiPlugins:pet", "desktop")<DesktopPetCommand, string | null>("domain"),
 	/** 读 UI 插件启用信任表和槽位指派 */
 	uiPluginsGetConfig: ch("uiPlugins:getConfig", "desktop")<void, UiPluginsConfig>(),
 	/** 列 UI 插件（含 enabled/trusted/buildError/invalidReason） */
@@ -1171,42 +1206,48 @@ export const UI_PLUGINS_CHANNELS = {
 	/** 由工作台选择并注册本地插件副本；取消返回 null。 */
 	uiPluginsRegister: ch("uiPlugins:register", "desktop")<void, string | null>(),
 	/** 经工作台原生确认后将非内置插件副本移至废纸篓；取消返回 false。 */
-	uiPluginsRemove: ch("uiPlugins:remove", "desktop")<{ name: string }, boolean>(),
+	uiPluginsRemove: ch("uiPlugins:remove", "desktop")<{ name: string }, boolean>({ name: input.text }),
 	/** 读插件构建产物（name 必须是扫描到的合法插件名，禁路径） */
-	uiPluginsReadCode: ch("uiPlugins:readCode", "desktop")<
-		{ name: string },
-		{ manifest: UiPluginManifest; code: string } | { error: string }
-	>(),
+	uiPluginsReadCode: ch(
+		"uiPlugins:readCode",
+		"desktop",
+	)<{ name: string }, { manifest: UiPluginManifest; code: string } | { error: string }>({ name: input.text }),
 	/** 启用/停用单个插件（启用=信任，同步落盘） */
-	uiPluginsSetPluginEnabled: ch("uiPlugins:setPluginEnabled", "desktop")<
-		{ name: string; enabled: boolean },
-		void
-	>(),
+	uiPluginsSetPluginEnabled: ch(
+		"uiPlugins:setPluginEnabled",
+		"desktop",
+	)<{ name: string; enabled: boolean }, void>("domain"),
 	/** 槽位指派（pluginName=null 取消指派） */
-	uiPluginsAssignSlot: ch("uiPlugins:assignSlot", "desktop")<
-		{ slot: string; pluginName: string | null },
-		void
-	>(),
+	uiPluginsAssignSlot: ch(
+		"uiPlugins:assignSlot",
+		"desktop",
+	)<{ slot: string; pluginName: string | null }, void>("domain"),
 	/** 重新构建插件（构建失败返回错误信息，旧产物保留） */
-	uiPluginsRebuild: ch("uiPlugins:rebuild", "desktop")<
-		{ name: string },
-		{ ok: true } | { ok: false; error: string }
-	>(),
+	uiPluginsRebuild: ch(
+		"uiPlugins:rebuild",
+		"desktop",
+	)<{ name: string }, { ok: true } | { ok: false; error: string }>({ name: input.text }),
 	/** 打开插件目录（不传 name 开根目录；shell.openPath） */
-	uiPluginsOpenDir: ch("uiPlugins:openDir", "desktop")<{ name?: string }, void>(),
-	uiPluginsOpenFeedDir: ch("uiPlugins:openFeedDir", "desktop")<{ name: string }, boolean>(),
-	uiPluginsWatchFeed: ch("uiPlugins:watchFeed", "desktop")<
-		{ name: string; feed: string; subscriptionId: string },
-		void
-	>(),
-	uiPluginsUnwatchFeed: ch("uiPlugins:unwatchFeed", "desktop")<{ subscriptionId: string }, void>(),
+	uiPluginsOpenDir: ch("uiPlugins:openDir", "desktop")<{ name?: string }, void>("domain"),
+	uiPluginsOpenFeedDir: ch(
+		"uiPlugins:openFeedDir",
+		"desktop",
+	)<{ name: string }, boolean>({ name: input.text }),
+	uiPluginsWatchFeed: ch(
+		"uiPlugins:watchFeed",
+		"desktop",
+	)<{ name: string; feed: string; subscriptionId: string }, void>("domain"),
+	uiPluginsUnwatchFeed: ch("uiPlugins:unwatchFeed", "desktop")<{ subscriptionId: string }, void>("domain"),
 	/** 读指定插件最新已接收的整份状态；未启用、未信任时读空。 */
-	uiPluginsReadState: ch("uiPlugins:readState", "desktop")<{ name: string }, Record<string, unknown>>(),
+	uiPluginsReadState: ch(
+		"uiPlugins:readState",
+		"desktop",
+	)<{ name: string }, Record<string, unknown>>({ name: input.text }),
 	/** 批量提交小状态修改；成功表示主进程已接收，磁盘写入另行合批。 */
-	uiPluginsWriteState: ch("uiPlugins:writeState", "desktop")<
-		{ name: string; changes: UiPluginStateChange[] },
-		{ ok: true } | { ok: false; error: string }
-	>(),
+	uiPluginsWriteState: ch(
+		"uiPlugins:writeState",
+		"desktop",
+	)<{ name: string; changes: UiPluginStateChange[] }, { ok: true } | { ok: false; error: string }>("domain"),
 } as const;
 
 /** Each control action is bound to the observed desktop epoch, slot and saved target. */
@@ -1226,7 +1267,10 @@ export const REMOTE_CHANNELS = {
 		connectionId: input.nullable(input.id),
 	}),
 	remoteListSshAliases: ch("remote:listSshAliases", "desktop")<void, SshAliasDiscovery>(),
-	remoteAuthGuide: ch("remote:authGuide", "desktop")<{ environment: EnvironmentRef }, RemoteAuthGuide>(),
+	remoteAuthGuide: ch(
+		"remote:authGuide",
+		"desktop",
+	)<{ environment: EnvironmentRef }, RemoteAuthGuide>("domain"),
 	remoteGetCatalog: ch("remote:catalog", "desktop")<void, RemoteCatalogSnapshot>(),
 	remoteSetStartupAutoConnect: ch(
 		"remote:setStartupAutoConnect",
@@ -1265,8 +1309,14 @@ export const REMOTE_CHANNELS = {
 		...remoteRecordRules,
 		recordRevision: input.nonNegativeInt,
 	}),
-	remoteCheckOperation: ch("remote:checkOperation", "desktop")<{ operationId: string }, MutationReceipt>(),
-	remoteDismissOperation: ch("remote:dismissOperation", "desktop")<{ operationId: string }, void>(),
+	remoteCheckOperation: ch(
+		"remote:checkOperation",
+		"desktop",
+	)<{ operationId: string }, MutationReceipt>({ operationId: input.id }),
+	remoteDismissOperation: ch(
+		"remote:dismissOperation",
+		"desktop",
+	)<{ operationId: string }, void>({ operationId: input.id }),
 	remoteGetStatus: ch("remote:status", "desktop")<void, RemoteConnectionStatus>(),
 	remotePrepareInstall: ch(
 		"remote:prepareInstall",

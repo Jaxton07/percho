@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
+import type { resizeImage } from "@earendil-works/pi-coding-agent";
 import { type MediaChunk, type MediaInfo, type MediaRequest, mediaType } from "@percho/shared";
 import { resolvePathTarget } from "../path-target";
-import type { ResizeMediaImage } from "../pi-backend";
+export type ResizeMediaImage = typeof resizeImage;
 
 function matches(mime: string, bytes: Buffer) {
 	const text = bytes.toString("latin1");

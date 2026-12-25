@@ -1,9 +1,31 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const fake = vi.hoisted(() => ({ dir: "", packaged: true, channel: "stable" as "stable" | "beta" | "dev" }));
+const fake = vi.hoisted(() => ({
+	dir: "",
+	packaged: true,
+	channel: "stable" as "stable" | "beta" | "dev",
+	failWrite: false,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const fs = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...fs,
+		rename: (source: string, target: string) => {
+			if (fake.failWrite && target === join(fake.dir, "usage-stats.json")) {
+				return Promise.reject(new Error("simulated atomic write failure"));
+			}
+			return fs.rename(source, target);
+		},
+	};
+});
+// Exercise the real store without loading the unrelated SDK through the backend barrel.
+vi.mock("@percho/backend", async () => ({
+	JsonStore: (await import("../../../backend/src/json-store")).JsonStore,
+	createLogger: () => ({ debug: vi.fn() }),
+}));
 vi.mock("electron", () => ({
 	app: {
 		get isPackaged() {
@@ -19,7 +41,10 @@ vi.mock("./app-identity", () => ({
 	},
 }));
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../.local/tmp/usage-stats-test");
+const root = resolve(
+	dirname(fileURLToPath(import.meta.url)),
+	"../../../../.local/tmp/general-optimization/delivery/usage-stats-test",
+);
 const fetchMock = vi.fn();
 const MINUTE = 60_000;
 const HOURS_6 = 6 * 60 * MINUTE;
@@ -30,6 +55,7 @@ beforeEach(() => {
 	fake.dir = mkdtempSync(join(root, "case-"));
 	fake.packaged = true;
 	fake.channel = "stable";
+	fake.failWrite = false;
 	vi.stubEnv("PERCHO_AGENT_DIR", "");
 	vi.stubEnv("DO_NOT_TRACK", "");
 	fetchMock.mockReset();
@@ -134,6 +160,49 @@ it("开关缺省打开；关闭后不发送，重新打开沿用原标识", asyn
 	await repeat();
 	expect(fetchMock).toHaveBeenCalledTimes(2);
 	expect(sentBodies()[1].id).toBe(id);
+});
+
+it.each(["{", "null", '{"enabled":"false"}'])("偏好损坏 (%s) 时不重写、不发送，修好后恢复", async (raw) => {
+	writeFileSync(statePath(), raw);
+	const { first, repeat } = await start();
+	await first();
+	expect(fetchMock).not.toHaveBeenCalled();
+	expect(readFileSync(statePath(), "utf8")).toBe(raw);
+	writeFileSync(statePath(), "{}");
+	await repeat();
+	expect(fetchMock).toHaveBeenCalledOnce();
+	expect(state().lastSentDay).toBe("2026-12-06");
+});
+
+it("偏好读取出错不发送，恢复后再发", async () => {
+	mkdirSync(statePath());
+	const { first, repeat } = await start();
+	await first();
+	expect(fetchMock).not.toHaveBeenCalled();
+	rmSync(statePath(), { recursive: true });
+	await repeat();
+	expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it("安装标识写入失败不发；成功日期写入失败不推进，下轮沿用同一标识", async () => {
+	const { first, repeat } = await start();
+	fake.failWrite = true;
+	await first();
+	expect(fetchMock).not.toHaveBeenCalled();
+	expect(state()).toEqual({});
+	fake.failWrite = false;
+	fetchMock.mockImplementationOnce(async () => {
+		fake.failWrite = true;
+		return new Response(null, { status: 204 });
+	});
+	await repeat();
+	expect(fetchMock).toHaveBeenCalledOnce();
+	expect(state().lastSentDay).toBeUndefined();
+	fake.failWrite = false;
+	await repeat();
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	expect(sentBodies()[1].id).toBe(sentBodies()[0].id);
+	expect(state().lastSentDay).toBe("2026-12-06");
 });
 
 it("请求失败或服务端报错时不记录日期、不抛出，下次检查重试", async () => {

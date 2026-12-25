@@ -1373,7 +1373,7 @@ describe("incident: events after GC close and immediate selection", () => {
 		expect(await unloading).toEqual({ closed: false });
 		expect(piMock.openSession).toHaveBeenCalledWith({ filePath: `/tmp/${id}.jsonl` });
 		// Same optimistic UI entry as sending a prompt; backend was recreated so its sequence starts again.
-		useTranscriptStore.getState().markAgentActive(id, true);
+		useTranscriptStore.getState().reserveSend(id);
 		let received = 0;
 		for (let sequence = 1; sequence <= 5570; sequence++) {
 			const event = {

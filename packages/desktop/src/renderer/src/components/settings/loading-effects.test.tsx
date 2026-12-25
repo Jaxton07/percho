@@ -1,3 +1,4 @@
+import type { LanStatus } from "@percho/shared";
 import React, { type EffectCallback } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -11,7 +12,7 @@ const harness = vi.hoisted(() => ({
 		loading: false,
 		refreshing: false,
 		error: null,
-		lanStatus: null as null | { enabled: boolean; urls: string[] },
+		lanStatus: null as LanStatus | null,
 		lanSaving: false,
 		refreshProvidersFromNetwork: vi.fn().mockResolvedValue(undefined),
 		refreshLanStatus: vi.fn().mockResolvedValue(undefined),
@@ -94,7 +95,7 @@ describe("V03 panel effect callback ownership", () => {
 		expect(harness.state.refreshProvidersFromNetwork).not.toHaveBeenCalled();
 		expect(harness.state.refreshLanStatus).not.toHaveBeenCalled();
 	});
-	it("LAN has no initial load callback; enabled-only polling retains 5s and cleanup", () => {
+	it("LAN has no initial load callback; startup and running polls stop on cleanup", () => {
 		LanObserverPanel();
 		expect(harness.effects).toHaveLength(1);
 		harness.effects[0]?.callback();
@@ -102,7 +103,16 @@ describe("V03 panel effect callback ownership", () => {
 		expect(harness.state.refreshLanStatus).not.toHaveBeenCalled();
 		expect(harness.state.refreshProvidersFromNetwork).not.toHaveBeenCalled();
 		harness.effects = [];
-		harness.state.lanStatus = { enabled: true, urls: [] };
+		harness.state.lanStatus = {
+			enabled: true,
+			requestedEnabled: true,
+			phase: "running",
+			port: 7331,
+			urls: [],
+			qrDataUrl: null,
+			clients: 0,
+			remoteControl: false,
+		};
 		LanObserverPanel();
 		const cleanup = harness.effects[0]?.callback();
 		vi.advanceTimersByTime(5000);
@@ -111,5 +121,19 @@ describe("V03 panel effect callback ownership", () => {
 		cleanup();
 		vi.advanceTimersByTime(10000);
 		expect(harness.state.refreshLanStatus).toHaveBeenCalledTimes(1);
+		harness.effects = [];
+		harness.state.lanStatus = { ...harness.state.lanStatus, enabled: false, phase: "starting", port: null };
+		LanObserverPanel();
+		const stopStartupPoll = harness.effects[0]?.callback();
+		vi.advanceTimersByTime(500);
+		expect(harness.state.refreshLanStatus).toHaveBeenCalledTimes(2);
+		if (typeof stopStartupPoll !== "function") throw Error("Expected startup polling cleanup");
+		stopStartupPoll();
+		harness.effects = [];
+		harness.state.lanStatus = { ...harness.state.lanStatus, phase: "failed" };
+		LanObserverPanel();
+		harness.effects[0]?.callback();
+		vi.advanceTimersByTime(5000);
+		expect(harness.state.refreshLanStatus).toHaveBeenCalledTimes(2);
 	});
 });

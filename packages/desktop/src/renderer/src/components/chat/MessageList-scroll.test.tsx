@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { ScheduleRun } from "@percho/shared";
+import { emptyTranscript, reduceEvent, type ScheduleRun } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,8 +21,6 @@ vi.mock("@percho/shared", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@percho/shared")>();
 	return {
 		...actual,
-		buildChatRows: ({ messages }: any) =>
-			messages.map((message: any) => ({ kind: "message", key: message.id, message })),
 		deriveTurnChanges: () => [],
 		deriveTurnTimings: () => [],
 		isAgentWorking: () => false,
@@ -80,7 +78,7 @@ vi.mock("../ui/DeferredDetails", async () => {
 vi.mock("./MessageItem", () => ({
 	MessageItem: ({ message }: any) => {
 		fixture.renderRow();
-		return <div data-target={message.id}>{message.id}</div>;
+		return <div data-target={message.id}>{message.text || message.id}</div>;
 	},
 }));
 vi.mock("./MessageRail", () => ({
@@ -95,8 +93,8 @@ vi.mock("./MessageRail", () => ({
 		</>
 	),
 }));
-vi.mock("./message-rail", () => ({
-	railNodes: () => (fixture.rail ? [{ index: 0 }, { index: 1 }] : []),
+vi.mock("./message-rail", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./message-rail")>()),
 	turnsInView: () => (fixture.rail ? { from: 1, to: 1 } : null),
 }));
 vi.mock("./virtual-window", async (importOriginal) => ({
@@ -117,7 +115,14 @@ import { notifyConversationSend, sessionReadingPositions } from "../../stores/se
 import { MessageList } from "./MessageList";
 import { RowPositions } from "./row-positions";
 
-const message = (id: string, entryId = id) => ({ id, entryId, kind: "user" });
+const message = (id: string, entryId = id) => ({
+	id,
+	entryId,
+	kind: "user" as const,
+	text: id,
+	images: [],
+	timestamp: 1,
+});
 const transcript = () => ({
 	messages: [message("present")],
 	history: { generation: 1, hasOlder: true },
@@ -136,14 +141,21 @@ let rowPositions: Record<string, number>;
 let observers: TestResizeObserver[];
 
 class TestResizeObserver {
+	readonly targets = new Set<Element>();
 	constructor(private callback: ResizeObserverCallback) {
 		observers.push(this);
 	}
-	observe() {}
-	unobserve() {}
-	disconnect() {}
-	trigger() {
-		this.callback([], this as unknown as ResizeObserver);
+	observe(target: Element) {
+		this.targets.add(target);
+	}
+	unobserve(target: Element) {
+		this.targets.delete(target);
+	}
+	disconnect() {
+		this.targets.clear();
+	}
+	trigger(entries: ResizeObserverEntry[] = []) {
+		this.callback(entries, this as unknown as ResizeObserver);
 	}
 }
 
@@ -254,6 +266,58 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+it("keeps the streaming row mounted and reuses positions until history or row structure changes", async () => {
+	const sync = vi.spyOn(RowPositions.prototype, "sync");
+	const measure = vi.spyOn(RowPositions.prototype, "setHeight");
+	const history = fixture.transcripts.A.history;
+	const messages = [...Array.from({ length: 100 }, (_, i) => message(`previous-${i}`)), message("present")];
+	const delta = (text: string) => {
+		fixture.transcripts.A = reduceEvent(fixture.transcripts.A, {
+			type: "message_update",
+			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text },
+		} as Parameters<typeof reduceEvent>[1]);
+	};
+	fixture.transcripts.A = reduceEvent({ ...emptyTranscript(), history, messages }, {
+		type: "turn_start",
+	} as Parameters<typeof reduceEvent>[1]);
+	delta("A first reply");
+	await render();
+	await drainFrames();
+	const key = fixture.transcripts.A.streaming.id;
+	const row = () => host.querySelector<HTMLElement>(`[data-target="${key}"]`);
+	const first = row();
+	if (!first) throw new Error("Missing live row");
+	expect(first.textContent).toBe("A first reply");
+	const rowObserver = observers.find((observer) => observer.targets.has(first));
+	if (!rowObserver) throw new Error("Missing live-row observer");
+	sync.mockClear();
+	delta(" and more detail");
+	await render();
+	await drainFrames();
+	expect(row()).toBe(first);
+	expect(row()?.textContent).toBe("A first reply and more detail");
+	expect(sync).not.toHaveBeenCalled();
+	expect(rowObserver.targets.has(first)).toBe(true);
+	first.style.marginTop = "0px";
+	first.style.marginBottom = "0px";
+	await act(async () =>
+		rowObserver.trigger([
+			{
+				target: first,
+				contentRect: first.getBoundingClientRect(),
+				borderBoxSize: [],
+				contentBoxSize: [],
+				devicePixelContentBoxSize: [],
+			},
+		]),
+	);
+	expect(measure).toHaveBeenCalledWith(key, 40);
+	prepend();
+	await render();
+	expect(sync).toHaveBeenCalledTimes(1);
+	expect(row()).toBe(first);
+});
+
 it("does not display internal channel wake pause notes or clear the underlying pause", async () => {
 	const pause = { reason: "stopped", message: "internal pause detail", timestamp: 1 };
 	fixture.transcripts.A = { ...fixture.transcripts.A, channelWakePause: pause };
@@ -350,7 +414,11 @@ describe("MessageList scroll regressions", () => {
 		fixture.rail = true;
 		fixture.transcripts.A = {
 			...fixture.transcripts.A,
-			messages: [message("previous"), message("current"), { ...message("reply"), kind: "assistant" }],
+			messages: [
+				message("previous"),
+				message("current"),
+				{ ...message("reply"), kind: "assistant", thinking: "", tools: [] },
+			],
 		};
 		scrollTop = 1000;
 		await render();
@@ -515,7 +583,13 @@ it("uses a nearby row during a paging failure without replacing the original boo
 
 it("finds and restores a live reply reprojected in an older turn after reconnect", async () => {
 	const sent = { ...message("live-user"), entryId: undefined, timestamp: 42 };
-	const reply = { id: "live-reply", kind: "assistant", text: "A long in-progress reply." };
+	const reply = {
+		id: "live-reply",
+		kind: "assistant",
+		text: "A long in-progress reply.",
+		thinking: "",
+		tools: [],
+	};
 	rowPositions["live-user"] = 50;
 	fixture.transcripts.A.messages = [sent, reply];
 	await render();

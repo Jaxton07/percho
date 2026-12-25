@@ -1,13 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import {
-	defineTool,
-	type InlineExtension,
-	parseSessionEntries,
-	type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import { defineTool, type InlineExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type MemoryTask, type SessionMeta, SUBAGENT_REPORT_CUSTOM_TYPE } from "@percho/shared";
 import { Type } from "typebox";
+import { readSessionBranchFromContent } from "../session/messages";
 import type { MemoryHost, MemoryState } from "./contracts";
 
 export function redact(text: string) {
@@ -35,14 +31,12 @@ export async function history(host: MemoryHost, meta: SessionMeta) {
 	const file = meta.sessionFile;
 	if (!file || meta.readOnly || meta.archivedAt) throw new Error("Source unavailable");
 	await host.accessible(file, meta.sessionId);
-	const entries = parseSessionEntries(await readFile(file, "utf8"));
-	const header = entries[0];
-	if (header?.type !== "session" || header.id !== meta.sessionId) throw new Error("Source identity changed");
+	const branch = readSessionBranchFromContent(await readFile(file, "utf8"), meta.sessionId);
 	const edits = new Map(
-		entries.flatMap((e) => (e.type === "context_edit" ? [[e.targetId, e.replacement] as const] : [])),
+		branch.flatMap((e) => (e.type === "context_edit" ? [[e.targetId, e.replacement] as const] : [])),
 	);
 	const messages = [];
-	for (const entry of entries) {
+	for (const entry of branch) {
 		const msg =
 			entry.type === "message"
 				? entry.message
@@ -54,7 +48,7 @@ export async function history(host: MemoryHost, meta: SessionMeta) {
 							timestamp: Date.parse(entry.timestamp),
 						}
 					: undefined;
-		if (!msg || entry.type === "session") continue;
+		if (!msg) continue;
 		if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "toolResult") continue;
 		const replacement = edits.get(entry.id);
 		if (replacement === null) continue;
@@ -86,6 +80,12 @@ interface Page {
 	messages: Message[];
 	allowed: Set<string>;
 }
+
+// Approval is tied to the previewed source; the digest alone is shared by copies in forks.
+const approvalKey = (meta: SessionMeta, key: string) => `${meta.sessionId}:${key}`;
+export const approvalKeys = (pages: Page[]) =>
+	pages.flatMap(({ meta, allowed }) => [...allowed].map((key) => approvalKey(meta, key)));
+
 export async function candidates(
 	host: MemoryHost,
 	state: MemoryState,
@@ -106,7 +106,8 @@ export async function candidates(
 				(from !== undefined
 					? m.at >= from
 					: state.periods.some((w) => m.at >= w.from && (w.to === undefined || m.at < w.to))) &&
-				(!scope || scope.has(m.key)),
+				// Older persisted jobs stored bare digests. They still require live branch membership.
+				(!scope || scope.has(approvalKey(meta, m.key)) || scope.has(m.key)),
 		);
 		const messages = eligible.filter((m) => {
 			if (m.tool || known.has(m.key)) return false;
@@ -157,18 +158,23 @@ export function evidenceTools(
 			parameters: Type.Object({ offset: page }),
 			async execute(_id, { offset = 0 }) {
 				const local = (m?: Message) => m && sourceTime(m.at).localTime;
-				const sessions = pages.slice(offset, offset + 20).map((source) => {
-					const { meta, messages } = source;
-					return {
-						sessionId: meta.sessionId,
-						cwd: meta.cwd,
-						first: local(messages[0]),
-						last: local(messages.at(-1)),
-						count: messages.length,
-						remaining: remaining(source),
-						overview: messages[0]?.text.slice(0, 100),
-					};
-				});
+				const sessions = await Promise.all(
+					pages.slice(offset, offset + 20).map(async (source) => {
+						const { meta } = source;
+						const current = await history(host, meta).catch(() => []);
+						const available = new Set(current.map((m) => m.key));
+						const messages = source.messages.filter((m) => available.has(m.key));
+						return {
+							sessionId: meta.sessionId,
+							cwd: meta.cwd,
+							first: local(messages[0]),
+							last: local(messages.at(-1)),
+							count: messages.length,
+							remaining: remaining(source),
+							overview: messages[0]?.text.slice(0, 100),
+						};
+					}),
+				);
 				return result({
 					sessions,
 					batchRemaining: total - confirmed.size,
@@ -225,17 +231,11 @@ export function evidenceTools(
 					const anchor = params.entryId ?? task.source?.entryId;
 					const i = current.findIndex((m) => m.id === anchor);
 					if (i < 0) throw new Error("Source unavailable");
-					const ancestors = new Set<string>();
-					const entries = parseSessionEntries(await readFile(meta.sessionFile, "utf8"));
-					let cursor: string | null | undefined = anchor;
-					const parents = new Map(
-						entries.flatMap((e) => (e.type === "session" ? [] : [[e.id, e.parentId] as const])),
-					);
-					while (cursor && !ancestors.has(cursor)) {
-						ancestors.add(cursor);
-						cursor = parents.get(cursor);
-					}
-					items = current.filter((m) => ancestors.has(m.id) && (!m.tool || params.tools)).slice(-8);
+					// Earlier visible entries on this same branch are ancestors of the anchor.
+					items = current
+						.slice(0, i + 1)
+						.filter((m) => !m.tool || params.tools)
+						.slice(-8);
 				} else if (params.tools) {
 					items = current.filter(
 						(m) => m.tool && m.at <= (task.to ?? task.createdAt) && m.at >= (source.messages[0]?.at ?? 0),

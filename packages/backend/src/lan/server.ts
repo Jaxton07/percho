@@ -16,14 +16,9 @@ import {
 	type LanStatus,
 	type LanTranscriptHistory,
 	type LanTranscriptProjection,
-	type LoadedSessionSummary,
 	matchLanImageRoute,
 	type PermissionRequest,
 	type ReferenceImage,
-	type SessionCatalogPage,
-	type SessionCatalogQuery,
-	type SessionCatalogReference,
-	type SessionCatalogVerification,
 	type SessionEvent,
 	type SessionGoal,
 	type SessionMessage,
@@ -34,6 +29,7 @@ import type { LanConfigService } from "./config";
 import { type LanImageBytes, LanImages } from "./images";
 import {
 	isLocalNavigationSession,
+	type LanNavigationBackend,
 	LanNavigationDirectory,
 	type LocalLanNavigationSource,
 	matchNavigationRoute,
@@ -152,11 +148,8 @@ function readJsonBody(
 /** LAN server 所需的 PiBackend 只读/订阅面；方便无 SDK 的单测替身。 */
 type LanLiveGoal = { goal: SessionGoal | null; canControl: boolean };
 
-export interface LanObserverBackend {
+export interface LanObserverBackend extends LanNavigationBackend {
 	readonly lanSubagentSource?: LanSubagentBackendSource;
-	querySessionCatalog(query: SessionCatalogQuery): Promise<SessionCatalogPage>;
-	verifySessionCatalog(references: SessionCatalogReference[]): Promise<SessionCatalogVerification[]>;
-	getLoadedSessions(): LoadedSessionSummary[];
 	getSessionMessages(sessionId: string): Promise<SessionMessage[]>;
 	/** 历史会话只读透视（未打开的会话纯解析文件）；不存在返回 null。 */
 	peekSessionMessages(sessionId: string): Promise<SessionMessage[] | null>;
@@ -171,15 +164,12 @@ export interface LanObserverBackend {
 	setLanSessionGoal?(meta: SessionMeta, body: LanGoalBody, assertAdmission: () => void): Promise<void>;
 	getTodos(sessionId: string): Promise<LanSessionView["todos"]>;
 	getStats(sessionId: string): Promise<NonNullable<LanSessionView["stats"]>>;
-	listActiveSessionRuntime(): Array<{ sessionId: string; streaming: boolean; compacting: boolean }>;
 	onEvent(handler: (sessionId: string, event: SessionEvent) => void): () => void;
 	onLanGoalSourceChanged?(handler: (change: LanGoalSourceChange) => void): () => void;
 	onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
 	onPermissionResolved(
 		handler: (result: { sessionId: string; requestId: string; answered: boolean }) => void,
 	): () => void;
-	/** 未决权限请求快照（含 requestId，M2 远程应答定位用）。 */
-	getPendingPermissionRequests(): PermissionRequest[];
 	/** M2 写端点前置检查（registry 直查，无磁盘 IO）。 */
 	checkSessionWritable(sessionId: string): "ok" | "not_found" | "read_only";
 	prompt(sessionId: string, text: string): Promise<void>;
@@ -232,6 +222,10 @@ export interface LanObserverServerOptions {
 export class LanObserverServer {
 	private server: Server | null = null;
 	private port: number | null = null;
+	private run: AbortController | null = null;
+	private starting: Promise<void> | null = null;
+	private closing: Promise<void> = Promise.resolve();
+	private phase: LanStatus["phase"] = "stopped";
 	private readonly projections = new Map<string, SessionProjection>();
 	private readonly dirty = new Set<string>();
 	/** 首个事件到达而尚未完成快照种子的会话，逐会话有界缓存。 */
@@ -258,7 +252,7 @@ export class LanObserverServer {
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
 	private reconcileTimer: ReturnType<typeof setInterval> | null = null;
 	private readonly auditLog: LanAuditLog | null;
-	private readonly navigationDirectory?: LanNavigationDirectory;
+	private navigationDirectory?: LanNavigationDirectory;
 	private readonly subagentHttp?: LanSubagentHttp;
 
 	constructor(
@@ -272,31 +266,57 @@ export class LanObserverServer {
 				backend.lanSubagentSource,
 				async (id) => (await backend.verifySessionCatalog([{ sessionId: id }]))[0],
 			);
-		if (options.navigation)
-			this.navigationDirectory = new LanNavigationDirectory(backend, options.navigation);
 	}
 
-	async start(): Promise<void> {
-		if (this.server) return;
-		const config = await this.config.load();
-		if (!config.token) throw new Error("LAN observer token is not configured");
-
-		const server = createServer((req, res) => {
-			void this.handleRequest(req, res).catch((error: unknown) => {
-				if (res.destroyed) return;
-				if (res.headersSent) res.destroy();
-				else this.sendJson(res, error instanceof URIError ? 400 : 503, { error: "request unavailable" });
+	start(): Promise<void> {
+		if (this.run) return this.starting ?? Promise.resolve();
+		const run = new AbortController();
+		this.run = run;
+		this.phase = "starting";
+		this.starting = new Promise<void>((resolve, reject) => {
+			// Stopping need not wait for a backend read that cannot be cancelled.
+			run.signal.addEventListener(
+				"abort",
+				() => {
+					if (this.phase === "stopped") resolve();
+				},
+				{ once: true },
+			);
+			void this.startRun(run.signal).then(resolve, async (error: unknown) => {
+				if (run.signal.aborted) return;
+				this.phase = "failed";
+				await this.releaseRun();
+				reject(error);
 			});
 		});
-		const port = await listenWithRetry(server, config.port);
-		this.server = server;
-		this.port = port;
-		await this.reconcile();
-		this.unsubscribers = [
-			this.backend.onEvent((sessionId, event) => this.handleEvent(sessionId, event)),
-			this.backend.onPermissionRequest((req) => this.handlePermissionRequest(req)),
-			this.backend.onPermissionResolved((result) => this.handlePermissionResolved(result)),
+		return this.starting;
+	}
+
+	private async startRun(signal: AbortSignal): Promise<void> {
+		await this.closing;
+		if (signal.aborted) return;
+		const config = await this.config.load();
+		if (signal.aborted) return;
+		if (!config.token) throw new Error("LAN observer token is not configured");
+		// Subscribe before taking the initial baseline, while the workbench is already usable.
+		this.unsubscribers.push(
+			this.backend.onEvent((sessionId, event) => {
+				if (!signal.aborted) this.handleEvent(sessionId, event);
+			}),
+		);
+		this.unsubscribers.push(
+			this.backend.onPermissionRequest((req) => {
+				if (!signal.aborted) this.handlePermissionRequest(req);
+			}),
+		);
+		this.unsubscribers.push(
+			this.backend.onPermissionResolved((result) => {
+				if (!signal.aborted) this.handlePermissionResolved(result);
+			}),
+		);
+		this.unsubscribers.push(
 			this.config.onChanged(({ current, previous }) => {
+				if (signal.aborted) return;
 				if (current.token !== previous.token) {
 					this.tokenVersion++;
 					this.images.clearCache();
@@ -315,11 +335,27 @@ export class LanObserverServer {
 					for (const id of this.projections.keys()) this.dirty.add(id);
 				}
 			}),
-		];
-		const stopGoalSource = this.backend.onLanGoalSourceChanged?.((event) =>
-			this.handleGoalSourceChange(event),
 		);
+		const stopGoalSource = this.backend.onLanGoalSourceChanged?.((event) => {
+			if (!signal.aborted) this.handleGoalSourceChange(event);
+		});
 		if (stopGoalSource) this.unsubscribers.push(stopGoalSource);
+		await this.reconcile(signal);
+		if (signal.aborted) return;
+
+		if (this.options.navigation)
+			this.navigationDirectory = new LanNavigationDirectory(this.backend, this.options.navigation);
+		const server = createServer((req, res) => {
+			if (signal.aborted || this.phase !== "running") return res.destroy();
+			void this.handleRequest(req, res, signal).catch((error: unknown) => {
+				if (res.destroyed) return;
+				if (res.headersSent) res.destroy();
+				else this.sendJson(res, error instanceof URIError ? 400 : 503, { error: "request unavailable" });
+			});
+		});
+		this.server = server;
+		const port = await listenWithRetry(server, config.port, signal);
+		if (signal.aborted) return;
 		this.dirtyTimer = setInterval(() => this.flushDirty(), DIRTY_FLUSH_MS);
 		// 心跳必须是命名事件帧（注释帧 `: ping` 不触发 EventSource 任何 JS 事件），
 		// 客户端 watchdog 靠它判活：静默半开连接（移动端切网后常见）能在 PING_MS*2.5 内主动重连
@@ -327,10 +363,31 @@ export class LanObserverServer {
 			() => this.broadcast({ event: "ping", data: { serverTime: Date.now() } }),
 			this.options.pingMs ?? PING_MS,
 		);
-		this.reconcileTimer = setInterval(() => void this.reconcile(), RECONCILE_MS);
+		let reconciling = false;
+		this.reconcileTimer = setInterval(() => {
+			if (reconciling) return;
+			reconciling = true;
+			void this.reconcile(signal)
+				.catch(() => {
+					/* Keep serving the prior baseline and retry at the next interval. */
+				})
+				.finally(() => {
+					reconciling = false;
+				});
+		}, RECONCILE_MS);
+		this.port = port;
+		this.phase = "running";
 	}
 
-	async stop(): Promise<void> {
+	stop(): Promise<void> {
+		this.phase = "stopped";
+		return this.releaseRun();
+	}
+
+	private releaseRun(): Promise<void> {
+		this.run?.abort();
+		this.run = null;
+		this.starting = null;
 		for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
 		if (this.dirtyTimer) clearInterval(this.dirtyTimer);
 		if (this.pingTimer) clearInterval(this.pingTimer);
@@ -354,15 +411,22 @@ export class LanObserverServer {
 		this.seedInFlight.clear();
 		this.unseedableSessions.clear();
 		this.list = [];
-		this.navigationDirectory?.clear();
+		this.nextCursor = undefined;
+		this.listComplete = false;
+		this.navigationDirectory = undefined;
 		this.images.clearCache();
-		server?.closeAllConnections?.();
-		if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+		if (server) {
+			this.closing = new Promise<void>((resolve) => server.close(() => resolve()));
+			server.closeAllConnections?.();
+		}
+		return this.closing;
 	}
 
 	status(): LanStatus {
 		return {
-			enabled: this.server !== null,
+			enabled: this.phase === "running",
+			requestedEnabled: this.config.cached()?.enabled ?? false,
+			phase: this.phase,
 			port: this.port,
 			urls: [],
 			qrDataUrl: null,
@@ -371,7 +435,7 @@ export class LanObserverServer {
 		};
 	}
 
-	private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+	private async handleRequest(req: IncomingMessage, res: ServerResponse, signal: AbortSignal): Promise<void> {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		const path = url.pathname;
 		if (req.method === "GET" && path === "/") {
@@ -412,9 +476,14 @@ export class LanObserverServer {
 		if (!(await this.authorized(token))) {
 			return this.sendJson(res, 401, { error: "invalid token" });
 		}
+		if (signal.aborted) return;
 		if (subagentRoute) {
 			if (!this.subagentHttp) return this.sendJson(res, 404, { error: "not found" });
-			return this.subagentHttp.respond(subagentRoute, res, () => this.authorized(token));
+			return this.subagentHttp.respond(
+				subagentRoute,
+				res,
+				async () => !signal.aborted && (await this.authorized(token)) && !signal.aborted,
+			);
 		}
 		if (navigationRoute) {
 			if (!this.navigationDirectory) return this.sendJson(res, 503, { error: "catalog unavailable" });
@@ -447,7 +516,8 @@ export class LanObserverServer {
 				: this.sendJson(res, 404, { error: "unknown submission" });
 		}
 		if (path === "/api/snapshot") {
-			await this.pruneProjections();
+			await this.pruneProjections(signal);
+			if (signal.aborted) return;
 			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 			// 先冲刷待合并 delta 再记录序号：客户端丢弃 seq ≤ snapshotSeq 的 event 帧（效果已含在快照内）。
 			// seq 边界与消息收集须对事件投递原子（getSessionMessages 全链路同步，仅微任务让出，事件在
@@ -478,7 +548,8 @@ export class LanObserverServer {
 			return;
 		}
 		if (path === "/api/stream") {
-			await this.pruneProjections();
+			await this.pruneProjections(signal);
+			if (signal.aborted) return;
 			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 			this.openStream(req, res);
 			return;
@@ -497,7 +568,9 @@ export class LanObserverServer {
 				this.backend.peekLanSessionHistory
 					? await this.backend.peekLanSessionHistory(meta)
 					: { messages: await this.backend.peekSessionMessages(transcriptId), goal: null };
+			if (signal.aborted) return;
 			const current = await this.lookupSession(transcriptId);
+			if (signal.aborted) return;
 			if (this.config.cached()?.token !== token) return this.sendJson(res, 401, { error: "invalid token" });
 			if (current.status === "missing") return this.sendJson(res, 404, { error: "session not found" });
 			if (!history?.messages || current.status === "unavailable")
@@ -1038,21 +1111,25 @@ export class LanObserverServer {
 		this.dirty.add(result.sessionId);
 	}
 
-	private async reconcile(): Promise<void> {
+	private async reconcile(signal: AbortSignal): Promise<void> {
 		const page = await this.backend.querySessionCatalog({ archived: false, sort: "modified", limit: 100 });
-		const sessions = page.sessions;
-		this.nextCursor = page.nextCursor;
-		this.listComplete = page.complete;
+		if (signal.aborted) return;
+		const activeIds = new Set(this.backend.getLoadedSessions().map((session) => session.meta.sessionId));
 		// 下一个对账周期允许未知 session 再试一次（例如刚创建、尚未落盘的主会话）。
 		this.unseedableSessions.clear();
-		const nextList = sessions.map(toBrief);
-		const listChanged = JSON.stringify(nextList) !== JSON.stringify(this.list);
-		this.list = nextList;
-		const activeIds = new Set(this.backend.getLoadedSessions().map((session) => session.meta.sessionId));
 		for (const id of this.projections.keys()) if (!activeIds.has(id)) this.projections.delete(id);
 		for (const id of this.awaitingFirstPersist.keys())
 			if (!activeIds.has(id)) this.awaitingFirstPersist.delete(id);
 		await Promise.all([...activeIds].map((sessionId) => this.seedSession(sessionId)));
+		if (signal.aborted) return;
+		const nextList = page.sessions.map(toBrief);
+		const listChanged =
+			this.nextCursor !== page.nextCursor ||
+			this.listComplete !== page.complete ||
+			JSON.stringify(nextList) !== JSON.stringify(this.list);
+		this.nextCursor = page.nextCursor;
+		this.listComplete = page.complete;
+		this.list = nextList;
 		if (listChanged) this.broadcast(this.listFrame());
 	}
 
@@ -1075,12 +1152,16 @@ export class LanObserverServer {
 		if (this.projections.has(sessionId) || this.unseedableSessions.has(sessionId)) return Promise.resolve();
 		const existing = this.seedInFlight.get(sessionId);
 		if (existing) return existing;
-		const seed = this.seedSessionImpl(sessionId).finally(() => this.seedInFlight.delete(sessionId));
+		const signal = this.run?.signal;
+		if (!signal) return Promise.resolve();
+		const seed = this.seedSessionImpl(sessionId, signal).finally(() => {
+			if (this.seedInFlight.get(sessionId) === seed) this.seedInFlight.delete(sessionId);
+		});
 		this.seedInFlight.set(sessionId, seed);
 		return seed;
 	}
 
-	private async pruneProjections(): Promise<void> {
+	private async pruneProjections(signal: AbortSignal): Promise<void> {
 		const loaded = new Map(this.backend.getLoadedSessions().map(({ meta }) => [meta.sessionId, meta]));
 		await Promise.all(
 			[...this.projections.keys()].map(async (id) => {
@@ -1090,6 +1171,7 @@ export class LanObserverServer {
 					return;
 				}
 				const found = await this.lookupSession(id, loaded.get(id));
+				if (signal.aborted) return;
 				if (found.status === "missing") {
 					this.projections.delete(id);
 					return;
@@ -1125,11 +1207,13 @@ export class LanObserverServer {
 		sessionId: string,
 		loaded = this.backend.getLoadedSessions().find(({ meta }) => meta.sessionId === sessionId)?.meta,
 	): Promise<{ status: "present"; meta: SessionMeta } | { status: "missing" | "unavailable" }> {
+		const signal = this.run?.signal;
 		try {
 			// An exact host-owned source can be verified before the by-ID index has caught up.
 			const [result] = await this.backend.verifySessionCatalog([
 				{ sessionId, ...(loaded?.sessionFile ? { sessionFile: loaded.sessionFile } : {}) },
 			]);
+			if (signal?.aborted) return { status: "unavailable" };
 			if (result?.status === "present" || result?.status === "archived") {
 				this.awaitingFirstPersist.delete(sessionId);
 				return result.status === "present" && result.meta
@@ -1156,9 +1240,10 @@ export class LanObserverServer {
 		return found.status === "present" ? found.meta : undefined;
 	}
 
-	private async seedSessionImpl(sessionId: string): Promise<void> {
+	private async seedSessionImpl(sessionId: string, signal: AbortSignal): Promise<void> {
 		if (this.projections.has(sessionId)) return;
 		const first = await this.verifyPresent(sessionId);
+		if (signal.aborted) return;
 		if (
 			!first ||
 			first.readOnly ||
@@ -1174,9 +1259,10 @@ export class LanObserverServer {
 			this.backend.getStats(sessionId).catch(() => null),
 			this.backend.getSessionMessages(sessionId).catch(() => []),
 		]);
+		if (signal.aborted) return;
 		const meta = await this.verifyPresent(sessionId);
+		if (signal.aborted) return;
 		if (
-			!this.server ||
 			!meta ||
 			meta.readOnly ||
 			meta.sessionFile !== first.sessionFile ||
@@ -1319,22 +1405,34 @@ function mergeDelta(target: SessionEvent, next: SessionEvent): void {
 	}
 }
 
-async function listenWithRetry(server: Server, initialPort: number): Promise<number> {
+async function listenWithRetry(server: Server, initialPort: number, signal: AbortSignal): Promise<number> {
 	let port = initialPort;
 	for (let attempt = 0; attempt < 20; attempt++, port++) {
+		signal.throwIfAborted();
 		try {
 			await new Promise<void>((resolve, reject) => {
-				const onError = (error: NodeJS.ErrnoException) => {
+				const cleanup = () => {
 					server.off("listening", onListening);
+					server.off("error", onError);
+					signal.removeEventListener("abort", onAbort);
+				};
+				const onError = (error: unknown) => {
+					cleanup();
 					reject(error);
 				};
 				const onListening = () => {
-					server.off("error", onError);
+					cleanup();
 					resolve();
 				};
+				const onAbort = () => onError(signal.reason);
 				server.once("error", onError);
 				server.once("listening", onListening);
-				server.listen(port, "0.0.0.0");
+				signal.addEventListener("abort", onAbort, { once: true });
+				try {
+					server.listen(port, "0.0.0.0");
+				} catch (error) {
+					onError(error);
+				}
 			});
 			const address = server.address();
 			return typeof address === "object" && address ? address.port : port;

@@ -122,6 +122,14 @@ it("uses the same theme-aware monochrome colors for every worker and status", ()
 	}
 });
 
+it("keeps redundant avatars decorative, and exposes an image name when supplied", () => {
+	render("done");
+	expect(node.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+	act(() => root.render(<SubagentAvatar identity="A1" status="done" label="Completed helper" />));
+	expect(node.querySelector('svg[role="img"]')?.getAttribute("aria-label")).toBe("Completed helper");
+	expect(node.querySelector("svg")?.hasAttribute("aria-hidden")).toBe(false);
+});
+
 it("uses the same monochrome avatar at a smaller size for the panel header", () => {
 	render("done");
 	expect(node.querySelector("svg")?.getAttribute("width")).toBe("18");

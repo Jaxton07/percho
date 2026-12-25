@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
 import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } from "electron";
+// Dev/build generate the single-file LAN shell before bundling the main process.
+import lanWebHtml from "../lan-web/dist/lan-web/index.html?raw";
 import { releaseChannel } from "./app-identity";
 import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
@@ -129,9 +131,10 @@ app.whenReady().then(async () => {
 			.catch((error) => log.error("Memory unavailable", error));
 		attachRendererWatchdog(backend);
 
-		lanObserver = await initLanObserver(
+		lanObserver = initLanObserver(
 			backend,
 			join(app.getPath("userData"), "lan-observer.json"),
+			lanWebHtml,
 			join(app.getPath("userData"), "lan-audit.jsonl"),
 		);
 		uiPluginsManager = new UiPluginManager(app.commandLine.hasSwitch("disable-ui-plugins"));
@@ -151,6 +154,7 @@ app.whenReady().then(async () => {
 		startUsageStats();
 		storage.launchWorkbench();
 		windowLifecycle.start();
+		void lanObserver.restore().catch((error) => log.error("LAN observer recovery failed", error));
 
 		app.on("activate", () => {
 			if (windowLifecycle.isQuitting || windowLifecycle.showMainWindow()) return;

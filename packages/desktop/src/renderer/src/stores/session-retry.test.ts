@@ -343,7 +343,7 @@ describe("failed turn retry", () => {
 		const pending = retryFailedTurn("s", "failure");
 		useTranscriptStore.getState().resetSession("s");
 		seed();
-		useTranscriptStore.getState().markAgentActive("s", true);
+		useTranscriptStore.getState().applyEvent("s", { type: "agent_start" });
 		reject(new Error("old instance"));
 		await pending;
 		expect(useTranscriptStore.getState().bySession.s?.agentActive).toBe(true);

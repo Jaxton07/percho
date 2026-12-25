@@ -1,5 +1,6 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { type ScheduleRun, type SessionEvent, scheduleIssue } from "@percho/shared";
-import type { AgentSession, AssistantMessage } from "../pi-backend";
 import { scheduledRunId } from "./admission";
 
 type Result = Pick<ScheduleRun, "status" | "summary">;

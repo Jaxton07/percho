@@ -860,6 +860,25 @@ it("shows installed inventory without a session and opens a dismissible detail d
 	expect(document.activeElement).toBe(card);
 });
 
+it("drops a local detail and pending confirmation when switching environment at the same project selection", async () => {
+	const remote = { kind: "ssh", connectionId: "other", environmentId: "other" } as const;
+	const show = (environment: React.ContextType<typeof EnvironmentContext>) =>
+		act(async () =>
+			root.render(
+				<EnvironmentContext.Provider value={environment}>
+					<ExtensionsPanel />
+				</EnvironmentContext.Provider>,
+			),
+		);
+	await show({ kind: "local" });
+	const card = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("demo"));
+	if (!card) throw new Error("missing local package");
+	await act(() => card.click());
+	expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+	await show(remote);
+	expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+	expect(api.removePackage).not.toHaveBeenCalled();
+});
 it("traps focus in the detail dialog and closes it when the project changes", async () => {
 	await act(async () => root.render(<ExtensionsPanel />));
 	const card = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("demo"));

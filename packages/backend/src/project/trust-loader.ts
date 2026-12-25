@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type {
 	InlineExtension,
+	LoadSkillsResult,
 	McpRuntimeSnapshot,
 	ProjectTrustStore,
 	ResourceLoader,
@@ -10,7 +11,6 @@ import { agentDocsPrompt, SCHEDULE_SKILL } from "../agent-docs";
 import { createLogger } from "../log";
 import { MEDIA_PRESENTATION_PROMPT } from "../media-prompt";
 import type { PermissionConfirm, PermissionModeRef } from "../permissions/extension";
-import type { LoadSkillsResult } from "../pi-backend";
 import { bindComposerInputBridge, createComposerInputBridge } from "../session/composer-input";
 import { builtinExtensions } from "./builtin-extensions";
 import { SessionSkills, SkillManagement } from "./skill-management";

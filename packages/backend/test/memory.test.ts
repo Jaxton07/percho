@@ -14,7 +14,8 @@ import { SUBAGENT_REPORT_CUSTOM_TYPE } from "@percho/shared";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { PiBackend } from "../src/pi-backend";
-import { scheduleInstance } from "./helpers/schedule-instance";
+import { resolveRecallEntryId } from "../src/session/messages";
+import { recordInstance } from "./helpers/record-instance";
 
 const fake = vi.hoisted(() => ({ stream: vi.fn(), fetch: vi.fn() }));
 vi.mock("../src/tools/webfetch", async (importOriginal) => {
@@ -61,7 +62,7 @@ let dir: string, cwd: string, backend: PiBackend;
 vi.setConfig({ testTimeout: 20000 });
 const prior = process.env.PI_CODING_AGENT_DIR;
 beforeEach(async () => {
-	dir = scheduleInstance();
+	dir = recordInstance();
 	cwd = join(dir, "project");
 	mkdirSync(cwd);
 	const agent = join(dir, "agent");
@@ -652,6 +653,60 @@ test("keeper compacts mid-task at the main guard threshold and restores its late
 	expect(restored).toContain("核验未完成会话");
 });
 
+test("recalling a persisted turn invalidates its preview and excludes the old reply after restart", async () => {
+	const { directory } = await command("enable");
+	const send = await chat();
+	await send("keep before recall");
+	await send("withdraw this request");
+	const [source] = await backend.listAllSessions();
+	if (!source.sessionFile) throw new Error("Missing source");
+	const persisted = SessionManager.open(source.sessionFile);
+	const withdrawn = resolveRecallEntryId(persisted, { text: "withdraw this request" });
+	const replyId = persisted
+		.getBranch()
+		.findLast((e) => e.type === "message" && e.message.role === "assistant")?.id;
+	expect(replyId).toBeDefined();
+	const preview = await backend.previewMemory("all");
+	writeFileSync(join(directory, "existing.md"), "already organized");
+	await backend.recallMessage(source.sessionId, { entryId: withdrawn });
+	await backend.closeSession(source.sessionId);
+	const outcomes: unknown[] = [];
+	fake.stream.mockImplementation((_model, ctx: Context) => {
+		const last = ctx.messages.at(-1);
+		const read = (id: string, args = {}) =>
+			reply([
+				{ type: "toolCall", name: "session_read", id, arguments: { sessionId: source.sessionId, ...args } },
+			]);
+		if (last?.role !== "toolResult") return read("obsolete-user", { entryId: withdrawn });
+		if (last.toolCallId === "obsolete-user") {
+			outcomes.push(last.isError);
+			return read("obsolete-reply", { entryId: replyId });
+		}
+		if (last.toolCallId === "obsolete-reply") {
+			outcomes.push(last.isError);
+			return read("review-current");
+		}
+		if (last.toolCallId === "review-current") {
+			if (last.isError) return reply();
+			outcomes.push(JSON.parse(last.content[0].text).messages.map((m: { text: string }) => m.text));
+			return read("confirm-current", { confirm: "read", outcome: "Reviewed remaining turn" });
+		}
+		return reply();
+	});
+	await backend.memoryCommand({ action: "backfill", preview });
+	await vi.waitFor(
+		async () =>
+			expect((await backend.getMemory()).tasks[0]).toMatchObject({ status: "done", total: 2, completed: 2 }),
+		{ timeout: 5000 },
+	);
+	expect(outcomes).toEqual([true, true, ["keep before recall", "CI failed"]]);
+	await backend.shutdown();
+	backend = new PiBackend({ projectTrust: false });
+	await backend.startMemory();
+	expect((await backend.previewMemory("all")).count).toBe(0);
+	expect(readFileSync(join(directory, "existing.md"), "utf8")).toBe("already organized");
+});
+
 test("a batch outcome covers only the reviewed page, including assistant replies", async () => {
 	await command("enable");
 	const send = await chat();
@@ -812,17 +867,56 @@ test("a chat from a disabled interval is excluded from daily review but eligible
 	for (const range of [7, 30, "all"] as const) expect((await backend.previewMemory(range)).count).toBe(1);
 });
 
+test.each([100, 0, -100])(
+	"closing memory survives restart when the clock changes by %i ms",
+	async (delta) => {
+		const base = Date.now();
+		let now = base;
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+		const statePath = join(getAgentDir(), "memory-state", "tasks.json");
+		const periods = () => JSON.parse(readFileSync(statePath, "utf8")).periods;
+		try {
+			await command("enable");
+			now = base + delta;
+			await command("disable");
+			const closed = { from: base, to: base + Math.max(0, delta) };
+			expect(periods()).toEqual([closed]);
+			await backend.shutdown();
+			backend = new PiBackend({ projectTrust: false });
+			await backend.startMemory();
+			expect((await backend.getMemory()).settings.enabled).toBe(false);
+			now += 10;
+			const send = await chat();
+			await send("outside any consent window");
+			now += 10;
+			await command("enable");
+			expect(periods()).toEqual([closed, { from: Math.max(now, closed.to) }]);
+			await command("consolidate");
+			await vi.waitFor(async () =>
+				expect((await backend.getMemory()).tasks[0]).toMatchObject({ status: "done", total: 0 }),
+			);
+		} finally {
+			clock.mockRestore();
+		}
+	},
+);
+
 test("invalid persisted consent cannot enable memory", async () => {
 	await backend.shutdown();
 	const root = join(getAgentDir(), "memory-state");
 	mkdirSync(root, { recursive: true });
-	writeFileSync(
-		join(root, "tasks.json"),
-		JSON.stringify({ settings: { enabled: "false" }, periods: [], tasks: [], processed: [] }),
-	);
+	const source = JSON.stringify({
+		settings: { enabled: false },
+		periods: [{ from: 100, to: 99 }],
+		tasks: [],
+		processed: [],
+	});
+	const path = join(root, "tasks.json");
+	writeFileSync(path, source);
 	backend = new PiBackend({ projectTrust: false });
 	await expect(backend.startMemory()).rejects.toThrow();
 	expect(existsSync(join(getAgentDir(), "memory"))).toBe(false);
+	expect(readFileSync(path, "utf8")).toBe(source);
 });
 test("backfill can switch to the confirmed current model without expanding its original scope", async () => {
 	const send = await chat();

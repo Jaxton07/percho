@@ -5,8 +5,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useProjectsStore } from "../../stores/projects";
+import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionWorkspaceStore } from "../../stores/session-workspace";
 import { useSessionsStore } from "../../stores/sessions";
+import { useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionTabBar } from "./SessionTabBar";
 
@@ -60,14 +62,33 @@ beforeEach(() => {
 afterEach(async () => {
 	await act(async () => root.unmount());
 	host.remove();
+	useScheduledTasksStore.setState({ destination: null });
+	useTranscriptStore.setState({ bySession: {} });
 	useChannelNavigation.getState().showConversation();
 	vi.unstubAllGlobals();
 });
 const render = async () => act(async () => root.render(<SessionTabBar />));
-const pill = (id: string) => host.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"] button`)!;
+function pill(id: string) {
+	const button = host.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"] button`);
+	if (!button) throw new Error(`Missing tab: ${id}`);
+	return button;
+}
 const remove = async (id: string) =>
-	act(async () => pill(id).querySelector<HTMLElement>('[title="tabbar.removeFromWorkspace"]')!.click());
-
+	act(async () => {
+		const action = pill(id).querySelector<HTMLElement>('[title="tabbar.removeFromWorkspace"]');
+		if (!action) throw new Error(`Missing removal action: ${id}`);
+		action.click();
+	});
+it("计划页不清除完成未读，返回同一聊天才清除", async () => {
+	useScheduledTasksStore.setState({ destination: { page: "plans" } });
+	const store = useTranscriptStore.getState();
+	store.applyEvent("a", { type: "agent_start" });
+	store.applyEvent("a", { type: "agent_end", messages: [], willRetry: false });
+	await render();
+	expect(useTranscriptStore.getState().bySession.a?.unseenCompletion).toBe(true);
+	await act(async () => useScheduledTasksStore.setState({ destination: null }));
+	expect(useTranscriptStore.getState().bySession.a?.unseenCompletion).toBe(false);
+});
 it("频道中后台胶囊不高亮，移除当前项及最后一项不触发接替", async () => {
 	useChannelNavigation.getState().openChannel(target);
 	await render();

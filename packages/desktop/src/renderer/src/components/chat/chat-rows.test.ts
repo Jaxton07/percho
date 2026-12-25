@@ -2,6 +2,7 @@ import {
 	type AgentSessionEvent,
 	buildChatRows,
 	type ChatRow,
+	createChatRowsProjector,
 	emptyTranscript,
 	isAgentWorking,
 	reduceEvent,
@@ -50,6 +51,76 @@ function streaming(overrides: Partial<StreamingState>): StreamingState {
 function kinds(rows: ChatRow[]): string[] {
 	return rows.map((r) => r.kind);
 }
+
+describe("incremental chat projection", () => {
+	it("updates only the visible body and explicitly invalidates the layout on structural changes", () => {
+		const done = assistant("Previously", { thinking: "finished" });
+		const pending: UIMessage = {
+			kind: "user",
+			id: "pending",
+			text: "steer",
+			images: [],
+			timestamp: 5,
+			pending: true,
+			steering: { itemId: "p" },
+		};
+		const question: UIMessage = { kind: "user", id: "first", text: "question", images: [], timestamp: 1 };
+		const messages = [question, done, { ...question, id: "second" }, pending];
+		const original = {
+			messages,
+			agentActive: true,
+			compacting: false,
+			streaming: streaming({ text: " ", textBlockIndex: null }),
+		};
+		const project = createChatRowsProjector("s");
+		const whitespace = project(original, 10);
+		expect(project({ ...original, streaming: { ...original.streaming, text: " \t\n" } }, 10)).toBe(
+			whitespace,
+		);
+		const firstInput = {
+			...original,
+			streaming: { ...original.streaming, text: "First", textBlockIndex: 1 },
+		};
+		const first = project(firstInput, 11);
+		expect(first.layout).not.toBe(whitespace.layout);
+		const nextInput = { ...firstInput, streaming: { ...firstInput.streaming, text: "First para" } };
+		const next = project(nextInput, 12);
+		expect(next.layout).toBe(first.layout);
+		expect(next.body?.index).toBe(first.body?.index);
+		expect(next.body?.row).toEqual(
+			buildChatRows(nextInput, "s", 12).find((row) => row.key === original.streaming.id),
+		);
+		expect(first.body?.row.message.text).toBe("First");
+		expect(next.layout.at(-1)?.key).toBe("pending");
+		const changed = {
+			...nextInput,
+			streaming: { ...nextInput.streaming, tools: [tool("read", "running", 2)] },
+		};
+		const withTool = project(changed, 13);
+		expect(withTool.layout).not.toBe(next.layout);
+		expect(withTool.layout).toEqual(buildChatRows(changed, "s", 13));
+		const before = { ...question, id: "earlier" };
+		const prepended = project({ ...changed, messages: [before, ...messages] }, 14);
+		expect(prepended.layout.map((row) => row.key)).toEqual([
+			"earlier",
+			...withTool.layout.map((row) => row.key),
+		]);
+		const committed = project(
+			{
+				...changed,
+				messages: [...messages, assistant("First para", { id: firstInput.streaming.id })],
+				streaming: null,
+				agentActive: false,
+			},
+			15,
+		);
+		expect(committed.body).toBeUndefined();
+		expect(committed.layout.find((row) => row.key === firstInput.streaming.id)).toMatchObject({
+			streaming: false,
+			showActions: true,
+		});
+	});
+});
 
 describe("buildChatRows", () => {
 	it("ignores whitespace-only history without splitting tools or stealing reply actions", () => {

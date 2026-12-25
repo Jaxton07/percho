@@ -8,6 +8,7 @@ import { CheckIcon, ChevronDownIcon, CloseIcon, SearchIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { filterModelGroups, type ModelGroup } from "./model-filter";
 import { ThinkingSlider } from "./ThinkingSlider";
+import { usePicker } from "./use-menu";
 
 /**
  * 列表限高护栏：弹层高 363px（搜索 33 + 列表 248 + 思考段 64 + 内距），
@@ -30,14 +31,13 @@ export function ModelPicker() {
 	const setCurrentModel = useSessionsStore((s) => s.setCurrentModel);
 	// chip 上的档位后缀 + 底部横条共用同一份状态（clamp 只作用于显示，不回写）
 	const { supported, display } = useThinkingLevelState();
-	const [open, setOpen] = useState(false);
+	const { ref, open, setOpen } = usePicker();
 	/** 搜索词（每次打开重置为空） */
 	const [query, setQuery] = useState("");
 	const [tooltipKey, setTooltipKey] = useState<string | null>(null);
 	const tooltipId = useId();
 	/** 键盘高亮项（null = 落在当前选中模型 / 首项） */
 	const [activeKey, setActiveKey] = useState<string | null>(null);
-	const ref = useRef<HTMLDivElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 
@@ -47,22 +47,6 @@ export function ModelPicker() {
 		setQuery("");
 		setActiveKey(null);
 		setTooltipKey(null);
-	}, [open]);
-
-	useEffect(() => {
-		if (!open) return;
-		const onPointerDown = (e: PointerEvent) => {
-			if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-		};
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setOpen(false);
-		};
-		window.addEventListener("pointerdown", onPointerDown);
-		window.addEventListener("keydown", onKeyDown);
-		return () => {
-			window.removeEventListener("pointerdown", onPointerDown);
-			window.removeEventListener("keydown", onKeyDown);
-		};
 	}, [open]);
 
 	const groups = useMemo<ModelGroup[]>(() => {

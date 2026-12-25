@@ -1,27 +1,58 @@
 import type { SlashCommandInfo } from "@percho/shared";
 import type { Translate } from "../../i18n";
 import type { Messages } from "../../i18n/zh";
+import {
+	CompactIcon,
+	DownloadIcon,
+	FileTextIcon,
+	GearIcon,
+	PencilIcon,
+	PuzzleIcon,
+	SkillIcon,
+	TargetIcon,
+	TerminalIcon,
+} from "../icons";
 
 type BuiltinCommandName = keyof Messages["slash"]["builtin"];
-const BUILTIN_NAMES = new Set<string>([
-	"compact",
-	"name",
-	"export",
-	"settings",
-] satisfies BuiltinCommandName[]);
+const builtinIcons = {
+	compact: CompactIcon,
+	name: PencilIcon,
+	export: DownloadIcon,
+	settings: GearIcon,
+	goal: TargetIcon,
+} satisfies Record<BuiltinCommandName, typeof TerminalIcon>;
+
+function isBuiltinName(name: string): name is BuiltinCommandName {
+	return Object.hasOwn(builtinIcons, name);
+}
+
+export function slashIcon({ source, name }: SlashCommandInfo) {
+	switch (source) {
+		case "skill":
+			return SkillIcon;
+		case "template":
+			return FileTextIcon;
+		case "extension":
+			return PuzzleIcon;
+		case "builtin":
+			return isBuiltinName(name) ? builtinIcons[name] : TerminalIcon;
+	}
+}
+
+export function skillLabel(name: string) {
+	return name.replace(/^skill:/, "");
+}
 
 /** 只投影展示文案，不修改执行用的 name/source；同名扩展、模板、skill 不翻译。 */
 export function slashPresentation(command: SlashCommandInfo, t: Translate) {
-	if (command.source === "builtin" && command.name === "goal") {
-		return { label: command.name, description: t("goal.command"), argumentHint: command.argumentHint };
+	const { name, source } = command;
+	if (source !== "builtin" || !isBuiltinName(name)) {
+		return { label: name, description: command.description, argumentHint: command.argumentHint };
 	}
-	if (command.source !== "builtin" || !BUILTIN_NAMES.has(command.name)) {
-		return { label: command.name, description: command.description, argumentHint: command.argumentHint };
-	}
-	const name = command.name as BuiltinCommandName;
 	return {
 		label: t(`slash.builtin.${name}.label`),
 		description: t(`slash.builtin.${name}.description`),
-		argumentHint: name === "settings" ? undefined : t(`slash.builtin.${name}.argumentHint`),
+		argumentHint:
+			name === "settings" || name === "goal" ? undefined : t(`slash.builtin.${name}.argumentHint`),
 	};
 }

@@ -1,3 +1,4 @@
+import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import {
 	MARKDOWN_IMAGES,
 	type MarkdownImages,
@@ -6,7 +7,6 @@ import {
 	type ReferenceImage,
 } from "@percho/shared";
 import { marked, type Token } from "marked";
-import type { InlineExtension } from "../pi-backend";
 import { mediaBytes } from "./media-file";
 import { DISPLAY_IMAGE_BYTES, type SessionMediaStore } from "./media-store";
 

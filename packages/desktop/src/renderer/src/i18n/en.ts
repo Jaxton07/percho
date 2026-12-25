@@ -927,6 +927,7 @@ export const en: Messages = {
 		noMatch: "No matching commands",
 		argPlaceholder: "Type arguments…",
 		builtin: {
+			goal: { label: "goal", description: "Set or view the session goal" },
 			compact: { label: "compact", description: "Compress session context", argumentHint: "[focus]" },
 			name: { label: "name", description: "Set session display name", argumentHint: "<name>" },
 			export: { label: "export", description: "Export session (.html/.jsonl)", argumentHint: "[path]" },
@@ -1181,7 +1182,6 @@ export const en: Messages = {
 		...enChat.tool,
 	},
 	goal: {
-		command: "Set or view the session goal",
 		title: "Session goal",
 		start: "Start goal",
 		update: "Update",
@@ -1506,6 +1506,9 @@ export const en: Messages = {
 		lan: {
 			title: "Cross-device",
 			hint: "View live agent progress from your phone on a trusted local network. Off by default; the access token rotates every time it is enabled.",
+			starting: "Starting local network service…",
+			startFailed: "The local network service couldn’t start. You can still chat on this computer.",
+			retry: "Retry",
 			port: "Listening port: {port}",
 			clients: "{count} connected device(s)",
 			copy: "Copy",

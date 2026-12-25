@@ -73,7 +73,7 @@ describe("退役远端日常会话", () => {
 		rememberDailyDirectory(root);
 		sessions.push({ sessionId: "fixture", cwd: environmentEntityKey(remote, "/agent/daily/sub") });
 		useTranscriptStore.getState().loadHistory("fixture", []);
-		useTranscriptStore.getState().markAgentActive("fixture", active);
+		if (active) useTranscriptStore.getState().applyEvent("fixture", { type: "agent_start" });
 		const draft = {
 			...EMPTY_DRAFT,
 			document: composerDocumentFromText("keep"),
@@ -116,7 +116,7 @@ describe("退役远端日常会话", () => {
 
 it.each([false, true])("Skill 不可用时保留手输命令或多个引用和图片（引用=%s）", async (references) => {
 	useTranscriptStore.getState().loadHistory("fixture", []);
-	useTranscriptStore.getState().markAgentActive("fixture", true);
+	useTranscriptStore.getState().applyEvent("fixture", { type: "agent_start" });
 	const draft = {
 		...EMPTY_DRAFT,
 		document: references
@@ -147,6 +147,34 @@ it.each([false, true])("Skill 不可用时保留手输命令或多个引用和�
 	});
 });
 
+it.each([true, false])("迟到的发送拒绝不回滚后续运行事件（原先活跃=%s）", async (active) => {
+	const store = useTranscriptStore.getState();
+	store.loadHistory("fixture", []);
+	if (active) store.applyEvent("fixture", { type: "agent_start" });
+	const draft = { ...EMPTY_DRAFT, document: composerDocumentFromText("pending") };
+	useDraftStore.getState().updateDraft("fixture", () => draft);
+	let reject!: (error: Error) => void;
+	prompt.mockReturnValueOnce(
+		new Promise((_, fail) => {
+			reject = fail;
+		}),
+	);
+	const sending = composer().handleSend();
+	expect(prompt).toHaveBeenCalledOnce();
+	expect(useTranscriptStore.getState().bySession.fixture?.agentActive).toBe(true);
+	if (active) {
+		store.applyEvent("fixture", { type: "agent_end", willRetry: false, messages: [] });
+		store.applyEvent("fixture", { type: "agent_settled", aborted: false });
+	} else store.applyEvent("fixture", { type: "agent_start" });
+	reject(new Error("rejected"));
+	await sending;
+	expect(useTranscriptStore.getState().bySession.fixture).toMatchObject({
+		agentActive: !active,
+		unseenCompletion: active,
+	});
+	expect(useDraftStore.getState().bySession.fixture).toEqual(draft);
+});
+
 describe("多附件输入不能被历史展示引用替换", () => {
 	const images = [
 		{ data: "AQID", mimeType: "image/png" },
@@ -156,7 +184,7 @@ describe("多附件输入不能被历史展示引用替换", () => {
 		"agentActive=%s的发送/排队保留两张原图，只有空闲发送做乐观回显",
 		async (agentActive) => {
 			useTranscriptStore.getState().loadHistory("fixture", []);
-			useTranscriptStore.getState().markAgentActive("fixture", agentActive);
+			if (agentActive) useTranscriptStore.getState().applyEvent("fixture", { type: "agent_start" });
 			useDraftStore.getState().updateDraft("fixture", () => ({
 				...EMPTY_DRAFT,
 				document: composerDocumentFromText("two images"),

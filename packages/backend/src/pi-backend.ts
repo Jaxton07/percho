@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
@@ -18,7 +18,6 @@ import {
 	ProjectTrustStore,
 	resizeImage,
 	type SessionEntry,
-	type SessionInfo,
 	SessionManager,
 	SettingsManager,
 	type SettingsManager as SettingsManagerType,
@@ -115,7 +114,13 @@ import type { LanGoalSourceChange } from "./lan/server";
 import { LanSubagentSource } from "./lan/subagent-source";
 import { LanWriteDenied } from "./lan/submissions";
 import { createLogger } from "./log";
-import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
+import {
+	importMcpServers,
+	listMcpServers,
+	type McpConfigMutationContext,
+	removeMcpServer,
+	upsertMcpServer,
+} from "./mcp/config-store";
 import { McpRuntimeStore } from "./mcp/runtime-store";
 import { core, memoryExtension, memoryTools } from "./memory/chat";
 import { MemoryService } from "./memory/service";
@@ -149,6 +154,7 @@ import {
 	projectComposerMessage,
 } from "./session/composer-input";
 import { SessionControlStore } from "./session/control-store";
+import { SessionDeletionCleanup, sourceExists } from "./session/delete-cleanup";
 import { slimBulkyEvent, slimMessageUpdate } from "./session/event-slim";
 import { ExtensionDialogHost } from "./session/extension-dialog-host";
 import { SessionFileOperations } from "./session/file-operations";
@@ -244,37 +250,9 @@ import { makeWebFetchTool } from "./tools/webfetch";
 import { makeWebSearchTool, readWebSearchOverride } from "./tools/websearch";
 
 export type { InlineExtension, LoadSkillsResult } from "@earendil-works/pi-coding-agent";
-export type ResizeMediaImage = typeof resizeImage;
+export type { ResizeMediaImage } from "./session/media-file";
 
 const log = createLogger("backend");
-
-async function sourceExists(path: string): Promise<boolean> {
-	try {
-		await lstat(path);
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
-}
-
-/** SessionManager 磁盘枚举项 → SessionMeta（listSessions/listAllSessions 共用） */
-function sessionInfoToMeta(
-	info: SessionInfo,
-	opts: { cwdFallback: string; active: boolean; readOnly?: boolean },
-): SessionMeta {
-	return {
-		sessionId: info.id,
-		sessionFile: info.path,
-		cwd: info.cwd || opts.cwdFallback,
-		name: info.name,
-		active: opts.active,
-		readOnly: opts.readOnly || undefined,
-		messageCount: info.messageCount,
-		createdAt: info.created.getTime(),
-		modifiedAt: info.modified.getTime(),
-	};
-}
 
 export interface PiBackendOptions {
 	/** 可注入隔离媒体仓库，不改变SDK agentDir或正式用户配置。 */
@@ -606,6 +584,7 @@ export class PiBackend {
 	private shutdownAborts: Promise<PromiseSettledResult<void>[]> = Promise.resolve([]);
 	private shutdownChannels?: Promise<PromiseSettledResult<void>[]>;
 	private stopChannels(): Promise<PromiseSettledResult<void>[]> {
+		this.deletionCleanup.stop();
 		if (!this.shutdownChannels) {
 			const closing = [...this.channelServices.values()].map((service) => {
 				try {
@@ -801,19 +780,15 @@ export class PiBackend {
 		}
 		return service;
 	}
-	private async recoverChannelDeletes(): Promise<void> {
-		for (const { service, fence } of await this.getChannelHost().fences()) {
-			if (fence.state !== "delete" || (await sourceExists(fence.source))) continue;
-			await this.fileOperations.run([fence.source], "delete", async () => {
-				if ((await sourceExists(fence.source)) || this.registry.has(fence.sessionId)) return;
-				await this.media.deleteOwner(fence.sessionId);
-				await this.sessionControls.remove(fence.sessionId, fence.source);
-				await service.completeMaintenance(fence.sessionId, fence.opId, "deleted");
-				this.channelSubs.delete(fence.sessionId);
-				this.channelWake.clear(fence.sessionId);
-				this.wakePauses.delete(fence.sessionId);
-			});
-		}
+	private recoverChannelDeletes(): Promise<void> {
+		return this.deletionCleanup.recover();
+	}
+	private ensureChannelDeleteRecovery(): Promise<void> {
+		this.channelRecovery ??= this.recoverChannelDeletes().catch((error) => {
+			this.channelRecovery = undefined;
+			throw error;
+		});
+		return this.channelRecovery;
 	}
 	private async channelService(
 		cwd: string,
@@ -822,11 +797,7 @@ export class PiBackend {
 	): Promise<ChannelService> {
 		const root = rootOverride ?? (await resolveChannelProject(cwd));
 		if (!readOnly) {
-			this.channelRecovery ??= this.recoverChannelDeletes().catch((error) => {
-				this.channelRecovery = undefined;
-				throw error;
-			});
-			await this.channelRecovery;
+			await this.ensureChannelDeleteRecovery();
 			await this.getChannelHost().register(root);
 		}
 		return this.channelServiceAtRoot(root);
@@ -1257,8 +1228,7 @@ export class PiBackend {
 			confirmDeleted: async ({ sessionId, sessionFile, operationId }) => {
 				const host = this.getChannelHost();
 				const match = await host.find(sessionId, sessionFile);
-				if (!match || match.fence.kind !== "delete" || !["delete", "deleted"].includes(match.fence.state))
-					return false;
+				if (match?.fence.kind !== "delete") return false;
 				const fingerprint = await host.deleteFingerprint(match.service.projectRoot, match.fence.opId);
 				if (
 					!fingerprint ||
@@ -1267,12 +1237,13 @@ export class PiBackend {
 					this.registry.has(sessionId)
 				)
 					return false;
-				if (await sourceExists(sessionFile)) return false;
-				await this.media.deleteOwner(sessionId);
-				if (await sourceExists(sessionFile)) return false;
-				await match.service.completeMaintenance(sessionId, match.fence.opId, "deleted");
-				this.channelSubs.delete(sessionId);
-				return true;
+				return this.deletionCleanup.finish(
+					match.service,
+					sessionId,
+					sessionFile,
+					match.fence.opId,
+					match.fence.state === "deleted-traces-pending",
+				);
 			},
 			prepareChannelMaintenance: async ({ sessionId, sessionFile, operationId }) => {
 				if (!(await sourceExists(sessionFile))) {
@@ -1456,6 +1427,23 @@ export class PiBackend {
 			return;
 		for (const file of files)
 			await this.transactionService().assertOpenAllowed(this.fileOperations.key(file));
+	});
+	private readonly deletionCleanup = new SessionDeletionCleanup({
+		host: () => this.getChannelHost(),
+		recoverArchives: () => this.archives(),
+		files: this.fileOperations,
+		traces: this.traces,
+		hasOwner: (id) => this.registry.has(id) || this.runningSubagents.has(id),
+		deleteMedia: (id) => {
+			this.sourceSnapshots.invalidateOwner(id);
+			return this.media.deleteOwner(id);
+		},
+		deleteControls: (id, file) => this.sessionControls.remove(id, file),
+		clearChannelState: (id) => {
+			this.channelSubs.delete(id);
+			this.channelWake.clear(id);
+			this.wakePauses.delete(id);
+		},
 	});
 	private mediaTransactions?: SessionMediaTransactions;
 	private maintenancePolicy() {
@@ -2397,6 +2385,7 @@ export class PiBackend {
 
 	async init(): Promise<void> {
 		this.traces.initialize();
+		void this.ensureChannelDeleteRecovery().catch((error) => this.deletionCleanup.defer(error));
 		await this.getModelRuntime();
 	}
 
@@ -3586,7 +3575,7 @@ export class PiBackend {
 			const original = await host.deleteFingerprint(channelService.projectRoot, operationId);
 			if (
 				currentFingerprint &&
-				(existing.fence.state === "deleted" ||
+				(existing.fence.state !== "delete" ||
 					!original ||
 					JSON.stringify(original) !== JSON.stringify(currentFingerprint))
 			)
@@ -3616,11 +3605,16 @@ export class PiBackend {
 		await unlink(file).catch((error: NodeJS.ErrnoException) => {
 			if (error.code !== "ENOENT") throw error;
 		});
-		this.sourceSnapshots.invalidateOwner(sessionId);
-		await this.media.deleteOwner(sessionId);
-		await this.traces.remove(sessionId, file);
-		await channelService.completeMaintenance(sessionId, operationId, "deleted");
-		this.channelSubs.delete(sessionId);
+		if (existing?.fence.state !== "deleted") {
+			const finished = await this.deletionCleanup.finish(
+				channelService,
+				sessionId,
+				file,
+				operationId,
+				existing?.fence.state === "deleted-traces-pending",
+			);
+			if (!finished) throw new Error("Session source changed during deletion cleanup");
+		}
 		log.info("session deleted", sessionId);
 		return file;
 	}
@@ -4963,37 +4957,50 @@ export class PiBackend {
 	): Promise<McpConfigListResult> {
 		const cwd = options.cwd;
 		const config = await listMcpServers({ cwd, projectTrusted: this.isProjectTrusted(cwd) });
+		return this.projectMcpConfig(config, cwd, options.instanceId);
+	}
+
+	private projectMcpConfig(config: McpConfigListResult, cwd?: string, instanceId?: string | null) {
 		return projectMcpRuntime(
 			{ ...config, contextCwd: cwd, restartRequired: this.mcpRestartRequired },
 			this.mcpRuntime.snapshot(),
-			options.instanceId,
+			instanceId,
 		);
 	}
 
-	async importMcpServers(input: { json: string; cwd?: string }): Promise<McpMutationResult> {
-		const cwd = input.cwd;
-		await importMcpServers({ ...input, cwd }, { projectTrusted: this.isProjectTrusted(cwd) });
+	private mcpMutationContext(cwd?: string, scope?: "user" | "project"): McpConfigMutationContext {
+		const canReadProject = () => this.isProjectTrusted(cwd);
+		if (scope !== "project") return { projectTrusted: canReadProject(), canReadProject };
+		if (!cwd) throw new Error("项目级 MCP 配置需要项目目录");
+		const requireTrust = () => {
+			if (this.trustStore.get(cwd) === false || !canReadProject()) throw new Error("Project trust required");
+		};
+		requireTrust();
+		const directory = this.checkWakeDirectory(cwd);
+		return {
+			projectTrusted: true,
+			canReadProject,
+			checkProject: () => {
+				this.checkWakeDirectory(cwd, directory);
+				requireTrust();
+			},
+		};
+	}
+
+	private mcpMutationResult(config: McpConfigListResult, cwd?: string): McpMutationResult {
 		this.mcpRestartRequired = true;
-		return { config: await this.getMcpConfig({ cwd }) };
+		return { config: this.projectMcpConfig(config, cwd) };
+	}
+
+	async importMcpServers(input: { json: string; cwd?: string }): Promise<McpMutationResult> {
+		const config = await importMcpServers(input, this.mcpMutationContext(input.cwd));
+		return this.mcpMutationResult(config, input.cwd);
 	}
 
 	/** 新增或编辑配置，只在重启后生效。 */
 	async upsertMcpServer(input: McpUpsertInput): Promise<McpMutationResult> {
-		const cwd = input.cwd;
-		if (input.scope === "project" && !cwd) throw new Error("项目级 MCP 配置需要项目目录");
-		const projectTrusted = this.isProjectTrusted(cwd);
-		const directory =
-			input.scope === "project" && cwd && projectTrusted ? this.checkWakeDirectory(cwd) : undefined;
-		const checkProject =
-			directory &&
-			(() => {
-				this.checkWakeDirectory(directory.cwd, directory);
-				if (this.trustStore.get(directory.cwd) === false || !this.isProjectTrusted(directory.cwd))
-					throw new Error("Project trust required");
-			});
-		await upsertMcpServer(input, { projectTrusted, checkProject });
-		this.mcpRestartRequired = true;
-		return { config: await this.getMcpConfig({ cwd }) };
+		const config = await upsertMcpServer(input, this.mcpMutationContext(input.cwd, input.scope));
+		return this.mcpMutationResult(config, input.cwd);
 	}
 
 	/** 删除配置，不改变现有连接。 */
@@ -5002,14 +5009,8 @@ export class PiBackend {
 		cwd?: string;
 		name: string;
 	}): Promise<McpMutationResult> {
-		const cwd = input.cwd;
-		if (input.scope === "project") {
-			if (!cwd) throw new Error("项目级 MCP 配置需要项目目录");
-			if (!this.isProjectTrusted(cwd)) throw new Error("项目未受信，不能修改 MCP 配置");
-		}
-		await removeMcpServer({ ...input, cwd, projectTrusted: this.isProjectTrusted(cwd) });
-		this.mcpRestartRequired = true;
-		return { config: await this.getMcpConfig({ cwd }) };
+		const config = await removeMcpServer(input, this.mcpMutationContext(input.cwd, input.scope));
+		return this.mcpMutationResult(config, input.cwd);
 	}
 
 	/** Reconnect exactly the observed server using the official extension command. */

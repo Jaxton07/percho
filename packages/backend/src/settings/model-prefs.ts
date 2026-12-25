@@ -7,7 +7,17 @@ import {
 	withModelsHidden,
 	withProviderModelsHidden,
 } from "@percho/shared";
+import { parseConfigObject } from "../config-object";
 import { JsonStore } from "../json-store";
+
+const fields = Object.keys({
+	hiddenModels: true,
+	hiddenProviders: true,
+	visibleModels: true,
+	subagentModels: true,
+	subagentThinking: true,
+	subagentPreferBuiltin: true,
+} satisfies Record<keyof ModelPrefs, true>);
 
 function copyPrefs(prefs: ModelPrefs): ModelPrefs {
 	const copy: ModelPrefs = {
@@ -40,6 +50,19 @@ function normalizeThinkingMap(value: unknown): Record<string, string> {
 	);
 }
 
+function normalizePrefs(data: Record<string, unknown>): ModelPrefs {
+	const thinking = normalizeThinkingMap(data.subagentThinking);
+	const prefs: ModelPrefs = {
+		...normalizeModelVisibility(data),
+		subagentModels: normalizeStringMap(data.subagentModels),
+	};
+	if (Object.keys(thinking).length > 0) prefs.subagentThinking = thinking;
+	// 非 boolean 脏值按缺省处理（读取方一律 `!== false` → true）。
+	if (typeof data.subagentPreferBuiltin === "boolean")
+		prefs.subagentPreferBuiltin = data.subagentPreferBuiltin;
+	return prefs;
+}
+
 /** 用户级模型偏好：全源默认策略/单模型例外 + 子代理偏好；服务内全部读改写串行。 */
 export class ModelPrefsService {
 	private cache: ModelPrefs | null = null;
@@ -56,44 +79,32 @@ export class ModelPrefsService {
 
 	private mutate(change: (prefs: ModelPrefs) => ModelPrefs): Promise<ModelPrefs> {
 		return this.enqueue(async () => {
-			const prefs = copyPrefs(change(copyPrefs(await this.read())));
-			await this.store().write(prefs);
-			// 写成功才发布；失败时 cache 保留最后一次权威状态，队列仍可继续。
-			this.cache = prefs;
-			return copyPrefs(prefs);
+			const stored = await this.store.update((raw) => {
+				const prefs = copyPrefs(change(normalizePrefs(raw)));
+				for (const field of fields) delete raw[field];
+				return { ...raw, ...prefs };
+			});
+			// 写成功才发布；失败时 cache 保留上一次状态，队列仍可继续。
+			this.cache = normalizePrefs(stored);
+			return copyPrefs(this.cache);
 		});
 	}
 
-	constructor(private readonly configPath: string) {}
+	private readonly store: JsonStore<Record<string, unknown>>;
 
-	private store(): JsonStore<Partial<ModelPrefs>> {
-		return new JsonStore<Partial<ModelPrefs>>({
-			path: this.configPath,
+	constructor(configPath: string) {
+		this.store = new JsonStore({
+			path: configPath,
 			defaultValue: () => ({}),
+			parse: (text) => parseConfigObject(text, fields),
 		});
-	}
-
-	private async read(): Promise<ModelPrefs> {
-		if (this.cache) return this.cache;
-		// 损坏/缺失回退空配置（JsonStore 保证）；字段级规整仍在服务层
-		const raw = await this.store().read();
-		const data = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-		const thinking = normalizeThinkingMap(data.subagentThinking);
-		const prefs: ModelPrefs = {
-			...normalizeModelVisibility(data),
-			subagentModels: normalizeStringMap(data.subagentModels),
-		};
-		if (Object.keys(thinking).length > 0) prefs.subagentThinking = thinking;
-		// 非 boolean 脏值按缺省处理（读取方一律 `!== false` → true）
-		if (typeof data.subagentPreferBuiltin === "boolean") {
-			prefs.subagentPreferBuiltin = data.subagentPreferBuiltin;
-		}
-		this.cache = prefs;
-		return prefs;
 	}
 
 	getPrefs(): Promise<ModelPrefs> {
-		return this.enqueue(async () => copyPrefs(await this.read()));
+		return this.enqueue(async () => {
+			this.cache ??= normalizePrefs(await this.store.read());
+			return copyPrefs(this.cache);
+		});
 	}
 
 	async isModelHidden(provider: string, modelId: string): Promise<boolean> {

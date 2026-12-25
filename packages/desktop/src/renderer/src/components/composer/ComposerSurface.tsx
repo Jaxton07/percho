@@ -16,7 +16,7 @@ export function ComposerSurface({
 		<div
 			data-composer-surface=""
 			onMouseDown={onMouseDown}
-			className={`rounded-[20px] border-[0.5px] border-border bg-surface shadow-soft ${className}`}
+			className={`rounded-composer border-[0.5px] border-border bg-surface shadow-soft ${className}`}
 		>
 			{children}
 		</div>

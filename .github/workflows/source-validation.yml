@@ -1,0 +1,57 @@
+name: Source validation
+
+on:
+  workflow_call:
+    inputs:
+      lan_browser:
+        description: Run the isolated LAN Chrome regression suites
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # SDK search and release media tests must not depend on downloading tools or silently skipping.
+      - name: Install SDK search and media test tools
+        run: sudo apt-get update && sudo apt-get install --yes fd-find ripgrep ffmpeg
+      - run: npm ci
+      - name: Run isolated LAN browser regression tests
+        if: inputs.lan_browser
+        run: |
+          # Use the Chrome package on ubuntu-latest with its installed sandbox.
+          PERCHO_LAN_CHROME=$(command -v google-chrome || command -v google-chrome-stable) || {
+            echo '::error::The Ubuntu runner does not provide Chrome'
+            exit 1
+          }
+          export PERCHO_LAN_CHROME
+          npm run test:lan-browser
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Test source and release scripts with private SDK storage
+        run: |
+          parent="$GITHUB_WORKSPACE/.local/tmp/ci-source"
+          mkdir -p "$parent"
+          root=$(mktemp -d "$parent/run.XXXXXX")
+          export PI_CODING_AGENT_DIR="$root/agent"
+          mkdir -p "$PI_CODING_AGENT_DIR/sessions"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { realpathSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { getAgentDir, getSessionsDir } from './node_modules/@earendil-works/pi-coding-agent/dist/config.js';
+          const agent = process.env.PI_CODING_AGENT_DIR;
+          assert.equal(realpathSync(getAgentDir()), agent);
+          assert.equal(realpathSync(getSessionsDir()), join(agent, 'sessions'));
+          JS
+          npm run test
+      - name: Verify performance records and owned-process cleanup
+        run: npm run test:perf

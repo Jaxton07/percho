@@ -7,6 +7,7 @@
 /* 语义 token → Tailwind 工具类（bg-canvas / bg-surface / text-ink / border-border ...）。
    inline 让工具类直接引用运行时变量，[data-theme] 改写变量值即完成主题切换 */
 @theme inline {
+	--radius-composer: 20px;
 	--color-canvas: var(--color-canvas);
 	--color-surface: var(--color-surface);
 	--color-overlay: var(--color-overlay);

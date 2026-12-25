@@ -1,14 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { LanConfigService, LanObserverServer, type PiBackend } from "@percho/backend";
 import type { LanStatus } from "@percho/shared";
 import * as QRCode from "qrcode";
-// lan-web 单文件产物（vite-plugin-singlefile；需先跑 build:lan-web，dev/build 脚本已前置）
-import lanWebHtml from "../lan-web/dist/lan-web/index.html?raw";
 import { LAN_ICON_PNG_BASE64 } from "./lan-icon";
 import { createLocalLanNavigation } from "./lan-navigation";
 import { loadUiState } from "./ui-state";
 
 export interface LanObserverHandle {
+	restore(): Promise<void>;
 	getStatus(): Promise<LanStatus>;
 	setEnabled(enabled: boolean): Promise<LanStatus>;
 	/** M2 远程控制二级开关；独立于观察开关，允许先配置后开观察。 */
@@ -29,15 +29,16 @@ const PWA_MANIFEST = JSON.stringify({
 });
 
 /** Electron 接线：配置落 userData，HTTP server 仍完全位于纯 Node backend。 */
-export async function initLanObserver(
+export function initLanObserver(
 	backend: PiBackend,
 	configPath: string,
+	pageHtml: string,
 	auditPath?: string,
-): Promise<LanObserverHandle> {
+): LanObserverHandle {
 	const config = new LanConfigService(configPath);
 	const navigation = createLocalLanNavigation(backend);
 	const server = new LanObserverServer(backend, config, {
-		pageHtml: lanWebHtml,
+		pageHtml,
 		navigation,
 		newSessionDefaults: async () => {
 			const state = await loadUiState();
@@ -47,28 +48,49 @@ export async function initLanObserver(
 		iconPng: Buffer.from(LAN_ICON_PNG_BASE64, "base64"),
 		auditPath,
 	});
-	const saved = await config.load();
-	if (saved.enabled && saved.token) await server.start();
-
+	let closed = false;
+	let manuallySet = false;
+	let toggles: Promise<unknown> = Promise.resolve();
 	return {
-		getStatus: async () => statusWithUrls(server, config),
-		setEnabled: async (enabled) => {
-			if (enabled) {
-				await config.save({ enabled: true });
-				await config.rotateToken();
-				await server.start();
-			} else {
-				await server.stop();
-				await config.save({ enabled: false });
-			}
-			return statusWithUrls(server, config);
+		restore: async () => {
+			const saved = await config.load();
+			if (!closed && !manuallySet && saved.enabled) await server.start();
+		},
+		getStatus: () => statusWithUrls(server, config),
+		setEnabled: (enabled) => {
+			manuallySet = true;
+			const result = toggles
+				.catch(() => {})
+				.then(async () => {
+					if (closed) throw new Error("LAN observer is closing");
+					if (enabled) {
+						const saved = await config.load();
+						if (closed) throw new Error("LAN observer is closing");
+						// Rotate on a new enable, not on a retry of the saved intent. Save both together.
+						if (!saved.enabled || !saved.token)
+							await config.save({ enabled: true, token: randomBytes(12).toString("base64url") });
+						if (!closed)
+							void server.start().catch(() => {
+								/* Report failure in status. */
+							});
+					} else {
+						await config.save({ enabled: false });
+						await server.stop();
+					}
+					return statusWithUrls(server, config);
+				});
+			toggles = result;
+			return result;
 		},
 		setRemoteControl: async (remoteControl) => {
 			// 运行态即刻生效：server 在处理写请求时实时读 config 缓存，无需重启
 			await config.save({ remoteControl });
 			return statusWithUrls(server, config);
 		},
-		stop: () => server.stop(),
+		stop: () => {
+			closed = true;
+			return server.stop();
+		},
 	};
 }
 

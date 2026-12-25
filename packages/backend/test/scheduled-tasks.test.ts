@@ -16,7 +16,7 @@ import { CHANNEL_TABLE, type ScheduleDraft } from "@percho/shared";
 import { afterEach, assert, beforeEach, expect, test, vi } from "vitest";
 import { createExecutionHandlers } from "../src/execution-handlers";
 import { PiBackend } from "../src/pi-backend";
-import { scheduleInstance } from "./helpers/schedule-instance";
+import { recordInstance } from "./helpers/record-instance";
 
 const fake = vi.hoisted(() => ({ stream: vi.fn() }));
 vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
@@ -66,7 +66,7 @@ beforeEach(async ({ onTestFinished }) => {
 	onTestFinished(() => {
 		clock.mockRestore();
 	});
-	dir = scheduleInstance();
+	dir = recordInstance();
 	cwd = join(dir, "project");
 	mkdirSync(cwd);
 	const agent = join(dir, "agent");
@@ -874,6 +874,41 @@ test("a cold wake-up displays the source's current settings without loading a ch
 		}),
 	);
 });
+
+test.each([
+	{ oldModel: "missing", newModel: "other", result: "done", planStatus: "active" },
+	{ oldModel: "fast", newModel: "missing", result: "failed", planStatus: "paused" },
+])(
+	"cold wake-up validates $newModel after its display previously read $oldModel",
+	async ({ oldModel, newModel, result, planStatus }) => {
+		const { sessionId, ids } = await alarms();
+		const { plans } = await api.getSchedule();
+		const target = plans[0]?.target;
+		assert(target);
+		await wait(async () =>
+			expect(await api.closeSession({ sessionId, intent: "gc" })).toEqual({ closed: true }),
+		);
+		const source = SessionManager.open(target.sessionFile);
+		source.appendModelChange("fixture", oldModel);
+		const displays = await Promise.all([api.getSchedule(), api.getSchedule()]);
+		for (const display of displays) {
+			expect(display.plans.map((plan) => plan.currentSettings?.modelId)).toEqual([oldModel, oldModel]);
+		}
+		source.appendModelChange("fixture", newModel);
+		expect(await api.getLoadedSessions()).toHaveLength(0);
+		fake.stream.mockClear();
+		await run(ids[0]);
+		await wait(async () => expect((await api.getSchedule()).runs[0]).toMatchObject({ status: result }));
+		const final = await api.getSchedule();
+		expect(final.plans.find((plan) => plan.id === ids[0])?.status).toBe(planStatus);
+		if (result === "done") {
+			expect(final.runs[0]).toMatchObject({ session: { sessionId }, settings: { modelId: newModel } });
+			expect(fake.stream).toHaveBeenCalled();
+		} else {
+			expect(fake.stream).not.toHaveBeenCalled();
+		}
+	},
+);
 
 test("an isolated admission failure doesn't disable future triggers", async () => {
 	const plan = await create();

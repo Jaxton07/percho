@@ -1,17 +1,24 @@
-// Opt in: LAN_DRAWER_CHROME=/path/to/chrome with PI_CODING_AGENT_DIR=.local/tmp/lan-session-drawer/test.*/agent (absolute).
+// Run with PERCHO_LAN_CHROME=/absolute/path/to/chrome npm run test:lan-browser.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
-import { expect, it } from "vitest";
-import { connect } from "../../../../../../scripts/session-rendering-cdp.mjs";
+import { expect, it, vi } from "vitest";
+import {
+	connectLanPage,
+	isolatedBrowserRun,
+	isolatedChromeFlags,
+	loopbackHttp,
+	navigateLanPage,
+} from "../../../../../../scripts/ci/lan-browser.mjs";
 
-const chrome = process.env.LAN_DRAWER_CHROME;
-const repo = new URL("../../../../../../", import.meta.url);
+vi.mock("node:http", async (importOriginal) => loopbackHttp(await importOriginal()));
+
+const chrome = process.env.PERCHO_LAN_CHROME;
 const short = "One row project";
 const long = "Paged project";
 const selectedName = "Selected fixture";
@@ -20,16 +27,7 @@ const rowName = (i) => `Story ${String(i).padStart(2, "0")}`;
 it.runIf(Boolean(chrome))(
 	"supports real LAN touch drawer gestures, focus, and accessible project disclosure motion",
 	async () => {
-		const agent = await realpath(process.env.PI_CODING_AGENT_DIR ?? "/");
-		const instance = dirname(agent);
-		expect(dirname(instance)).toBe(await realpath(new URL(".local/tmp/lan-session-drawer/", repo)));
-		expect(basename(instance)).toMatch(/^test\./);
-		expect(basename(agent)).toBe("agent");
-		const { getAgentDir, getSessionsDir } = await import(
-			/* @vite-ignore */ new URL("node_modules/@earendil-works/pi-coding-agent/dist/config.js", repo).href
-		);
-		expect(await realpath(getAgentDir())).toBe(agent);
-		expect(getSessionsDir()).toBe(join(agent, "sessions"));
+		const instance = await isolatedBrowserRun();
 		const { LanConfigService } = await import("../../../../../backend/src/lan/config");
 		const { LanObserverServer } = await import("../../../../../backend/src/lan/server");
 		const dir = await mkdtemp(join(instance, "browser-"));
@@ -128,22 +126,11 @@ it.runIf(Boolean(chrome))(
 			const origin = `http://127.0.0.1:${server.status().port}`;
 			browser = spawn(
 				chrome,
-				[
-					"--headless=new",
-					"--window-size=800,900",
-					"--enable-automation",
-					"--no-first-run",
-					"--disable-background-networking",
-					"--remote-debugging-port=0",
-					`--user-data-dir=${profile}`,
-					"about:blank",
-				],
+				[...isolatedChromeFlags, "--window-size=800,900", `--user-data-dir=${profile}`, "about:blank"],
 				{ stdio: "ignore" },
 			);
 			await once(browser, "spawn");
-			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
-			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
-			cdp = await connect(Number((await portFile()).split("\n")[0]), { timeoutMs: 4000 });
+			cdp = await connectLanPage(browser, profile);
 			const send = (method, params) => cdp.send(method, params);
 			expect((await send("Browser.getBrowserCommandLine")).arguments).toContain(`--user-data-dir=${profile}`);
 			await send("Page.enable");
@@ -163,7 +150,7 @@ it.runIf(Boolean(chrome))(
 			const motion = (value) =>
 				send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
 			await motion("no-preference");
-			await send("Page.navigate", { url: `${origin}/?t=${encodeURIComponent(token)}` });
+			await navigateLanPage(cdp, origin, token);
 			const evaluate = (expression) => cdp.eval(expression);
 			const poll = (expression) => expect.poll(() => evaluate(expression), { timeout: 4000 });
 			const byText = (text) =>
@@ -358,7 +345,6 @@ it.runIf(Boolean(chrome))(
 				await exited;
 			}
 			await server?.stop();
-			await rm(dir, { recursive: true, force: true });
 		}
 	},
 	45000,

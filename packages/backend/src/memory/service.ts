@@ -10,7 +10,7 @@ import {
 } from "@percho/shared";
 import { JsonStore } from "../json-store";
 import type { MemoryHost, MemoryState } from "./contracts";
-import { candidates, evidenceTools, history, redact } from "./evidence";
+import { approvalKeys, candidates, evidenceTools, history, redact } from "./evidence";
 import { keeperModel, ModelUnavailable, QueryResponseError, runKeeper } from "./keeper";
 import { memoryLog } from "./log";
 import { initialize } from "./repository";
@@ -79,7 +79,11 @@ export class MemoryService {
 		return structuredClone({ settings, tasks, directory: this.host.directory, git: this.git });
 	}
 	private async update(fn: (draft: MemoryState) => void) {
-		this.state = await this.store.update(fn);
+		this.state = await this.store.update((draft) => {
+			fn(draft);
+			if (!validConsentPeriods(draft.periods, draft.settings.enabled))
+				throw new Error("Invalid consent periods");
+		});
 		this.host.changed();
 	}
 	async currentModel() {
@@ -98,7 +102,7 @@ export class MemoryService {
 				? pages.reduce((min, p) => p.messages.reduce((n, m) => Math.min(n, m.at), min), to)
 				: to - range * 86400000;
 		const preview = { range, from, to, count: pages.length, model: `${model.provider}/${model.id}` };
-		this.pendingPreview = { preview, keys: pages.flatMap((p) => [...p.allowed]) };
+		this.pendingPreview = { preview, keys: approvalKeys(pages) };
 		return { ...preview };
 	}
 	private stopping = false;
@@ -287,7 +291,7 @@ export class MemoryService {
 						this.state,
 						task.from,
 						task.to ?? task.createdAt,
-						this.state.approved?.[task.id],
+						task.kind === "backfill" ? (this.state.approved?.[task.id] ?? []) : undefined,
 					)
 				: [];
 			const count = pages.reduce((n, p) => n + p.messages.length, 0);
@@ -419,14 +423,22 @@ export class MemoryService {
 					await snapshot(this.host.directory, "Initialize personal memory");
 			}
 			await this.update((d) => {
-				if (!d.settings.enabled) d.periods.push({ from: Date.now() });
+				if (!d.settings.enabled) {
+					// After a rollback, do not grant fresh consent to earlier timestamps.
+					const from = d.periods.reduce(
+						(start, period) => Math.max(start, period.to ?? period.from),
+						Date.now(),
+					);
+					d.periods.push({ from });
+				}
 				d.settings.enabled = true;
 			});
 		} else if (command.action === "disable") {
 			this.pendingPreview = undefined;
 			await this.update((d) => {
 				const current = d.periods.at(-1);
-				if (current && d.settings.enabled) current.to = Date.now();
+				// An empty interval closes consent without pretending it ever covered the rollback.
+				if (current && d.settings.enabled) current.to = Math.max(current.from, Date.now());
 				d.settings.enabled = false;
 				for (const task of d.tasks)
 					if (["queued", "running"].includes(task.status))
@@ -447,15 +459,16 @@ export class MemoryService {
 			if (!preview || !keys || !isDeepStrictEqual(command.preview, preview))
 				throw new Error("Preview again before importing");
 			const model = await keeperModel(this.host, this.state.settings);
-			if (this.pendingPreview?.preview !== preview) throw new Error("Preview expired");
 			if (preview.model !== `${model.provider}/${model.id}`) throw new Error("Model changed. Preview again.");
+			const pages = await candidates(this.host, this.state, preview.from, preview.to, keys);
+			if (this.pendingPreview?.preview !== preview) throw new Error("Preview expired");
 			this.pendingPreview = undefined;
 			await this.submit({
 				kind: "backfill",
 				from: preview.from,
 				to: preview.to,
 				model: { provider: model.provider, modelId: model.id },
-				keys,
+				keys: approvalKeys(pages),
 			});
 		} else if (command.action === "consolidate") {
 			await this.submit({ kind: "consolidate" });
@@ -507,6 +520,18 @@ function recordProgress(d: MemoryState, t: MemoryTask, entries: [string, string]
 	}
 }
 
+function validConsentPeriods(periods: MemoryState["periods"], enabled: boolean) {
+	return (
+		Array.isArray(periods) &&
+		periods.every(
+			(w, i) =>
+				Number.isFinite(w?.from) &&
+				(w.to === undefined ? enabled && i === periods.length - 1 : Number.isFinite(w.to) && w.to >= w.from),
+		) &&
+		(!enabled || (!!periods.length && periods.at(-1)?.to === undefined))
+	);
+}
+
 function parseMemory(raw: string): MemoryState {
 	const state: MemoryState = JSON.parse(raw);
 	const strings = (xs: unknown): xs is string[] =>
@@ -522,15 +547,7 @@ function parseMemory(raw: string): MemoryState {
 		!validModel(settings.model) ||
 		(settings.thinkingLevel !== undefined && !isThinkingLevel(settings.thinkingLevel)) ||
 		!strings(state.processed) ||
-		!Array.isArray(state.periods) ||
-		!state.periods.every(
-			(w, i) =>
-				Number.isFinite(w.from) &&
-				(w.to === undefined
-					? settings.enabled && i === state.periods.length - 1
-					: Number.isFinite(w.to) && w.to >= w.from),
-		) ||
-		(settings.enabled && (!state.periods.length || state.periods.at(-1)?.to !== undefined)) ||
+		!validConsentPeriods(state.periods, settings.enabled) ||
 		!Array.isArray(state.tasks) ||
 		!state.tasks.every(
 			(t) =>

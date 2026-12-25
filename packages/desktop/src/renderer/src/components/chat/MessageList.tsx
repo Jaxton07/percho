@@ -1,6 +1,6 @@
 import {
-	buildChatRows,
 	type ChatRow,
+	createChatRowsProjector,
 	deriveTurnChanges,
 	deriveTurnTimings,
 	type ScheduleRun,
@@ -38,16 +38,17 @@ import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { SessionViewContext } from "../ui/DeferredDetails";
+import { arrayItemView } from "./array-item-view";
 import { ErrorCard } from "./ErrorCard";
 import { HistoryImageRootProvider } from "./history-image/history-image-root";
 import { thumbnailService } from "./history-image/history-image-service";
 import { MessageItem } from "./MessageItem";
 import { MessageRail } from "./MessageRail";
 import { MetaGroup } from "./MetaGroup";
-import { type RailNode, railNodes, turnsInView } from "./message-rail";
+import { buildRailLayout, type RailNode, railWithLiveReply, turnsInView } from "./message-rail";
 import { RetryNote } from "./RetryNote";
 import { captureReadingAnchors, estimateReadingAnchor, resolveReadingAnchor } from "./reading-anchor";
-import { type RowKind, RowPositions } from "./row-positions";
+import { RowPositions, syncChatRowPositions } from "./row-positions";
 import { SelectionToolbar } from "./SelectionToolbar";
 import { SessionModelDiagnostic } from "./SessionModelDiagnostic";
 import { SubagentRunCard } from "./SubagentRunCard";
@@ -90,19 +91,6 @@ function ScheduledRunMarker({ run, zone }: { run: ScheduleRun; zone?: string }) 
 		</p>
 	);
 }
-
-const rowKind = (row: ChatRow): RowKind =>
-	row.kind === "message"
-		? row.message.kind === "user"
-			? "user"
-			: row.message.kind === "assistant"
-				? "assistant"
-				: "other"
-		: row.kind === "metaGroup"
-			? "metaGroup"
-			: row.kind === "turnDiff"
-				? "turnDiff"
-				: "other";
 
 /**
  * 中央消息流：最大宽度 760px 居中。
@@ -304,9 +292,22 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	}
 	const enteringTurn = turnBaselineRef.current.entering;
 
-	const rows = useMemo(
+	// Layout and measurements belong to the installed history, not just the session ID.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: historyGeneration deliberately invalidates both caches
+	const { projectRows, positions } = useMemo(
+		() => ({
+			projectRows: createChatRowsProjector(String(activeSessionId)),
+			positions: new RowPositions(ROW_GAP),
+		}),
+		[activeSessionId, historyGeneration],
+	);
+	const footerOptions = useMemo(
+		() => ({ turnChanges, turnTimings, enteringTurn }),
+		[turnChanges, turnTimings, enteringTurn],
+	);
+	const { layout, body } = useMemo(
 		() =>
-			buildChatRows(
+			projectRows(
 				{
 					messages: transcript.messages,
 					streaming,
@@ -314,31 +315,21 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 					compacting: transcript.compacting,
 					runEndedAt: transcript.runEndedAt,
 				},
-				String(activeSessionId),
 				Date.now(),
-				{
-					turnChanges,
-					turnTimings,
-					enteringTurn,
-				},
+				footerOptions,
 			),
 		[
+			projectRows,
 			transcript.messages,
 			streaming,
 			transcript.agentActive,
 			transcript.compacting,
 			transcript.runEndedAt,
-			activeSessionId,
-			turnChanges,
-			turnTimings,
-			enteringTurn,
+			footerOptions,
 		],
 	);
-
-	// 索引只属于当前会话和历史来源；切换或换代即释放。
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 会话和来源代次决定索引身份
-	const positions = useMemo(() => new RowPositions(ROW_GAP), [activeSessionId, historyGeneration]);
-	useMemo(() => positions.sync(rows.map((row) => ({ key: row.key, kind: rowKind(row) }))), [positions, rows]);
+	const rows = useMemo(() => (body ? arrayItemView(layout, body.index, body.row) : layout), [layout, body]);
+	useMemo(() => syncChatRowPositions(positions, layout), [positions, layout]);
 
 	// —— 窗口 ——
 	// 渲染区间由滚动位置算出；测量后高度变化也需要重算（state 只存触发计数，区间每次渲染现算）
@@ -451,12 +442,13 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		[scheduleLayout],
 	);
 
+	// Body-only updates keep the observed assistant wrapper; ResizeObserver still measures its growth.
 	useRowGeometry(
 		contentRef,
 		scrollRef,
 		positions,
 		`${uiFontSize}:${codeFontSize}`,
-		rows,
+		layout,
 		start,
 		end,
 		layoutTick,
@@ -581,7 +573,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	};
 
 	// —— Minimap ——
-	const [navigationEntries, setNavigationEntries] = useState<Parameters<typeof railNodes>[1]>(null);
+	const [navigationEntries, setNavigationEntries] = useState<Parameters<typeof buildRailLayout>[1]>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the lightweight turn index is scoped to the installed history
 	const readNavigation = useMemo(() => {
 		let read: ReturnType<typeof loadSessionNavigation> | undefined;
@@ -602,7 +594,8 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			live = false;
 		};
 	}, [activeSessionId, readNavigation, transcript.history?.hasOlder]);
-	const nodes = useMemo(() => railNodes(rows, navigationEntries), [rows, navigationEntries]);
+	const rail = useMemo(() => buildRailLayout(layout, navigationEntries), [layout, navigationEntries]);
+	const nodes = useMemo(() => railWithLiveReply(rail, body), [rail, body]);
 	const [railTick, setRailTick] = useState(0);
 	void railTick;
 	const turns = visibleTurns(positions, nodes, viewportRef.current);
@@ -886,7 +879,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	const targetRow = useMemo(() => {
 		if (!targetEntry && targetTime === undefined) return -1;
 		let byTime = -1;
-		for (const [index, row] of rows.entries()) {
+		for (const [index, row] of layout.entries()) {
 			if (row.kind !== "message" || row.message.kind !== "user") continue;
 			if (targetEntry && row.message.entryId === targetEntry) return index;
 			if (
@@ -899,7 +892,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			}
 		}
 		return byTime;
-	}, [rows, targetEntry, targetTime]);
+	}, [layout, targetEntry, targetTime]);
 	useEffect(() => {
 		if (!activeSessionId || !targetRun) {
 			requestedRun.current = null;
@@ -1013,7 +1006,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 			else {
 				const scroller = scrollRef.current;
 				const start = list[current];
-				const key = start && start.index >= 0 ? rows[start.index]?.key : undefined;
+				const key = start && start.index >= 0 ? layout[start.index]?.key : undefined;
 				const node = key
 					? contentRef.current?.querySelector(`:scope > [data-chat-row-key="${CSS.escape(key)}"]`)
 							?.firstElementChild
@@ -1034,7 +1027,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		};
 		document.addEventListener("keydown", onKey);
 		return () => document.removeEventListener("keydown", onKey);
-	}, [positions, rowTop, rows]);
+	}, [positions, rowTop, layout]);
 
 	const renderRow = (row: ChatRow): ReactNode => {
 		if (row.kind === "turnDiff") {

@@ -26,6 +26,32 @@ import { registerInvokeHandlers } from "./invoke";
 vi.mock("@percho/backend", () => ({ createLogger: () => ({ warn: fixture.warn }) }));
 
 describe("public IPC target boundary", () => {
+	it("validates desktop rules and no-argument calls before side effects, preserving domain payloads", () => {
+		const set = vi.fn(),
+			get = vi.fn(),
+			save = vi.fn();
+		const { setUsageStatsEnabled, getUsageStatsEnabled, saveUiState } = APP_CHANNELS;
+		registerInvokeHandlers(
+			{ setUsageStatsEnabled, getUsageStatsEnabled, saveUiState },
+			{ setUsageStatsEnabled: set, getUsageStatsEnabled: get, saveUiState: save },
+		);
+		const invoke = (channel: string, args?: unknown) => {
+			const fn = fixture.handlers.get(channel);
+			if (!fn) throw new Error("missing");
+			return fn({}, args);
+		};
+		for (const payload of [undefined, { enabled: "false" }, { enabled: true, unexpected: 1 }])
+			expect(() => invoke(setUsageStatsEnabled.channel, payload)).toThrow("Invalid");
+		expect(() => invoke(getUsageStatsEnabled.channel, {})).toThrow("Invalid");
+		expect(set).not.toHaveBeenCalled();
+		expect(get).not.toHaveBeenCalled();
+		invoke(getUsageStatsEnabled.channel);
+		invoke(setUsageStatsEnabled.channel, { enabled: false });
+		invoke(saveUiState.channel, { state: { theme: "dark" } });
+		expect(get).toHaveBeenCalledOnce();
+		expect(set).toHaveBeenCalledExactlyOnceWith({ enabled: false }, {});
+		expect(save).toHaveBeenCalledExactlyOnceWith({ state: { theme: "dark" } }, {});
+	});
 	it("persists renderer diagnostic categories without raw connection details", () => {
 		const { remoteReportDiagnostic } = REMOTE_CHANNELS;
 		registerInvokeHandlers(

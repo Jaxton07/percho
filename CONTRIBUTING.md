@@ -24,7 +24,15 @@ If you are in China and the Electron binary download stalls, set `ELECTRON_MIRRO
 ```bash
 npm run lint
 npm run typecheck
-npm run test
+test_root="$(pwd)/.local/tmp/contributing/$(date +%s)-$$"
+export PI_CODING_AGENT_DIR="$test_root/agent"
+mkdir -p "$PI_CODING_AGENT_DIR/sessions"
+node --input-type=module -e '
+  import { getAgentDir, getSessionsDir } from "./node_modules/@earendil-works/pi-coding-agent/dist/config.js";
+  import { realpathSync } from "node:fs";
+  const root = process.env.PI_CODING_AGENT_DIR;
+  if (realpathSync(getAgentDir()) !== root || realpathSync(getSessionsDir()) !== root + "/sessions") process.exit(1);
+' && npm run test
 ```
 
 4. Open a PR against `main`. CI selects docs, standard, or full validation based on the complete diff; consult the run summary and ensure the workflow is green before merge. Docs-only PRs use lightweight checks, standard PRs run the source and native checks (and a desktop build when needed), and full PRs also verify installable Beta packages. A maintainer can request full validation by adding the `ci:full` label; maintainers must first create this label in the repository if it does not exist. Keeping the label applies full validation to later commits too.
@@ -39,15 +47,15 @@ Use [Conventional Commits](https://www.conventionalcommits.org/): `feat: ...`, `
 These are hard-won lessons — please follow them:
 
 - **Formatting** is enforced by Biome: tabs, double quotes, line width 110. Run `npm run lint` instead of hand-formatting.
-- **Renderer never imports Pi packages.** It only talks to the main process through `window.pi` (preload contextBridge). Channel definitions live in `packages/shared/src/ipc.ts`.
-- **`packages/backend/src/pi-backend.ts` is the only file** allowed to import the Pi SDK (`@earendil-works/*`). SDK versions are pinned — don't upgrade casually.
+- **Renderer never imports Pi packages.** It only talks to the main process through `window.pi` (preload contextBridge). Invoke and subscription definitions live in `packages/shared/src/ipc-channels.ts`.
+- **Production Pi SDK integration belongs in `packages/backend`.** Keep SDK lifecycle in `PiBackend`; domain modules import the types they need directly. Shared contracts may use type-only imports, never SDK runtime code. SDK versions are pinned — don't upgrade casually.
 - **i18n**: all user-facing strings go through `useT()` and must be added to **both** the `zh` and `en` dictionaries in `packages/desktop/src/renderer/src/i18n/`.
 - **Zustand selectors must return stable references** (module-level constants for empty values). Inline `?? []` creates a new array every call and causes infinite render loops.
 - **Never commit API keys or secrets.** `models.json` uses environment variable references (`$AI_OPS_API_KEY`); keys live in your shell environment only.
 
 ## Architecture pointers
 
-- Multi-session support: `SessionRegistry` (`packages/backend/src/session-registry.ts`) holds multiple `AgentSession` instances.
+- Multi-session support: `SessionRegistry` (`packages/backend/src/session/registry.ts`) holds multiple `AgentSession` instances.
 - Permission prompts are injected via `session.bindExtensions(...)` — only modify the `confirm` handler in `makeUiContext`, don't rewrite the whole UI context.
 - The preload bundle must stay CJS (`format: "cjs"`, `index.cjs`) or sandboxed renderers won't load it.
 

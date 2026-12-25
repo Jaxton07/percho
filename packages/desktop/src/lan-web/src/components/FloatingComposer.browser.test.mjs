@@ -1,17 +1,21 @@
-// Opt in with LAN_COMPOSER_CHROME pointing at a Chromium binary and an isolated
-// PI_CODING_AGENT_DIR at .local/tmp/lan-web-mobile-04/test.*/agent.
+// Run with PERCHO_LAN_CHROME=/absolute/path/to/chrome npm run test:lan-browser.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emptyTranscript } from "@percho/shared";
 import { build } from "vite";
 import { expect, it } from "vitest";
-import { connect } from "../../../../../../scripts/session-rendering-cdp.mjs";
+import {
+	connectLanPage,
+	isolatedBrowserRun,
+	isolatedChromeFlags,
+	navigateLanPage,
+} from "../../../../../../scripts/ci/lan-browser.mjs";
 
-const chrome = process.env.LAN_COMPOSER_CHROME;
+const chrome = process.env.PERCHO_LAN_CHROME;
 const scroll = "document.querySelector('.chat-scroll')";
 const bottomGap = `${scroll}.scrollHeight - ${scroll}.clientHeight - ${scroll}.scrollTop`;
 const measure = `(() => {
@@ -25,14 +29,7 @@ const measure = `(() => {
 it.runIf(Boolean(chrome))(
 	"floats above the real LAN scroller and preserves follow intent as the dock, viewport and baseline change",
 	async () => {
-		const agent = await realpath(process.env.PI_CODING_AGENT_DIR ?? "/");
-		const run = dirname(agent);
-		const expected = fileURLToPath(
-			new URL("../../../../../../.local/tmp/lan-web-mobile-04/", import.meta.url),
-		);
-		expect(`${dirname(run)}/`).toBe(expected);
-		expect(basename(run)).toMatch(/^test\./);
-		expect(basename(agent)).toBe("agent");
+		const run = await isolatedBrowserRun();
 		const dir = await mkdtemp(join(run, "floating-composer-"));
 		const profile = join(dir, "chrome");
 		await mkdir(profile);
@@ -77,6 +74,13 @@ it.runIf(Boolean(chrome))(
 			snapshotSeq: 1,
 		};
 		const writes = [];
+		const history = {
+			sessionId: session.sessionId,
+			state: { ...emptyTranscript(), messages },
+			truncated: false,
+		};
+		let historyReads = 0;
+		let historyExists = true;
 		let stream;
 		let connectionGate;
 		let resumeConnection;
@@ -87,7 +91,11 @@ it.runIf(Boolean(chrome))(
 				res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
 			if (path === "/") res.writeHead(200, { "Content-Type": "text/html" }).end(page);
 			else if (path === "/api/snapshot") json(baseline);
-			else if (path === "/api/stream") {
+			else if (path === `/api/sessions/${session.sessionId}/transcript`) {
+				historyReads++;
+				if (historyExists) json(history);
+				else res.writeHead(404).end();
+			} else if (path === "/api/stream") {
 				await connectionGate;
 				if (res.destroyed) return;
 				stream = res;
@@ -110,26 +118,11 @@ it.runIf(Boolean(chrome))(
 			const origin = `http://127.0.0.1:${server.address().port}`;
 			browser = spawn(
 				chrome,
-				[
-					"--headless=new",
-					"--window-size=800,900",
-					"--enable-automation",
-					"--no-first-run",
-					"--disable-background-networking",
-					"--disable-sync",
-					"--disable-component-update",
-					"--use-mock-keychain",
-					"--no-proxy-server",
-					"--remote-debugging-port=0",
-					`--user-data-dir=${profile}`,
-					"about:blank",
-				],
+				[...isolatedChromeFlags, "--window-size=800,900", `--user-data-dir=${profile}`, "about:blank"],
 				{ stdio: "ignore" },
 			);
 			await once(browser, "spawn");
-			const portFile = () => readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
-			await expect.poll(portFile, { timeout: 6000 }).not.toBe("");
-			cdp = await connect(Number((await portFile()).split("\n")[0]), { timeoutMs: 4000 });
+			cdp = await connectLanPage(browser, profile);
 			expect((await cdp.send("Browser.getBrowserCommandLine")).arguments).toContain(
 				`--user-data-dir=${profile}`,
 			);
@@ -152,7 +145,7 @@ it.runIf(Boolean(chrome))(
 				mobile: true,
 			});
 			await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-			await cdp.send("Page.navigate", { url: `${origin}/?t=fixture` });
+			await navigateLanPage(cdp, origin, "fixture");
 			const poll = (expression) => expect.poll(() => cdp.eval(expression), { timeout: 6000 });
 			try {
 				await poll(`document.querySelectorAll('.m-user').length`).toBe(45);
@@ -230,14 +223,14 @@ it.runIf(Boolean(chrome))(
 			await poll(`Boolean(document.elementFromPoint(6, ${touchY})?.closest('.chat-scroll'))`).toBe(true);
 			const touch = (type, x, y) =>
 				cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
-			await cdp.send("Input.synthesizeScrollGesture", {
-				x: 6,
-				y: touchY,
-				yDistance: 60,
-				speed: 220,
-				gestureSourceType: "touch",
-				preventFling: true,
-			});
+			// Move the finger directly on the gutter, not via the platform's synthetic gesture source.
+			await touch("touchStart", 6, touchY);
+			await touch("touchMove", 6, touchY + 30);
+			await touch("touchMove", 6, touchY + 60);
+			await poll(bottomGap).toBeGreaterThan(10);
+			// Hold still before lifting so a fling cannot compete with the next wheel gesture.
+			await cdp.eval(`new Promise(resolve => setTimeout(resolve, 160))`);
+			await touch("touchEnd");
 			await poll(bottomGap).toBeGreaterThan(10);
 			await cdp.send("Input.dispatchMouseEvent", {
 				type: "mouseWheel",
@@ -321,6 +314,16 @@ it.runIf(Boolean(chrome))(
 			await poll(`Boolean(${input})`).toBe(false);
 			await poll(`${measure}.height`).toBe(0);
 			await poll(bottomGap).toBeLessThanOrEqual(2);
+
+			// Unloading switches to HTTP history. A later list change must reverify rather than keep
+			// rendering a transcript whose authoritative endpoint now says it no longer exists.
+			emit("view", { seq: 6, sessionId: session.sessionId, view: baseline.views[0], unloaded: true });
+			await expect.poll(() => historyReads).toBe(1);
+			expect(await cdp.eval(`document.body.textContent.includes('Replacement prefix')`)).toBe(true);
+			historyExists = false;
+			emit("list", { seq: 7, list: [] });
+			await expect.poll(() => historyReads).toBeGreaterThan(1);
+			await poll(`document.body.textContent.includes('Replacement prefix')`).toBe(false);
 		} finally {
 			await cdp?.closeAndWait();
 			if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {

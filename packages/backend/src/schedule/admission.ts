@@ -1,4 +1,5 @@
-import type { AgentSession, UserMessage } from "../pi-backend";
+import type { UserMessage } from "@earendil-works/pi-ai";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 interface ScheduledAdmission {
 	runId: string;

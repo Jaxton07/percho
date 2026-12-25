@@ -1,8 +1,23 @@
+import type { ChatRow } from "@percho/shared";
+
 export type RowKind = "user" | "assistant" | "metaGroup" | "turnDiff" | "other";
 
 export interface RowShape {
 	key: string;
 	kind: RowKind;
+}
+
+/** Sync only when the chat layout changes, not when the live body is updated. */
+export function syncChatRowPositions(positions: RowPositions, layout: readonly ChatRow[]): void {
+	positions.sync(layout.map((row) => ({ key: row.key, kind: chatRowKind(row) })));
+}
+
+function chatRowKind(row: ChatRow): RowKind {
+	if (row.kind === "message") {
+		const kind = row.message.kind;
+		return kind === "user" || kind === "assistant" ? kind : "other";
+	}
+	return row.kind === "streamingSubagents" ? "other" : row.kind;
 }
 
 /** Default estimated margin-box heights, in pixels, by row kind. */

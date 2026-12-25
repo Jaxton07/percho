@@ -1,9 +1,21 @@
 import { randomBytes } from "node:crypto";
 import type { LanObserverConfig } from "@percho/shared";
+import { parseConfigObject } from "../config-object";
 import { Emitter } from "../emitter";
 import { JsonStore } from "../json-store";
 
 const DEFAULT_CONFIG: LanObserverConfig = { enabled: false, port: 7331, token: null, remoteControl: false };
+const fields = Object.keys(DEFAULT_CONFIG);
+
+function normalizeConfig(raw: Record<string, unknown>): LanObserverConfig {
+	return {
+		enabled: raw.enabled === true,
+		port: validPort(raw.port) ? raw.port : DEFAULT_CONFIG.port,
+		token: typeof raw.token === "string" && raw.token.length > 0 ? raw.token : null,
+		// 旧配置缺字段 → false（M2 二级开关，缺省关）
+		remoteControl: raw.remoteControl === true,
+	};
+}
 
 /** userData/lan-observer.json 的原子持久化与字段规整。 */
 export class LanConfigService {
@@ -17,24 +29,22 @@ export class LanConfigService {
 		return this.changes.subscribe(handler);
 	}
 
-	constructor(private readonly configPath: string) {}
+	private readonly store: JsonStore<Record<string, unknown>>;
 
-	private store(): JsonStore<Partial<LanObserverConfig>> {
-		return new JsonStore<Partial<LanObserverConfig>>({ path: this.configPath, defaultValue: () => ({}) });
+	constructor(configPath: string) {
+		this.store = new JsonStore({
+			path: configPath,
+			defaultValue: () => ({}),
+			parse: (text) => parseConfigObject(text, fields),
+		});
 	}
 
 	async load(): Promise<LanObserverConfig> {
+		await this.saves.catch(() => {});
 		if (this.cache) return this.cache;
-		const raw = await this.store().read();
-		const config: LanObserverConfig = {
-			enabled: raw.enabled === true,
-			port: validPort(raw.port) ? raw.port : DEFAULT_CONFIG.port,
-			token: typeof raw.token === "string" && raw.token.length > 0 ? raw.token : null,
-			// 旧配置缺字段 → false（M2 二级开关，缺省关）
-			remoteControl: raw.remoteControl === true,
-		};
-		this.cache = config;
-		return config;
+		const raw = await this.store.read();
+		this.cache ??= normalizeConfig(raw);
+		return this.cache;
 	}
 
 	/** 同步读缓存（首次 load 之前为 null）；server.status() 等同步路径用。 */
@@ -46,16 +56,22 @@ export class LanConfigService {
 		const result = this.saves
 			.catch(() => {})
 			.then(async () => {
-				const current = await this.load();
-				const next: LanObserverConfig = {
-					enabled: patch.enabled ?? current.enabled,
-					port: patch.port === undefined ? current.port : validPort(patch.port) ? patch.port : current.port,
-					token: patch.token === undefined ? current.token : patch.token,
-					remoteControl: patch.remoteControl ?? current.remoteControl,
-				};
-				await this.store().write(next);
+				let persisted = DEFAULT_CONFIG;
+				const stored = await this.store.update((raw) => {
+					persisted = normalizeConfig(raw);
+					return {
+						...raw,
+						enabled: patch.enabled ?? persisted.enabled,
+						port: validPort(patch.port) ? patch.port : persisted.port,
+						token: patch.token === undefined ? persisted.token : patch.token || null,
+						remoteControl: patch.remoteControl ?? persisted.remoteControl,
+					};
+				});
+				const next = normalizeConfig(stored);
+				// 监听者可能还在使用旧缓存中的令牌或控制权限。
+				const previous = this.cache ?? persisted;
 				this.cache = next;
-				this.changes.emit({ current: next, previous: current });
+				this.changes.emit({ current: next, previous });
 				return next;
 			});
 		this.saves = result;

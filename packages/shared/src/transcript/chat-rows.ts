@@ -135,6 +135,81 @@ export interface TurnDiffRowsOptions {
 	enteringTurn?: string | number | null;
 }
 
+type StreamingBodyRow = Extract<ChatRow, { kind: "message" }> & {
+	message: Extract<UIMessage, { kind: "assistant" }>;
+};
+
+export interface ChatRowsProjection {
+	/** Replaced on structural invalidation; the live body's text here is only the initial snapshot. */
+	layout: readonly ChatRow[];
+	/** Use this row in place of layout[index] when rendering or reading the live content. */
+	body?: { index: number; row: StreamingBodyRow };
+}
+
+/** Cache is scoped to one installed history. Inputs (including nested stream fields) are immutable. */
+export function createChatRowsProjector(sessionId: string) {
+	let previous:
+		| { input: ChatRowsInput; opts?: TurnDiffRowsOptions; projection: ChatRowsProjection }
+		| undefined;
+	return (input: ChatRowsInput, now: number, opts?: TurnDiffRowsOptions): ChatRowsProjection => {
+		const streaming = input.streaming;
+		const before = previous?.input;
+		if (
+			previous &&
+			before &&
+			before.messages === input.messages &&
+			before.agentActive === input.agentActive &&
+			before.compacting === input.compacting &&
+			before.runEndedAt === input.runEndedAt &&
+			previous.opts === opts
+		) {
+			const { layout, body } = previous.projection;
+			if (!body && before.streaming === streaming) return previous.projection;
+			if (
+				streaming &&
+				before.streaming &&
+				Boolean(streaming.text.trim()) === Boolean(body) &&
+				sameStreamApartFromBody(before.streaming, streaming)
+			) {
+				// Whitespace does not show a body or introduce a grouping boundary.
+				if (!body) return previous.projection;
+				const row = body.row;
+				const projection = {
+					layout,
+					body: {
+						index: body.index,
+						row: { ...row, message: { ...row.message, text: streaming.text, timestamp: now } },
+					},
+				};
+				previous = { input, opts, projection };
+				return projection;
+			}
+		}
+
+		const layout = buildChatRows(input, sessionId, now, opts);
+		const index = layout.findLastIndex(isStreamingBody);
+		const row = layout[index];
+		const projection: ChatRowsProjection = isStreamingBody(row)
+			? { layout, body: { index, row } }
+			: { layout };
+		previous = { input, opts, projection };
+		return projection;
+	};
+}
+
+function isStreamingBody(row: ChatRow | undefined): row is StreamingBodyRow {
+	return row?.kind === "message" && row.streaming && row.message.kind === "assistant";
+}
+
+function sameStreamApartFromBody(before: StreamingState, after: StreamingState): boolean {
+	if (before === after) return true;
+	const keys = Object.keys(before) as (keyof StreamingState)[];
+	return (
+		keys.length === Object.keys(after).length &&
+		keys.every((key) => key === "text" || (Object.hasOwn(after, key) && before[key] === after[key]))
+	);
+}
+
 export function buildChatRows(
 	transcript: ChatRowsInput,
 	sessionId: string,

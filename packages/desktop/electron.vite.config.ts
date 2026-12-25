@@ -23,7 +23,6 @@ export default defineConfig({
 		},
 		resolve: {
 			alias: {
-				"@percho/backend": resolve(__dirname, "../backend/src/index.ts"),
 				"@percho/shared": resolve(__dirname, "../shared/src/index.ts"),
 			},
 		},

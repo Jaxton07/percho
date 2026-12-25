@@ -38,6 +38,7 @@ const standardDirs = new Set([
 	"packages/desktop/src/renderer/src/components/chat",
 	"packages/desktop/src/renderer/src/components/chat/chart",
 	"packages/desktop/src/renderer/src/components/chat/subagent-avatar",
+	"packages/desktop/src/chat-presentation/subagent-avatar",
 	"packages/desktop/src/renderer/src/components/composer",
 	"packages/desktop/src/renderer/src/components/diff",
 	"packages/desktop/src/renderer/src/components/icons",
@@ -112,6 +113,7 @@ const standardFiles = new Set([
 	...lanWebFiles,
 	// Presentation reused by the LAN and desktop renderers, not the runtime packages.
 	"packages/desktop/src/chat-presentation/activity-status.ts",
+	"packages/desktop/src/chat-presentation/ComposeIcon.tsx",
 	"packages/desktop/src/chat-presentation/labels.ts",
 	"packages/desktop/src/chat-presentation/messages.ts",
 	"packages/desktop/src/chat-presentation/use-activity-status-playback.ts",
@@ -138,8 +140,19 @@ function isStandard(path) {
 		name = path.slice(slash + 1);
 	return standardFiles.has(path) || (standardDirs.has(dir) && /\.(?:ts|tsx|css)$/.test(name));
 }
+function touchesLanBrowser(path) {
+	return (
+		/^(?:packages\/desktop\/src\/(?:lan-web|chat-presentation)\/|packages\/backend\/(?:src\/lan\/|test\/lan-)|packages\/shared\/)/.test(
+			path,
+		) ||
+		/^(?:scripts\/ci\/lan-browser(?:\.test)?\.mjs|scripts\/session-rendering-cdp\.mjs|scripts\/performance\/process\.mjs|\.github\/workflows\/(?:ci|source-validation)\.yml|packages\/desktop\/package\.json|package(?:-lock)?\.json)$/.test(
+			path,
+		)
+	);
+}
 let route = "full",
 	desktopBuild = true,
+	lanBrowser = true,
 	reason = "Non-PR runs always use full validation.";
 let head = process.env.GITHUB_SHA || "unknown";
 try {
@@ -165,6 +178,7 @@ try {
 				paths.push(entries[i++]);
 			}
 		}
+		lanBrowser = paths.some(touchesLanBrowser);
 		if (pr.labels.some((label) => label.name === "ci:full"))
 			reason = "The ci:full label requires full validation.";
 		else if (paths.every((path) => docs.has(path))) {
@@ -183,6 +197,7 @@ try {
 } catch (error) {
 	route = "full";
 	desktopBuild = true;
+	lanBrowser = true;
 	reason = `Could not reliably classify the change: ${error.message}`;
 }
 const plans = {
@@ -193,8 +208,11 @@ const plans = {
 };
 if (!process.env.GITHUB_OUTPUT || !process.env.GITHUB_STEP_SUMMARY)
 	throw new Error("Missing Actions output or summary file");
-appendFileSync(process.env.GITHUB_OUTPUT, `route=${route}\ndesktop_build=${desktopBuild}\n`);
+appendFileSync(
+	process.env.GITHUB_OUTPUT,
+	`route=${route}\ndesktop_build=${desktopBuild}\nlan_browser=${lanBrowser}\n`,
+);
 appendFileSync(
 	process.env.GITHUB_STEP_SUMMARY,
-	`## PR CI plan\n\n- PR head: ${head}\n- Workflow commit: ${process.env.GITHUB_SHA || "unknown"}\n- Route: **${route}**\n- Reason: ${reason}\n- Desktop production build: ${desktopBuild ? "yes" : "no"}\n\n${plans[route]}\n`,
+	`## PR CI plan\n\n- PR head: ${head}\n- Workflow commit: ${process.env.GITHUB_SHA || "unknown"}\n- Route: **${route}**\n- Reason: ${reason}\n- Desktop production build: ${desktopBuild ? "yes" : "no"}\n- LAN browser regression: ${lanBrowser ? "yes" : "no"}\n\n${plans[route]}\n`,
 );

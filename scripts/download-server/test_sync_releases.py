@@ -29,7 +29,7 @@ class RequestTests(unittest.TestCase):
 
 class MirrorTests(unittest.TestCase):
     def setUp(self):
-        temporary_root = Path(__file__).resolve().parents[2] / ".local/tmp/download-mirror-tests"
+        temporary_root = Path(__file__).resolve().parents[2] / ".local/tmp/general-optimization/delivery/download-mirror-tests"
         temporary_root.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=temporary_root)
         self.addCleanup(self.temporary.cleanup)

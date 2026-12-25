@@ -20,7 +20,9 @@ afterEach(async () => {
 	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 async function directory() {
-	const base = fileURLToPath(new URL("../../../.local/tmp/trace-resources/", import.meta.url));
+	const base = fileURLToPath(
+		new URL("../../../.local/tmp/general-optimization/lifecycle/trace-resources/", import.meta.url),
+	);
 	await mkdir(base, { recursive: true });
 	const root = await mkdtemp(join(base, "case-"));
 	roots.push(root);

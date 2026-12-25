@@ -1,18 +1,15 @@
 import { writeFile } from "node:fs/promises";
-import { listProjectDirectories, type PiBackend, validateProjectDirectory } from "@percho/backend";
-import { APP_CHANNELS, environmentEntityRef } from "@percho/shared";
+import { type PiBackend, resolveExistingPath } from "@percho/backend";
+import { APP_CHANNELS, type EnvironmentHandlers, environmentEntityRef } from "@percho/shared";
 import { app, dialog, type IpcMainInvokeEvent, nativeTheme, shell } from "electron";
 import { releaseChannel } from "../app-identity";
 import { pickBackgroundImage } from "../background";
 import { mediaHandlers } from "../chat-media";
 import { cancelComposerEditMenu, showComposerEditMenu } from "../composer-edit-menu";
-import { ensureDailyDir } from "../daily";
 import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-ui-state";
-import { checkoutBranch, getGitBranch, listGitBranches } from "../git";
 import { setIdleSleepPrevention } from "../idle-sleep-prevention";
 import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
-import { resolveExistingPath } from "../path-target";
 import {
 	beginIsolatedSessionSwitchProbe,
 	finishIsolatedSessionSwitchProbe,
@@ -51,8 +48,9 @@ function localDirectory(cwd: string | null): string | null {
  * 应用域：窗口级功能（不依赖 PiBackend 会话状态的部分也在此，backend 参数仅为对齐签名）。
  * tabs/ui-state 持久化、背景图、更新、文件/目录对话框、git 分支、外链与应用信息。
  */
-export function registerAppIpc(backend: PiBackend): void {
+export function registerAppIpc(backend: PiBackend, execution: EnvironmentHandlers): void {
 	registerInvokeHandlers(APP_CHANNELS, {
+		...execution,
 		...mediaHandlers(backend),
 		getMemoryModel: () => backend.getMemoryModel(),
 		previewMemory: ({ range }) => backend.previewMemory(range),
@@ -79,8 +77,6 @@ export function registerAppIpc(backend: PiBackend): void {
 		cancelComposerEditMenu,
 		loadEnvironmentUiState,
 		saveEnvironmentUiState: ({ state }) => saveEnvironmentUiState(state),
-		validateProjectDirectory: ({ path }) => validateProjectDirectory(path),
-		listProjectDirectories: ({ path }) => listProjectDirectories(path),
 		saveFileDialog: async ({ defaultName, content }) => {
 			const window = getWorkbenchWindow();
 			if (!window) return null;
@@ -100,15 +96,11 @@ export function registerAppIpc(backend: PiBackend): void {
 			});
 			return result.canceled ? null : (result.filePaths[0] ?? null);
 		},
-		getGitBranch: ({ cwd }) => getGitBranch(cwd),
-		listGitBranches: ({ cwd }) => listGitBranches(cwd),
-		checkoutBranch: ({ cwd, branch }) => checkoutBranch(cwd, branch),
 		openExternal: ({ url }) => {
 			// 只允许 http(s) 链接，防 file:// 等协议滥用
 			if (typeof url === "string" && /^https?:\/\//.test(url)) return shell.openExternal(url);
 		},
 		// 三个路径动作共用一套解析（相对/~/file:// 锚点归一，不存在直接抛错 → toast 显示原因）
-		resolvePath: ({ target, cwd }) => resolveExistingPath(target, cwd),
 		openPath: async ({ target, cwd }) => {
 			const error = await shell.openPath(resolveExistingPath(target, localDirectory(cwd)));
 			if (error) throw new Error(error);
@@ -127,8 +119,6 @@ export function registerAppIpc(backend: PiBackend): void {
 			arch: process.arch,
 			repoUrl: REPO_URL,
 		}),
-		// 日常空间目录下发（懒创建；会话创建由 renderer 走新会话页 → promotion 流程）
-		getDailyDir: () => ensureDailyDir(),
 		loadUiState: () => loadUiState(),
 		saveUiState: async ({ state }) => {
 			if (typeof state.taskNotificationsEnabled === "boolean")
@@ -162,22 +152,18 @@ export function registerAppIpc(backend: PiBackend): void {
 		// 退出确认的回执与操作只作用于对应请求。
 		setQuitGuard: (args, event) => {
 			requireWorkbenchQuitSource(event);
-			APP_CHANNELS.setQuitGuard.validate(args);
 			windowLifecycle.setQuitGuard(args.enabled);
 		},
 		quitDialogShown: (args, event) => {
 			requireWorkbenchQuitSource(event);
-			APP_CHANNELS.quitDialogShown.validate(args);
 			windowLifecycle.ackQuitDialog(args.requestId);
 		},
 		confirmQuit: (args, event) => {
 			requireWorkbenchQuitSource(event);
-			APP_CHANNELS.confirmQuit.validate(args);
 			windowLifecycle.confirmQuit(args.requestId);
 		},
 		cancelQuit: (args, event) => {
 			requireWorkbenchQuitSource(event);
-			APP_CHANNELS.cancelQuit.validate(args);
 			windowLifecycle.cancelQuit(args.requestId);
 		},
 	});

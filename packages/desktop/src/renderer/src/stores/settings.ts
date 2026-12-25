@@ -516,6 +516,17 @@ function createSettingsStore(environment: EnvironmentRef) {
 		 */
 		let permissionFlight: Promise<void> | null = null;
 		let codemodeRevision = 0;
+		let lanRevision = 0;
+		const saveLan = async (write: () => Promise<LanStatus>): Promise<void> => {
+			const revision = ++lanRevision;
+			set({ lanSaving: true });
+			try {
+				const lanStatus = await write();
+				if (revision === lanRevision) set({ lanStatus, lanSaving: false });
+			} catch (error) {
+				if (revision === lanRevision) set({ lanSaving: false, error: errorMessage(error) });
+			}
+		};
 		const loadPermissionGate = (): Promise<void> => {
 			if (permissionFlight) return permissionFlight;
 			const work = getExecutionApi(environment)
@@ -761,32 +772,19 @@ function createSettingsStore(environment: EnvironmentRef) {
 			},
 
 			refreshLanStatus: async () => {
+				if (get().lanSaving) return;
+				const revision = ++lanRevision;
 				try {
-					set({ lanStatus: await getPi().lanGetStatus() });
+					const lanStatus = await getPi().lanGetStatus();
+					if (revision === lanRevision) set({ lanStatus });
 				} catch (error) {
-					set({ error: errorMessage(error) });
+					if (revision === lanRevision) set({ error: errorMessage(error) });
 				}
 			},
 
-			setLanEnabled: async (enabled) => {
-				set({ lanSaving: true });
-				try {
-					const lanStatus = await getPi().lanSetEnabled({ enabled });
-					set({ lanStatus, lanSaving: false });
-				} catch (error) {
-					set({ lanSaving: false, error: error instanceof Error ? error.message : String(error) });
-				}
-			},
+			setLanEnabled: (enabled) => saveLan(() => getPi().lanSetEnabled({ enabled })),
 
-			setLanRemoteControl: async (enabled) => {
-				set({ lanSaving: true });
-				try {
-					const lanStatus = await getPi().lanSetRemoteControl({ enabled });
-					set({ lanStatus, lanSaving: false });
-				} catch (error) {
-					set({ lanSaving: false, error: error instanceof Error ? error.message : String(error) });
-				}
-			},
+			setLanRemoteControl: (enabled) => saveLan(() => getPi().lanSetRemoteControl({ enabled })),
 
 			saveKey: async (providerId, key) => {
 				try {

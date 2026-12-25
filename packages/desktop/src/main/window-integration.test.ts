@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { runInThisContext } from "node:vm";
-import { APP_CHANNELS, IpcChannels, LOCAL_ENVIRONMENT } from "@percho/shared";
+import { APP_CHANNELS, environmentInvocation, IpcChannels, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
@@ -40,7 +40,6 @@ vi.mock("./composer-edit-menu", () => ({
 	cancelComposerEditMenu: vi.fn(),
 }));
 vi.mock("./ui-state", () => ({ loadUiState: vi.fn(), saveUiState: vi.fn(), saveUiStateSync: vi.fn() }));
-vi.mock("./environment-router", () => ({ environmentRouter: { registerLocal: vi.fn(), invoke: vi.fn() } }));
 vi.mock("electron", async () => {
 	const { EventEmitter } = await import("node:events");
 	const app = Object.assign(new EventEmitter(), {
@@ -221,7 +220,27 @@ it("routes workbench events, notification navigation and native dialogs independ
 	const { registerAppIpc } = await import("./ipc/app");
 	const { sendToRenderer } = await import("./ipc/send");
 	const { taskNotificationNavigation } = await import("./task-notifications");
-	registerAppIpc({} as never);
+	const backend = {} as never;
+	const execution = (await import("@percho/backend")).createExecutionHandlers(backend, {
+		getDailyDir: async () => "/isolated/daily",
+	});
+	const git = vi.fn(async () => "injected-branch");
+	registerAppIpc(backend, { ...execution, getGitBranch: git });
+	expect(
+		await invoke(
+			APP_CHANNELS.getDailyDir.channel,
+			environmentInvocation(LOCAL_ENVIRONMENT, undefined),
+			window,
+		),
+	).toBe("/isolated/daily");
+	expect(
+		await invoke(
+			APP_CHANNELS.getGitBranch.channel,
+			environmentInvocation(LOCAL_ENVIRONMENT, { cwd: "/example" }),
+			window,
+		),
+	).toBe("injected-branch");
+	expect(git).toHaveBeenCalledExactlyOnceWith({ cwd: "/example" });
 	expect(BrowserWindow.getAllWindows()[0]).toBe(auxiliary);
 	expect(BrowserWindow.getFocusedWindow()).toBe(auxiliary);
 	const payload = {
@@ -296,7 +315,7 @@ it("leaves auxiliary chrome and position alone, and closing it preserves the hid
 it("routes tray cancellation and confirmation only through the workbench with auxiliaries present", async () => {
 	const { window, auxiliary } = await setup(true);
 	const { registerAppIpc } = await import("./ipc/app");
-	registerAppIpc({} as never);
+	registerAppIpc({} as never, (await import("@percho/backend")).createExecutionHandlers({} as never));
 	invoke(APP_CHANNELS.setQuitGuard.channel, { enabled: true }, window);
 	window.close();
 	action("Quit");
@@ -344,7 +363,7 @@ it("keeps session and crash recovery hooks scoped to the current workbench", asy
 		const { attachRendererWatchdog } = await import("./renderer-watchdog");
 		const setViewedSubagent = vi.fn();
 		const backend = { setViewedSubagent, getEventRates: () => new Map() } as never;
-		registerSessionsIpc(backend);
+		registerSessionsIpc(backend, (await import("@percho/backend")).createExecutionHandlers(backend));
 		attachRendererWatchdog(backend);
 		const auxiliary = new BrowserWindow({ transparent: true });
 		const crash = { reason: "crashed", exitCode: 1 };
@@ -439,7 +458,7 @@ it.each([
 it("an IPC confirmation without a live request cannot quit the application", async () => {
 	const { window } = await setup();
 	const { registerAppIpc } = await import("./ipc/app");
-	registerAppIpc({} as never);
+	registerAppIpc({} as never, (await import("@percho/backend")).createExecutionHandlers({} as never));
 	expect(() => invoke(APP_CHANNELS.confirmQuit.channel, {}, window)).toThrow(
 		"Invalid execution request arguments",
 	);

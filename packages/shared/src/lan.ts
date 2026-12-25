@@ -14,7 +14,10 @@ export interface LanObserverConfig {
 
 /** 局域网观察服务的运行状态（供设置页显示）。 */
 export interface LanStatus {
+	/** Actual running state, kept separate from the stored switch. */
 	enabled: boolean;
+	requestedEnabled: boolean;
+	phase: "stopped" | "starting" | "running" | "failed";
 	/** 实际监听端口；未监听时为 null。 */
 	port: number | null;
 	/** 各网卡 IPv4 的完整观察 URL（含 token）。 */
