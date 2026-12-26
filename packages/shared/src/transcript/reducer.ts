@@ -337,6 +337,7 @@ export const REDUCED_EVENT_TYPES = [
 	"summarization_retry_finished",
 	"subagent_mutex",
 	"subagent_update",
+	"subagent_report_pending",
 	"auto_retry_start",
 	"auto_retry_end",
 	"stream_guard_tripped",
@@ -395,6 +396,10 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 	switch (event.type) {
 		case "subagent_update":
 			return applySubagentSnapshot(state, event.runs);
+		case "subagent_report_pending":
+			return state.subagentReportPending === event.pending
+				? state
+				: { ...state, subagentReportPending: event.pending };
 		case "stream_guard_tripped": {
 			// 熔断显形：warning 卡（含 verdict detail）；同轮 pending 的 LLM 错误卡不再落（熔断卡是唯一解释）
 			// 先 finalize 再落卡——熔断发生在流式中途（message_update 触发），partial 正文必须先固化在卡前

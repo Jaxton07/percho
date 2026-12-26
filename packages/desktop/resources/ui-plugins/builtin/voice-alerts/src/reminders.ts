@@ -1,5 +1,5 @@
 type PendingCue = "approval" | "question";
-export type VoiceCue = PendingCue | "done" | "failed";
+export type VoiceCue = PendingCue | "done" | "scheduledDone" | "failed";
 
 interface TaskOutcome {
 	source: "session" | "scheduled";
@@ -14,6 +14,9 @@ interface Store<T> {
 interface SessionEntry {
 	agentActive?: boolean;
 	compacting?: boolean;
+	subagents?: readonly { status: string }[];
+	subagentReportPending?: boolean;
+	goal?: { status: string; phase?: string } | null;
 	pendingPermissions?: readonly { id: string }[];
 	pendingDialogs?: readonly { id: string }[];
 }
@@ -21,23 +24,26 @@ interface SessionEntry {
 const PENDING_DELAY_MS = 1500;
 const OUTCOME_BATCH_MS = 1500;
 const QUIET_MS = 5000;
+const AUTOMATIC_SUBAGENT_STATES = new Set(["queued", "starting", "running", "retrying", "cancelling"]);
 
 export function watchVoiceAlerts({
 	transcripts,
 	sessions,
 	subscribeOutcome,
 	play,
+	cancelCompletion,
 }: {
 	transcripts: Store<{ bySession: Record<string, SessionEntry> }>;
 	sessions: Store<{ sessions: readonly { sessionId: string }[] }>;
 	subscribeOutcome(listener: (outcome: TaskOutcome) => void): () => void;
 	play(cue: VoiceCue): void;
+	cancelCompletion(): void;
 }): () => void {
 	function read() {
 		const open = new Set(sessions.getState().sessions.map(({ sessionId }) => sessionId));
 		const pending = new Map<string, PendingCue>();
 		let working = false;
-		let openWaiting = false;
+		let unfinished = false;
 		for (const [id, entry] of Object.entries(transcripts.getState().bySession)) {
 			const permissions = entry.pendingPermissions ?? [];
 			const dialogs = entry.pendingDialogs ?? [];
@@ -45,10 +51,18 @@ export function watchVoiceAlerts({
 				pending.set(JSON.stringify([id, "approval", request.id]), "approval");
 			for (const request of dialogs) pending.set(JSON.stringify([id, "question", request.id]), "question");
 			if (!open.has(id)) continue;
-			if (permissions.length || dialogs.length) openWaiting = true;
-			else if (entry.agentActive || entry.compacting) working = true;
+			// Stopping controls include waiting work. Completion cues must not treat waiting as runnable or as success.
+			if (
+				permissions.length ||
+				dialogs.length ||
+				entry.goal?.status === "active" ||
+				entry.subagentReportPending ||
+				entry.subagents?.some(({ status }) => status === "waiting" || AUTOMATIC_SUBAGENT_STATES.has(status))
+			) {
+				unfinished = true;
+			} else if (entry.agentActive || entry.compacting) working = true;
 		}
-		return { pending, working, openWaiting };
+		return { pending, working, unfinished };
 	}
 
 	// Loading/enabling the plugin is not a new request or a completed turn.
@@ -80,7 +94,10 @@ export function watchVoiceAlerts({
 			}, PENDING_DELAY_MS);
 		}
 
-		if (next.working || next.openWaiting || queued.size || !completionArmed) {
+		// An intermediate reply is not a completion to replay when delegated work or a Goal eventually stops.
+		if (next.unfinished) completionArmed = false;
+		if (next.unfinished || next.working || queued.size) cancelCompletion();
+		if (next.working || queued.size || !completionArmed) {
 			clearTimeout(doneTimer);
 			doneTimer = undefined;
 		} else {
@@ -107,7 +124,7 @@ export function watchVoiceAlerts({
 			// A confirmed schedule result does not depend on which chats are open or busy.
 			scheduledDoneTimer ??= setTimeout(() => {
 				scheduledDoneTimer = undefined;
-				play("done");
+				play("scheduledDone");
 			}, OUTCOME_BATCH_MS);
 		} else if (sessions.getState().sessions.some((session) => session.sessionId === sessionId)) {
 			completionArmed = true;

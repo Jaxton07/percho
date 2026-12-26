@@ -72,7 +72,7 @@ function projectImages(images: unknown, kind?: LanImageKind, project?: ImageProj
  * LAN 事件白名单 = shared reducer 处理集（REDUCED_EVENT_TYPES 单一事实源）减去 LAN 不需要的：
  * - auto_retry_*：GUI 重试提示是桌面增值信息，LAN 视图不消费
  * - stream_guard_tripped：GUI-only 合成事件（LAN 端 agent_end 已表达「回复终止」）
- * - channel_wake_pause / goal_update：桌面控制状态不转发；goal_update 只单独投影用户提交
+ * - channel_wake_pause / goal_update / subagent_report_pending：桌面控制与提醒状态不转发；goal_update 只单独投影用户提交
  *
  * pending_messages 转发但脱敏：手机端用它算“有排队”角标，附件换成占位、文档剥掉。
  */
@@ -82,6 +82,7 @@ const LAN_EXCLUDED_EVENT_TYPES = new Set([
 	"stream_guard_tripped",
 	"channel_wake_pause",
 	"goal_update",
+	"subagent_report_pending",
 ]);
 const FORWARDABLE_EVENTS = new Set<string>(
 	REDUCED_EVENT_TYPES.filter((type) => !LAN_EXCLUDED_EVENT_TYPES.has(type)),

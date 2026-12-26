@@ -16,6 +16,61 @@ const report = (context: Context) =>
 		.slice(context.messages.findLastIndex((message) => message.role === "user" && !isReport(message)) + 1)
 		.some(isReport);
 
+test("report pending is published before the terminal snapshot and cleared before parent settles", async () => {
+	const releaseChild = latch(),
+		releaseParent = latch(),
+		reportStarted = latch();
+	const events: import("@percho/shared").SessionEvent[] = [];
+	const app = await workflow(async (context) => {
+		if (child(context, "CHILD_PENDING_FACT")) {
+			await releaseChild.promise;
+			return textReply("private report content");
+		}
+		if (report(context)) {
+			reportStarted.resolve();
+			await releaseParent.promise;
+			return textReply("Report processed");
+		}
+		return context.messages.some((message) => message.role === "toolResult")
+			? textReply("Parent idle")
+			: callReply("subagent", { title: "Pending", task: "CHILD_PENDING_FACT" });
+	});
+	try {
+		const parent = await app.create();
+		app.backend.onEvent((id, event) => {
+			if (id === parent.sessionId) events.push(event);
+		});
+		await app.run(parent.sessionId, "Check pending fact");
+		releaseChild.resolve();
+		await reportStarted.promise;
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagentReportPending).toBe(true);
+		const pendingIndex = events.findIndex(
+			(event) => event.type === "subagent_report_pending" && event.pending,
+		);
+		const terminalIndex = events.findIndex(
+			(event) => event.type === "subagent_update" && event.runs.some((run) => run.status === "done"),
+		);
+		expect(pendingIndex).toBeGreaterThanOrEqual(0);
+		expect(terminalIndex).toBeGreaterThan(pendingIndex);
+		releaseParent.resolve();
+		await expect
+			.poll(() => events.filter((event) => event.type === "agent_settled").length)
+			.toBeGreaterThanOrEqual(2);
+		const transitions = events.filter((event) => event.type === "subagent_report_pending");
+		expect(transitions).toEqual([
+			{ type: "subagent_report_pending", pending: true },
+			{ type: "subagent_report_pending", pending: false },
+		]);
+		const cleared = events.findIndex((event) => event.type === "subagent_report_pending" && !event.pending);
+		expect(cleared).toBeLessThan(events.findLastIndex((event) => event.type === "agent_settled"));
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagentReportPending).toBe(false);
+	} finally {
+		releaseChild.resolve();
+		releaseParent.resolve();
+		await app.close();
+	}
+});
+
 test("removed parent credentials pause automatic return without losing the child result or retrying the model", async () => {
 	const release = latch(),
 		started = latch();
@@ -42,6 +97,7 @@ test("removed parent credentials pause automatic return without losing the child
 		await app.backend.settings.removeCustomProvider("async-fixture");
 		release.resolve();
 		await expect.poll(() => notices).toEqual(["subagent-report-delivery-paused"]);
+		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagentReportPending).toBe(false);
 		expect(parentRequests).toBe(2);
 		expect(app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]).toMatchObject({
 			status: "done",

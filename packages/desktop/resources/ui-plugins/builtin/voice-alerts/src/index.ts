@@ -5,7 +5,13 @@ import failedUrl from "./assets/failed.mp3";
 import questionUrl from "./assets/question.mp3";
 import { type VoiceCue, watchVoiceAlerts } from "./reminders";
 
-const urls = { approval: approvalUrl, question: questionUrl, done: doneUrl, failed: failedUrl };
+const urls: Record<VoiceCue, string> = {
+	approval: approvalUrl,
+	question: questionUrl,
+	done: doneUrl,
+	scheduledDone: doneUrl,
+	failed: failedUrl,
+};
 
 /** Headless plugin; uninstall its subscriptions when disabled or reloaded. */
 export function activate(): () => void {
@@ -35,6 +41,7 @@ export function activate(): () => void {
 		transcripts: useTranscriptStore,
 		sessions: useSessionsStore,
 		subscribeOutcome: subscribeTaskOutcome,
+		cancelCompletion: () => queue.delete("done"),
 		play: (cue) => {
 			if (cue === "failed") queue.delete("done");
 			queue.add(cue);

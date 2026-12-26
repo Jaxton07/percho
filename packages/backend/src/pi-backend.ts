@@ -1836,6 +1836,7 @@ export class PiBackend {
 					return entry.session;
 				},
 				onSnapshot: (id, runs) => this.emitEvent(id, { type: "subagent_update", runs }),
+				onReportPending: (id, pending) => this.emitEvent(id, { type: "subagent_report_pending", pending }),
 				onError: (error) => log.warn("subagent facts could not be saved", error),
 			});
 			this.subagentGroups.set(modeRef, group);
@@ -2369,6 +2370,7 @@ export class PiBackend {
 			event.type !== "subagent_mutex" &&
 			event.type !== "stream_guard_tripped" &&
 			event.type !== "subagent_update" &&
+			event.type !== "subagent_report_pending" &&
 			event.type !== "pending_messages" &&
 			event.type !== "channel_wake_pause"
 		)
@@ -2925,6 +2927,7 @@ export class PiBackend {
 					run.state = reduced.state;
 					if (reduced.outcome) run.outcome = reduced.outcome;
 				}
+				if (event.type === "agent_settled") this.subagentGroups.get(modeRef)?.reconcileReportPending();
 				this.emitEvent(session.sessionId, event, { traceOwner: session });
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});

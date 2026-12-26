@@ -65,6 +65,7 @@ export class SubagentReports {
 			epoch: () => number;
 			valid: (ref: SubagentReportRef) => boolean;
 			onUndelivered?: (refs: SubagentReportRef[]) => void;
+			onDelivered?: () => void;
 		},
 	) {}
 	delivered(): Set<string> {
@@ -154,6 +155,7 @@ export class SubagentReports {
 					deliveredAt: Date.now(),
 					refs: fresh,
 				});
+			if (fresh.length) this.host.onDelivered?.();
 			for (const ref of receipt.refs) {
 				delivered.add(key(ref));
 				this.queued.delete(key(ref));

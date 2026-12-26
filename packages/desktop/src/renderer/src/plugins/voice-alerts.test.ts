@@ -8,6 +8,9 @@ import {
 type Transcript = {
 	agentActive?: boolean;
 	compacting?: boolean;
+	subagents?: { status: string }[];
+	subagentReportPending?: boolean;
+	goal?: { status: string; phase?: string };
 	pendingPermissions?: { id: string }[];
 	pendingDialogs?: { id: string }[];
 };
@@ -18,11 +21,13 @@ function setup(initial: Record<string, Transcript> = {}, open: string[] = []) {
 		sessions: open.map((sessionId) => ({ sessionId })),
 	}));
 	const play = vi.fn<(cue: VoiceCue) => void>();
+	const cancelCompletion = vi.fn();
 	const listeners = new Set<Parameters<Parameters<typeof watchVoiceAlerts>[0]["subscribeOutcome"]>[0]>();
 	const stop = watchVoiceAlerts({
 		transcripts,
 		sessions,
 		play,
+		cancelCompletion,
 		subscribeOutcome: (listener) => {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
@@ -39,7 +44,7 @@ function setup(initial: Record<string, Transcript> = {}, open: string[] = []) {
 		transcripts.setState((state) => ({
 			bySession: { ...state.bySession, [id]: { ...state.bySession[id], ...patch } },
 		}));
-	return { transcripts, sessions, play, stop, update, outcome };
+	return { transcripts, sessions, play, cancelCompletion, stop, update, outcome };
 }
 
 describe("voice alerts", () => {
@@ -126,6 +131,87 @@ describe("voice alerts", () => {
 		stop();
 	});
 
+	it("waits for the parent's final reply, not the delegation, another chat, or the child's terminal status", () => {
+		const { update, play, stop, outcome } = setup({ parent: { subagents: [{ status: "running" }] } }, [
+			"parent",
+			"other",
+		]);
+		outcome("completed", "parent");
+		outcome("completed", "other");
+		vi.advanceTimersByTime(6000);
+		expect(play).not.toHaveBeenCalled();
+
+		update("parent", { subagents: [{ status: "done" }], subagentReportPending: true });
+		outcome("completed", "other");
+		vi.advanceTimersByTime(6000);
+		expect(play).not.toHaveBeenCalled();
+
+		update("parent", { agentActive: true, subagentReportPending: false });
+		update("parent", { agentActive: false });
+		vi.advanceTimersByTime(6000);
+		expect(play).not.toHaveBeenCalled();
+		outcome("completed", "parent");
+		vi.advanceTimersByTime(5000);
+		expect(play).toHaveBeenCalledExactlyOnceWith("done");
+		stop();
+	});
+
+	it("withdraws a queued ordinary completion if new automatic work starts before audio playback", () => {
+		const { play, update, outcome, cancelCompletion, stop } = setup({}, ["chat"]);
+		outcome("completed", "chat");
+		vi.advanceTimersByTime(5000);
+		expect(play).toHaveBeenCalledExactlyOnceWith("done");
+		expect(cancelCompletion).not.toHaveBeenCalled();
+		update("chat", { subagents: [{ status: "starting" }] });
+		expect(cancelCompletion).toHaveBeenCalledOnce();
+		stop();
+	});
+
+	it.each([undefined, "working", "reviewing", "waiting"])(
+		"does not play a normal completion cue while a Goal is active (%s)",
+		(phase) => {
+			const { update, play, stop, outcome } = setup({ goal: { goal: { status: "active", phase } } }, [
+				"goal",
+				"other",
+			]);
+			outcome("completed", "other");
+			vi.advanceTimersByTime(6000);
+			expect(play).not.toHaveBeenCalled();
+			update("goal", { goal: { status: "completed" } });
+			vi.advanceTimersByTime(6000);
+			expect(play).not.toHaveBeenCalled();
+			outcome("completed", "goal");
+			vi.advanceTimersByTime(5000);
+			expect(play).toHaveBeenCalledExactlyOnceWith("done");
+			stop();
+		},
+	);
+
+	it("keeps child approval and Goal questions audible without inventing a success while waiting or after a pause", () => {
+		const { update, play, stop, outcome } = setup({ parent: { subagents: [{ status: "running" }] } }, [
+			"parent",
+		]);
+		outcome("completed", "parent");
+		update("parent", { subagents: [{ status: "waiting" }] });
+		vi.advanceTimersByTime(6000);
+		expect(play).not.toHaveBeenCalled();
+		update("child", { pendingPermissions: [{ id: "permission" }] });
+		vi.advanceTimersByTime(1500);
+		expect(play).toHaveBeenCalledExactlyOnceWith("approval");
+		update("child", { pendingPermissions: [] });
+		update("parent", {
+			subagents: [{ status: "aborted" }],
+			goal: { status: "active", phase: "question" },
+			pendingDialogs: [{ id: "question" }],
+		});
+		vi.advanceTimersByTime(1500);
+		expect(play.mock.calls).toEqual([["approval"], ["question"]]);
+		update("parent", { goal: { status: "paused" }, pendingDialogs: [] });
+		vi.advanceTimersByTime(6000);
+		expect(play).toHaveBeenCalledTimes(2);
+		stop();
+	});
+
 	it("does not count work in unopened sessions as completion", () => {
 		const { update, play, stop, outcome } = setup({ background: { agentActive: true } }, ["open"]);
 		update("background", { agentActive: false });
@@ -136,7 +222,10 @@ describe("voice alerts", () => {
 	});
 
 	it("batches scheduled completions even if their chats are closed and an unrelated chat is streaming", () => {
-		const { update, play, stop, outcome } = setup({ open: { agentActive: true } }, ["open"]);
+		const { update, play, stop, outcome } = setup(
+			{ open: { agentActive: true, subagents: [{ status: "running" }] } },
+			["open"],
+		);
 		outcome("completed", "background-a", "scheduled");
 		vi.advanceTimersByTime(1000);
 		outcome("completed", "background-b", "scheduled");
@@ -144,7 +233,7 @@ describe("voice alerts", () => {
 		vi.advanceTimersByTime(499);
 		expect(play).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
-		expect(play).toHaveBeenCalledExactlyOnceWith("done");
+		expect(play).toHaveBeenCalledExactlyOnceWith("scheduledDone");
 		vi.advanceTimersByTime(6000);
 		expect(play).toHaveBeenCalledOnce();
 		stop();
@@ -154,7 +243,7 @@ describe("voice alerts", () => {
 		const { update, play, stop, outcome } = setup({ schedule: { agentActive: true } }, ["schedule"]);
 		outcome("completed", "schedule", "scheduled");
 		vi.advanceTimersByTime(1500);
-		expect(play).toHaveBeenCalledExactlyOnceWith("done");
+		expect(play).toHaveBeenCalledExactlyOnceWith("scheduledDone");
 		update("schedule", { agentActive: false });
 		vi.advanceTimersByTime(6000);
 		expect(play).toHaveBeenCalledOnce();

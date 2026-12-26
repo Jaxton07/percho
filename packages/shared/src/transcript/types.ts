@@ -227,6 +227,8 @@ export interface StreamingState {
 export type SessionPhase = "idle" | "streaming" | "awaiting_permission";
 
 export interface SessionTranscriptState {
+	/** Live automatic report delivery state, independent of child execution status. */
+	subagentReportPending?: boolean;
 	/** Authoritative owned delegations; independent of the parent's SDK streaming state. */
 	subagents?: import("../subagent").SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;

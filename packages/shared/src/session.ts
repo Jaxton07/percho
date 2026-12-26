@@ -616,6 +616,7 @@ export type SessionEvent =
 	| SubagentMutexEvent
 	| StreamGuardTrippedEvent
 	| { type: "subagent_update"; runs: SubagentRunData[] }
+	| { type: "subagent_report_pending"; pending: boolean }
 	| { type: "channel_wake_pause"; pause: ChannelWakePause | null }
 	| { type: "goal_update"; goal: SessionGoal | null; submission?: GoalSubmission }
 	| { type: "compaction_pause"; pause?: LegacyCompactionPause | null }
