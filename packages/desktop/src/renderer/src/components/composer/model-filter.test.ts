@@ -8,6 +8,7 @@ function model(provider: string, providerName: string, id: string, label: string
 
 const groups: ModelGroup[] = [
 	{
+		provider: "anthropic",
 		name: "Anthropic",
 		items: [
 			model("anthropic", "Anthropic", "claude-opus-4-5", "Claude Opus 4.5"),
@@ -15,6 +16,7 @@ const groups: ModelGroup[] = [
 		],
 	},
 	{
+		provider: "deepseek",
 		name: "DeepSeek",
 		items: [model("deepseek", "DeepSeek", "deepseek-chat", "DeepSeek Chat")],
 	},
@@ -56,5 +58,29 @@ describe("filterModelGroups", () => {
 		const result = filterModelGroups(groups, "claude");
 		expect(result.map((g) => g.name)).toEqual(["Anthropic"]);
 		expect(result[0]?.items.map((m) => m.id)).toEqual(["claude-opus-4-5", "claude-haiku-3-5"]);
+	});
+
+	it("过滤后保留各分组的 provider 元数据（即使显示名相同）", () => {
+		const sameNameGroups: ModelGroup[] = [
+			{
+				provider: "gateway-a",
+				name: "Gateway",
+				items: [model("gateway-a", "Gateway", "alpha", "Shared Alpha")],
+			},
+			{
+				provider: "gateway-b",
+				name: "Gateway",
+				items: [model("gateway-b", "Gateway", "beta", "Shared Beta")],
+			},
+		];
+		expect(
+			filterModelGroups(sameNameGroups, "shared").map((g) => ({ provider: g.provider, name: g.name })),
+		).toEqual([
+			{ provider: "gateway-a", name: "Gateway" },
+			{ provider: "gateway-b", name: "Gateway" },
+		]);
+		expect(
+			filterModelGroups(sameNameGroups, "beta").map((g) => ({ provider: g.provider, name: g.name })),
+		).toEqual([{ provider: "gateway-b", name: "Gateway" }]);
 	});
 });
