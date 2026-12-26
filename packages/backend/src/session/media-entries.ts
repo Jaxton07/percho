@@ -6,6 +6,7 @@ import {
 	UI_RESULT_VERSION,
 } from "@percho/shared";
 import type { SessionMediaStore } from "./media-store";
+import { messageAudio, readAudio } from "./native-audio";
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
@@ -97,11 +98,15 @@ export function displayImageEntryIds(entries: readonly unknown[]): string[] {
 }
 
 /** 所有保留记录而不是只看当前branch；未知字段和非展示图片内容不动。 */
-export function collectSessionAssets(entries: readonly unknown[]): ReferenceImage[] {
+export function collectSessionAssets(entries: readonly unknown[]): Pick<ReferenceImage, "id" | "revision">[] {
 	const byId = index(entries),
-		found = new Map<string, ReferenceImage>();
+		found = new Map<string, Pick<ReferenceImage, "id" | "revision">>();
 	for (const entry of entries) {
 		assertSupportedUiResult(entry);
+		if (record(entry) && entry.type === "message" && record(entry.message) && entry.message.role === "user") {
+			for (const { digest } of messageAudio(entry.message))
+				found.set(`asset:${digest}`, { id: `asset:${digest}`, revision: digest });
+		}
 		const details = displayDetails(entry, byId);
 		if (!details) continue;
 		for (const image of Array.isArray(details.images) ? details.images : [details.image]) {
@@ -150,6 +155,21 @@ export async function inlineSessionAssets<T>(
 	const result: T[] = [];
 	for (const entry of entries) {
 		assertSupportedUiResult(entry);
+		if (record(entry) && entry.type === "message" && record(entry.message) && entry.message.role === "user") {
+			const refs = messageAudio(entry.message);
+			if (refs.length) {
+				const perchoAudio = [];
+				for (const ref of refs) {
+					const clip = await readAudio(store, owner, ref);
+					encodedBytes += clip.data.length;
+					if (encodedBytes > maxEncodedBytes)
+						throw Error("Self-contained export exceeds the transport size budget");
+					perchoAudio.push(clip);
+				}
+				result.push({ ...entry, message: { ...entry.message, perchoAudio } });
+				continue;
+			}
+		}
 		const details = displayDetails(entry, byId);
 		if (!details || !record(entry)) {
 			result.push(entry);

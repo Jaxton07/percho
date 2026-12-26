@@ -87,6 +87,7 @@ export function PendingQueue({ items, onRestore, onDelete, onSteer }: PendingQue
 						{interactive && (
 							<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">
 								{scheduled && <span className="mr-2 text-ink-faint">{t("composer.pendingScheduled")}</span>}
+								{item.document?.audio?.map((a) => `${a.name} · ${Math.ceil(a.duration)}s`).join(", ")}{" "}
 								{item.text}
 							</span>
 						)}

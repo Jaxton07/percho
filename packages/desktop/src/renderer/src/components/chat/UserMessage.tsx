@@ -17,6 +17,7 @@ import { TargetIcon } from "../icons";
 import { HistoryImage } from "./history-image/HistoryImage";
 import { ATTACHMENT_IMAGE_MODE } from "./history-image-layout";
 import { ImagePreviewOverlay } from "./ImagePreview";
+import { Player } from "./media/Player";
 import { CopyButton, RecallButton } from "./message-actions";
 import { UserMessageText } from "./UserMessageText";
 
@@ -40,6 +41,8 @@ export function UserMessage({
 	sessionId?: string | null;
 }) {
 	const t = useT();
+	const [players] = useState(() => new Map<string, (time: number) => void>());
+	const [loaded, setLoaded] = useState<string[]>([]);
 	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 	const steeringId = message.steering?.itemId;
 	const submissionId = message.goalSubmissionId;
@@ -83,7 +86,39 @@ export function UserMessage({
 						))}
 					</div>
 				)}
-				{message.document ? (
+				{message.document?.audio?.map((clip, index) => (
+					<div
+						className="my-1 text-ui-13"
+						key={
+							clip.batch +
+							":" +
+							clip.digest +
+							":" +
+							message.document?.audio?.slice(0, index).filter((a) => a.digest === clip.digest).length
+						}
+					>
+						{sessionId && !steeringId && loaded.includes(clip.digest) ? (
+							<Player
+								asset={clip.digest}
+								target={clip.name}
+								sessionId={sessionId}
+								cwd={null}
+								video={clip.digest}
+								players={players}
+							/>
+						) : (
+							<button
+								type="button"
+								disabled={!sessionId || !!steeringId}
+								className="max-w-full truncate rounded-2xl bg-user-bubble px-4 py-2 text-ink"
+								onClick={() => setLoaded((old) => [...old, clip.digest])}
+							>
+								▶ {clip.name} · {Math.ceil(clip.duration)}s
+							</button>
+						)}
+					</div>
+				))}
+				{message.document && !message.text && message.document.audio?.length ? null : message.document ? (
 					<div className={`${bubbleClass}${steeringId ? " relative overflow-hidden" : ""}`}>
 						{steeringId && <SteeringSweep />}
 						<span className={steeringId ? "relative" : undefined}>
@@ -114,7 +149,11 @@ export function UserMessage({
 						</div>
 					)
 				)}
-				{(submissionId !== undefined || message.skill || message.text || message.images.length > 0) && (
+				{(submissionId !== undefined ||
+					message.skill ||
+					message.text ||
+					message.document?.audio?.length ||
+					message.images.length > 0) && (
 					<div className="mt-1 flex items-center justify-end gap-1">
 						{submissionId !== undefined && (
 							<GoalSubmissionButton sessionId={sessionId ?? undefined} submissionId={submissionId} />

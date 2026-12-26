@@ -42,6 +42,7 @@ function RemotePath({ sessionId, target, cwd }: { sessionId: string; target: str
 	);
 }
 export function Player({
+	asset,
 	stills,
 	inline = false,
 	startTime,
@@ -51,6 +52,7 @@ export function Player({
 	players,
 	video,
 }: {
+	asset?: string;
 	stills?: ReactNode;
 	inline?: boolean;
 	startTime?: number;
@@ -61,7 +63,15 @@ export function Player({
 	cwd: string | null;
 }) {
 	const t = useT();
-	const { ticket, error, remote, replaced, start: prepare, save, fail } = useResource(sessionId, target);
+	const {
+		ticket,
+		error,
+		remote,
+		replaced,
+		start: prepare,
+		save,
+		fail,
+	} = useResource(sessionId, target, asset);
 	const name = ticket?.name ?? target.split(/[\\/]/).pop()?.replaceAll("%20", " ");
 	const ref = useRef<HTMLMediaElement | null>(null);
 	const [geometry, setGeometry] = useState<{ key: string; ratio: number }>();
@@ -166,12 +176,12 @@ export function Player({
 					</button>
 				)}
 				{copyPath}
-				{!remote && error && (
+				{!asset && !remote && error && (
 					<button type="button" onClick={() => start({ choose: true })}>
 						{t("media.choose")}
 					</button>
 				)}
-				{url && !remote && (
+				{url && !asset && !remote && (
 					<button type="button" onClick={() => fileAction("open")}>
 						{t("media.open")}
 					</button>
@@ -319,7 +329,7 @@ export function Player({
 				</button>
 				<div className="media-actions absolute top-2 right-2 flex gap-1 rounded-lg bg-black/60">
 					{copyPath}
-					{!remote && (
+					{!asset && !remote && (
 						<button
 							type="button"
 							title={t("media.reveal")}

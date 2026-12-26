@@ -1117,6 +1117,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				appendDraftInput(d, {
 					document: recalled.document ?? composerDocumentFromText(recalled.text),
 					images: recalled.images,
+					audio: recalled.audio,
 				}),
 			);
 			// 重建消息流 + 队列/todo 对齐（同 fork 的恢复套路；会话 meta 不变无需更新）
@@ -1236,7 +1237,22 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				modelResolved: true,
 				thinkingResolved: true,
 			},
-			sync: (sessionId) => getExecutionApi(sessionId).setModel({ sessionId, provider, modelId }),
+			sync: async (sessionId) => {
+				const api = getExecutionApi(sessionId);
+				try {
+					return await api.setModel({ sessionId, provider, modelId });
+				} catch (error) {
+					if (
+						!errText(error)?.includes("audio_confirmation_required") ||
+						get().activeSessionId !== sessionId ||
+						!window.confirm(
+							translate(useI18nStore.getState().language, "composer.confirmAudio", { provider }),
+						)
+					)
+						throw error;
+					return api.setModel({ sessionId, provider, modelId, confirmAudio: true });
+				}
+			},
 		}));
 	},
 

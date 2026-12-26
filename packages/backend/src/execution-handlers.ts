@@ -37,11 +37,13 @@ export function createExecutionHandlers(
 		closeSession: ({ sessionId, intent }) => backend.closeSession(sessionId, intent),
 		getChannelSubscriptionSessionIds: () => backend.getChannelSubscriptionSessionIds(),
 		deleteSession: ({ sessionId, sessionFile }) => backend.deleteSession(sessionId, sessionFile),
-		prompt: ({ sessionId, text, images, document }) => backend.prompt(sessionId, text, images, document),
+		prompt: ({ sessionId, text, images, document, audio }) =>
+			backend.prompt(sessionId, text, images, document, audio),
 		retryLastFailedTurn: ({ sessionId, ref }) => backend.retryLastFailedTurn(sessionId, ref),
 		abort: ({ sessionId }) => backend.abort(sessionId),
 		setSessionGoal: (input) => backend.setSessionGoal(input),
-		setModel: ({ sessionId, provider, modelId }) => backend.setModel(sessionId, provider, modelId),
+		setModel: ({ sessionId, provider, modelId, confirmAudio }) =>
+			backend.setModel(sessionId, provider, modelId, confirmAudio),
 		setThinkingLevel: ({ sessionId, level }) => backend.setThinkingLevel(sessionId, level),
 		getPendingInteractions: () => backend.getPendingInteractions(),
 		getLoadedSessions: () => backend.getLoadedSessions().map(projectGoalTime),

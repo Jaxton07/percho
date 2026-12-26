@@ -294,6 +294,7 @@ export interface AvailableModel {
 	thinkingLevels?: string[];
 	/** 是否支持图片输入（多模态）；未提供时按支持处理（未知不拦截，fail-open） */
 	imageInput?: boolean;
+	audioInput?: boolean;
 }
 
 /** 随消息附带的图片（pi ImageContent；data 为纯 base64，不含 data URL 前缀） */
@@ -389,6 +390,7 @@ export interface QueuedMessages {
 }
 
 export interface QueuedInput {
+	audio?: import("./composer-document").AudioInput[];
 	document: ComposerDocument;
 	images: ImageInput[];
 }

@@ -6,6 +6,8 @@ import {
 	composerDocumentText,
 	emptyTranscript,
 	environmentEntityKey,
+	environmentKey,
+	LOCAL_ENVIRONMENT,
 	REMOTE_METHOD_UNSUPPORTED,
 	type SessionBaseline,
 } from "@percho/shared";
@@ -28,6 +30,7 @@ import { $replaceComposerDocument } from "./editor-document";
 import { getComposerEditor, releaseComposerEditor } from "./editor-host";
 
 const fixture = vi.hoisted(() => ({
+	model: undefined as { audioInput: boolean } | undefined,
 	prompt: vi.fn(),
 	createSession: vi.fn(),
 	getSessionBaseline: vi.fn(),
@@ -74,7 +77,7 @@ vi.mock("../../environment-api", () => ({
 	}),
 }));
 vi.mock("../../hooks/use-session-state", () => ({
-	useActiveModelInfo: () => undefined,
+	useActiveModelInfo: () => fixture.model,
 	useSessionReadOnly: () => false,
 }));
 vi.mock("../../plugins/RegionHost", () => ({ RegionHost: () => null }));
@@ -94,6 +97,7 @@ vi.mock("./use-at-completion", () => ({
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	fixture.model = undefined;
 	fixture.listSlashCommands.mockReset().mockResolvedValue([]);
 	vi.spyOn(useSessionsStore.getState(), "loadModels").mockResolvedValue(undefined);
 	useSessionsStore.setState({ activeSessionId: "fixture", sessions: [], newSessionDraft: null });
@@ -868,4 +872,149 @@ it("直接发送扩展填写的草稿后，空输入框不保留来源提示", a
 	});
 	expect(editor()?.textContent).toBe("");
 	expect(container.textContent).not.toContain("interaction.prefillNote");
+});
+
+it("拖入音频只准备草稿，能移除，未点发送不提交", async () => {
+	fixture.model = { audioInput: true };
+	fixture.prompt.mockReset();
+	vi.stubGlobal(
+		"OfflineAudioContext",
+		class {
+			async decodeAudioData() {
+				return { duration: 2 };
+			}
+		},
+	);
+	await act(() => root.render(<Composer />));
+	const dt = new DataTransfer();
+	dt.items.add(new File(["RIFF0000WAVEtest"], "note.wav", { type: "audio/wav" }));
+	await act(async () => {
+		const drop = new Event("drop", { cancelable: true });
+		Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], items: dt.items } });
+		window.dispatchEvent(drop);
+		await vi.waitFor(() => expect(useDraftStore.getState().bySession.fixture?.audio?.length).toBe(1));
+	});
+	expect(container.textContent).toContain("note.wav");
+	expect(sendButton()?.disabled).toBe(false);
+	await act(() => container.querySelector<HTMLButtonElement>('[aria-label="composer.removeAudio"]')?.click());
+	expect(container.textContent).not.toContain("note.wav");
+	expect(fixture.prompt).not.toHaveBeenCalled();
+});
+
+it("录音授权迟到时释放麦克风，不提交也不清草稿", async () => {
+	fixture.model = { audioInput: true };
+	const permission = deferred<MediaStream>();
+	const stopTrack = vi.fn();
+	const getUserMedia = vi.fn(() => permission.promise);
+	Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+	fixture.prompt.mockReset();
+	await act(() => root.render(<Composer />));
+	await editText("fixture", "keep draft");
+	const button = container.querySelector<HTMLButtonElement>('[aria-label="composer.recordDraft"]');
+	expect(button).not.toBeNull();
+	expect(getUserMedia).not.toHaveBeenCalled();
+	await act(() =>
+		button?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true })),
+	);
+	expect(getUserMedia).toHaveBeenCalledOnce();
+	await act(() =>
+		button?.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", bubbles: true })),
+	);
+	await act(async () =>
+		permission.resolve({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream),
+	);
+	expect(stopTrack).toHaveBeenCalledOnce();
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(editor()?.textContent).toContain("keep draft");
+	Reflect.deleteProperty(navigator, "mediaDevices");
+});
+
+it("空格按住后松开，将末尾录音和按下时的草稿仅提交一次", async () => {
+	fixture.model = { audioInput: true };
+	const key = environmentKey(LOCAL_ENVIRONMENT);
+	useSessionsStore.setState({
+		modelsByEnvironment: {
+			[key]: [
+				{
+					provider: "openai",
+					providerName: "OpenAI",
+					id: "astra",
+					label: "Astra",
+					authed: true,
+					audioInput: true,
+				},
+			],
+		},
+		modelPreferencesByEnvironment: {
+			[key]: { lastUsedModel: { provider: "openai", modelId: "astra" }, lastUsedThinkingLevel: "low" },
+		},
+	});
+	const track = { stop: vi.fn() };
+	Object.defineProperty(navigator, "mediaDevices", {
+		configurable: true,
+		value: { getUserMedia: async () => ({ getTracks: () => [track] }) },
+	});
+	vi.stubGlobal(
+		"AudioContext",
+		class {
+			createAnalyser() {
+				return { frequencyBinCount: 128, getByteFrequencyData() {} };
+			}
+			createMediaStreamSource() {
+				return { connect() {} };
+			}
+			close() {}
+		},
+	);
+	vi.stubGlobal(
+		"MediaRecorder",
+		class {
+			state = "inactive";
+			ondataavailable?: (e: { data: Blob }) => void;
+			onstop?: () => void;
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+				this.ondataavailable?.({ data: new Blob(["tail"]) });
+				this.onstop?.();
+			}
+		},
+	);
+	vi.stubGlobal(
+		"OfflineAudioContext",
+		class {
+			async decodeAudioData(bytes: ArrayBuffer) {
+				expect(new TextDecoder().decode(bytes)).toBe("tail");
+				return { getChannelData: () => new Float32Array(16000) };
+			}
+		},
+	);
+	fixture.prompt.mockReset().mockResolvedValue(undefined);
+	try {
+		await act(() => root.render(<Composer />));
+		await editText("fixture", "keep draft");
+		const button = container.querySelector<HTMLButtonElement>('[aria-label="composer.recordDraft"]');
+		const press = (type: string) =>
+			button?.dispatchEvent(new KeyboardEvent(type, { key: " ", code: "Space", bubbles: true }));
+		await act(() => press("keydown"));
+		expect(button?.getAttribute("aria-pressed")).toBe("true");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 510));
+			press("keyup");
+			press("keyup");
+			await vi.waitFor(() => expect(fixture.prompt).toHaveBeenCalledTimes(1));
+		});
+		expect(track.stop).toHaveBeenCalledOnce();
+		expect(fixture.prompt.mock.calls[0]?.[0]).toMatchObject({
+			text: "keep draft",
+			audio: [{ duration: 1, mimeType: "audio/wav", data: expect.stringMatching(/^UklGR/) }],
+		});
+	} finally {
+		Reflect.deleteProperty(navigator, "mediaDevices");
+		await act(() =>
+			useSessionsStore.setState({ modelsByEnvironment: {}, modelPreferencesByEnvironment: {} }),
+		);
+	}
 });

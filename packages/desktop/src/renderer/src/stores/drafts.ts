@@ -34,6 +34,7 @@ export const COMPOSER_FOCUS_EVENT = "pi:composer-focus";
 
 /** 一份会话草稿：文本 + 图片附件 + slash 命令胶囊 + @ 文件引用胶囊 + 选中引用胶囊 */
 export interface DraftEntry {
+	audio?: import("@percho/shared").AudioInput[];
 	document: ComposerDocument;
 	/** 仅标注扩展写入的正文；正文被修改或替换时失效。 */
 	extensionPrefillSource?: string;
@@ -69,6 +70,7 @@ function isEmpty(entry: DraftEntry): boolean {
 	return (
 		entry.document.parts.length === 0 &&
 		entry.images.length === 0 &&
+		!entry.audio?.length &&
 		!entry.slashCommand &&
 		entry.quotes.length === 0
 	);
@@ -121,6 +123,7 @@ export function appendDraftInput(entry: DraftEntry, input: QueuedInput): DraftEn
 	return {
 		...entry,
 		document: appendComposerDocument(entry.document, input.document),
+		...(input.audio?.length ? { audio: [...(entry.audio ?? []), ...input.audio] } : {}),
 		images: [...entry.images, ...input.images],
 	};
 }

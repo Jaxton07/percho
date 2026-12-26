@@ -4,7 +4,55 @@ export type ComposerPart =
 	| { type: "skill"; id: string; label: string }
 	| { type: "file"; path: string; label?: string; kind?: "file" | "directory" };
 
+export const AUDIO_DURATION = 1200;
+export const AUDIO_INLINE_LIMIT = 50 * 1024 * 1024;
+export const AUDIO_REQUEST_LIMIT = 64 * 1024 * 1024;
+export const AUDIO_FORMATS = {
+	"audio/wav": "wav",
+	"audio/mpeg": "mp3",
+	"audio/mp4": "m4a",
+	"audio/ogg": "ogg",
+	"audio/webm": "webm",
+} as const;
+export interface AudioInfo {
+	name: string;
+	mimeType: string;
+	duration: number;
+}
+export interface AudioInput extends AudioInfo {
+	data: string;
+}
+export interface AudioReference extends AudioInfo {
+	digest: string;
+	decodedBytes: number;
+	batch: string;
+	provider: string;
+}
+
+export function parseAudioReferences(value: unknown): AudioReference[] {
+	if (!Array.isArray(value)) throw Error("Invalid audio attachments");
+	return value.map((item) => {
+		if (
+			!item ||
+			typeof item.batch !== "string" ||
+			typeof item.provider !== "string" ||
+			typeof item.name !== "string" ||
+			!Object.hasOwn(AUDIO_FORMATS, item.mimeType) ||
+			typeof item.digest !== "string" ||
+			!/^[a-f0-9]{64}$/.test(item.digest) ||
+			!Number.isFinite(item.duration) ||
+			item.duration <= 0 ||
+			item.duration > AUDIO_DURATION ||
+			!Number.isSafeInteger(item.decodedBytes) ||
+			item.decodedBytes <= 0
+		)
+			throw Error("Invalid audio attachment");
+		const { name, mimeType, duration, digest, decodedBytes, batch, provider } = item;
+		return { name, mimeType, duration, digest, decodedBytes, batch, provider };
+	});
+}
 export interface ComposerDocument {
+	audio?: AudioReference[];
 	version: 1;
 	parts: ComposerPart[];
 }
@@ -92,5 +140,6 @@ export function parseComposerDocument(value: unknown): ComposerDocument {
 		}
 		throw new Error("Invalid composer part");
 	});
-	return normalizeComposerDocument({ version: 1, parts });
+	const parsed = normalizeComposerDocument({ version: 1, parts });
+	return doc.audio === undefined ? parsed : { ...parsed, audio: parseAudioReferences(doc.audio) };
 }

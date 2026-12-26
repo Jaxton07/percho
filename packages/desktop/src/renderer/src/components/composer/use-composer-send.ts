@@ -93,6 +93,8 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		if (error instanceof RemoteOperationBlocked || error instanceof GoalStartError)
 			return setError(error, key);
 		const message = error instanceof Error ? error.message : String(error);
+		if (message.includes("audio_too_large")) return setError(t("composer.audioTotal"), key);
+		if (message.includes("audio_unsupported")) return setError(t("composer.audioUnsupported"), key);
 		setError(scheduleDiagnostic(t, message) ?? message, key);
 	};
 	const setPending = (key: string, pending: boolean) =>
@@ -212,6 +214,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				text: content,
 				document,
 				images: draft.images.length ? draft.images : undefined,
+				...(draft.audio?.length ? { audio: draft.audio } : {}),
 			});
 		} catch (error) {
 			if (sessionId && rollback) {
@@ -258,7 +261,15 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			: undefined;
 		if (document) content = composerDocumentText(document);
 		// 运行中（streaming）不拦截：prompt 走 followUp 排队；仅防双击重发（sending）
-		if ((!content && images.length === 0) || useDraftStore.getState().pendingBySession[options.draftKey])
+		if (currentDraft.audio?.length) {
+			if (!selectTargetModel(useSessionsStore.getState(), options.activeSessionId)?.audioInput)
+				return setError(t("composer.audioUnsupported"));
+			if (slashCommand || content.trimStart().startsWith("/")) return setError(t("composer.audioCommand"));
+		}
+		if (
+			(!content && images.length === 0 && !currentDraft.audio?.length) ||
+			useDraftStore.getState().pendingBySession[options.draftKey]
+		)
 			return;
 		if (options.activeSessionId && isRetiredComposerSession(options.activeSessionId)) {
 			setError(t("toast.remoteDailyUnavailable"));
