@@ -56,7 +56,7 @@ export function ModelPicker() {
 			if (group) {
 				group.items.push(m);
 			} else {
-				map.set(m.provider, { name: m.providerName || m.provider, items: [m] });
+				map.set(m.provider, { provider: m.provider, name: m.providerName || m.provider, items: [m] });
 			}
 		}
 		return Array.from(map.values());
@@ -189,7 +189,7 @@ export function ModelPicker() {
 						style={{ maxHeight: LIST_MAX_HEIGHT }}
 					>
 						{filtered.map((group) => (
-							<div key={group.name}>
+							<div key={group.provider}>
 								<div className="px-2 pt-2 pb-1 text-ui-10 font-medium tracking-wide text-ink-faint uppercase">
 									{group.name}
 								</div>
