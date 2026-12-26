@@ -110,6 +110,16 @@ function assertNotLegacyProviderId(id: string): void {
 
 /** percho 表单管理的字段（用户输入决定，可被清空删除）；其余顶层字段（pi 手写的 apiKey/headers/compat 等）更新时保留，防编辑丢配置 */
 const MANAGED_PROVIDER_FIELDS = ["name", "baseUrl", "api", "models"] as const;
+/** 同上，作用于 models[] 里的单个模型（按 id 对应旧条目） */
+const MANAGED_MODEL_FIELDS = [
+	"id",
+	"name",
+	"reasoning",
+	"thinkingLevelMap",
+	"contextWindow",
+	"maxTokens",
+	"input",
+] as const;
 
 type JsonObject = Record<string, unknown>;
 
@@ -503,7 +513,17 @@ export class SettingsService {
 			// 表单管理字段（name/baseUrl/api/models）以表单为准。
 			const preserved = { ...(providers[id] as JsonObject) };
 			for (const field of MANAGED_PROVIDER_FIELDS) delete preserved[field];
-			providers[id] = { ...preserved, ...entry, baseUrl };
+			// 模型级手写字段（compat 等）同样保留
+			const previousModels = (providers[id] as JsonObject).models;
+			const models = (entry.models as JsonObject[] | undefined)?.map((model) => {
+				const previous = Array.isArray(previousModels)
+					? (previousModels as JsonObject[]).find((m) => m.id === model.id)
+					: undefined;
+				const kept = { ...previous };
+				for (const field of MANAGED_MODEL_FIELDS) delete kept[field];
+				return { ...kept, ...model };
+			});
+			providers[id] = { ...preserved, ...entry, ...(models ? { models } : {}), baseUrl };
 			draft.providers = providers;
 		});
 
