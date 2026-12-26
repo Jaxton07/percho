@@ -1,44 +1,43 @@
-import { AUDIO_DURATION, AUDIO_INLINE_LIMIT, type AudioInput } from "@percho/shared";
+import { AUDIO_DURATION, AUDIO_FORMATS, AUDIO_INLINE_LIMIT, type AudioInput } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { type Translate, useT } from "../../i18n";
+import { audioTime, pausePlayback } from "../../lib/audio";
 import { readBase64 } from "../../lib/image-attachment";
 import { type DraftAttachmentOwner, isCurrent, trackPreparation } from "../../stores/draft-attachments";
-import { useDraftStore } from "../../stores/drafts";
+import { appendAudio, useDraftStore } from "../../stores/drafts";
 import { pushToast } from "../../stores/toasts";
 import { type NativeFileRef, resolveTransferPaths, type TransferFile } from "./transfer-files";
 
-export function audioTime(seconds: number) {
-	return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+function mimeFor(file: File) {
+	const extension = file.name.split(".").pop()?.toLowerCase();
+	return Object.entries(AUDIO_FORMATS).find(([, suffix]) => suffix === extension)?.[0];
 }
-const formats: Record<string, string> = {
-	wav: "audio/wav",
-	mp3: "audio/mpeg",
-	m4a: "audio/mp4",
-	ogg: "audio/ogg",
-	webm: "audio/webm",
-};
-function hasVideo(data: string) {
+function hasVideo(file: File) {
+	const data = URL.createObjectURL(file);
 	const video = document.createElement("video");
 	video.preload = "metadata";
 	return new Promise<boolean>((resolve, reject) => {
 		video.onloadedmetadata = () => resolve(video.videoWidth > 0);
 		video.onerror = () => reject(Error("Invalid container"));
 		video.src = data;
-	}).finally(() => video.removeAttribute("src"));
+	}).finally(() => {
+		video.removeAttribute("src");
+		URL.revokeObjectURL(data);
+	});
 }
 async function decode(file: File, t: Translate) {
-	const mimeType = formats[file.name.split(".").pop()?.toLowerCase() ?? ""];
+	const mimeType = mimeFor(file);
 	if (!mimeType) throw Error(t("composer.audioInvalid"));
+	if (
+		(mimeType === "audio/webm" || mimeType === "audio/mp4" || mimeType === "audio/ogg") &&
+		(await hasVideo(file))
+	)
+		return null;
 	const prefix = `data:${mimeType};base64,`;
 	if (4 * Math.ceil(file.size / 3) + prefix.length > AUDIO_INLINE_LIMIT)
 		throw Error(t("composer.audioLimit"));
 	const data = await readBase64(file);
-	if (
-		(mimeType === "audio/webm" || mimeType === "audio/mp4" || mimeType === "audio/ogg") &&
-		(await hasVideo(prefix + data))
-	)
-		return null;
 	const { duration } = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await file.arrayBuffer());
 	if (!Number.isFinite(duration) || duration <= 0) throw Error(t("composer.audioInvalid"));
 	if (duration > AUDIO_DURATION) throw Error(t("composer.audioLimit"));
@@ -67,9 +66,7 @@ export function useAudioDrop(
 		};
 	}, [owner.key, owner.generation]);
 	function dropAudio(files: TransferFile[]) {
-		const candidates = files.filter(
-			({ directory, file }) => !directory && /\.(wav|mp3|m4a|ogg|webm)$/i.test(file.name),
-		);
+		const candidates = files.filter(({ directory, file }) => !directory && !!mimeFor(file));
 		if (!candidates.length) return files;
 		if (!supported) {
 			if (candidates.some(({ file }) => !file.type.startsWith("video/")))
@@ -89,10 +86,7 @@ export function useAudioDrop(
 					try {
 						const clip = await decode(entry.file, t);
 						if (!valid()) break;
-						if (clip)
-							useDraftStore
-								.getState()
-								.updateDraft(owner.key, (d) => ({ ...d, audio: [...(d.audio ?? []), clip] }));
+						if (clip) useDraftStore.getState().updateDraft(owner.key, (d) => appendAudio(d, clip));
 						else append(resolveTransferPaths([entry], getPi().getPathForFile).refs);
 					} catch (e) {
 						failures.push(
@@ -157,10 +151,7 @@ export function AudioTray({
 								controls
 								preload="none"
 								className="h-8 w-1/2"
-								onPlay={(event) => {
-									for (const m of document.querySelectorAll<HTMLMediaElement>("audio,video"))
-										if (m !== event.currentTarget && !m.paused) m.pause();
-								}}
+								onPlay={(event) => pausePlayback(event.currentTarget)}
 								src={`data:${clip.mimeType};base64,${clip.data}`}
 							/>
 							<button

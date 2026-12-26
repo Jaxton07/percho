@@ -50,10 +50,14 @@ async function describe(clip: AudioInput, batch: string, provider: string): Prom
 		!format.numberOfChannels
 	)
 		throw Error("Unsupported audio container");
-	const duration = format.duration ?? clip.duration;
+	const duration = format.duration;
+	if (duration === undefined) throw Error("audio_invalid");
 	if (!Number.isFinite(duration) || duration <= 0 || duration > AUDIO_DURATION)
 		throw Error("audio_too_large");
-	const decodedBytes = Math.ceil(duration * format.sampleRate) * format.numberOfChannels * 2;
+	const decodedBytes = Math.max(
+		bytes.length,
+		Math.ceil(duration * format.sampleRate) * format.numberOfChannels * 2,
+	);
 	return {
 		name,
 		mimeType,
@@ -90,6 +94,7 @@ function userParts(body: Payload) {
 // Queued clips are private to this live session. Only committed user messages publish originals.
 export class NativeAudio {
 	private pending = new Map<string, { clips: AudioInput[]; refs: AudioReference[] }>();
+	private unpublished = new Map<string, AudioInput[]>();
 	private static readonly consentEntry = "percho.audio-consent.v1";
 	private approved = new Set<string>();
 	constructor(
@@ -117,7 +122,12 @@ export class NativeAudio {
 		const batch = randomUUID();
 		const refs: AudioReference[] = [];
 		for (const clip of clips) {
-			refs.push(await describe(clip, batch, model.provider));
+			try {
+				refs.push(await describe(clip, batch, model.provider));
+			} catch (error) {
+				if (error instanceof Error && error.message === "audio_too_large") throw error;
+				throw Error("audio_invalid");
+			}
 			checkBudget(refs);
 		}
 		checkBudget([...this.allReferences(), ...refs]);
@@ -142,20 +152,32 @@ export class NativeAudio {
 	}
 	async publish(doc: ComposerDocument) {
 		const refs = doc.audio;
-		if (!refs?.length) return;
+		const batch = refs?.[0]?.batch;
+		if (!batch) return;
 		const clips = this.take(doc);
 		if (!clips) throw Error("Audio draft unavailable");
+		// Keep the authenticated message intact on a disk error. The payload hook must
+		// finish publication before transmission, including on manual retry.
+		this.unpublished.set(batch, clips);
+		try {
+			await this.flush(batch);
+		} catch {
+			/* surfaced through the SDK's retryable request path */
+		}
+	}
+	private async flush(batch: string) {
+		const clips = this.unpublished.get(batch);
+		if (!clips) return;
 		const lease = this.media.lease(this.session.sessionId, this.current);
 		for (const clip of clips)
 			await this.media.putAudio(lease, Buffer.from(clip.data, "base64"), clip.mimeType);
+		this.unpublished.delete(batch);
 	}
 	get hasAudio() {
 		return this.pending.size > 0 || this.context().length > 0;
 	}
-	requiresConsent(provider: string) {
-		return this.allReferences().some(
-			(r) => r.provider !== provider && !this.approved.has(`${provider}:${r.batch}`),
-		);
+	requiresConsent(provider: string, refs = this.allReferences()) {
+		return refs.some((r) => r.provider !== provider && !this.approved.has(`${provider}:${r.batch}`));
 	}
 	approve(provider: string) {
 		const keys = [
@@ -223,13 +245,12 @@ export class NativeAudio {
 			)
 				throw Error("audio_unsupported");
 			const refs = expected.flatMap(({ tag }) => bound.get(tag) ?? []);
-			if (
-				refs.some(
-					(ref) => ref.provider !== model.provider && !this.approved.has(`${model.provider}:${ref.batch}`),
-				)
-			)
-				throw Error("audio_confirmation_required");
+			if (this.requiresConsent(model.provider, refs)) throw Error("audio_confirmation_required");
 			checkBudget(refs);
+			for (const batch of new Set(refs.map((r) => r.batch)))
+				await this.flush(batch).catch(() => {
+					throw Error("Failed to save audio. Check available disk space and retry.");
+				});
 			for (const item of userParts(body)) {
 				const content: Block[] = [];
 				for (const block of item.content ?? []) {

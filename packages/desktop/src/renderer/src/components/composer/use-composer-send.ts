@@ -2,6 +2,7 @@ import {
 	type ComposerDocument,
 	composerDocumentFromText,
 	composerDocumentText,
+	isComposerCommand,
 	normalizeComposerDocument,
 	type PendingMessage,
 	type QueuedInput,
@@ -24,7 +25,7 @@ import {
 	useDraftStore,
 } from "../../stores/drafts";
 import { notifyConversationSend } from "../../stores/session-reading-position";
-import { selectTargetModel, useSessionsStore } from "../../stores/sessions";
+import { selectAudioModel, selectTargetModel, useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
 import { useTranscriptStore } from "../../stores/transcript";
@@ -89,12 +90,27 @@ export function useComposerSend(options: UseComposerSendOptions) {
 							: undefined,
 			},
 		}));
+	const setAudioError = (reason: string, key = options.draftKey) =>
+		useDraftStore.setState((s) => ({
+			errorsBySession: {
+				...s.errorsBySession,
+				[key]: {
+					severity: "warning",
+					source: "session",
+					titleKey: "composer.audioProblem",
+					titleParams: { reason },
+					actions: [],
+					timestamp: Date.now(),
+				},
+			},
+		}));
 	const setOperationError = (error: unknown, key: string) => {
 		if (error instanceof RemoteOperationBlocked || error instanceof GoalStartError)
 			return setError(error, key);
 		const message = error instanceof Error ? error.message : String(error);
-		if (message.includes("audio_too_large")) return setError(t("composer.audioTotal"), key);
-		if (message.includes("audio_unsupported")) return setError(t("composer.audioUnsupported"), key);
+		if (message.includes("audio_invalid")) return setAudioError(t("composer.audioInvalid"), key);
+		if (message.includes("audio_too_large")) return setAudioError(t("composer.audioTotal"), key);
+		if (message.includes("audio_unsupported")) return setAudioError(t("composer.audioUnsupported"), key);
 		setError(scheduleDiagnostic(t, message) ?? message, key);
 	};
 	const setPending = (key: string, pending: boolean) =>
@@ -262,9 +278,9 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		if (document) content = composerDocumentText(document);
 		// 运行中（streaming）不拦截：prompt 走 followUp 排队；仅防双击重发（sending）
 		if (currentDraft.audio?.length) {
-			if (!selectTargetModel(useSessionsStore.getState(), options.activeSessionId)?.audioInput)
-				return setError(t("composer.audioUnsupported"));
-			if (slashCommand || content.trimStart().startsWith("/")) return setError(t("composer.audioCommand"));
+			if (!selectAudioModel(useSessionsStore.getState(), options.activeSessionId))
+				return setAudioError(t("composer.audioUnsupported"));
+			if (slashCommand || isComposerCommand(content)) return setAudioError(t("composer.audioCommand"));
 		}
 		if (
 			(!content && images.length === 0 && !currentDraft.audio?.length) ||
@@ -428,6 +444,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		sending,
 		error,
 		setError,
+		setAudioError,
 		feedback,
 		showFeedback,
 		ensureSession,

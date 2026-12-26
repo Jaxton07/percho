@@ -1,6 +1,7 @@
-import { formatSkillCommand } from "@percho/shared";
+import { type AudioReference, formatSkillCommand } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
+import { audioTime } from "../../lib/audio";
 import { withdrawPendingMessage } from "../../lib/pending-queue";
 import {
 	goalPanelContentId,
@@ -33,6 +34,22 @@ function SteeringSweep() {
 	return <span aria-hidden="true" className="queue-sweep pointer-events-none absolute inset-0" />;
 }
 
+function AudioAttachment({ clip, sessionId }: { clip: AudioReference; sessionId?: string | null }) {
+	const [opened, open] = useState(false);
+	if (opened && sessionId)
+		return <Player inline asset={clip.digest} target={clip.name} sessionId={sessionId} cwd={null} />;
+	return (
+		<button
+			type="button"
+			disabled={!sessionId}
+			className="max-w-full truncate rounded-2xl bg-user-bubble px-4 py-2 text-ink"
+			onClick={() => open(true)}
+		>
+			▶ {clip.name} · {audioTime(clip.duration)}
+		</button>
+	);
+}
+
 export function UserMessage({
 	message,
 	sessionId,
@@ -41,8 +58,6 @@ export function UserMessage({
 	sessionId?: string | null;
 }) {
 	const t = useT();
-	const [players] = useState(() => new Map<string, (time: number) => void>());
-	const [loaded, setLoaded] = useState<string[]>([]);
 	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 	const steeringId = message.steering?.itemId;
 	const submissionId = message.goalSubmissionId;
@@ -97,25 +112,7 @@ export function UserMessage({
 							message.document?.audio?.slice(0, index).filter((a) => a.digest === clip.digest).length
 						}
 					>
-						{sessionId && !steeringId && loaded.includes(clip.digest) ? (
-							<Player
-								asset={clip.digest}
-								target={clip.name}
-								sessionId={sessionId}
-								cwd={null}
-								video={clip.digest}
-								players={players}
-							/>
-						) : (
-							<button
-								type="button"
-								disabled={!sessionId || !!steeringId}
-								className="max-w-full truncate rounded-2xl bg-user-bubble px-4 py-2 text-ink"
-								onClick={() => setLoaded((old) => [...old, clip.digest])}
-							>
-								▶ {clip.name} · {Math.ceil(clip.duration)}s
-							</button>
-						)}
+						<AudioAttachment clip={clip} sessionId={steeringId ? null : sessionId} />
 					</div>
 				))}
 				{message.document && !message.text && message.document.audio?.length ? null : message.document ? (

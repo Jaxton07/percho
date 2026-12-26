@@ -2,6 +2,7 @@ import { environmentEntityRef } from "@percho/shared";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
+import { pausePlayback } from "../../../lib/audio";
 import { environmentLabel } from "../../../lib/environment-label";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { pushToast } from "../../../stores/toasts";
@@ -18,7 +19,7 @@ export function time(seconds: number) {
 		.map((n) => String(n).padStart(2, "0"))
 		.join(":");
 }
-let playing: HTMLMediaElement | null = null;
+
 function RemotePath({ sessionId, target, cwd }: { sessionId: string; target: string; cwd: string | null }) {
 	const t = useT();
 	const records = useRemoteConnectionStore((s) => s.catalog.records);
@@ -50,14 +51,14 @@ export function Player({
 	sessionId,
 	cwd,
 	players,
-	video,
+	mediaId,
 }: {
 	asset?: string;
 	stills?: ReactNode;
 	inline?: boolean;
 	startTime?: number;
-	players: Map<string, (time: number) => void>;
-	video: string;
+	players?: Map<string, (time: number) => void>;
+	mediaId?: string;
 	target: string;
 	sessionId: string;
 	cwd: string | null;
@@ -94,7 +95,6 @@ export function Player({
 			document.removeEventListener("fullscreenchange", syncFullscreen);
 			if (m) {
 				m.pause();
-				if (playing === m) playing = null;
 			}
 		};
 	}, [playable]);
@@ -139,17 +139,17 @@ export function Player({
 		[remote],
 	);
 	useEffect(() => {
-		if (inline) return;
+		if (inline || !players || !mediaId) return;
 		if (replaced) {
 			pending.current = null;
 			return;
 		}
-		players.set(video, jump);
+		players.set(mediaId, jump);
 		if (pending.current !== null && url && (duration || remote)) jump(pending.current);
 		return () => {
-			players.delete(video);
+			players.delete(mediaId);
 		};
-	}, [players, video, url, duration, replaced, inline, remote, jump]);
+	}, [players, mediaId, url, duration, replaced, inline, remote, jump]);
 	const fileAction = (action: "open" | "reveal") => {
 		if (url)
 			void getPi()
@@ -280,8 +280,7 @@ export function Player({
 				length(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)
 			}
 			onPlay={(e) => {
-				if (playing !== e.currentTarget) playing?.pause();
-				playing = e.currentTarget;
+				pausePlayback(e.currentTarget);
 				pause(false);
 			}}
 			onPause={() => pause(true)}

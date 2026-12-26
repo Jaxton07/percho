@@ -18,6 +18,7 @@ import { skillLabel } from "./slash-label";
 const NO_COMMANDS: SlashCommandInfo[] = [];
 
 export interface UseSlashMenuOptions {
+	hasAudio?: boolean;
 	activeSessionId: string | null;
 	cwd: string | null;
 	/** 信任决策应答后递增：按新决策（信任与否）重拉命令 */
@@ -139,6 +140,10 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			command.source === "builtin" &&
 			new Set(["compact", "settings"]).has(command.name);
 		if (standaloneInline) {
+			if (options.hasAudio) {
+				options.showFeedback(t("composer.audioCommand"), "warn");
+				return;
+			}
 			options.setText("");
 			const sessionId = await options.ensureSession();
 			if (!sessionId) {

@@ -2,6 +2,7 @@ import type { ComposerDocument, ImageInput } from "@percho/shared";
 import {
 	environmentEntityRef,
 	isActiveSubagent,
+	isComposerCommand,
 	LOCAL_ENVIRONMENT,
 	normalizeComposerDocument,
 } from "@percho/shared";
@@ -16,6 +17,7 @@ import { RegionHost } from "../../plugins/RegionHost";
 import { UI_REGIONS } from "../../plugins/slots";
 import { isCurrent, prepareDraftImages, sendAfterDraftAttachments } from "../../stores/draft-attachments";
 import {
+	appendAudio,
 	COMPOSER_FOCUS_EVENT,
 	draftText,
 	EMPTY_DRAFT,
@@ -25,7 +27,7 @@ import {
 	useDraftStore,
 	withDraftText,
 } from "../../stores/drafts";
-import { useSessionsStore } from "../../stores/sessions";
+import { selectAudioModel, useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
@@ -172,15 +174,25 @@ export function Composer({
 		draftKey,
 		activeSessionId,
 	});
-	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
-		send;
+	const {
+		sending,
+		error,
+		setError,
+		setAudioError,
+		feedback,
+		showFeedback,
+		ensureSession,
+		runSlashCommand,
+		handleSend,
+	} = send;
 	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
-	const audioSupported = environment.kind === "local" && !!activeModelInfo?.audioInput && !readOnly;
+	const audioModel = useSessionsStore(selectAudioModel);
+	const audioSupported = environment.kind === "local" && !!audioModel && !readOnly;
 	const { dropAudio, preparing, cancelPreparation } = useAudioDrop(
 		{ key: draftKey, generation: attachmentGeneration },
 		audioSupported,
 		appendAttachments,
-		setError,
+		setAudioError,
 	);
 	const [recording, setRecording] = useState(false);
 	const sendWhenReady = async () => {
@@ -189,7 +201,7 @@ export function Composer({
 		await sendAfterDraftAttachments(
 			{ key: draftKey, generation: attachmentGeneration },
 			handleSend,
-			setError,
+			preparing ? setAudioError : setError,
 		);
 	};
 	const focusEditor = () => editorRef.current?.focus();
@@ -219,6 +231,7 @@ export function Composer({
 				: t("composer.placeholder");
 
 	const slash = useSlashMenu({
+		hasAudio: preparing || !!draft.audio?.length,
 		activeSessionId,
 		cwd,
 		trustVersion,
@@ -530,7 +543,7 @@ export function Composer({
 							className="-ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
 							aria-label={t("composer.addImage")}
 							title={!imagesSupported ? t("composer.imageUnsupported") : undefined}
-							disabled={readOnly || !imagesSupported}
+							disabled={recording || readOnly || !imagesSupported}
 							onClick={() => fileInputRef.current?.click()}
 						>
 							<PlusIcon size={18} />
@@ -552,8 +565,8 @@ export function Composer({
 									draftKey,
 									attachmentGeneration,
 									cwd,
-									activeModelInfo.provider,
-									activeModelInfo.id,
+									audioModel.provider,
+									audioModel.id,
 								])}
 								hasDraft={hasContent}
 								blocked={
@@ -561,7 +574,7 @@ export function Composer({
 										? t("composer.compacting")
 										: agentActive && pendingMessages.length >= PENDING_LIMIT
 											? t("composer.queueFullTitle")
-											: slashCommand || text.trimStart().startsWith("/")
+											: slashCommand || isComposerCommand(text)
 												? t("composer.audioCommand")
 												: sending || preparing
 													? "…"
@@ -570,13 +583,13 @@ export function Composer({
 								feedback={(message) => showFeedback(message, "warn")}
 								onBusy={setRecording}
 								onClip={(clip, submit) => {
-									const withClip = { ...draft, audio: [...(draft.audio ?? []), clip] };
+									const withClip = appendAudio(draft, clip);
 									if (!isCurrent({ key: draftKey, generation: attachmentGeneration })) {
 										restoreRejectedDraft(draftKey, withClip, true);
 										return;
 									}
 									const unchanged = (useDraftStore.getState().bySession[draftKey] ?? EMPTY_DRAFT) === draft;
-									updateDraft(draftKey, (d) => ({ ...d, audio: [...(d.audio ?? []), clip] }));
+									updateDraft(draftKey, (d) => appendAudio(d, clip));
 									if (submit && unchanged) void sendWhenReady();
 								}}
 							/>

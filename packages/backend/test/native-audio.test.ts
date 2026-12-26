@@ -1,10 +1,11 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { stream } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { stream as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
+import { SessionMediaStore } from "../src/session/media-store";
 import { latch, textReply, workflow } from "./helpers/subagent-workflow";
 
 function clip(sample: number) {
@@ -87,13 +88,13 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 		provider: "openai-codex",
 		modelId: "gpt-6.3-astra",
 	});
-	const send = async (text: string, audio?: ReturnType<typeof clip>[]) => {
+	const run = async (action: () => Promise<void>) => {
 		const done = latch();
 		const off = f.backend.onEvent((sessionId, event) => {
 			if (sessionId === id && event.type === "agent_settled") done.resolve();
 		});
 		try {
-			await f.backend.prompt(id, text, undefined, undefined, audio);
+			await action();
 			await done.promise;
 		} finally {
 			off();
@@ -104,7 +105,9 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 		...f,
 		id,
 		requests,
-		send,
+		run,
+		send: (text: string, audio?: ReturnType<typeof clip>[]) =>
+			run(() => f.backend.prompt(id, text, undefined, undefined, audio)),
 		sessionFile,
 		started,
 		release,
@@ -204,6 +207,92 @@ it("同文不同音逐条引导、取回和删除，只投递保留的原声", a
 	} finally {
 		f.release.resolve();
 		await running;
+		await f.close();
+	}
+}, 15000);
+
+it("写入失败时不发送缺件请求，同会话重试恢复原录音", async () => {
+	const f = await setup();
+	const fault = vi
+		.spyOn(SessionMediaStore.prototype, "putAudio")
+		.mockRejectedValue(Error("fixture write failure"));
+	try {
+		const wav = clip(7);
+		await f.send("again", [wav]);
+		expect(f.requests).toHaveLength(0);
+		const messages = await f.backend.getSessionMessages(f.id);
+		const failed = messages.findLast((m) => m.role === "assistant");
+		if (!failed?.entryId || !failed.timestamp) throw Error("missing failed turn");
+		const ref = { entryId: failed.entryId, timestamp: failed.timestamp };
+		fault.mockRestore();
+		await f.run(() => f.backend.retryLastFailedTurn(f.id, ref));
+		expect(f.requests).toHaveLength(1);
+		expect(JSON.stringify(f.requests[0])).toContain(wav.data);
+	} finally {
+		fault.mockRestore();
+		await f.close();
+	}
+}, 15000);
+
+it("拒绝伪造引用、错误容器和损坏音频，零请求", async () => {
+	const f = await setup();
+	try {
+		await expect(f.backend.prompt(f.id, "", undefined, { version: 1, parts: [], audio: [] })).rejects.toThrow(
+			"references",
+		);
+		for (const audio of [
+			{ ...clip(4), mimeType: "audio/mpeg" },
+			{ ...clip(5), data: "AAAA" },
+		])
+			await expect(f.backend.prompt(f.id, "", undefined, undefined, [audio])).rejects.toThrow(
+				"audio_invalid",
+			);
+		expect(f.requests).toHaveLength(0);
+	} finally {
+		await f.close();
+	}
+});
+
+it("混合消息保留文字、图片与两段同名原声，缺件时禁止追问或导出", async () => {
+	const f = await setup();
+	try {
+		await f.trustProject();
+		const image = {
+			data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
+			mimeType: "image/png",
+		};
+		const clips = [clip(4), clip(5)];
+		await f.run(() => f.backend.prompt(f.id, "/tmp/sample.wav compare", [image], undefined, clips));
+		const user = f.requests[0]?.input.findLast((m) => m.role === "user");
+		expect(user?.content.map((b) => b.type)).toEqual([
+			"input_text",
+			"input_image",
+			"input_audio",
+			"input_audio",
+		]);
+		expect(user?.content.slice(-2).map((b) => b.audio_url)).toEqual(
+			clips.map((c) => `data:audio/wav;base64,${c.data}`),
+		);
+		const history = await f.backend.getSessionMessages(f.id);
+		const ref = history.find((m) => m.role === "user")?.document?.audio?.[0];
+		if (!ref) throw Error("missing user attachment");
+		await expect(
+			f.backend.readSessionMedia(f.id, {
+				asset: ref.digest,
+				target: "different.wav",
+				offset: 0,
+				version: ref.digest,
+			}),
+		).rejects.toThrow("Denied");
+		await expect(f.backend.getSessionImage(f.id, `asset:${ref.digest}`, ref.digest)).rejects.toThrow(
+			"Not an image",
+		);
+		const path = join(f.agentDir, "media", f.id, `${ref.digest}.bin`);
+		await rename(path, `${path}.missing`);
+		await f.send("again");
+		expect(f.requests).toHaveLength(1);
+		await expect(f.backend.exportSession(f.id, "jsonl")).rejects.toThrow();
+	} finally {
 		await f.close();
 	}
 }, 15000);

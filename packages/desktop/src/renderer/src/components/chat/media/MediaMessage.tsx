@@ -336,7 +336,7 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 							target={target}
 							sessionId={sessionId}
 							players={players}
-							video={video}
+							mediaId={video}
 						/>
 					</div>
 				);
@@ -388,7 +388,7 @@ function InlineMedia({ href, label, startTime }: { href: string; label: string; 
 							sessionId={ctx.sessionId}
 							cwd={ctx.cwd}
 							players={ctx.players}
-							video={mediaPath(href, ctx.cwd)}
+							mediaId={mediaPath(href, ctx.cwd)}
 						/>
 					</dialog>,
 					document.body,

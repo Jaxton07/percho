@@ -1,8 +1,8 @@
 import { AUDIO_DURATION, type AudioInput } from "@percho/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
+import { audioTime, pausePlayback } from "../../lib/audio";
 import { readBase64 } from "../../lib/image-attachment";
-import { audioTime } from "./AudioTray";
 
 // Chromium records Opus. A mono PCM WAV keeps a 20-minute recording below
 // the inline request limit and doesn't rely on WebM duration metadata.
@@ -34,6 +34,12 @@ async function recording(blob: Blob, name: string): Promise<AudioInput> {
 		mimeType: "audio/wav",
 		data: await readBase64(new Blob([bytes])),
 	};
+}
+function outsideButton(event: React.PointerEvent<HTMLButtonElement>) {
+	const r = event.currentTarget.getBoundingClientRect();
+	return (
+		event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom
+	);
 }
 type Take = {
 	pointer: number | "keyboard";
@@ -103,7 +109,7 @@ export function RecordButton({
 	async function finish(limit = false) {
 		const take = active.current;
 		if (!take) return;
-		if (take.outside || !take.recorder || !take.result || take.start === undefined) {
+		if ((!limit && take.outside) || !take.recorder || !take.result || take.start === undefined) {
 			if (!take.outside) feedback(t("composer.recordAudio"));
 			cancel();
 			return;
@@ -123,8 +129,9 @@ export function RecordButton({
 				feedback(t("composer.recordAudio"));
 				return;
 			}
-			if (limit) feedback(t("composer.audioLimit"));
-			take.deliver(clip, !limit && alive.current);
+			const reachedLimit = limit || clip.duration >= AUDIO_DURATION;
+			if (reachedLimit) feedback(t("composer.audioLimit"));
+			take.deliver(clip, !reachedLimit && alive.current);
 		} catch {
 			feedback(t("composer.audioInvalid"));
 		} finally {
@@ -152,7 +159,7 @@ export function RecordButton({
 				return;
 			}
 			take.stream = stream;
-			for (const m of document.querySelectorAll<HTMLMediaElement>("audio,video")) if (!m.paused) m.pause();
+			pausePlayback();
 			const context = new AudioContext();
 			take.context = context;
 			const analyser = context.createAnalyser();
@@ -241,17 +248,13 @@ export function RecordButton({
 				onPointerMove={(e) => {
 					const take = active.current;
 					if (take?.pointer !== e.pointerId) return;
-					const r = e.currentTarget.getBoundingClientRect();
-					take.outside =
-						e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+					take.outside = outsideButton(e);
 					if (take.recorder) setPhase(take.outside ? "cancel" : "recording");
 				}}
 				onPointerUp={(e) => {
 					const take = active.current;
 					if (take?.pointer !== e.pointerId) return;
-					const r = e.currentTarget.getBoundingClientRect();
-					take.outside =
-						e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+					take.outside = outsideButton(e);
 					void finish();
 				}}
 				onLostPointerCapture={(e) => {

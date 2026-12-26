@@ -4,6 +4,10 @@ export type ComposerPart =
 	| { type: "skill"; id: string; label: string }
 	| { type: "file"; path: string; label?: string; kind?: "file" | "directory" };
 
+export function isComposerCommand(text: string) {
+	return /^\s*\/[\w:-]+(?:\s|$)/u.test(text);
+}
+
 export const AUDIO_DURATION = 1200;
 export const AUDIO_INLINE_LIMIT = 50 * 1024 * 1024;
 export const AUDIO_REQUEST_LIMIT = 64 * 1024 * 1024;

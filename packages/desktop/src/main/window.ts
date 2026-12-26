@@ -51,17 +51,6 @@ export function applyChromeTheme(mode: ThemeMode): void {
 	if (process.platform === "win32") window.setTitleBarOverlay(titleBarOverlay(resolved));
 }
 
-function allowedWindowPermission(permission: string) {
-	return [
-		"clipboard-read",
-		"clipboard-sanitized-write",
-		"fullscreen",
-		"notifications",
-		"openExternal",
-		"pointerLock",
-	].includes(permission);
-}
-
 export function createWindow(
 	theme: "dark" | "light" = "light",
 	bounds: Rect | null = null,
@@ -159,23 +148,6 @@ export function createWindow(
 
 	// 聊天中的相对链接不能导航主窗口：否则按 app.asar/out/renderer/ 解析，找不到即白屏。
 	// will-navigate 仅针对页面发起的导航，不拦启动时的 loadURL/loadFile。
-	window.webContents.session.setPermissionCheckHandler((contents, permission, _origin, details) => {
-		if (permission !== "media") return allowedWindowPermission(permission);
-		return contents === getWorkbenchWindow()?.webContents && details.mediaType === "audio";
-	});
-	window.webContents.session.setPermissionRequestHandler((contents, permission, respond, details) => {
-		if (permission !== "media") {
-			respond(allowedWindowPermission(permission));
-			return;
-		}
-		respond(
-			contents === getWorkbenchWindow()?.webContents &&
-				details.isMainFrame &&
-				"mediaTypes" in details &&
-				details.mediaTypes?.length === 1 &&
-				details.mediaTypes[0] === "audio",
-		);
-	});
 	window.webContents.on("will-navigate", (event) => event.preventDefault());
 	window.webContents.setWindowOpenHandler((details) => {
 		const popup =
@@ -200,4 +172,25 @@ export function createWindow(
 	}
 
 	return window;
+}
+
+/** Electron 默认允许普通权限。仅工作台主框架可请求麦克风，禁止摄像头与屏幕捕获。 */
+export function installAudioPermissions(ses: Electron.Session) {
+	ses.setPermissionCheckHandler((contents, permission, _origin, details) => {
+		if (permission !== "media") return true;
+		return contents === getWorkbenchWindow()?.webContents && details.mediaType === "audio";
+	});
+	ses.setPermissionRequestHandler((contents, permission, respond, details) => {
+		if (permission !== "media") {
+			respond(permission !== "display-capture");
+			return;
+		}
+		respond(
+			contents === getWorkbenchWindow()?.webContents &&
+				details.isMainFrame &&
+				"mediaTypes" in details &&
+				details.mediaTypes?.length === 1 &&
+				details.mediaTypes[0] === "audio",
+		);
+	});
 }

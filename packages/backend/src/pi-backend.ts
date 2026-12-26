@@ -85,6 +85,7 @@ import {
 	composerDocumentFromText,
 	composerDocumentText,
 	formatSkillCommand,
+	isComposerCommand,
 	isMcpReconnectable,
 	isModelVisible,
 	MEMORY_PLAN_ID,
@@ -266,6 +267,8 @@ export interface PiBackendOptions {
 	defaultCwd?: string;
 	/** Independent remote host validates literal directories before new execution. */
 	validateWorkspace?: boolean;
+	/** Native audio is opt-in for the local workbench only. */
+	nativeAudio?: boolean;
 	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
 	disabledDailyAgentDir?: string;
 	/** SDK 工具选择；缺省继承配置，普通名称为允许清单，纯 +name/-name 在默认集合上增删。 */
@@ -2883,7 +2886,7 @@ export class PiBackend {
 			const goals = this.goals.get(modeRef);
 			this.installRequestContext(session, goals);
 			const bridge = session.resourceLoader && composerInputBridge(session.resourceLoader);
-			if (bridge && !readOnly) {
+			if (bridge && !readOnly && this.options.nativeAudio) {
 				bridge.audio = new NativeAudio(
 					session,
 					this.media,
@@ -3655,7 +3658,7 @@ export class PiBackend {
 		}
 		const entry = this.requireWritable(sessionId);
 		const native = composerInputBridge(entry.session.resourceLoader)?.audio;
-		if (!native || text.trimStart().startsWith("/")) throw Error("audio_unsupported");
+		if (!native || isComposerCommand(text)) throw Error("audio_unsupported");
 		const doc = { ...(document ?? composerDocumentFromText(text)), audio: await native.stage(audio) };
 		try {
 			if (this.requireWritable(sessionId) !== entry) throw Error("Session changed");
@@ -4098,10 +4101,11 @@ export class PiBackend {
 		if (input.action === "delete") adapter?.take(composerQueueDocument(blockText(target.content)));
 		if (input.action === "restore") {
 			const text = blockText(target.content);
+			const document = composerQueueDocument(text);
 			restored = {
-				document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
+				document: document ?? composerDocumentFromText(text),
 				images: blockImages(target.content),
-				audio: adapter?.take(composerQueueDocument(text)),
+				audio: adapter?.take(document),
 			};
 		}
 		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
@@ -4168,11 +4172,10 @@ export class PiBackend {
 				.map((m) => {
 					const raw = m as RawMessage;
 					const text = blockText(raw.content);
+					const document = composerQueueDocument(text);
 					return {
-						document: composerQueueDocument(text) ?? composerDocumentFromText(text),
-						audio: composerInputBridge(entry.session.resourceLoader)?.audio?.take(
-							composerQueueDocument(text),
-						),
+						document: document ?? composerDocumentFromText(text),
+						audio: composerInputBridge(entry.session.resourceLoader)?.audio?.take(document),
 						images: blockImages(raw.content),
 					};
 				});
@@ -4706,7 +4709,8 @@ export class PiBackend {
 				const original = await this.media.readForDisplay(sessionId, digest);
 				if (
 					original.mimeType.startsWith("audio/") &&
-					(entry.readOnly ||
+					(!this.options.nativeAudio ||
+						entry.readOnly ||
 						this.registry.get(sessionId) !== entry ||
 						!entry.session.sessionManager
 							.getBranch()
@@ -4926,9 +4930,20 @@ export class PiBackend {
 				? formatSkillCommand(invocation)
 				: sourceText;
 		const images = blockImages(message.content);
+		const leaf = sm.getLeafId();
+		if (document?.audio?.length && !this.options.nativeAudio) throw Error("Denied");
 		const audio = document?.audio
 			? await Promise.all(document.audio.map((ref) => readAudio(this.media, sessionId, ref)))
 			: undefined;
+		if (
+			audio &&
+			(this.requireWritable(sessionId) !== entry ||
+				leaf !== sm.getLeafId() ||
+				entry.session.isStreaming ||
+				entry.session.isCompacting ||
+				this.hasActiveWork(entry))
+		)
+			throw Error("Session changed during recall");
 		if (sm.getLeafId() === targetId) {
 			// 悬挂的用户消息（发出后无任何回复，entry 即当前 leaf）：navigateTree 视为 no-op，
 			// 手动回退 leaf。
@@ -4979,7 +4994,7 @@ export class PiBackend {
 								if (m) {
 									thinkingLevels = getSupportedThinkingLevels(m);
 									imageInput = m.input.includes("image");
-									audioInput = supportsAudio(m);
+									audioInput = !!this.options.nativeAudio && supportsAudio(m);
 								}
 							} catch {
 								thinkingLevels = undefined;

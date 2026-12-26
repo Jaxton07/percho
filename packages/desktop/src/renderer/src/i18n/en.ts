@@ -880,6 +880,7 @@ export const en: Messages = {
 		removeAudio: "Remove audio",
 		audioUnsupported: "Switch to an audio-capable model or remove the audio.",
 		audioReference: "File reference only. This model cannot hear audio.",
+		audioProblem: "{reason}",
 		audioInvalid: "Cannot read audio. Check its format and duration.",
 		recording: "Recording",
 		recordAudio: "Hold to record, release to send",

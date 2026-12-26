@@ -846,6 +846,7 @@ export const zh = {
 		removeAudio: "移除音频",
 		audioUnsupported: "当前模型听不到原声，请切回支持音频的模型或移除音频。",
 		audioReference: "仅引用文件，当前模型听不到音频。",
+		audioProblem: "{reason}",
 		audioInvalid: "无法读取音频，请检查格式或时长。",
 		recording: "录音",
 		recordAudio: "按住录音，松开发送",

@@ -874,8 +874,38 @@ it("直接发送扩展填写的草稿后，空输入框不保留来源提示", a
 	expect(container.textContent).not.toContain("interaction.prefillNote");
 });
 
-it("拖入音频只准备草稿，能移除，未点发送不提交", async () => {
+function selectAstra() {
 	fixture.model = { audioInput: true };
+	const key = environmentKey(LOCAL_ENVIRONMENT);
+	useSessionsStore.setState({
+		sessions: [
+			{
+				sessionId: "fixture",
+				cwd: "/fixture",
+				sessionFile: "/fixture/test.jsonl",
+				active: true,
+				messageCount: 0,
+				createdAt: 1,
+				model: { provider: "openai", modelId: "astra" },
+			},
+		],
+		modelsByEnvironment: {
+			[key]: [
+				{
+					provider: "openai",
+					providerName: "OpenAI",
+					id: "astra",
+					label: "Astra",
+					authed: true,
+					audioInput: true,
+				},
+			],
+		},
+	});
+}
+
+it("拖入音频只准备草稿，能移除，未点发送不提交", async () => {
+	selectAstra();
 	fixture.prompt.mockReset();
 	vi.stubGlobal(
 		"OfflineAudioContext",
@@ -902,7 +932,7 @@ it("拖入音频只准备草稿，能移除，未点发送不提交", async () =
 });
 
 it("录音授权迟到时释放麦克风，不提交也不清草稿", async () => {
-	fixture.model = { audioInput: true };
+	selectAstra();
 	const permission = deferred<MediaStream>();
 	const stopTrack = vi.fn();
 	const getUserMedia = vi.fn(() => permission.promise);
@@ -930,25 +960,7 @@ it("录音授权迟到时释放麦克风，不提交也不清草稿", async () =
 });
 
 it("空格按住后松开，将末尾录音和按下时的草稿仅提交一次", async () => {
-	fixture.model = { audioInput: true };
-	const key = environmentKey(LOCAL_ENVIRONMENT);
-	useSessionsStore.setState({
-		modelsByEnvironment: {
-			[key]: [
-				{
-					provider: "openai",
-					providerName: "OpenAI",
-					id: "astra",
-					label: "Astra",
-					authed: true,
-					audioInput: true,
-				},
-			],
-		},
-		modelPreferencesByEnvironment: {
-			[key]: { lastUsedModel: { provider: "openai", modelId: "astra" }, lastUsedThinkingLevel: "low" },
-		},
-	});
+	selectAstra();
 	const track = { stop: vi.fn() };
 	Object.defineProperty(navigator, "mediaDevices", {
 		configurable: true,
