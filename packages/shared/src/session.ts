@@ -47,6 +47,8 @@ export interface UiState {
 	background: BackgroundSettings;
 	/** Desktop-only system task notifications; missing/invalid values default to true. */
 	taskNotificationsEnabled?: boolean;
+	/** Show actionable requests in the desktop corner; enabled unless explicitly disabled. */
+	desktopPendingActionsEnabled?: boolean;
 	/** Desktop-only opt-in to request idle sleep prevention while Percho is running. */
 	preventIdleSleep?: boolean;
 	/** 置顶会话 id（新置顶在前；只存 app 本地 ui-state.json，不写会话文件、不跨设备同步；已删除的会话 id 由写侧清理） */
@@ -211,6 +213,8 @@ interface SessionBaseMessage extends SessionMessageOrigin {
 /** 历史 user 消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export interface SessionUserMessage extends SessionBaseMessage {
 	role: "user";
+	/** Composer goal submission, not an SDK user entry or recall target. */
+	goalSubmissionId?: string;
 	/** 仅气泡投影；真实 SDK 来源仍是主代理自定义消息，不增加用户授权。 */
 	fromParentAgent?: true;
 	document?: ComposerDocument;
@@ -612,8 +616,9 @@ export type SessionEvent =
 	| SubagentMutexEvent
 	| StreamGuardTrippedEvent
 	| { type: "subagent_update"; runs: SubagentRunData[] }
+	| { type: "subagent_report_pending"; pending: boolean }
 	| { type: "channel_wake_pause"; pause: ChannelWakePause | null }
-	| { type: "goal_update"; goal: SessionGoal | null }
+	| { type: "goal_update"; goal: SessionGoal | null; submission?: GoalSubmission }
 	| { type: "compaction_pause"; pause?: LegacyCompactionPause | null }
 	/** Percho 附加事件：带身份与附件的待发送列表（SDK 的 queue_update 仍原样转发，只作 SDK 侧事实）。 */
 	| { type: "pending_messages"; pendingMessages: PendingMessage[] };
@@ -644,8 +649,16 @@ export interface SessionNavigationEntry {
 export interface SessionNavigation {
 	entries: SessionNavigationEntry[];
 }
+export interface GoalSubmission {
+	id: string;
+	text: string;
+	timestamp: number;
+}
+
 export interface SessionGoal {
 	id: string;
+	/** Initial goal ID for composer submissions, independent of the current execution fence. */
+	submissionId?: string;
 	text: string;
 	status: "active" | "paused" | "blocked" | "completed";
 	phase?: "working" | "reviewing" | "waiting" | "approval" | "question";
@@ -665,7 +678,7 @@ export function goalElapsedMs(
 }
 
 export type SessionGoalInput =
-	| { sessionId: string; action: "start"; text: string }
+	| { sessionId: string; action: "start"; text: string; source?: "composer" }
 	| { sessionId: string; action: "update"; goalId: string; text: string }
 	| { sessionId: string; action: "pause" | "resume" | "clear"; goalId: string };
 

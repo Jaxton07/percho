@@ -1006,8 +1006,9 @@ export class LanObserverServer {
 		const projection = this.projections.get(sessionId);
 		if (projection) {
 			if (event.type === "goal_update") {
-				// Invalidate the public view, not the transcript reducer. Read the current
-				// execution state; never trust or relay the raw event payload.
+				// Only the sanitized transcript submission can be relayed. The public
+				// goal view is built separately from verified execution state.
+				if (event.submission) this.relayEvent(sessionId, event);
 				this.flushGoalView(sessionId);
 				return;
 			}
@@ -1025,7 +1026,8 @@ export class LanObserverServer {
 			events = [];
 			this.pendingEvents.set(sessionId, events);
 		}
-		if (event.type !== "goal_update" && events.length < MAX_PENDING_EVENTS_PER_SESSION) events.push(event);
+		if ((event.type !== "goal_update" || event.submission) && events.length < MAX_PENDING_EVENTS_PER_SESSION)
+			events.push(event);
 		void this.seedSession(sessionId);
 	}
 

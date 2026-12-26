@@ -15,8 +15,8 @@ import {
 import type { Language, Translate } from "../i18n";
 import { scheduledPlanName } from "./scheduled-display";
 
-export type PendingGlyph = "approval" | "question" | "memory" | "generic";
-export type PendingTone = "warning" | "accent" | "neutral";
+export type PendingGlyph = "approval" | "question" | "failure" | "memory" | "generic";
+export type PendingTone = "warning" | "accent" | "danger" | "neutral";
 
 export interface PendingAction {
 	id: string;
@@ -34,6 +34,7 @@ export interface PendingItem {
 	detail?: { kind: "text" | "code"; text: string };
 	createdAt: number;
 	openLabel?: string;
+	scheduledFailure?: { planId: string; runId: string };
 	actions: PendingAction[];
 	unavailableReason?: string;
 }
@@ -326,6 +327,28 @@ export function projectPendingItems(input: PendingProjectionInput): PendingItem[
 				unavailableReason,
 			});
 		}
+	}
+	const plans = new Map(
+		schedule.plans
+			.filter((plan) => plan.mode !== "memory" && plan.status !== "deleted")
+			.map((plan) => [plan.id, plan]),
+	);
+	for (const run of schedule.runs) {
+		if (run.status !== "failed" || !run.needsReview) continue;
+		const plan = plans.get(run.planId);
+		if (!plan) continue;
+		items.push({
+			id: `schedule-failure:${run.id}`,
+			glyph: "failure",
+			tone: "danger",
+			source: t("pendingActions.sourceScheduled", { name: scheduledPlanName(t, plan) }),
+			title: t("pendingActions.failureTitle"),
+			detail: { kind: "text", text: t("scheduledTasks.failureDetails") },
+			createdAt: run.endedAt ?? run.startedAt ?? run.dueAt,
+			openLabel: t("scheduledTasks.failureDetails"),
+			scheduledFailure: { planId: plan.id, runId: run.id },
+			actions: [],
+		});
 	}
 	return sortPendingItems(items);
 }

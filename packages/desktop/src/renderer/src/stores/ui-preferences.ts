@@ -17,6 +17,8 @@ import { pushToast } from "./toasts";
 interface UiPreferencesStore {
 	taskNotificationsEnabled: boolean;
 	setTaskNotificationsEnabled: (enabled: boolean) => Promise<void>;
+	desktopPendingActionsEnabled: boolean;
+	setDesktopPendingActionsEnabled: (enabled: boolean) => void;
 	preventIdleSleep: boolean;
 	preventIdleSleepSaving: boolean;
 	setPreventIdleSleep: (enabled: boolean) => Promise<void>;
@@ -97,6 +99,12 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 			pushToast("warning", "notifications.saveFailed");
 		}
 	},
+	desktopPendingActionsEnabled: true,
+	setDesktopPendingActionsEnabled: (enabled) => {
+		if (get().desktopPendingActionsEnabled === enabled) return;
+		set({ desktopPendingActionsEnabled: enabled });
+		persistPatch({ desktopPendingActionsEnabled: enabled });
+	},
 	preventIdleSleep: false,
 	preventIdleSleepSaving: false,
 	setPreventIdleSleep: async (enabled) => {
@@ -134,6 +142,7 @@ export const useUiPreferencesStore = create<UiPreferencesStore>((set, get) => ({
 		set({
 			taskNotificationsEnabled:
 				typeof saved?.taskNotificationsEnabled === "boolean" ? saved.taskNotificationsEnabled : true,
+			desktopPendingActionsEnabled: saved?.desktopPendingActionsEnabled !== false,
 			preventIdleSleep: saved?.preventIdleSleep === true,
 			pinnedSessions: saved?.pinnedSessions ?? [],
 			barSessionsVisible: saved?.barSessionsVisible ?? true,

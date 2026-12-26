@@ -23,7 +23,11 @@ import {
 import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { synchronizeInteractions, useInteractionStore } from "../../stores/interactions";
 import { recoveryForEnvironment, useRemoteConnectionStore } from "../../stores/remote-connection";
-import { openScheduledPlanChat, useScheduledTasksStore } from "../../stores/scheduled-tasks";
+import {
+	openScheduledPlanChat,
+	openScheduledRun,
+	useScheduledTasksStore,
+} from "../../stores/scheduled-tasks";
 import {
 	claimActivation,
 	currentUserIntentToken,
@@ -124,7 +128,11 @@ async function respondDialog(
 }
 
 export async function openPendingEntry(entry: PendingSourceEntry): Promise<void> {
-	const { environment, id: rawSessionId } = environmentEntityRef(entry.sessionId);
+	return openPendingSession(entry.sessionId);
+}
+
+export async function openPendingSession(sessionId: string): Promise<void> {
+	const { environment, id: rawSessionId } = environmentEntityRef(sessionId);
 	if (environment.kind === "local") {
 		const snapshot = useScheduledTasksStore.getState().snapshot;
 		const context = scheduledPendingContexts(snapshot).get(rawSessionId);
@@ -134,8 +142,8 @@ export async function openPendingEntry(entry: PendingSourceEntry): Promise<void>
 			return;
 		}
 	}
-	if (useSessionsStore.getState().sessions.some((session) => session.sessionId === entry.sessionId)) {
-		useSessionsStore.getState().switchSession(entry.sessionId);
+	if (useSessionsStore.getState().sessions.some((session) => session.sessionId === sessionId)) {
+		useSessionsStore.getState().switchSession(sessionId);
 		return;
 	}
 	const navigation = claimActivation();
@@ -157,9 +165,9 @@ export async function openPendingEntry(entry: PendingSourceEntry): Promise<void>
 		);
 	};
 	try {
-		const summaries = await getExecutionApi(entry.sessionId).getLoadedSessions();
+		const summaries = await getExecutionApi(sessionId).getLoadedSessions();
 		if (!current()) return;
-		const found = summaries.find((item) => item.meta.sessionId === entry.sessionId)?.meta;
+		const found = summaries.find((item) => item.meta.sessionId === sessionId)?.meta;
 		if (!found) {
 			try {
 				await synchronizeInteractions(environment);
@@ -170,9 +178,9 @@ export async function openPendingEntry(entry: PendingSourceEntry): Promise<void>
 			return;
 		}
 		useSessionsStore.setState((state) => ({
-			sessions: [...state.sessions.filter((item) => item.sessionId !== entry.sessionId), found],
+			sessions: [...state.sessions.filter((item) => item.sessionId !== sessionId), found],
 		}));
-		useSessionsStore.getState().switchSession(entry.sessionId);
+		useSessionsStore.getState().switchSession(sessionId);
 	} catch (error) {
 		if (current()) pushToast("warning", "toast.sessionOpenFailed", errText(error));
 	}
@@ -242,6 +250,10 @@ export function usePendingActions(): { items: PendingItem[]; open: (item: Pendin
 	return {
 		items,
 		open: (item) => {
+			if (item.scheduledFailure) {
+				void openScheduledRun(item.scheduledFailure.planId, item.scheduledFailure.runId);
+				return;
+			}
 			const entry = entriesById.get(item.id);
 			if (entry) void openPendingEntry(entry);
 		},

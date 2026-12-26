@@ -188,7 +188,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				setPending(recoveryKey, true);
 			}
 			if (goalText !== undefined) {
-				await startGoal(sessionId, goalText);
+				await startGoal(sessionId, goalText, "composer");
 				return;
 			}
 			if (isRetiredComposerSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
@@ -276,6 +276,8 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			try {
 				const sessionId = options.activeSessionId ?? undefined;
 				if (!goalText.trim()) {
+					// A completed command pill is still a draft, not a request to open the goal panel.
+					if (slashCommand === "goal") return;
 					openComposerGoal(sessionId);
 					setError(null);
 					takeDraft(options.draftKey);

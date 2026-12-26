@@ -5,6 +5,7 @@ import {
 	composerDocumentText,
 	displayImagesFromDetails,
 	extractSubagentRuns,
+	type GoalSubmission,
 	type ImageInput,
 	isReferenceImage,
 	MARKDOWN_IMAGES,
@@ -19,7 +20,7 @@ import {
 	type SessionToolCall,
 	SUBAGENT_INPUT_CUSTOM_TYPE,
 } from "@percho/shared";
-import { completedGoal } from "./goal-record";
+import { goalSubmission, readGoalRecord } from "./goal-record";
 import { hasSavedResultRead } from "./legacy-tool-results";
 import { projectUiResults } from "./ui-result-history";
 
@@ -40,7 +41,10 @@ export interface ContentBlock {
 	mimeType?: string;
 }
 
+const projectedGoalSubmission = Symbol("projected-goal-submission");
+
 export interface RawMessage {
+	[projectedGoalSubmission]?: GoalSubmission;
 	role: string;
 	/** 由 entry 外壳注入，绝不从 message 的同名持久字段采信。 */
 	sourceEntryId?: string;
@@ -253,8 +257,11 @@ export function toBranchSessionMessages(
 			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
 		else if (entry.type === "custom") {
-			const goal = completedGoal(entry);
-			if (goal)
+			const record = readGoalRecord(entry);
+			const submission = goalSubmission(record);
+			if (submission) raw.push({ role: "user", [projectedGoalSubmission]: submission });
+			const goal = record?.goal;
+			if (goal?.status === "completed")
 				raw.push({
 					role: "goal-completed",
 					content: goal.text,
@@ -327,6 +334,19 @@ export function toSessionMessages(
 	for (const raw of rawMessages as RawMessage[]) {
 		const start = out.length;
 		try {
+			const submission = raw[projectedGoalSubmission];
+			if (submission) {
+				out.push({
+					role: "user",
+					goalSubmissionId: submission.id,
+					text: submission.text,
+					timestamp: submission.timestamp,
+					thinking: "",
+					tools: [],
+					images: [],
+				});
+				continue;
+			}
 			if (raw.role === "goal-completed" && typeof raw.content === "string") {
 				out.push({ role: "goal-completed", text: raw.content, timestamp: raw.timestamp ?? Date.now() });
 				continue;
@@ -539,7 +559,7 @@ export function assignEntryIds(messages: SessionMessage[], branch: readonly Sess
 			if (id && !message.entryId) message.entryId = id;
 			continue;
 		}
-		if (message.role === "user") {
+		if (message.role === "user" && !message.goalSubmissionId) {
 			const id = userByTimestamp.get(message.timestamp)?.shift();
 			if (id && !message.entryId) message.entryId = id;
 		}

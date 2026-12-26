@@ -3,7 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import { useI18nStore, useT } from "../../i18n";
 import { formatScheduledTime, scheduleDiagnostic, scheduledPlanName } from "../../lib/scheduled-display";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { type ScheduledUnavailable, scheduledRunUnavailable } from "../../stores/scheduled-tasks";
+import {
+	commandScheduledTask,
+	openScheduledRun,
+	type ScheduledUnavailable,
+	scheduledRunUnavailable,
+} from "../../stores/scheduled-tasks";
+import { pushToast } from "../../stores/toasts";
 import { ChevronRightIcon } from "../icons";
 import { DatePicker } from "./DatePicker";
 
@@ -74,6 +80,7 @@ export function RunHistory({
 	now,
 	availability,
 	unavailable,
+	failureRunId,
 	onRun,
 }: {
 	plan: ScheduledPlan;
@@ -81,6 +88,7 @@ export function RunHistory({
 	now?: number;
 	availability?: ReadonlyMap<string, ScheduledUnavailable | null>;
 	unavailable?: { runId: string; reason: ScheduledUnavailable } | null;
+	failureRunId?: string;
 	onRun: (planId: string, runId: string, trigger: HTMLElement) => void;
 }) {
 	const t = useT();
@@ -88,10 +96,19 @@ export function RunHistory({
 	const [selected, setSelected] = useState("");
 	const scroll = useRef<HTMLDivElement>(null);
 	useEdgeFade(scroll);
+	useEffect(() => {
+		if (failureRunId && scroll.current) scroll.current.scrollTop = 0;
+	}, [failureRunId]);
 	const currentTime = useHistoryClock(plan.timeZone, now);
 	const { dates, grouped } = historyCalendar(plan, runs, currentTime);
 	const date = dates.includes(selected) ? selected : "";
-	const groups = [...grouped].filter(([day]) => !date || day === date);
+	const failure = failureRunId
+		? runs.find((run) => run.id === failureRunId && run.planId === plan.id && run.status === "failed")
+		: undefined;
+	const groups = [...grouped]
+		.filter(([day]) => !date || day === date)
+		.map(([day, items]) => [day, failure ? items.filter((item) => item.id !== failure.id) : items] as const)
+		.filter(([, items]) => items.length > 0);
 	const heading = new Intl.DateTimeFormat(language, { dateStyle: "long", timeZone: "UTC" });
 	const format = (at: number) => formatScheduledTime(at, plan.timeZone, language);
 	return (
@@ -114,7 +131,19 @@ export function RunHistory({
 						/>
 					</div>
 				</header>
-				{!groups.length && (
+				{failure && (
+					<ReviewedFailure
+						key={failure.id}
+						run={failure}
+						format={format}
+						unavailable={
+							(unavailable?.runId === failure.id ? unavailable.reason : undefined) ??
+							(failure.session && availability?.get(failure.session.sessionId)) ??
+							scheduledRunUnavailable(failure)
+						}
+					/>
+				)}
+				{!groups.length && !failure && (
 					<p className="py-8 text-center text-ui-14 text-ink-dim">{t("scheduledTasks.emptyHistory")}</p>
 				)}
 				{groups.map(([day, items]) => (
@@ -153,7 +182,7 @@ export function RunHistory({
 										</span>
 									</>
 								);
-								return reason ? (
+								return reason && !(run.status === "failed" && plan.mode !== "memory") ? (
 									<div key={run.id} className="scheduled-run-row">
 										{content}
 									</div>
@@ -174,5 +203,55 @@ export function RunHistory({
 				))}
 			</div>
 		</div>
+	);
+}
+
+function ReviewedFailure({
+	run,
+	format,
+	unavailable,
+}: {
+	run: ScheduleRun;
+	format(at: number): string;
+	unavailable?: ScheduledUnavailable | null;
+}) {
+	const t = useT();
+	const heading = useRef<HTMLHeadingElement>(null);
+	const { planId, id, needsReview } = run;
+	useEffect(() => {
+		heading.current?.focus({ preventScroll: true });
+	}, []);
+	useEffect(() => {
+		if (!needsReview) return;
+		void commandScheduledTask({ action: "reviewFailure", planId, runId: id }).catch(() => {
+			pushToast("warning", "scheduledTasks.reviewFailureFailed");
+		});
+	}, [planId, id, needsReview]);
+	return (
+		<section data-scheduled-failure-details={id} className="mb-6 rounded-xl border border-border p-4">
+			<div className="flex flex-wrap items-baseline justify-between gap-2">
+				<h2 ref={heading} tabIndex={-1} className="text-ui-14 font-semibold text-ink outline-none">
+					{t("scheduledTasks.failureDetails")}
+				</h2>
+				<span className="scheduled-run-status text-ui-12" data-status="failed">
+					{t("scheduledTasks.failed")}
+				</span>
+			</div>
+			<p className="mt-1 text-ui-12 text-ink-dim">{format(run.endedAt ?? run.dueAt)}</p>
+			<p className="mt-3 text-ui-14 break-words whitespace-pre-wrap text-ink">
+				{scheduleDiagnostic(t, run.summary) || t("scheduledTasks.failureReasonUnavailable")}
+			</p>
+			{unavailable ? (
+				<p className="mt-2 text-ui-12 text-ink-dim">{t(`scheduledTasks.${unavailable}`)}</p>
+			) : (
+				<button
+					type="button"
+					className="scheduled-card-action mt-3 px-3 text-ui-12"
+					onClick={(event) => void openScheduledRun(planId, id, event.currentTarget, "session")}
+				>
+					{t("scheduledTasks.chat")}
+				</button>
+			)}
+		</section>
 	);
 }

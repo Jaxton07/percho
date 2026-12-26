@@ -2,7 +2,14 @@ import { readLegacyCompactionPause } from "./session";
 import { isLlmErrorRound } from "./transcript/llm-errors";
 
 /** Fixed native notification copy; never include conversation-derived content. */
-export type NativeTaskNotificationKind = "completed" | "failed" | "unreported" | "unknown" | "test";
+export type NativeTaskNotificationKind =
+	| "completed"
+	| "failed"
+	| "unreported"
+	| "unknown"
+	| "test"
+	| "approval"
+	| "question";
 export const TASK_NOTIFICATION_COPY: Record<"zh" | "en", Record<NativeTaskNotificationKind, string>> = {
 	zh: {
 		completed: "任务已完成",
@@ -10,6 +17,8 @@ export const TASK_NOTIFICATION_COPY: Record<"zh" | "en", Record<NativeTaskNotifi
 		unreported: "已回复 · 结果未报告",
 		unknown: "定时任务结果未知",
 		test: "这是一条测试通知",
+		approval: "等待权限审批",
+		question: "等待回答问题",
 	},
 	en: {
 		completed: "Task completed",
@@ -17,6 +26,8 @@ export const TASK_NOTIFICATION_COPY: Record<"zh" | "en", Record<NativeTaskNotifi
 		unreported: "Replied · Result not reported",
 		unknown: "Scheduled task outcome unknown",
 		test: "This is a test notification",
+		approval: "Waiting for approval",
+		question: "Waiting for an answer",
 	},
 };
 export type NotificationLanguage = keyof typeof TASK_NOTIFICATION_COPY;
@@ -27,12 +38,21 @@ export interface TaskNotificationTarget {
 	sessionId: string;
 	sessionFile?: string;
 }
+export interface PendingInteractionNotificationTarget {
+	environment: import("./environment").EnvironmentRef;
+	sessionId: string;
+	interaction: { id: string; kind: "permission" | "dialog" };
+}
 export interface ScheduledRunNotificationTarget {
 	planId: string;
 	runId: string;
 }
 export interface TaskNotificationClick {
-	target: TaskNotificationTarget | ScheduledRunNotificationTarget | null;
+	target:
+		| TaskNotificationTarget
+		| ScheduledRunNotificationTarget
+		| PendingInteractionNotificationTarget
+		| null;
 	queued: boolean;
 }
 

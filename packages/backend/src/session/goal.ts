@@ -7,9 +7,9 @@ import type {
 	ContextEvent,
 	ExtensionAPI,
 	InlineExtension,
-	PromptOptions,
 } from "@earendil-works/pi-coding-agent";
 import {
+	type GoalSubmission,
 	goalElapsedMs,
 	type SessionGoal,
 	type SessionGoalInput,
@@ -21,13 +21,15 @@ import { reviewGoal, summarizeGoal } from "./goal-model";
 import {
 	GOAL_CONTINUATION as CONTINUE,
 	type GoalRecord,
+	goalSubmission,
 	GOAL_RECORD as RECORD,
 	restoredGoalRecord,
 } from "./goal-record";
 
 const log = createLogger("goal");
 const LIMIT = 50;
-type PendingInput = Parameters<NonNullable<PromptOptions["onPendingInput"]>>[0];
+const GOAL_TRIGGER = "percho.goal.trigger";
+type GoalTrigger = Parameters<Parameters<AgentSession["requestHostTurn"]>[1]["onAccepted"]>[0];
 
 export function goalExtension(get: () => SessionGoals | undefined): InlineExtension {
 	return {
@@ -45,8 +47,8 @@ export class SessionGoals {
 	private goal: SessionGoal | null = null;
 	private summary?: string;
 	private changing = false;
-	private api?: Pick<ExtensionAPI, "appendEntry" | "appendUsage">;
-	private command?: PendingInput;
+	private api?: Pick<ExtensionAPI, "appendUsage">;
+	private trigger?: GoalTrigger;
 	private autoRuns = 0;
 	private continuation?: { id: string; reason: string };
 	private stopGeneration = 0;
@@ -54,7 +56,7 @@ export class SessionGoals {
 	private storageFailed = false;
 	private inWork = false;
 	private pendingInteraction?: "approval" | "question";
-	private awaitingInput = false;
+	private awaitingTrigger = false;
 	private readonly userInputs = new Set<number>();
 	private summaryRequest?: AbortController;
 	private summaryReady?: Promise<void>;
@@ -62,7 +64,7 @@ export class SessionGoals {
 
 	constructor(
 		private readonly session: AgentSession,
-		private readonly publish: (goal: SessionGoal | null) => void,
+		private readonly publish: (goal: SessionGoal | null, submission?: GoalSubmission) => void,
 		private readonly pendingReports: () => boolean,
 	) {}
 
@@ -97,12 +99,12 @@ export class SessionGoals {
 		return this.goal?.status === "active";
 	}
 
-	private save(goal: SessionGoal | null): boolean {
-		const data: GoalRecord = { owner: this.session.sessionId, goal, summary: this.summary };
+	private save(goal: SessionGoal | null, submittedAt?: number): boolean {
+		const data: GoalRecord = { owner: this.session.sessionId, goal, summary: this.summary, submittedAt };
 		if (!this.api) throw new Error("Goal session is not bound");
 		try {
 			if (this.storageFailed) throw new Error("Goal history is uncertain");
-			this.api.appendEntry(RECORD, data);
+			this.session.appendHostEntry(RECORD, data);
 		} catch (error) {
 			// A failed append may already be on disk. Do not append a contradictory
 			// outcome or resume until reopening the session reads its actual branch.
@@ -112,6 +114,7 @@ export class SessionGoals {
 			if (previous && previous.status !== "completed") {
 				this.goal = {
 					id: previous.id,
+					submissionId: previous.submissionId,
 					text: previous.text,
 					status: "paused",
 					pauseReason: "error",
@@ -124,7 +127,7 @@ export class SessionGoals {
 			return false;
 		}
 		this.goal = goal;
-		this.publish(goal);
+		this.publish(goal, goalSubmission(data));
 		return true;
 	}
 
@@ -135,6 +138,7 @@ export class SessionGoals {
 		this.cancel();
 		this.save({
 			id: goal.id,
+			submissionId: goal.submissionId,
 			text: goal.text,
 			status: "paused",
 			elapsedMs: goalElapsedMs(goal),
@@ -144,31 +148,31 @@ export class SessionGoals {
 	}
 
 	private cancel() {
-		const command = this.command;
-		this.command = undefined;
+		const trigger = this.trigger;
+		this.trigger = undefined;
 		try {
-			command?.cancel();
+			trigger?.cancel();
 		} catch (error) {
 			this.storageFailed = true;
-			log.warn("Could not confirm withdrawal of goal input", this.session.sessionId, error);
+			log.warn("Could not confirm withdrawal of goal trigger", this.session.sessionId, error);
 		}
 		this.summaryRequest?.abort();
 		this.reviewRequest?.abort();
 		this.reviewRequest = undefined;
 		this.summaryReady = undefined;
 		this.inWork = false;
-		this.awaitingInput = false;
+		this.awaitingTrigger = false;
 		this.userInputs.clear();
 		this.continuation = undefined;
 	}
 
-	private activate(goal: SessionGoal, resume: boolean, command: PendingInput) {
+	private activate(goal: SessionGoal, resume: boolean, trigger: GoalTrigger, submittedAt?: number) {
 		this.cancel();
-		this.command = command;
+		this.trigger = trigger;
 		this.autoRuns = 0;
-		this.awaitingInput = true;
+		this.awaitingTrigger = true;
 		if (!resume) this.summary = undefined;
-		if (!this.save(goal)) throw new Error("Goal could not be saved");
+		if (!this.save(goal, submittedAt)) throw new Error("Goal could not be saved");
 		if (resume) return;
 		const controller = new AbortController();
 		this.summaryRequest = controller;
@@ -213,7 +217,7 @@ export class SessionGoals {
 		}
 		if (event.type === "agent_settled") {
 			if (event.aborted) this.pause("user");
-			else if (this.awaitingInput || (this.inWork && this.goal?.phase !== "waiting")) {
+			else if (this.awaitingTrigger || (this.inWork && this.goal?.phase !== "waiting")) {
 				// Filtered input, rejected continuation or a failed provider request must not leave a live but idle goal.
 				this.pause("error", "execution");
 			}
@@ -222,18 +226,22 @@ export class SessionGoals {
 		}
 	}
 
-	/** Only requests that actually carry new input count, not queue notifications or drafts. */
-	async context(messages: ContextEvent["messages"]): Promise<ContextEvent["messages"]> {
+	get pendingTrigger(): GoalTrigger["message"] | undefined {
+		return this.awaitingTrigger ? this.trigger?.message : undefined;
+	}
+
+	/** Only requests that actually carry the trigger or new human input count. */
+	async context(
+		messages: ContextEvent["messages"],
+		trigger: GoalTrigger["message"] | undefined,
+	): Promise<ContextEvent["messages"]> {
 		const goal = this.goal;
 		if (!goal || !this.active) return messages;
 		const human =
 			this.userInputs.size > 0 &&
 			messages.some((m) => m.role === "user" && this.userInputs.has(m.timestamp) && !scheduledRunId(m));
-		const entered =
-			human &&
-			(!this.awaitingInput ||
-				messages.some((m) => m.role === "user" && m.timestamp === this.command?.message.timestamp));
-		if (!entered && (!this.inWork || this.awaitingInput)) return messages;
+		const entered = this.awaitingTrigger ? trigger !== undefined && trigger === this.trigger?.message : human;
+		if (!entered && (!this.inWork || this.awaitingTrigger)) return messages;
 		if (this.summaryReady) {
 			await this.summaryReady;
 			// The SDK checks the cancelled lease again before dispatch.
@@ -243,7 +251,7 @@ export class SessionGoals {
 		if (entered) {
 			this.userInputs.clear();
 			this.autoRuns = 0;
-			this.awaitingInput = false;
+			this.awaitingTrigger = false;
 			this.inWork = true;
 		}
 		const continuation = this.continuation;
@@ -277,7 +285,7 @@ export class SessionGoals {
 
 	async review(event: AgentBeforeSettleEvent): Promise<BoundaryResult | undefined> {
 		const goal = this.goal;
-		if (!goal || !this.active || !this.inWork || this.awaitingInput) return;
+		if (!goal || !this.active || !this.inWork || this.awaitingTrigger) return;
 		if (event.outcome !== "completed") {
 			if (event.outcome === "aborted") this.pause("user");
 			else this.pause("error", "execution");
@@ -311,6 +319,7 @@ export class SessionGoals {
 			if (result.status !== "continue") {
 				this.save({
 					id: goal.id,
+					submissionId: goal.submissionId,
 					text: goal.text,
 					status: result.status === "complete" ? "completed" : "blocked",
 					elapsedMs: goalElapsedMs(goal),
@@ -390,40 +399,33 @@ export class SessionGoals {
 						run.onSettled = resolve;
 					});
 				else await this.session.waitForIdle();
-				check();
-				if (generation !== this.stopGeneration) throw new Error("Goal submission cancelled");
 			}
 			const admission = () => {
 				check();
+				if (generation !== this.stopGeneration) throw new Error("Goal submission cancelled");
 				if (this.goal?.id !== prior?.id || this.goal?.status !== prior?.status)
 					throw new Error("Goal changed");
 			};
-			// An explicit user command is part of history. Do not expand a goal as a skill or template.
 			await new Promise<void>((resolve, reject) => {
-				let command: PendingInput | undefined;
 				void this.session
-					.prompt(resume ? "/goal ▶" : `/goal ${original}`, {
-						expandPromptTemplates: false,
-						streamingBehavior: "steer",
+					.requestHostTurn(GOAL_TRIGGER, {
 						assertHostAdmission: admission,
-						onPendingInput: (input) => {
-							command = input;
-						},
-						preflightResult: (result) => {
-							if (result === "handled" || !command) return reject(new Error("Goal was not admitted"));
-							if (generation !== this.stopGeneration) {
-								command.cancel();
-								return reject(new Error("Goal submission cancelled"));
-							}
+						onAccepted: (trigger) => {
+							admission();
+							const now = Date.now();
+							const id = resume && prior ? prior.id : randomUUID();
+							const composerStart = input.action === "start" && input.source === "composer";
 							const next: SessionGoal = {
-								id: resume && prior ? prior.id : randomUUID(),
+								id,
+								submissionId:
+									input.action === "start" ? (composerStart ? id : undefined) : prior?.submissionId,
 								text: original,
 								status: "active",
 								phase: this.pendingInteraction ?? "working",
 								elapsedMs: resume && prior ? prior.elapsedMs : 0,
-								runningSince: this.pendingInteraction ? undefined : Date.now(),
+								runningSince: this.pendingInteraction ? undefined : now,
 							};
-							this.activate(next, resume, command);
+							this.activate(next, resume, trigger, composerStart ? now : undefined);
 							resolve();
 						},
 					})

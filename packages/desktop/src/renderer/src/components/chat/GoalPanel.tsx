@@ -7,7 +7,10 @@ import {
 	changeGoalDraft,
 	finishGoalOperation,
 	type GoalOperation,
+	goalPanelContentId,
 	goalPanelKey,
+	isCompletedGoalPreview,
+	setGoalPanelOpen,
 	useGoalDraftStore,
 } from "../../stores/goal";
 import { useSessionsStore } from "../../stores/sessions";
@@ -52,7 +55,8 @@ function statusKey(goal: SessionGoal | undefined): MessageKey {
 
 export function GoalPanel({ sessionId }: { sessionId?: string }) {
 	const t = useT();
-	const id = useId();
+	const draftId = useId();
+	const id = sessionId === undefined ? draftId : goalPanelContentId(sessionId);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const editor = useRef<HTMLTextAreaElement>(null);
 	const generation = useSessionsStore((state) =>
@@ -76,15 +80,20 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 		draft?.edits?.goalId === current.id &&
 		draft.edits.text !== current.text;
 	const creating = !goal && (!!draft?.creating || replacement);
-	const shown = !readOnly && Boolean(goal || creating);
-	const open = !!draft?.open;
+	const preview = isCompletedGoalPreview(current, draft) ? current : undefined;
+	const displayedGoal = preview ?? goal;
+	const shown = !readOnly && Boolean(displayedGoal || creating);
+	const open = !!preview || !!draft?.open;
 	const operation = draft?.operation;
 	const unknown = awaitingGoalSnapshot(operation, baselineToken);
 	const busy = operation?.state === "pending" || unknown;
 	const text =
-		draft?.edits && (replacement || draft.edits.goalId === goal?.id) ? draft.edits.text : (goal?.text ?? "");
-	const dirty = creating || text !== (goal?.text ?? "");
-	const focus = draft?.focus;
+		preview?.text ??
+		(draft?.edits && (replacement || draft.edits.goalId === goal?.id)
+			? draft.edits.text
+			: (goal?.text ?? ""));
+	const dirty = !preview && (creating || text !== (goal?.text ?? ""));
+	const focus = preview ? undefined : draft?.focus;
 
 	useEffect(() => {
 		if (!focus || !shown || !open || busy) return;
@@ -107,24 +116,23 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 
 	if (!shown) return null;
 
-	const state = t(statusKey(goal));
-	const pauseReason = goal?.pauseReason;
-	const failure = pauseReason === "error" ? goal?.failure : undefined;
+	const state = t(statusKey(displayedGoal));
+	const pauseReason = displayedGoal?.pauseReason;
+	const failure = pauseReason === "error" ? displayedGoal?.failure : undefined;
 	const note = failure
 		? t(`goal.failure.${failure}`)
 		: pauseReason && pauseReason !== "user"
 			? t(`goal.pauseReason.${pauseReason}`)
 			: undefined;
 	const toggleLabel = t(open ? "goal.collapse" : "goal.expand");
-	const feedback = unknown ? t("goal.unknown") : draft?.error ? t(draft.error) : undefined;
+	const feedbackKey = unknown ? "goal.unknown" : draft?.error;
+	const feedback = !preview && feedbackKey ? t(feedbackKey) : undefined;
 	const controlLabel = t(goal?.status === "active" ? "goal.pause" : "goal.resume");
 
 	function setOpen(next: boolean) {
-		changeGoalDraft(key, (previous) => {
-			if (!next && !previous.edits && !previous.creating && !previous.operation && !previous.error)
-				return undefined;
-			return { ...previous, open: next };
-		});
+		if (preview) {
+			changeGoalDraft(key, (previous) => ({ ...previous, completedSubmissionId: undefined }));
+		} else setGoalPanelOpen(key, next);
 	}
 
 	function discard() {
@@ -176,12 +184,12 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 		if (event.key === "Escape") {
 			event.preventDefault();
 			event.stopPropagation();
-			if (creating && !busy) discard();
+			if (creating && !preview && !busy) discard();
 			else {
 				setOpen(false);
 				trigger.current?.focus({ preventScroll: true });
 			}
-		} else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+		} else if (!preview && event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
 			event.preventDefault();
 			event.stopPropagation();
 			submit();
@@ -192,11 +200,11 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 		<div className="goal-space">
 			<section
 				aria-label={t("goal.title")}
-				aria-busy={operation?.state === "pending"}
+				aria-busy={!preview && operation?.state === "pending"}
 				className="goal-panel pointer-events-auto overflow-hidden rounded-xl bg-surface shadow-pop"
 				data-open={open}
 				data-dirty={dirty}
-				data-status={goal?.status}
+				data-status={displayedGoal?.status}
 				onKeyDown={handleKeys}
 			>
 				<div className="flex h-9 items-center pr-1.5">
@@ -206,7 +214,7 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 						aria-expanded={open}
 						aria-controls={id}
 						aria-label={toggleLabel}
-						aria-description={[state, feedback, note, goal?.reason].filter(Boolean).join(" · ")}
+						aria-description={[state, feedback, note, displayedGoal?.reason].filter(Boolean).join(" · ")}
 						title={[toggleLabel, state, feedback, note].filter(Boolean).join(" · ")}
 						className="goal-trigger flex h-full min-w-0 flex-1 cursor-pointer items-center rounded-xl pl-3 text-left"
 						onClick={() => setOpen(!open)}
@@ -219,7 +227,7 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 								<span className="pr-2.5">{state}</span>
 							</span>
 						</span>
-						<GoalTime goal={goal} />
+						<GoalTime goal={displayedGoal} />
 					</button>
 					{goal && (
 						<>
@@ -256,12 +264,13 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 							<textarea
 								ref={editor}
 								rows={1}
-								aria-label={t("goal.content")}
+								aria-label={t(preview ? "goal.completedContent" : "goal.content")}
 								placeholder={t("goal.placeholder")}
 								spellCheck={false}
-								readOnly={busy}
+								readOnly={!!preview || busy}
 								value={text}
 								onChange={(event) => {
+									if (preview) return;
 									const value = event.currentTarget.value;
 									changeGoalDraft(key, (previous) => ({
 										...previous,
@@ -271,10 +280,10 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 								}}
 								className="goal-editor todo-thin-scroll block w-full resize-none overflow-y-auto overscroll-contain rounded-lg text-ui-13 leading-5 text-ink-2 transition-colors"
 							/>
-							{(note || goal?.reason) && (
+							{(note || displayedGoal?.reason) && (
 								<div className="goal-note todo-thin-scroll mt-1 rounded-md px-1.5 text-ui-12 break-words text-ink-dim">
 									{note && <p>{note}</p>}
-									{goal?.reason && <p className="whitespace-pre-wrap">{goal.reason}</p>}
+									{displayedGoal?.reason && <p className="whitespace-pre-wrap">{displayedGoal.reason}</p>}
 								</div>
 							)}
 							{feedback && (
@@ -282,29 +291,31 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 									{feedback}
 								</p>
 							)}
-							<div className="goal-foot grid" inert={!dirty}>
-								<div className="min-h-0 overflow-hidden">
-									<div className="flex items-center justify-end gap-1 px-1 pt-2 text-ui-12">
-										<button
-											type="button"
-											disabled={busy}
-											className="cursor-pointer rounded-lg px-2.5 py-1.5 text-ink-dim hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30"
-											onClick={discard}
-										>
-											{t("goal.cancel")}
-										</button>
-										<button
-											type="button"
-											aria-keyshortcuts="Meta+Enter Control+Enter"
-											className="cursor-pointer rounded-full bg-ink-2 px-4 py-1.5 font-medium text-on-ink transition-colors hover:bg-ink disabled:cursor-default disabled:opacity-30"
-											disabled={busy || !text.trim()}
-											onClick={submit}
-										>
-											{t(creating ? "goal.start" : "goal.update")}
-										</button>
+							{!preview && (
+								<div className="goal-foot grid" inert={!dirty}>
+									<div className="min-h-0 overflow-hidden">
+										<div className="flex items-center justify-end gap-1 px-1 pt-2 text-ui-12">
+											<button
+												type="button"
+												disabled={busy}
+												className="cursor-pointer rounded-lg px-2.5 py-1.5 text-ink-dim hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-30"
+												onClick={discard}
+											>
+												{t("goal.cancel")}
+											</button>
+											<button
+												type="button"
+												aria-keyshortcuts="Meta+Enter Control+Enter"
+												className="cursor-pointer rounded-full bg-ink-2 px-4 py-1.5 font-medium text-on-ink transition-colors hover:bg-ink disabled:cursor-default disabled:opacity-30"
+												disabled={busy || !text.trim()}
+												onClick={submit}
+											>
+												{t(creating ? "goal.start" : "goal.update")}
+											</button>
+										</div>
 									</div>
 								</div>
-							</div>
+							)}
 						</div>
 					</div>
 				</div>

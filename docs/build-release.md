@@ -55,7 +55,7 @@ npm run package:beta -- --version 0.6.8-beta.1
 node scripts/prepare-package-catalog.mjs ../pi-package-catalog/catalog-v1.json
 ```
 
-显式传入的文件优先，摘要必须匹配；不传路径时同样优先复用已验证的暂存文件。生成文件位于 `packages/desktop/resources/package-catalog/catalog-v1.json`，不提交到 Percho。首次远程下载和 clean CI 打包前，维护者须手动将 pin 中的提交推送到独立的 `Jaxton07/pi-package-catalog` 仓库并使其公开可读；本地暂存不能替代这一步。
+显式传入的文件优先，摘要必须匹配；不传路径时同样优先复用已验证的暂存文件。生成文件位于 `packages/desktop/resources/package-catalog/catalog-v1.json`，不提交到 Percho。CI 的桌面打包工作流在 Linux 下载并校验一次，各平台从同一次运行的 artifact 取文件并重新校验后暂存，不各自请求 GitHub Raw。更新 pin 前，维护者须将固定提交推送到独立的 `Jaxton07/pi-package-catalog` 仓库并使其公开可读；本地暂存不能替代这一步。
 
 ## 验包看实际产物
 

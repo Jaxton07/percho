@@ -24,7 +24,10 @@ export function TaskNotificationSettings() {
 	return (
 		<section>
 			<div className="flex items-center justify-between gap-4">
-				<h3 className="text-ui-13 font-medium text-ink">{t("notifications.title")}</h3>
+				<div className="min-w-0">
+					<h3 className="text-ui-13 font-medium text-ink">{t("notifications.title")}</h3>
+					<p className="mt-1 text-ui-12 text-ink-dim">{t("notifications.hint")}</p>
+				</div>
 				<Switch checked={enabled} onCheckedChange={(value) => void setEnabled(value)} />
 			</div>
 			<button

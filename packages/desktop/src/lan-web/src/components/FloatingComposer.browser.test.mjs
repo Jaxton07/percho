@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emptyTranscript } from "@percho/shared";
 import { build } from "vite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
 	connectLanPage,
 	isolatedBrowserRun,
@@ -23,7 +23,7 @@ const measure = `(() => {
 	const parent = document.querySelector('.lan-inspection-parent');
 	return { bottom: rect('.chat-scroll')?.bottom, dock: rect('.lan-composer-dock')?.top,
 		bar: rect('.composer-bar')?.top, height: parseFloat(getComputedStyle(parent).getPropertyValue('--lan-dock-height')),
-		approval: rect('.perm-btns')?.bottom, latest: rect('.lan-chat-latest')?.bottom };
+		approval: rect('.perm-btns')?.bottom, latest: rect('.lan-chat-latest')?.bottom, bottomGap: ${bottomGap} };
 })()`;
 
 it.runIf(Boolean(chrome))(
@@ -153,13 +153,18 @@ it.runIf(Boolean(chrome))(
 				throw new Error(`${error.message}\nPage exceptions: ${exceptions.join("; ")}`, { cause: error });
 			}
 			await poll(`document.querySelectorAll('.perm-btns button').length`).toBe(2);
-			const atBottom = async () => {
-				await poll(bottomGap).toBeLessThanOrEqual(2);
-				await poll(`${measure}.approval < ${measure}.dock`).toBe(true);
-				const m = await cdp.eval(measure);
-				expect(m.bottom - m.dock).toBeCloseTo(m.height, 0);
-				return m;
-			};
+			// The dock may resize between frames. Verify scrolling and all dock measurements in one sample.
+			const atBottom = () =>
+				vi.waitFor(
+					async () => {
+						const m = await cdp.eval(measure);
+						expect(m.bottomGap).toBeLessThanOrEqual(2);
+						expect(m.approval < m.dock).toBe(true);
+						expect(m.bottom - m.dock).toBeCloseTo(m.height, 0);
+						return m;
+					},
+					{ timeout: 6000 },
+				);
 			// The scroll container goes edge to edge, including behind the two floating navigation buttons.
 			await poll(`${scroll}.getBoundingClientRect().top`).toBe(0);
 			await poll(`${scroll}.getBoundingClientRect().bottom`).toBe(700);

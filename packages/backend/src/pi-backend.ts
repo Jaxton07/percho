@@ -159,7 +159,7 @@ import { slimBulkyEvent, slimMessageUpdate } from "./session/event-slim";
 import { ExtensionDialogHost } from "./session/extension-dialog-host";
 import { SessionFileOperations } from "./session/file-operations";
 import { goalExtension, SessionGoals } from "./session/goal";
-import { restoredGoalRecord } from "./session/goal-record";
+import { goalSubmission, readGoalRecord, restoredGoalRecord } from "./session/goal-record";
 import { type SelectedHistory, SessionHistoryPager } from "./session/history-pager";
 import { SessionHydrationGate } from "./session/hydration-gate";
 import { LiveTranscript } from "./session/live-transcript";
@@ -181,7 +181,7 @@ import {
 	resolveRecallEntryId,
 	toBranchSessionMessages,
 } from "./session/messages";
-import { autoNameSession } from "./session/naming";
+import { autoNameSession, nameSessionFromText } from "./session/naming";
 import { openSessionFile } from "./session/open-session-file";
 import { SessionProjectDeletion } from "./session/project-deletion";
 import { EventRateTracker } from "./session/rates";
@@ -845,10 +845,13 @@ export class PiBackend {
 		session.agent.transformContext = async (messages, signal) => {
 			this.channelContexts.delete(session);
 			try {
-				const transformed = transform ? await transform(messages, signal) : messages;
+				const pending = goals?.pendingTrigger;
+				const trigger = pending && messages.includes(pending) ? pending : undefined;
+				const history = trigger ? messages.filter((message) => message !== trigger) : messages;
+				const transformed = transform ? await transform(history, signal) : history;
 				if (signal?.aborted || this.stopping) return transformed;
 				const scheduled = this.schedules?.turns.requestContext(session.sessionId, transformed) ?? transformed;
-				const result = goals?.active ? await goals.context(scheduled) : scheduled;
+				const result = goals?.active ? await goals.context(scheduled, trigger) : scheduled;
 				const candidate = this.channelContexts.get(session);
 				const run = this.automaticRuns.get(session);
 				if (!candidate && (!run || run.human || (run.notified && !run.humanCandidates.size))) return result;
@@ -1833,6 +1836,7 @@ export class PiBackend {
 					return entry.session;
 				},
 				onSnapshot: (id, runs) => this.emitEvent(id, { type: "subagent_update", runs }),
+				onReportPending: (id, pending) => this.emitEvent(id, { type: "subagent_report_pending", pending }),
 				onError: (error) => log.warn("subagent facts could not be saved", error),
 			});
 			this.subagentGroups.set(modeRef, group);
@@ -2158,6 +2162,8 @@ export class PiBackend {
 				);
 			});
 		}
+		// The initial composer record and its bubble become observable together via goal_update.
+		if (event.type === "entry_appended" && goalSubmission(readGoalRecord(event.entry))) return;
 		let live = this.liveTranscripts.get(sessionId);
 		if (!live) {
 			live = new LiveTranscript();
@@ -2364,6 +2370,7 @@ export class PiBackend {
 			event.type !== "subagent_mutex" &&
 			event.type !== "stream_guard_tripped" &&
 			event.type !== "subagent_update" &&
+			event.type !== "subagent_report_pending" &&
 			event.type !== "pending_messages" &&
 			event.type !== "channel_wake_pause"
 		)
@@ -2861,9 +2868,13 @@ export class PiBackend {
 					modeRef,
 					new SessionGoals(
 						session,
-						(goal) => {
+						(goal, submission) => {
 							if (this.registry.get(session.sessionId)?.modeRef === modeRef)
-								this.emitEvent(session.sessionId, { type: "goal_update", goal });
+								this.emitEvent(session.sessionId, {
+									type: "goal_update",
+									goal,
+									...(submission && { submission }),
+								});
 						},
 						() => this.subagentGroups.get(modeRef)?.awaitingReports() ?? false,
 					),
@@ -2916,6 +2927,7 @@ export class PiBackend {
 					run.state = reduced.state;
 					if (reduced.outcome) run.outcome = reduced.outcome;
 				}
+				if (event.type === "agent_settled") this.subagentGroups.get(modeRef)?.reconcileReportPending();
 				this.emitEvent(session.sessionId, event, { traceOwner: session });
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
@@ -3943,6 +3955,13 @@ export class PiBackend {
 		};
 		check();
 		await goals.apply(input, check, () => this.abort(sessionId));
+		if (input.action === "start") {
+			try {
+				nameSessionFromText(entry.session, input.text);
+			} catch (error) {
+				log.warn("Could not name goal session", sessionId, error);
+			}
+		}
 		if (starting) await this.resumeAutomaticDelivery(entry);
 	}
 

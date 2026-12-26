@@ -1,0 +1,270 @@
+.pending-actions-surface {
+	--pending-shadow-inline: 20px;
+	--pending-shadow-bottom: 24px;
+	--pending-card-width: 352px;
+	--pending-opacity: 50%;
+	--pending-plate: #eef1f6;
+	--pending-plate-hover: #f6f8fc;
+	--pending-frost-haze: rgb(255 255 255 / 68%);
+	--pending-frost-mist: rgb(230 235 243 / 52%);
+	--pending-ink: #23252a;
+	--pending-secondary: #4f535c;
+	--pending-glyph-rim: rgb(30 34 42 / 10%);
+	--pending-shadow: 0 2px 5px rgb(16 18 22 / 9%), 0 9px 20px -7px rgb(16 18 22 / 32%);
+	--pending-control: rgb(233 236 242 / 85%);
+	--pending-control-hover: rgb(248 249 251 / 85%);
+	--pending-strong-fill: rgb(0 0 0 / 85%);
+	--pending-primary: #14365a;
+	--pending-warning: #895016;
+	--pending-danger: #a33439;
+	--pending-motion-time: 220ms;
+	--pending-motion-ease: cubic-bezier(0.25, 0.8, 0.3, 1);
+	padding-top: 12px;
+	color: var(--pending-ink);
+}
+
+:root[data-theme="dark"] .pending-actions-surface {
+	--pending-plate: #232731;
+	--pending-plate-hover: #303744;
+	--pending-frost-haze: rgb(70 78 93 / 63%);
+	--pending-frost-mist: rgb(38 44 56 / 56%);
+	--pending-ink: #f5f6fa;
+	--pending-secondary: #c8cdd7;
+	--pending-glyph-rim: rgb(255 255 255 / 12%);
+	--pending-shadow: 0 2px 5px rgb(0 0 0 / 19%), 0 9px 20px -7px rgb(0 0 0 / 51%);
+	--pending-control: rgb(39 42 51 / 85%);
+	--pending-control-hover: rgb(54 58 69 / 85%);
+	--pending-primary: #d5e8ff;
+	--pending-warning: #ffd091;
+	--pending-danger: #ff9d9f;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+	.pending-actions-surface {
+		--pending-opacity: 100%;
+	}
+}
+
+.pending-actions-surface:not(:has(.pending-actions-panel)) {
+	padding-bottom: var(--pending-shadow-bottom);
+}
+
+.pending-actions-material {
+	background-color: color-mix(in srgb, var(--pending-plate) var(--pending-opacity), transparent);
+	border: 0;
+	box-shadow: var(--pending-shadow);
+	transition: background-color 150ms ease-out;
+}
+
+.pending-actions-card:hover {
+	background-color: color-mix(in srgb, var(--pending-plate-hover) var(--pending-opacity), transparent);
+}
+
+.pending-actions-card {
+	/* A matte tint and fine grain, without sampling the desktop behind the window. */
+	background-image:
+		url("../../assets/frost-grain.svg"),
+		radial-gradient(140% 155% at 16% 0%, var(--pending-frost-haze), var(--pending-frost-mist) 82%);
+	background-size:
+		96px 96px,
+		100% 100%;
+	background-repeat: repeat, no-repeat;
+	border-radius: 20px;
+}
+
+@supports (corner-shape: squircle) {
+	.pending-actions-card {
+		border-radius: 28px;
+		corner-shape: squircle;
+	}
+}
+
+.pending-actions-card-target {
+	corner-shape: inherit;
+	outline: none;
+}
+
+.pending-actions-app-icon > img {
+	filter: drop-shadow(0 1px 1px rgb(0 0 0 / 14%));
+}
+
+.pending-actions-glyph {
+	background-color: var(--pending-plate-hover);
+	color: var(--pending-secondary);
+	box-shadow: 0 0 0 1px var(--pending-glyph-rim);
+}
+
+.pending-actions-glyph[data-tone="warning"],
+.pending-actions-error {
+	color: var(--pending-warning);
+}
+
+.pending-actions-glyph[data-tone="accent"] {
+	color: var(--pending-primary);
+}
+
+.pending-actions-glyph[data-tone="danger"] {
+	color: var(--pending-danger);
+}
+
+.pending-actions-muted {
+	color: var(--pending-secondary);
+}
+
+.pending-actions-control {
+	transition: background-color 120ms ease-out;
+}
+
+.pending-actions-toggle:focus-visible,
+.pending-actions-card:has(.pending-actions-card-target:focus-visible),
+.pending-actions-control:focus-visible {
+	outline: 2px solid color-mix(in srgb, var(--pending-primary) 70%, transparent);
+	outline-offset: 1px;
+}
+
+.pending-actions-response {
+	background: var(--pending-control);
+}
+
+.pending-actions-response[data-tone="neutral"]:hover:not(:disabled) {
+	background: var(--pending-control-hover);
+}
+
+.pending-actions-response[data-tone="primary"] {
+	background: var(--pending-strong-fill);
+	color: white;
+}
+
+.pending-actions-control:disabled {
+	opacity: 0.55;
+}
+
+.pending-actions-toggle {
+	margin-inline: var(--pending-shadow-inline);
+	background-color: var(--pending-strong-fill);
+	color: #e5e5e8;
+	touch-action: none;
+	user-select: none;
+	transform-origin: right center;
+	transition:
+		background-color 150ms ease-out,
+		column-gap var(--pending-motion-time) var(--pending-motion-ease),
+		padding-inline-end var(--pending-motion-time) var(--pending-motion-ease),
+		transform var(--pending-capsule-flight, 250ms) var(--pending-motion-ease)
+		var(--pending-capsule-delay, 0ms),
+		opacity var(--pending-capsule-flight, 250ms) ease-out var(--pending-capsule-delay, 0ms);
+}
+
+.pending-actions-surface[data-entered="false"] .pending-actions-toggle {
+	pointer-events: none;
+	opacity: 0;
+	transform: translateY(-4px) scale(0.76, 0.92);
+}
+
+.pending-actions-surface[data-exiting="true"] .pending-actions-toggle {
+	--pending-capsule-flight: 175ms;
+	--pending-capsule-delay: 135ms;
+	column-gap: 0;
+	padding-inline-end: 0.375rem;
+	opacity: 0;
+	transform: translateY(-5px) scale(0.86);
+}
+
+.pending-actions-toggle-label {
+	display: grid;
+	/* The inactive, longer label must not stretch the shared track past the capsule. */
+	grid-template-columns: minmax(0, 1fr);
+	justify-items: end;
+	inline-size: var(--summary-width, max-content);
+	overflow: hidden;
+	transition:
+		inline-size var(--pending-motion-time) var(--pending-motion-ease),
+		opacity 110ms ease-out;
+}
+
+.pending-actions-toggle-label > span {
+	grid-area: 1 / 1;
+	inline-size: max-content;
+	opacity: 0;
+	transition: opacity 70ms ease-out;
+}
+
+.pending-actions-surface[data-open="true"] .pending-actions-toggle-label {
+	inline-size: var(--collapse-width, max-content);
+}
+
+.pending-actions-surface[data-open="false"] .pending-actions-toggle-label > :first-child,
+.pending-actions-surface[data-open="true"] .pending-actions-toggle-label > :last-child {
+	opacity: 1;
+	/* Fade through, rather than drawing two labels over each other. */
+	transition: opacity 90ms ease-out 70ms;
+}
+
+.pending-actions-chevron {
+	inline-size: 12px;
+	rotate: 0deg;
+	transition:
+		rotate var(--pending-motion-time) var(--pending-motion-ease),
+		inline-size var(--pending-motion-time) var(--pending-motion-ease),
+		opacity 110ms ease-out;
+}
+
+.pending-actions-surface[data-open="true"] .pending-actions-chevron {
+	rotate: 90deg;
+}
+
+.pending-actions-surface[data-exiting="true"] :is(.pending-actions-toggle-label, .pending-actions-chevron) {
+	inline-size: 0;
+	opacity: 0;
+}
+
+.pending-actions-panel-envelope {
+	transform-origin: calc(100% - var(--pending-shadow-inline)) top;
+	transition:
+		opacity 175ms ease-out,
+		transform 205ms var(--pending-motion-ease);
+}
+
+.pending-actions-surface[data-exiting="true"] .pending-actions-panel-envelope {
+	opacity: 0;
+	transform: translateY(4px) scale(0.94);
+}
+
+.pending-actions-panel {
+	width: calc(var(--pending-card-width) + 2 * var(--pending-shadow-inline));
+	max-height: 408px;
+	opacity: 0;
+	/* The list leaves below the capsule so the first card's rounded edge and shadow never rise into that row. */
+	transform: translateY(5px);
+	transition:
+		opacity var(--pending-motion-time) var(--pending-motion-ease),
+		transform var(--pending-motion-time) var(--pending-motion-ease);
+}
+
+.pending-actions-surface[data-open="true"] .pending-actions-panel {
+	opacity: 1;
+	transform: none;
+}
+
+.pending-actions-list {
+	padding: 8px var(--pending-shadow-inline) var(--pending-shadow-bottom);
+}
+
+.pending-actions-error {
+	margin: 8px var(--pending-shadow-inline) 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pending-actions-material,
+	.pending-actions-control,
+	.pending-actions-toggle,
+	.pending-actions-panel-envelope,
+	.pending-actions-panel,
+	.pending-actions-chevron,
+	.pending-actions-toggle-label,
+	.pending-actions-toggle-label > span,
+	.pending-actions-surface[data-open="false"] .pending-actions-toggle-label > :first-child,
+	.pending-actions-surface[data-open="true"] .pending-actions-toggle-label > :last-child {
+		transition: none;
+	}
+}

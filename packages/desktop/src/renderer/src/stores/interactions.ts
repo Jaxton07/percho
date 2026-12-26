@@ -9,7 +9,9 @@ import {
 import { create } from "zustand";
 import { getExecutionApi } from "../environment-api";
 import { createEventBoundary } from "./session-event-boundary";
-import { useTranscriptStore } from "./transcript";
+import { type SessionEntry, selectTranscript, useTranscriptStore } from "./transcript";
+
+type SessionRequests = Pick<SessionEntry, "pendingPermissions" | "pendingDialogs">;
 
 interface ProjectTrustTarget {
 	cwd: string;
@@ -142,16 +144,34 @@ export async function restoreLocalInteractions(): Promise<void> {
 function install(environment: EnvironmentRef, snapshot: PendingInteractions): void {
 	const key = environmentKey(environment),
 		belongs = (id: string) => environmentKey(environmentEntityRef(id).environment) === key;
+	// Install one authoritative snapshot; clearing and re-adding live requests would replay their arrival to subscribers.
 	useTranscriptStore.setState((state) => {
-		const next = { ...state.bySession };
-		for (const [id, entry] of Object.entries(next))
-			if (belongs(id)) next[id] = { ...entry, pendingPermissions: [], pendingDialogs: [] };
-		return { bySession: next };
+		const pendingBySession = new Map<string, SessionRequests>();
+		const requestsFor = (id: string) => {
+			const existing = pendingBySession.get(id);
+			if (existing) return existing;
+			const pending: SessionRequests = { pendingPermissions: [], pendingDialogs: [] };
+			pendingBySession.set(id, pending);
+			return pending;
+		};
+		for (const [id, entry] of Object.entries(state.bySession)) {
+			if (belongs(id) && (entry.pendingPermissions.length || entry.pendingDialogs.length)) requestsFor(id);
+		}
+		for (const request of snapshot.permissions)
+			requestsFor(request.sessionId).pendingPermissions.push(request);
+		for (const request of snapshot.dialogs) requestsFor(request.sessionId).pendingDialogs.push(request);
+		if (!pendingBySession.size) return state;
+		const bySession = { ...state.bySession };
+		for (const [id, pending] of pendingBySession) {
+			const current = selectTranscript(state, id);
+			bySession[id] = {
+				...current,
+				...pending,
+				phase: pending.pendingPermissions.length ? "awaiting_permission" : current.phase,
+			};
+		}
+		return { bySession };
 	});
-	for (const request of snapshot.permissions)
-		useTranscriptStore.getState().addPermission(request.sessionId, request);
-	for (const request of snapshot.dialogs)
-		useTranscriptStore.getState().addExtensionDialog(request.sessionId, request);
 	useInteractionStore.setState((state) => ({
 		trustRequests: [...state.trustRequests.filter((request) => !belongs(request.id)), ...snapshot.trust],
 		projectTrustRequestIds: associateProjectTrustRequests(

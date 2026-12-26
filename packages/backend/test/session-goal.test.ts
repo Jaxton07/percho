@@ -1,9 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { SessionBaseline } from "@percho/shared";
+import { emptyTranscript, reduceEvent, type SessionBaseline, type SessionEvent } from "@percho/shared";
 import { expect, it, vi } from "vitest";
 import { PiBackend } from "../src/pi-backend";
+import { goalSubmission, readGoalRecord } from "../src/session/goal-record";
 import { runtimeLoopback } from "./helpers/runtime-loopback";
 import { callReply, latch, textReply, workflow } from "./helpers/subagent-workflow";
 
@@ -55,6 +56,160 @@ it("starts only by user action, stops without reviving on chat and clears withou
 	}
 });
 
+it("starts, updates and manually resumes using goal context without sending or recording a chat command", async () => {
+	let reviews = 0;
+	const app = await workflow((context) => {
+		if (context.systemPrompt?.includes("[percho:goal-summary]")) return textReply("Clarified goal");
+		if (context.systemPrompt?.includes("[percho:goal-review]")) {
+			const status = ++reviews === 3 ? "complete" : "blocked";
+			return textReply(JSON.stringify({ status, reason: "verified by fixture" }));
+		}
+		return textReply("checked");
+	});
+	try {
+		const { sessionId, sessionFile } = await app.create();
+		const baseline = () => app.backend.getSessionBaseline(sessionId);
+		const goalId = () => required(baseline().goal).id;
+		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check A" });
+		await vi.waitFor(() => expect(baseline().goal?.status).toBe("blocked"));
+		await app.backend.setSessionGoal({ sessionId, action: "update", goalId: goalId(), text: "Check B" });
+		await vi.waitFor(() => expect(reviews).toBe(2));
+		await vi.waitFor(() => expect(baseline().goal?.status).toBe("blocked"));
+		await app.backend.setSessionGoal({ sessionId, action: "resume", goalId: goalId() });
+		await vi.waitFor(() => expect(baseline().goal?.status).toBe("completed"));
+
+		const work = app.requests.filter((r) => !r.systemPrompt?.startsWith("[percho:goal-"));
+		expect(work.map((request) => request.messages.filter((message) => message.role === "user"))).toEqual(
+			["Check A", "Check B", "Check B"].map((text) => [
+				expect.objectContaining({
+					content: [
+						expect.objectContaining({
+							text: expect.stringContaining(`Active user goal (original):\n${text}\n`),
+						}),
+					],
+				}),
+			]),
+		);
+		expect(JSON.stringify(app.requests)).not.toContain("/goal");
+		expect(baseline().transcript.messages.filter((m) => m.kind === "user")).toEqual([]);
+		expect(
+			SessionManager.open(required(sessionFile))
+				.getBranch()
+				.filter(
+					(entry) =>
+						entry.type === "custom_message" || (entry.type === "message" && entry.message.role === "user"),
+				),
+		).toEqual([]);
+	} finally {
+		await app.close();
+	}
+});
+
+it("projects one original composer submission live and on reopen without replaying it to the model", async () => {
+	const firstWork = latch();
+	let work = 0;
+	let reviews = 0;
+	const app = await workflow(async (context) => {
+		if (context.systemPrompt?.includes("[percho:goal-summary]")) return textReply("Clarified goal");
+		if (context.systemPrompt?.includes("[percho:goal-review]")) {
+			const status = ++reviews === 1 ? "blocked" : "complete";
+			return textReply(JSON.stringify({ status, reason: "verified by fixture" }));
+		}
+		if (++work === 1) await firstWork.promise;
+		return textReply("checked");
+	});
+	const bridge = runtimeLoopback(app.backend, app.agentDir);
+	try {
+		const { sessionId, sessionFile } = await app.create();
+		await bridge.client.attach("composer");
+		const text = "Check the build\n\nLeave deployment untouched.";
+		const start = { sessionId, action: "start", text };
+		const baseline = () =>
+			app.backend.getSessionBaseline(sessionId, { imageMode: "references", historyTurns: 1 });
+		const users = (state: SessionBaseline["transcript"]) => state.messages.filter((m) => m.kind === "user");
+		const goalEvents: Extract<SessionEvent, { type: "goal_update" }>[] = [];
+		let onSubmission: SessionBaseline | undefined;
+		const off = app.backend.onEvent((id, event) => {
+			if (id !== sessionId || event.type !== "goal_update") return;
+			goalEvents.push(event);
+			if (event.submission) onSubmission = baseline();
+		});
+		try {
+			await expect(bridge.client.invoke("setSessionGoal", { ...start, source: "capsule" })).rejects.toThrow();
+			expect(baseline().goal).toBeNull();
+			await bridge.client.invoke("setSessionGoal", { ...start, source: "composer" });
+			const initialId = required(goalEvents[0]?.goal).id;
+			const live = reduceEvent(emptyTranscript(), required(goalEvents[0]));
+			const bubble = required(users(live)[0]);
+			expect(bubble).toMatchObject({ kind: "user", text, goalSubmissionId: initialId });
+			expect(bubble.entryId).toBeUndefined();
+			expect(live.goal).toMatchObject({ submissionId: initialId, status: "active" });
+			expect(required(onSubmission).goal?.submissionId).toBe(initialId);
+			expect(users(required(onSubmission).transcript)).toEqual([bubble]);
+			expect(users(reduceEvent(live, required(goalEvents[0])))).toEqual([bubble]);
+			await vi.waitFor(() => expect(work).toBe(1));
+			expect(users(baseline().transcript)).toEqual([bubble]);
+			await expect(
+				bridge.client.invoke("setSessionGoal", {
+					sessionId,
+					action: "pause",
+					goalId: initialId,
+					source: "composer",
+				}),
+			).rejects.toThrow();
+			await app.backend.setSessionGoal({ sessionId, action: "pause", goalId: initialId });
+			firstWork.resolve();
+			expect(baseline().goal).toMatchObject({ status: "paused", submissionId: initialId });
+			await app.backend.setSessionGoal({
+				sessionId,
+				action: "update",
+				goalId: initialId,
+				text: "Check the logs instead",
+			});
+			await vi.waitFor(() => expect(baseline().goal?.status).toBe("blocked"));
+			const updated = required(baseline().goal);
+			expect(updated.id).not.toBe(initialId);
+			expect(updated.submissionId).toBe(initialId);
+			await app.backend.setSessionGoal({ sessionId, action: "resume", goalId: updated.id });
+			await vi.waitFor(() =>
+				expect(baseline().goal).toMatchObject({ status: "completed", submissionId: initialId }),
+			);
+			expect(goalEvents.every((event) => event.goal?.submissionId === initialId)).toBe(true);
+			expect(goalEvents.filter((event) => event.submission)).toHaveLength(1);
+			expect(users(baseline().transcript)).toEqual([bubble]);
+			expect(app.backend.getSessionNavigation(sessionId).entries).toEqual([]);
+
+			const workRequests = app.requests.filter((r) => !r.systemPrompt?.startsWith("[percho:goal-"));
+			expect(workRequests).toHaveLength(3);
+			for (const [i, request] of workRequests.entries()) {
+				const activeText = i === 0 ? text : "Check the logs instead";
+				const convertedUsers = request.messages.filter((message) => message.role === "user");
+				expect(convertedUsers).toHaveLength(1);
+				const serialized = JSON.stringify(request.messages);
+				expect(serialized.split(JSON.stringify(activeText).slice(1, -1))).toHaveLength(2);
+				expect(serialized).toContain("Active user goal (original)");
+				expect(serialized).not.toContain("/goal");
+			}
+			const branch = SessionManager.open(required(sessionFile)).getBranch();
+			expect(branch.some((entry) => entry.type === "message" && entry.message.role === "user")).toBe(false);
+			expect(branch.map((entry) => goalSubmission(readGoalRecord(entry))).filter(Boolean)).toEqual([
+				{ id: initialId, text, timestamp: bubble.timestamp },
+			]);
+			await expect.poll(() => app.backend.closeSession(sessionId)).toEqual({ closed: true });
+			await app.backend.openSession(required(sessionFile));
+			expect(baseline().goal).toMatchObject({ status: "completed", submissionId: initialId });
+			expect(users(baseline().transcript)).toEqual([bubble]);
+			expect(app.backend.getSessionNavigation(sessionId).entries).toEqual([]);
+		} finally {
+			off();
+		}
+	} finally {
+		firstWork.resolve();
+		bridge.close();
+		await app.close();
+	}
+});
+
 it("reviews only on settlement, resumes on a concrete gap and stops after the latest CI result", async () => {
 	let reviews = 0,
 		work = 0;
@@ -85,7 +240,7 @@ it("reviews only on settlement, resumes on a concrete gap and stops after the la
 		expect(JSON.stringify(app.requests[3]?.messages)).toContain("Latest CI green");
 		expect(
 			app.backend.getSessionBaseline(sessionId).transcript.messages.filter((m) => m.kind === "user"),
-		).toHaveLength(1);
+		).toHaveLength(0);
 		const completed = () =>
 			app.backend
 				.getSessionBaseline(sessionId)
@@ -126,9 +281,15 @@ it("accepts a new goal mid-run and invalidates an in-flight verdict on update", 
 		const { sessionId } = await app.create();
 		await app.backend.prompt(sessionId, "Start the task");
 		await vi.waitFor(() => expect(app.requests).toHaveLength(1));
-		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check A" });
-		const before = required(app.backend.getSessionBaseline(sessionId).goal);
+		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check A", source: "composer" });
+		const baseline = () => app.backend.getSessionBaseline(sessionId);
+		const before = required(baseline().goal);
 		expect(before.status).toBe("active");
+		const activeSubmission = baseline().transcript.messages.find(
+			(m) => m.kind === "user" && m.goalSubmissionId,
+		);
+		expect(activeSubmission).toMatchObject({ text: "Check A", goalSubmissionId: before.id });
+		expect(baseline().transcript.pendingMessages).toEqual([]);
 		expect(reviews).toBe(0);
 		work.resolve();
 		await oldReview.promise;
@@ -142,6 +303,15 @@ it("accepts a new goal mid-run and invalidates an in-flight verdict on update", 
 		);
 		expect(reviews).toBe(2);
 		expect(JSON.stringify(app.requests.at(-1)?.messages)).toContain("Check B");
+		expect(JSON.stringify(app.requests)).not.toContain("/goal");
+		expect(
+			baseline()
+				.transcript.messages.filter((m) => m.kind === "user")
+				.map((m) => m.text),
+		).toEqual(["Start the task", "Check A"]);
+		expect(baseline().transcript.messages.find((m) => m.kind === "user" && m.goalSubmissionId)).toEqual(
+			activeSubmission,
+		);
 		expect(app.requests.filter((r) => !r.systemPrompt?.includes("[percho:goal-"))).toHaveLength(3);
 	} finally {
 		work.resolve();
@@ -605,15 +775,14 @@ it("withdraws a goal superseded while its clarification was still pending", asyn
 	try {
 		const { sessionId } = await app.create();
 		await app.run(sessionId, "We have two options.");
+		const started = latch();
+		const off = app.backend.onEvent((id, event) => {
+			if (id !== sessionId || event.type !== "agent_start") return;
+			off();
+			started.resolve();
+		});
 		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Perform A" });
-		await pending.promise;
-		await vi.waitFor(() =>
-			expect(
-				app.backend
-					.getSessionBaseline(sessionId)
-					.transcript.messages.some((m) => m.kind === "user" && m.text.includes("Perform A")),
-			).toBe(true),
-		);
+		await Promise.all([pending.promise, started.promise]);
 		const goal = () => app.backend.getSessionBaseline(sessionId).goal;
 		await app.backend.setSessionGoal({
 			sessionId,
@@ -738,13 +907,15 @@ it.each(["pause", "clear"] as const)(
 		try {
 			const { sessionId } = await app.create();
 			await app.run(sessionId, "Discuss options");
+			const started = latch();
+			const off = app.backend.onEvent((id, event) => {
+				if (id !== sessionId || event.type !== "agent_start") return;
+				off();
+				started.resolve();
+			});
 			await app.backend.setSessionGoal({ sessionId, action: "start", text: "Deploy now" });
+			await started.promise;
 			const baseline = () => app.backend.getSessionBaseline(sessionId);
-			await vi.waitFor(() =>
-				expect(
-					baseline().transcript.messages.some((m) => m.kind === "user" && m.text.includes("Deploy now")),
-				).toBe(true),
-			);
 			await app.backend.prompt(sessionId, "Unrelated question");
 			await app.backend.setSessionGoal({ sessionId, action, goalId: required(baseline().goal).id });
 			hold.resolve();
@@ -860,13 +1031,20 @@ it("does not announce a past completion again when recalling subsequent chat", a
 	}
 });
 
-it("does not leave a stopped goal queued when stopped immediately after admission", async () => {
+it("persists a first goal stopped before any reply without leaving an input queued", async () => {
 	const app = await workflow(() => textReply("ok"));
 	try {
-		const { sessionId } = await app.create();
+		const { sessionId, sessionFile } = await app.create();
 		await app.backend.setSessionGoal({ sessionId, action: "start", text: "Do not replay" });
 		await app.backend.abort(sessionId);
-		expect(app.backend.getSessionBaseline(sessionId).transcript.pendingMessages).toEqual([]);
+		const baseline = () => app.backend.getSessionBaseline(sessionId);
+		expect(baseline().transcript.pendingMessages).toEqual([]);
+		expect(app.requests).toHaveLength(0);
+		await expect.poll(() => app.backend.closeSession(sessionId)).toEqual({ closed: true });
+		await app.backend.openSession(required(sessionFile));
+		expect(baseline().goal).toMatchObject({ status: "paused", text: "Do not replay" });
+		expect(baseline().meta.name).toBe("Do not replay");
+		expect(baseline().transcript.messages.filter((m) => m.kind === "user")).toEqual([]);
 		await app.run(sessionId, "Discuss only");
 		expect(JSON.stringify(app.requests.at(-1)?.messages)).not.toContain("Do not replay");
 	} finally {

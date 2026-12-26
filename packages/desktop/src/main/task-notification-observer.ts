@@ -12,6 +12,7 @@ interface Ports {
 	enabled(): boolean;
 	background(): boolean;
 	ready(): Promise<void>;
+	outcome(kind: "completed" | "failed", environment: EnvironmentRef, sessionId: string): void;
 	send(kind: "completed" | "failed", target: TaskNotificationTarget, valid: () => boolean): Promise<unknown>;
 }
 interface Run {
@@ -71,8 +72,10 @@ export class TaskNotificationObserver {
 			return;
 		}
 		this.runs.delete(key);
-		if (run.scheduled || !next.outcome || !this.ports.enabled() || !this.ports.background()) return;
+		if (run.scheduled || !next.outcome) return;
 		const outcome = next.outcome;
+		this.ports.outcome(outcome, environment, payload.sessionId);
+		if (!this.ports.enabled() || !this.ports.background()) return;
 		const finished = run;
 		void Promise.all([finished.target, this.ports.ready()])
 			.then(([target]) => {

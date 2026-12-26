@@ -54,7 +54,9 @@ export class LiveTranscript {
 		}
 		this.state = reduceEvent(this.state, event);
 		if (event.type === "message_start" && event.message.role === "user") {
-			const user = this.state.messages.findLast((message) => message.kind === "user");
+			const user = this.state.messages.findLast(
+				(message) => message.kind === "user" && !message.goalSubmissionId,
+			);
 			if (user) this.userSources.set(rawUser ?? event.message, user.id);
 		}
 		if (event.type === "message_end" && event.message.role === "toolResult") {
@@ -113,7 +115,7 @@ export class LiveTranscript {
 						Boolean(this.state.retrying || runtime.streaming || runtime.compacting),
 				}),
 				...this.state.messages.map((message) =>
-					transient && (message.kind === "user" || message.kind === "image")
+					transient && ((message.kind === "user" && !message.goalSubmissionId) || message.kind === "image")
 						? {
 								...message,
 								...(message.kind === "user" && userEntries.has(message.id)

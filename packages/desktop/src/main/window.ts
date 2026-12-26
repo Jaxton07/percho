@@ -3,6 +3,7 @@ import type { Rect, ThemeMode } from "@percho/shared";
 import { BrowserWindow, nativeTheme, shell } from "electron";
 import { attachComposerEditMenu } from "./composer-edit-menu";
 import { attachLoginCallbacks } from "./login-callback-desktop";
+import { pendingActionsPopup } from "./pending-actions-window";
 import { taskNotificationNavigation } from "./task-notifications";
 import { petPopup } from "./ui-plugins/pet-windows";
 import { saveUiState, saveUiStateSync } from "./ui-state";
@@ -149,7 +150,9 @@ export function createWindow(
 	// will-navigate 仅针对页面发起的导航，不拦启动时的 loadURL/loadFile。
 	window.webContents.on("will-navigate", (event) => event.preventDefault());
 	window.webContents.setWindowOpenHandler((details) => {
-		const popup = petPopup(window, details.url, details.frameName);
+		const popup =
+			pendingActionsPopup(window, details.url, details.frameName) ??
+			petPopup(window, details.url, details.frameName);
 		if (popup) return popup;
 		// 新窗口也不交给 Electron 内嵌打开；仅安全的网页协议交给系统浏览器。
 		if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url);

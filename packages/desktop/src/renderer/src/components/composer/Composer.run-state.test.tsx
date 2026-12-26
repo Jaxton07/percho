@@ -10,6 +10,7 @@ import {
 	type SessionBaseline,
 } from "@percho/shared";
 import type { Window as HappyWindow } from "happy-dom";
+import { $getRoot } from "lexical";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -33,6 +34,7 @@ const fixture = vi.hoisted(() => ({
 	setPermissionMode: vi.fn(),
 	setSessionName: vi.fn(),
 	setSessionGoal: vi.fn(),
+	listSlashCommands: vi.fn(),
 	abort: vi.fn(),
 	clearQueue: vi.fn(),
 	respondPermission: vi.fn(),
@@ -62,6 +64,8 @@ vi.mock("../../environment-api", () => ({
 		setPermissionMode: fixture.setPermissionMode,
 		setSessionName: fixture.setSessionName,
 		setSessionGoal: fixture.setSessionGoal,
+		listSlashCommands: fixture.listSlashCommands,
+		listSlashCommandsForCwd: fixture.listSlashCommands,
 		abort: fixture.abort,
 		clearQueue: fixture.clearQueue,
 		respondPermission: fixture.respondPermission,
@@ -77,16 +81,6 @@ vi.mock("../../plugins/RegionHost", () => ({ RegionHost: () => null }));
 vi.mock("./ModelPicker", () => ({ ModelPicker: () => null }));
 vi.mock("./PermissionPicker", () => ({ PermissionPicker: () => null }));
 vi.mock("./ContextRing", () => ({ ContextRing: () => null }));
-vi.mock("./use-slash-menu", () => ({
-	useSlashMenu: () => ({
-		slashCommands: [],
-		slashOpen: false,
-		setSlashDismissed: () => {},
-		updateToken: () => {},
-		restoreSlashPill: () => {},
-		handleKeyDown: () => false,
-	}),
-}));
 vi.mock("./use-at-completion", () => ({
 	useAtCompletion: () => ({
 		atOpen: false,
@@ -100,6 +94,7 @@ vi.mock("./use-at-completion", () => ({
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	fixture.listSlashCommands.mockReset().mockResolvedValue([]);
 	vi.spyOn(useSessionsStore.getState(), "loadModels").mockResolvedValue(undefined);
 	useSessionsStore.setState({ activeSessionId: "fixture", sessions: [], newSessionDraft: null });
 	useTranscriptStore.setState({
@@ -171,6 +166,52 @@ async function editText(key: string, text: string) {
 	expect(editor()?.textContent).toBe(text);
 }
 
+it.each(["Enter", "send"])("Tab 补全 /goal 留在输入框，输入正文后用 %s 启动", async (method) => {
+	fixture.prompt.mockReset();
+	fixture.setSessionGoal.mockReset().mockResolvedValue(undefined);
+	fixture.listSlashCommands.mockResolvedValue([
+		{ name: "goal", description: "Goal", source: "builtin", supported: true },
+	]);
+	const key = (name: string) => new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+	await act(async () => root.render(<Composer aboveInput={<GoalPanel sessionId="fixture" />} />));
+	await act(() => {
+		getComposerEditor("fixture", EMPTY_DRAFT.document).editor.update(
+			() => {
+				$replaceComposerDocument(composerDocumentFromText("/goal"));
+				$getRoot().selectEnd();
+			},
+			{ discrete: true },
+		);
+	});
+	expect(container.querySelector("button[data-index]")?.textContent).toContain("/goal");
+	await act(async () => editor()?.dispatchEvent(key("Tab")));
+
+	expect(useDraftStore.getState().bySession.fixture?.slashCommand).toBe("goal");
+	expect(editor()?.getAttribute("aria-placeholder")).toBe("goal.placeholder");
+	expect(container.textContent).toContain("/goal");
+	expect(container.querySelector("button[data-index]")).toBeNull();
+	expect(container.querySelector('[aria-label="goal.content"]')).toBeNull();
+	expect(sendButton()?.disabled).toBe(true);
+	await act(async () => editor()?.dispatchEvent(key("Enter")));
+	expect(fixture.setSessionGoal).not.toHaveBeenCalled();
+	expect(useDraftStore.getState().bySession.fixture?.slashCommand).toBe("goal");
+
+	const text = "Check CI then report";
+	await editText("fixture", text);
+	await act(async () => {
+		if (method === "Enter") editor()?.dispatchEvent(key("Enter"));
+		else sendButton()?.click();
+	});
+	expect(fixture.setSessionGoal).toHaveBeenCalledExactlyOnceWith({
+		sessionId: "fixture",
+		action: "start",
+		text,
+		source: "composer",
+	});
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(useDraftStore.getState().bySession.fixture?.slashCommand ?? null).toBeNull();
+});
+
 it("新会话发送裸 /goal 只打开编辑器，不创建会话或启动工作", async () => {
 	fixture.prompt.mockReset();
 	fixture.setSessionGoal.mockReset();
@@ -239,6 +280,7 @@ it("忙碌时发送 /goal 原样提交多行目标，不占用普通排队名额
 		sessionId: "fixture",
 		action: "start",
 		text: goal,
+		source: "composer",
 	});
 	expect(fixture.prompt).not.toHaveBeenCalled();
 	expect(editor()?.textContent).toBe("");
@@ -318,6 +360,7 @@ it.each(["command", "capsule", "chat"])("%s 新会话转正后保留未提交的
 			sessionId,
 			action: "start",
 			text,
+			...(entry === "command" && { source: "composer" }),
 		});
 		expect(fixture.prompt).not.toHaveBeenCalled();
 		if (entry === "capsule") {
@@ -369,33 +412,35 @@ it("SSH 指令启动目标丢失回执时，在权威快照前不会重复发送
 		releaseComposerEditor(id);
 	}
 });
-it("旧 SSH 端拒绝 /goal 时提示升级、不发普通消息且保留输入", async () => {
-	const id = environmentEntityKey(
-		{ kind: "ssh", connectionId: "goal-old", environmentId: "runtime" },
-		"fixture",
-	);
-	fixture.prompt.mockReset();
-	fixture.setSessionGoal
-		.mockReset()
-		.mockRejectedValueOnce(new Error(`${REMOTE_METHOD_UNSUPPORTED} setSessionGoal`));
-	useSessionsStore.setState({ activeSessionId: id });
-	try {
-		await act(() => root.render(<Composer />));
-		await editText(id, "/goal Check CI");
-		await act(async () => sendButton()?.click());
-		expect(fixture.setSessionGoal).toHaveBeenCalledExactlyOnceWith({
-			sessionId: id,
-			action: "start",
-			text: "Check CI",
-		});
-		expect(fixture.prompt).not.toHaveBeenCalled();
-		expect(editor()?.textContent).toBe("/goal Check CI");
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain("goal.unsupported");
-	} finally {
-		await act(() => root.render(null));
-		releaseComposerEditor(id);
-	}
-});
+it.each([`${REMOTE_METHOD_UNSUPPORTED} setSessionGoal`, "Invalid execution request arguments"])(
+	"旧 SSH 端拒绝 /goal（%s）时提示升级、不发普通消息且保留输入",
+	async (message) => {
+		const id = environmentEntityKey(
+			{ kind: "ssh", connectionId: "goal-old", environmentId: "runtime" },
+			"fixture",
+		);
+		fixture.prompt.mockReset();
+		fixture.setSessionGoal.mockReset().mockRejectedValueOnce(new Error(message));
+		useSessionsStore.setState({ activeSessionId: id });
+		try {
+			await act(() => root.render(<Composer />));
+			await editText(id, "/goal Check CI");
+			await act(async () => sendButton()?.click());
+			expect(fixture.setSessionGoal).toHaveBeenCalledExactlyOnceWith({
+				sessionId: id,
+				action: "start",
+				text: "Check CI",
+				source: "composer",
+			});
+			expect(fixture.prompt).not.toHaveBeenCalled();
+			expect(editor()?.textContent).toBe("/goal Check CI");
+			expect(container.querySelector('[role="alert"]')?.textContent).toContain("goal.unsupported");
+		} finally {
+			await act(() => root.render(null));
+			releaseComposerEditor(id);
+		}
+	},
+);
 
 it("含图片的 /goal 不提交、不降级普通消息，也不丢图", async () => {
 	fixture.prompt.mockReset();

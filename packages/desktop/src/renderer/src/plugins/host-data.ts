@@ -1,5 +1,6 @@
-import { environmentEntityRef, sameEnvironment } from "@percho/shared";
+import { environmentEntityRef, sameEnvironment, type TaskVoiceOutcome } from "@percho/shared";
 import { useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { getPi } from "../api";
 import { environmentSupports, getExecutionApi } from "../environment-api";
 import { getAttachedEnvironments, onAttachedEnvironmentsChanged } from "../environment-registry";
 import { RemoteOperationBlocked } from "../lib/remote-operation-feedback";
@@ -12,6 +13,10 @@ import {
 import { useSessionsStore } from "../stores/sessions";
 import { PluginNameContext } from "./plugin-state";
 import { useUiPluginRegistry } from "./registry";
+
+export function subscribeTaskOutcome(listener: (outcome: TaskVoiceOutcome) => void): () => void {
+	return getPi().onTaskVoiceOutcome(listener);
+}
 
 export type SessionUsage = Readonly<{
 	inputTokens: number;
