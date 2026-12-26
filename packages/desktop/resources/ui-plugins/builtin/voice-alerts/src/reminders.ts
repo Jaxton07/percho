@@ -36,7 +36,7 @@ export function watchVoiceAlerts({
 	transcripts: Store<{ bySession: Record<string, SessionEntry> }>;
 	sessions: Store<{ sessions: readonly { sessionId: string }[] }>;
 	subscribeOutcome(listener: (outcome: TaskOutcome) => void): () => void;
-	play(cue: VoiceCue): void;
+	play(cue: VoiceCue, stillPending?: () => boolean): void;
 	cancelCompletion(): void;
 }): () => void {
 	function read() {
@@ -87,10 +87,14 @@ export function watchVoiceAlerts({
 			// A background question must not wait for unrelated chats to stop streaming.
 			pendingTimer ??= setTimeout(() => {
 				pendingTimer = undefined;
-				const cue = [...queued.values()].includes("approval") ? "approval" : "question";
+				const batch = [...queued];
 				queued.clear();
 				completionArmed = false;
-				play(cue);
+				// Combine requests of the same kind, but do not let an approval hide a question.
+				for (const cue of ["approval", "question"] as const) {
+					const ids = batch.filter(([, kind]) => kind === cue).map(([id]) => id);
+					if (ids.length) play(cue, () => ids.some((id) => previous.pending.has(id)));
+				}
 			}, PENDING_DELAY_MS);
 		}
 
@@ -114,8 +118,6 @@ export function watchVoiceAlerts({
 	const stopSessions = sessions.subscribe(changed);
 	const stopOutcome = subscribeOutcome(({ source, status, sessionId }) => {
 		if (status === "failed") {
-			completionArmed = false;
-			changed();
 			failedTimer ??= setTimeout(() => {
 				failedTimer = undefined;
 				play("failed");

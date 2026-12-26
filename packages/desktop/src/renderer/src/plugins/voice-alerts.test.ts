@@ -21,12 +21,16 @@ function setup(initial: Record<string, Transcript> = {}, open: string[] = []) {
 		sessions: open.map((sessionId) => ({ sessionId })),
 	}));
 	const play = vi.fn<(cue: VoiceCue) => void>();
+	const pendingChecks = new Map<VoiceCue, () => boolean>();
 	const cancelCompletion = vi.fn();
 	const listeners = new Set<Parameters<Parameters<typeof watchVoiceAlerts>[0]["subscribeOutcome"]>[0]>();
 	const stop = watchVoiceAlerts({
 		transcripts,
 		sessions,
-		play,
+		play: (cue, stillPending) => {
+			if (stillPending) pendingChecks.set(cue, stillPending);
+			play(cue);
+		},
 		cancelCompletion,
 		subscribeOutcome: (listener) => {
 			listeners.add(listener);
@@ -44,7 +48,7 @@ function setup(initial: Record<string, Transcript> = {}, open: string[] = []) {
 		transcripts.setState((state) => ({
 			bySession: { ...state.bySession, [id]: { ...state.bySession[id], ...patch } },
 		}));
-	return { transcripts, sessions, play, cancelCompletion, stop, update, outcome };
+	return { transcripts, sessions, play, pendingChecks, cancelCompletion, stop, update, outcome };
 }
 
 describe("voice alerts", () => {
@@ -104,13 +108,21 @@ describe("voice alerts", () => {
 		stop();
 	});
 
-	it("chooses approval once when both request types arrive in the debounce window", () => {
-		const { update, play, stop } = setup();
+	it("keeps approval and question cues distinct in one batch and drops a withdrawn queued cue", () => {
+		const { update, play, pendingChecks, stop } = setup();
 		update("a", { pendingDialogs: [{ id: "q" }] });
 		vi.advanceTimersByTime(500);
-		update("b", { pendingPermissions: [{ id: "p" }] });
+		update("b", { pendingPermissions: [{ id: "p1" }, { id: "p2" }] });
 		vi.advanceTimersByTime(2000);
-		expect(play).toHaveBeenCalledExactlyOnceWith("approval");
+		expect(play.mock.calls).toEqual([["approval"], ["question"]]);
+		expect(pendingChecks.get("approval")?.()).toBe(true);
+		expect(pendingChecks.get("question")?.()).toBe(true);
+		update("a", { pendingDialogs: [] });
+		update("b", { pendingPermissions: [{ id: "p2" }] });
+		vi.advanceTimersByTime(2000);
+		expect(pendingChecks.get("question")?.()).toBe(false);
+		expect(pendingChecks.get("approval")?.()).toBe(true);
+		expect(play).toHaveBeenCalledTimes(2);
 		stop();
 	});
 
@@ -269,9 +281,18 @@ describe("voice alerts", () => {
 	it("announces confirmed failures even for unopened jobs while another chat streams", () => {
 		const { play, stop, outcome } = setup({ open: { agentActive: true } }, ["open"]);
 		outcome("failed", "unopened");
-		outcome("failed"); // A scheduled dispatch can fail before it creates a session.
+		outcome("failed", undefined, "scheduled"); // Dispatch can fail before it creates a session.
 		vi.advanceTimersByTime(6000);
 		expect(play).toHaveBeenCalledExactlyOnceWith("failed");
+		stop();
+	});
+
+	it("keeps a confirmed ordinary completion when an unrelated scheduled run fails", () => {
+		const { play, stop, outcome } = setup({ open: {} }, ["open"]);
+		outcome("completed", "open");
+		outcome("failed", undefined, "scheduled");
+		vi.advanceTimersByTime(5000);
+		expect(play.mock.calls).toEqual([["failed"], ["done"]]);
 		stop();
 	});
 

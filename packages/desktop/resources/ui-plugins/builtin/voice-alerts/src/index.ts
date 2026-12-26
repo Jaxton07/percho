@@ -17,12 +17,18 @@ const urls: Record<VoiceCue, string> = {
 export function activate(): () => void {
 	const { useTranscriptStore, useSessionsStore } = stores;
 	let playing: HTMLAudioElement | undefined;
-	const queue = new Set<VoiceCue>();
+	const queue = new Map<VoiceCue, (() => boolean) | undefined>();
 	const playNext = () => {
 		if (playing) return;
-		const cue = queue.values().next().value;
+		let cue: VoiceCue | undefined;
+		for (const [candidate, stillPending] of queue) {
+			queue.delete(candidate);
+			if (!stillPending || stillPending()) {
+				cue = candidate;
+				break;
+			}
+		}
 		if (!cue) return;
-		queue.delete(cue);
 		const audio = new Audio(urls[cue]);
 		playing = audio;
 		const next = () => {
@@ -42,9 +48,9 @@ export function activate(): () => void {
 		sessions: useSessionsStore,
 		subscribeOutcome: subscribeTaskOutcome,
 		cancelCompletion: () => queue.delete("done"),
-		play: (cue) => {
-			if (cue === "failed") queue.delete("done");
-			queue.add(cue);
+		play: (cue, stillPending) => {
+			const earlier = queue.get(cue);
+			queue.set(cue, earlier && stillPending ? () => earlier() || stillPending() : stillPending);
 			playNext();
 		},
 	});
