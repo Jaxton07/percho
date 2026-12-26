@@ -10,7 +10,9 @@ import {
 import { app, type IpcMainInvokeEvent } from "electron";
 import { sendToWindow } from "./ipc/send";
 import { nativeNotifications } from "./native-notifications";
+import { PendingInteractionNotifications } from "./pending-interaction-notifications";
 import { TaskNotificationObserver } from "./task-notification-observer";
+import { publishTaskVoiceOutcome } from "./task-voice-outcomes";
 import { windowLifecycle } from "./window-lifecycle";
 import { getWorkbenchWindow, isWorkbenchMainFrame } from "./workbench-window";
 
@@ -58,7 +60,18 @@ export const taskNotificationNavigation = new TaskNotificationNavigation(
 		if (window && !windowLifecycle.isQuitting) sendToWindow(window, IpcChannels.TaskNotificationClick, click);
 	},
 );
+export const pendingInteractionNotifications = new PendingInteractionNotifications({
+	enabled: () => nativeNotifications.enabled,
+	background: isBackground,
+	ready: () => nativeNotifications.ready,
+	send: (target, valid) => {
+		void nativeNotifications.send(target.interaction.kind === "permission" ? "approval" : "question", () =>
+			taskNotificationNavigation.click(target, valid),
+		);
+	},
+});
 export const taskNotificationObserver = new TaskNotificationObserver({
+	outcome: publishTaskVoiceOutcome,
 	enabled: () => nativeNotifications.enabled,
 	background: isBackground,
 	ready: () => nativeNotifications.ready,
@@ -121,6 +134,7 @@ export function setTaskNotificationNavigationReady(
 }
 export function initializeTaskNotifications() {
 	app.once("before-quit", () => {
+		pendingInteractionNotifications.clear();
 		taskNotificationObserver.stop();
 		taskNotificationNavigation.clear();
 	});

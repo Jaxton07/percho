@@ -1,5 +1,6 @@
 import { accessSync, constants } from "node:fs";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { app } from "electron";
 import type { Plugin } from "esbuild";
 
@@ -60,7 +61,7 @@ const A = window.PerchoUI;
 export default A;
 export const { version, components, helpers, hooks, stores } = A;
 export const { Button, Dropdown, Tooltip, Markdown, ImagePreview } = A.components;
-export const { summarizeArgs, displayToolName } = A.helpers;
+export const { summarizeArgs, displayToolName, subscribeTaskOutcome } = A.helpers;
 export const { useT, useContextUsage, useQuota, useLanguage, usePluginState, usePluginFeed, useHostData } = A.hooks;
 export const { useTranscriptStore, useSessionsStore, useUiStore, useProjectsStore, useSettingsStore, useUiPreferencesStore } = A.stores;`,
 };
@@ -96,11 +97,28 @@ const ASSET_LOADERS: Record<string, "dataurl"> = {
 	".gif": "dataurl",
 	".jpg": "dataurl",
 	".jpeg": "dataurl",
-	".mp3": "dataurl",
-	".m4a": "dataurl",
-	".aac": "dataurl",
-	".ogg": "dataurl",
-	".wav": "dataurl",
+};
+const AUDIO_MIME_TYPES: Record<string, string> = {
+	".mp3": "audio/mpeg",
+	".m4a": "audio/mp4",
+	".aac": "audio/aac",
+	".ogg": "audio/ogg",
+	".wav": "audio/wav",
+};
+
+// esbuild's dataurl loader can emit application/octet-stream for audio;
+// Chromium rejects that MIME type for a data: URL in an audio element.
+const audioAssetsPlugin: Plugin = {
+	name: "percho-audio-assets",
+	setup(build) {
+		const extensions = Object.keys(AUDIO_MIME_TYPES).map((ext) => ext.slice(1));
+		const filter = new RegExp(`\\.(${extensions.join("|")})$`);
+		build.onLoad({ filter, namespace: "file" }, async ({ path }) => {
+			const data = (await readFile(path)).toString("base64");
+			const url = `data:${AUDIO_MIME_TYPES[extname(path)]};base64,${data}`;
+			return { contents: `export default ${JSON.stringify(url)};`, loader: "js" };
+		});
+	},
 };
 
 /**
@@ -129,7 +147,7 @@ export async function buildPlugin(
 			minify: false, // 方便用户/排查
 			logLevel: "silent", // 错误由我们捕获结构化，不打 console
 			loader: ASSET_LOADERS,
-			plugins: [perchoExternalsPlugin],
+			plugins: [perchoExternalsPlugin, audioAssetsPlugin],
 		});
 		if (options?.inMemory) {
 			const output = result.outputFiles?.find((file) => file.path === join(outDir, "index.js"));

@@ -20,13 +20,19 @@ import {
 	type PendingItem,
 } from "../../lib/pending-actions";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { ChevronRightIcon, HelpIcon, InfoIcon, SparklesIcon, WarningIcon } from "../icons";
+import { ChevronRightIcon, ErrorCircleIcon, HelpIcon, InfoIcon, SparklesIcon, WarningIcon } from "../icons";
 import type { DesktopPendingActions } from "./useDesktopPendingActions";
 import "./pending-actions.css";
 
 function PendingAppIcon({ item }: { item?: PendingItem }) {
 	const Glyph = item
-		? { approval: WarningIcon, question: HelpIcon, memory: SparklesIcon, generic: InfoIcon }[item.glyph]
+		? {
+				approval: WarningIcon,
+				question: HelpIcon,
+				failure: ErrorCircleIcon,
+				memory: SparklesIcon,
+				generic: InfoIcon,
+			}[item.glyph]
 		: null;
 	return (
 		<span
@@ -94,33 +100,35 @@ function PendingCard({
 				onClick={() => onOpen(item)}
 				className="pending-actions-card-target absolute inset-0 rounded-[inherit]"
 			/>
-			<div className="pointer-events-none relative flex min-h-6 items-center justify-end gap-1.5">
-				{item.unavailableReason ? (
-					<span className="pending-actions-muted min-w-0 truncate text-right text-ui-11">
-						{item.unavailableReason}
-					</span>
-				) : (
-					item.actions.map((action) => (
-						<button
-							key={action.id}
-							type="button"
-							disabled={busy}
-							onClick={() => onAction(item, action)}
-							data-tone={action.tone}
-							className="pending-actions-control pending-actions-response pointer-events-auto inline-flex h-6 items-center whitespace-nowrap rounded-full px-2.5 text-ui-11 font-medium"
-						>
-							{busyActionId === action.id ? (
-								<>
-									<span className="mr-1.5 inline-block size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent align-[-2px] motion-reduce:animate-none" />
-									{t("pendingActions.processing")}
-								</>
-							) : (
-								action.label
-							)}
-						</button>
-					))
-				)}
-			</div>
+			{(item.unavailableReason || item.actions.length > 0) && (
+				<div className="pointer-events-none relative flex min-h-6 items-center justify-end gap-1.5">
+					{item.unavailableReason ? (
+						<span className="pending-actions-muted min-w-0 truncate text-right text-ui-11">
+							{item.unavailableReason}
+						</span>
+					) : (
+						item.actions.map((action) => (
+							<button
+								key={action.id}
+								type="button"
+								disabled={busy}
+								onClick={() => onAction(item, action)}
+								data-tone={action.tone}
+								className="pending-actions-control pending-actions-response pointer-events-auto inline-flex h-6 items-center whitespace-nowrap rounded-full px-2.5 text-ui-11 font-medium"
+							>
+								{busyActionId === action.id ? (
+									<>
+										<span className="mr-1.5 inline-block size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent align-[-2px] motion-reduce:animate-none" />
+										{t("pendingActions.processing")}
+									</>
+								) : (
+									action.label
+								)}
+							</button>
+						))
+					)}
+				</div>
+			)}
 		</li>
 	);
 }

@@ -382,6 +382,7 @@ export function ScheduledWorkspace({ children }: { children: (proposalBar: React
 							runs={snapshot.runs}
 							availability={availability}
 							unavailable={unavailable}
+							failureRunId={showHistory ? activeHistory?.failureRunId : undefined}
 							onRun={(id, runId, trigger) => void openScheduledRun(id, runId, trigger)}
 						/>
 						<div className="absolute top-4 left-4">

@@ -374,6 +374,9 @@ export const zh = {
 		approval: "等你批准",
 		done: "已完成",
 		failed: "失败",
+		failureDetails: "查看失败详情",
+		failureReasonUnavailable: "本次运行没有记录具体的失败原因。",
+		reviewFailureFailed: "未能标记为已查看，提醒会保留。",
 		missed: "已错过",
 		stopped: "已停止",
 		unreported: TASK_NOTIFICATION_COPY.zh.unreported,
@@ -458,6 +461,7 @@ export const zh = {
 	notifications: {
 		...TASK_NOTIFICATION_COPY.zh,
 		title: "桌面任务通知",
+		hint: "Percho 在后台时，通知新的权限审批、提问和任务结果。定时任务的结束通知还取决于单个任务的设置。",
 		test: "发送测试通知",
 		submitted: "已向系统提交请求；是否显示取决于系统通知权限和勿扰设置。",
 		unsupported: "当前系统不支持桌面通知。",
@@ -956,6 +960,7 @@ export const zh = {
 	pendingActions: {
 		ariaLabel: "待处理事项",
 		desktopSummary: "待处理 · {count}",
+		failureTitle: "运行失败 · 待查看",
 		status: "有 {count} 项待处理",
 		sourceScheduled: "定时任务 · {name}",
 		sourceSessionProject: "会话 · {project} · {name}",
@@ -1416,7 +1421,7 @@ export const zh = {
 		channelWatch: "跨会话消息频道",
 		desktopPendingActions: "桌面待办浮窗",
 		desktopPendingActionsHint:
-			"待处理的审批和提问默认显示在屏幕右上角，前后台都可见。拖动胶囊可移动并记住位置。不依赖系统通知权限。关闭后仍可在会话内处理请求。",
+			"待处理的审批、提问和待查看的定时任务失败默认显示在屏幕右上角，前后台都可见。拖动胶囊可移动并记住位置。不依赖系统通知权限。",
 		preventIdleSleep: "Percho 运行时阻止闲置睡眠",
 		preventIdleSleepHint:
 			"即使窗口隐藏，也让电脑保持唤醒以等待定时任务，屏幕仍可关闭。这会增加耗电，不能覆盖主动睡眠、合盖、低电量或系统策略，也不能唤醒已睡眠的电脑。",

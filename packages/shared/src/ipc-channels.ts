@@ -194,6 +194,7 @@ export const SESSION_CHANNELS = {
 				draft: input.jsonObject<import("./scheduled-tasks").ScheduleDraft>(),
 			}),
 			input.object({ action: input.oneOf("reject", "confirmChange"), proposalId: input.id }),
+			input.object({ action: input.oneOf("reviewFailure"), planId: input.id, runId: input.id }),
 			input.object({ action: input.oneOf("run", "pause", "resume", "end", "delete"), planId: input.id }),
 		),
 	}),
@@ -1503,6 +1504,13 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 		};
 }
 
+/** A live, settled task outcome, independent of OS notification preferences. */
+export interface TaskVoiceOutcome {
+	source: "session" | "scheduled";
+	status: "completed" | "failed";
+	sessionId?: string;
+}
+
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
 	onMemoryChanged: subscription<null, "desktop">("desktop")("MemoryChanged", "memory:changed"),
@@ -1522,6 +1530,10 @@ export const SUBSCRIPTION_TABLE = {
 	onTaskNotificationClick: subscription<import("./task-notifications").TaskNotificationClick, "desktop">(
 		"desktop",
 	)("TaskNotificationClick", "notifications:clicked"),
+	onTaskVoiceOutcome: subscription<TaskVoiceOutcome, "desktop">("desktop")(
+		"TaskVoiceOutcome",
+		"tasks:voiceOutcome",
+	),
 	onStorageStartup: subscription<StorageStartupState, "desktop">("desktop")(
 		"StorageStartup",
 		"storageStartup:changed",

@@ -16,6 +16,7 @@
 	--pending-strong-fill: rgb(0 0 0 / 85%);
 	--pending-primary: #14365a;
 	--pending-warning: #895016;
+	--pending-danger: #a33439;
 	--pending-motion-time: 220ms;
 	--pending-motion-ease: cubic-bezier(0.25, 0.8, 0.3, 1);
 	padding-top: 12px;
@@ -35,6 +36,7 @@
 	--pending-control-hover: rgb(54 58 69 / 85%);
 	--pending-primary: #d5e8ff;
 	--pending-warning: #ffd091;
+	--pending-danger: #ff9d9f;
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -99,6 +101,10 @@
 
 .pending-actions-glyph[data-tone="accent"] {
 	color: var(--pending-primary);
+}
+
+.pending-actions-glyph[data-tone="danger"] {
+	color: var(--pending-danger);
 }
 
 .pending-actions-muted {

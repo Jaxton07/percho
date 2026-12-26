@@ -19,6 +19,7 @@ import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
 import { captureScheduledRunNotification } from "./task-notifications";
+import { publishScheduledVoiceOutcome } from "./task-voice-outcomes";
 import { desktopPrompt } from "./ui-plugins/desktop-prompt";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
 import { pluginsDir } from "./ui-plugins/seeder";
@@ -141,6 +142,7 @@ app.whenReady().then(async () => {
 		await uiPluginsManager.init();
 		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
+		backend.onScheduledRunFinished(publishScheduledVoiceOutcome);
 		// A locked or damaged scheduler must not prevent access to ordinary chats.
 		await backend
 			.startSchedules(captureScheduledRunNotification)

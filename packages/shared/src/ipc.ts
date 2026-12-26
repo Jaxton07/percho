@@ -24,6 +24,7 @@ export {
 	type SubscriptionApi,
 	type SubscriptionChannel,
 	type SubscriptionPayload,
+	type TaskVoiceOutcome,
 	UI_PLUGINS_CHANNELS,
 } from "./ipc-channels";
 

@@ -95,8 +95,7 @@ import { components, hooks } from "@percho/plugin-api"; // Button 与 useT 分�
 import idleUrl from "./assets/idle.png";                // 插件目录内图片资产（见下）
 ```
 
-**图片与音频资产**：相对路径导入图片（`.png` / `.webp` / `.gif` / `.jpg` / `.jpeg`）与音频（`.mp3` / `.m4a` / `.aac` / `.ogg` / `.wav`），构建器（esbuild dataurl loader）
-把文件打成 `data:` URL 字符串内联进产物（默认导出 = URL），CSP `img-src` 与 `media-src` 均放行 `data:`（音频用 `new Audio(url)` 播放）。
+**图片与音频资产**：相对路径导入图片（`.png` / `.webp` / `.gif` / `.jpg` / `.jpeg`）与音频（`.mp3` / `.m4a` / `.aac` / `.ogg` / `.wav`），构建器把文件内联为带媒体类型的 `data:` URL（默认导出 = URL），CSP `img-src` 与 `media-src` 均放行 `data:`（音频用 `new Audio(url)` 播放）。
 适合桌宠立绘、雪碧图、语音提醒/音效等场景。纪律：
 - 只接受插件目录内的**相对路径**（`./` 或 `../` 开头但不得穿出插件目录）；裸导入图片/音频包名仍失败；
 - 体积即产物体积（base64 再 +33%）：图片先缩到实际显示尺寸的 2x（Retina）再导入，5 张 760px PNG ≈ 2MB 产物是可接受上限量级；音频建议有损格式（几秒语音的 mp3/m4a 约几十 KB，wav 动辄几 MB）；
@@ -122,6 +121,7 @@ export const components: {                  // 宿主精选组件（复用，不
 export const helpers: {
 	summarizeArgs(args: string): string;    // 参数摘要（取 command/path/url，流式容错）
 	displayToolName(name: string): string;  // 内置工具名跟随宿主语言，第三方工具名原样保留
+	subscribeTaskOutcome(listener: (outcome: { source: "session" | "scheduled"; status: "completed" | "failed"; sessionId?: string }) => void): () => void;
 };
 export const hooks: {
 	useT(): (key: string, params?) => string; // i18n（key 用宿主既有字典，如 "message.working"）
@@ -161,6 +161,10 @@ const [pos, setPos, ready] = usePluginState("position", { x: 0, y: 0 });
 - 启用并授权后，插件卡片「编辑 → 外部数据 → 打开数据目录」显示宿主管理的**本机**目录及预期文件名（如 `feed-agents.json`）。不是源码目录，不跨 SSH。停用再启用、重启和热重载保留路径；从插件菜单删除后同名重装分配新目录，外部写入方需重新选路径，旧文件不会被删除。要重新分配目录，请使用插件菜单删除，不要用手动替换同名源码目录来重置安装。
 - 外部程序应在同目录写临时文件，再重命名覆盖目标，发布一份完整 UTF-8 JSON **对象**（最大 64 KiB，嵌套深度不超过 32），不是事件队列。宿主只读预期的普通文件，不跟随链接，合并短时间内的更新；连续写入时仍会推进，不触发插件重建。业务字段由插件校验，外来文本不要当 HTML、代码或指令执行。
 - `loading` 表示宿主正在核验订阅和读取初始快照；`waiting` 表示已确认没有文件；`ready` 带 `data` 和 `updatedAt`（文件最近写入时间，Unix 毫秒）；`unavailable` 带不可用原因（未声明、未启用/授权、监听异常或订阅达到上限）；`error` 带读失败、文件过大或 JSON 无效原因。只有 `ready` 带数据。有效快照恢复后自动更新；是否过期由插件按时间判断，别把空值或过期快照显示成「空闲」。参见 `_examples/external-agents/` 的角标和写入脚本。
+
+### `subscribeTaskOutcome`：监听本次运行的结果
+
+这是命令式订阅，无头插件也可使用；停用时应调用返回的退订函数。只收到已确认的完成或失败，不回放历史、不依赖系统通知偏好。`source` 区分普通会话和定时任务。不提供消息内容；失败发生在创建执行会话之前时可能没有 `sessionId`。
 
 ### `useHostData`：显示当前会话累计用量
 

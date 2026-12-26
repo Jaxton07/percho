@@ -384,6 +384,9 @@ export const en: Messages = {
 		approval: "Waiting for approval",
 		done: "Completed",
 		failed: "Failed",
+		failureDetails: "View failure details",
+		failureReasonUnavailable: "This run did not record a specific failure reason.",
+		reviewFailureFailed: "Could not mark this failure as reviewed. The reminder will stay.",
 		missed: "Missed",
 		stopped: "Stopped",
 		unreported: TASK_NOTIFICATION_COPY.en.unreported,
@@ -472,6 +475,7 @@ export const en: Messages = {
 	notifications: {
 		...TASK_NOTIFICATION_COPY.en,
 		title: "Desktop task notifications",
+		hint: "Notify you about new approval requests, questions, and task results while Percho is in the background. Each scheduled task also controls its end-of-run notifications.",
 		test: "Send test notification",
 		submitted: "Request submitted. Visibility depends on system notification permissions and Do Not Disturb.",
 		unsupported: "Desktop notifications are unavailable on this system.",
@@ -1022,6 +1026,7 @@ export const en: Messages = {
 	pendingActions: {
 		ariaLabel: "Pending items",
 		desktopSummary: "Pending · {count}",
+		failureTitle: "Run failed · Needs review",
 		status: "{count} pending items",
 		sourceScheduled: "Scheduled · {name}",
 		sourceSessionProject: "Session · {project} · {name}",
@@ -1464,7 +1469,7 @@ export const en: Messages = {
 		channelWatch: "Cross-session message channels",
 		desktopPendingActions: "Desktop pending actions",
 		desktopPendingActionsHint:
-			"Show pending approvals and questions in the top-right corner by default, even when Percho is active. Drag the pill to move it and save its position. No system notification permission is required. You can still answer requests in their sessions when this is off.",
+			"Show approvals, questions, and scheduled-task failures that need review in the top-right corner by default, even when Percho is active. Drag the pill to save its position. No system notification permission is required.",
 		preventIdleSleep: "Prevent idle sleep while Percho is running",
 		preventIdleSleepHint:
 			"Keeps the computer awake for scheduled tasks, even when Percho is hidden. The screen can still turn off. This uses more battery and cannot override manual sleep, lid closure, low battery, or system policy, or wake a sleeping computer.",

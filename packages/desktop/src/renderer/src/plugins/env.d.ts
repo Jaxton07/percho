@@ -14,7 +14,7 @@ import type { useSettingsStore } from "../stores/settings";
 import type { useTranscriptStore } from "../stores/transcript";
 import type { useUiStore } from "../stores/ui";
 import type { useUiPreferencesStore } from "../stores/ui-preferences";
-import type { useHostData } from "./host-data";
+import type { subscribeTaskOutcome, useHostData } from "./host-data";
 import type { usePluginFeed } from "./plugin-feed";
 import type { usePluginState } from "./plugin-state";
 
@@ -35,6 +35,7 @@ export interface PerchoUiApi {
 	helpers: {
 		summarizeArgs: typeof summarizeArgs;
 		displayToolName: typeof displayName;
+		subscribeTaskOutcome: typeof subscribeTaskOutcome;
 	};
 	hooks: {
 		useT: typeof useT;
