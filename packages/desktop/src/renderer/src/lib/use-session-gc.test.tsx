@@ -199,15 +199,20 @@ it("restores unread on background reload but not after a new send or explicit cl
 	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(false);
 });
 
-it("loadHistory clears the unloaded marker along with the transcript flag", async () => {
+it.each([false, true])("loadHistory preserves unread until viewed (unloaded: %s)", async (unloaded) => {
 	const store = useTranscriptStore.getState();
 	store.applyEvent("local", { type: "agent_start" });
 	store.applyEvent("local", { type: "agent_end", messages: [], willRetry: false });
-	await useSessionsStore.getState().unloadSession("local");
-	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(true);
+	if (unloaded) await useSessionsStore.getState().unloadSession("local");
+	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(unloaded);
+
+	store.loadHistory("local", []);
+	expect(useTranscriptStore.getState().bySession.local?.unseenCompletion).toBe(true);
+	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(false);
+
+	store.markCompletionSeen("local");
 	store.loadHistory("local", []);
 	expect(useTranscriptStore.getState().bySession.local?.unseenCompletion).toBe(false);
-	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(false);
 });
 
 it("clears unloaded completions only for the disconnected environment", async () => {

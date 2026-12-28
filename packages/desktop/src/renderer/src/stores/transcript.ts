@@ -386,7 +386,9 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						streaming: null,
 						phase: "idle",
 						agentActive: false,
-						unseenCompletion: false,
+						unseenCompletion:
+							current?.goal?.status !== "active" &&
+							(current?.unseenCompletion || state.unloadedCompletions.has(sessionId)),
 						compacting: false,
 						compactionPause: current?.compactionPause ?? null,
 						summarizationRetry: null,
