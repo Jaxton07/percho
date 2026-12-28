@@ -12,7 +12,6 @@ const IDLE_ENTRY: SessionGcEntry = {
 	agentActive: false,
 	pendingPermissions: [],
 	pendingDialogs: [],
-	unseenCompletion: false,
 	compacting: false,
 	pendingMessages: [],
 	messageCount: 0,

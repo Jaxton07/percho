@@ -57,7 +57,6 @@ function entryOf(sessionId: string): SessionGcEntry | undefined {
 		subagents: entry.subagents,
 		pendingPermissions: entry.pendingPermissions,
 		pendingDialogs: entry.pendingDialogs,
-		unseenCompletion: entry.unseenCompletion,
 		compacting: entry.compacting,
 		pendingMessages: entry.pendingMessages,
 		messageCount: entry.messages.length,

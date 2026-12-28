@@ -10,11 +10,10 @@ export type SessionStatus = "attention" | "working" | "done" | "idle";
 export function useSessionStatus(sessionId: string): SessionStatus {
 	return useTranscriptStore((s): SessionStatus => {
 		const entry = s.bySession[sessionId];
-		if (!entry) return "idle";
 		// 有待应答交互（权限或扩展对话框，D6 权限优先）即 amber 呼吸点（extension-dialogs 画板⑧）
-		if (entry.pendingPermissions.length > 0 || entry.pendingDialogs.length > 0) return "attention";
-		if (entry.agentActive) return "working";
-		if (entry.unseenCompletion) return "done";
+		if (entry && (entry.pendingPermissions.length > 0 || entry.pendingDialogs.length > 0)) return "attention";
+		if (entry?.agentActive) return "working";
+		if (entry?.unseenCompletion || s.unloadedCompletions.has(sessionId)) return "done";
 		return "idle";
 	});
 }
