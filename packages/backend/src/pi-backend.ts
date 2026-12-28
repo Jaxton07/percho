@@ -85,6 +85,7 @@ import {
 	composerDocumentFromText,
 	composerDocumentText,
 	formatSkillCommand,
+	isComposerCommand,
 	isMcpReconnectable,
 	isModelVisible,
 	MEMORY_PLAN_ID,
@@ -144,6 +145,7 @@ import { scanScheduledSession } from "./schedule/replay";
 import { type ScheduledCreation, ScheduledSessions } from "./schedule/sessions";
 import { scheduleTools } from "./schedule/tools";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
+import { audioReadTool } from "./session/audio-read";
 import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
 import { catalogFingerprint } from "./session/catalog-summary";
@@ -182,6 +184,7 @@ import {
 	toBranchSessionMessages,
 } from "./session/messages";
 import { autoNameSession, nameSessionFromText } from "./session/naming";
+import { messageAudio, NativeAudio, readAudio, supportsAudio } from "./session/native-audio";
 import { openSessionFile } from "./session/open-session-file";
 import { SessionProjectDeletion } from "./session/project-deletion";
 import { EventRateTracker } from "./session/rates";
@@ -265,6 +268,8 @@ export interface PiBackendOptions {
 	defaultCwd?: string;
 	/** Independent remote host validates literal directories before new execution. */
 	validateWorkspace?: boolean;
+	/** Native audio is opt-in for the local workbench only. */
+	nativeAudio?: boolean;
 	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
 	disabledDailyAgentDir?: string;
 	/** SDK 工具选择；缺省继承配置，普通名称为允许清单，纯 +name/-name 在默认集合上增删。 */
@@ -1690,8 +1695,14 @@ export class PiBackend {
 		getPermissionMode: () => PermissionMode,
 		modeRef: PermissionModeRef,
 		includeSchedules: boolean,
+		local: { cwd: string; settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader },
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
+		if (this.options.nativeAudio && !tools.some((t) => t.name === "read")) {
+			const bridge = composerInputBridge(local.resourceLoader);
+			if (bridge && !local.resourceLoader.getExtensions().extensions.some((e) => e.tools.has("read")))
+				tools.push(audioReadTool(local.cwd, local.settingsManager.getImageAutoResize(), bridge));
+		}
 		if (this.memory) tools.push(...memoryTools(this.memory));
 		if (this.schedules && includeSchedules) {
 			const schedules = this.schedules;
@@ -2500,6 +2511,7 @@ export class PiBackend {
 						deps.getPermissionMode,
 						deps.modeRef,
 						settingsManager.isProjectTrusted(),
+						{ cwd, settingsManager, resourceLoader },
 					),
 					sessionManager: SessionManager.create(cwd),
 					settingsManager,
@@ -2671,6 +2683,7 @@ export class PiBackend {
 						deps.getPermissionMode,
 						deps.modeRef,
 						!readOnly && settingsManager.isProjectTrusted(),
+						{ cwd, settingsManager, resourceLoader },
 					),
 				});
 			},
@@ -2881,6 +2894,15 @@ export class PiBackend {
 				);
 			const goals = this.goals.get(modeRef);
 			this.installRequestContext(session, goals);
+			const bridge = session.resourceLoader && composerInputBridge(session.resourceLoader);
+			if (bridge && !readOnly && this.options.nativeAudio) {
+				bridge.audio = new NativeAudio(
+					session,
+					this.media,
+					() => this.registry.get(session.sessionId)?.session === session,
+				);
+				bridge.audio.install(bridge.audioReadDescription);
+			}
 			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
@@ -3636,8 +3658,25 @@ export class PiBackend {
 		text: string,
 		images?: ImageInput[],
 		document?: ComposerDocument,
+		audio?: import("@percho/shared").AudioInput[],
 	): Promise<void> {
-		await this.dispatchPrompt(sessionId, text, images, document);
+		if (document?.audio !== undefined) throw Error("Cannot submit stored audio references");
+		if (!audio?.length) {
+			await this.dispatchPrompt(sessionId, text, images, document);
+			return;
+		}
+		const entry = this.requireWritable(sessionId);
+		const native = composerInputBridge(entry.session.resourceLoader)?.audio;
+		if (!native || isComposerCommand(text)) throw Error("audio_unsupported");
+		const doc = { ...(document ?? composerDocumentFromText(text)), audio: await native.stage(audio) };
+		try {
+			if (this.requireWritable(sessionId) !== entry) throw Error("Session changed");
+			const disposition = await this.dispatchPrompt(sessionId, text, images, doc);
+			if (disposition === "handled") native.take(doc);
+		} catch (error) {
+			native.take(doc);
+			throw error;
+		}
 	}
 
 	submitLanPrompt(sessionId: string, text: string, assertAllowed: () => void): Promise<LanPromptDisposition> {
@@ -3803,6 +3842,7 @@ export class PiBackend {
 									break;
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
+									bridge?.audio?.admitPrompt(disposition, !guard);
 									accepted = true;
 									void this.resumeAutomaticDelivery(entry).then(() => resolve(disposition), reject);
 							}
@@ -4067,11 +4107,15 @@ export class PiBackend {
 		const scheduled = scheduledRunId(target);
 		if (scheduled && input.action !== "delete") throw new Error(scheduleIssue("queueDeleteOnly"));
 		let restored: QueuedInput | undefined;
+		const adapter = composerInputBridge(entry.session.resourceLoader)?.audio;
+		if (input.action === "delete") adapter?.take(composerQueueDocument(blockText(target.content)));
 		if (input.action === "restore") {
 			const text = blockText(target.content);
+			const document = composerQueueDocument(text);
 			restored = {
-				document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
+				document: document ?? composerDocumentFromText(text),
 				images: blockImages(target.content),
+				audio: adapter?.take(document),
 			};
 		}
 		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
@@ -4138,8 +4182,10 @@ export class PiBackend {
 				.map((m) => {
 					const raw = m as RawMessage;
 					const text = blockText(raw.content);
+					const document = composerQueueDocument(text);
 					return {
-						document: composerQueueDocument(text) ?? composerDocumentFromText(text),
+						document: document ?? composerDocumentFromText(text),
+						audio: composerInputBridge(entry.session.resourceLoader)?.audio?.take(document),
 						images: blockImages(raw.content),
 					};
 				});
@@ -4181,13 +4227,24 @@ export class PiBackend {
 		}
 	}
 
-	async setModel(sessionId: string, provider: string, modelId: string): Promise<{ thinkingLevel: string }> {
+	async setModel(
+		sessionId: string,
+		provider: string,
+		modelId: string,
+		confirmAudio = false,
+	): Promise<{ thinkingLevel: string }> {
 		return this.writeModelSetting(sessionId, async (entry) => {
 			const runtime = await this.getModelRuntime();
 			this.assertRunning();
 			const model = runtime.getModel(provider, modelId);
 			if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+			const audio = composerInputBridge(entry.session.resourceLoader)?.audio;
+			if (audio?.hasAudio) {
+				if (!supportsAudio(model)) throw Error("audio_unsupported");
+				if (audio.requiresConsent(provider) && !confirmAudio) throw Error("audio_confirmation_required");
+			}
 			await entry.session.setModel(model, { preserveThinkingLevel: true });
+			if (confirmAudio) audio?.approve(provider);
 			entry.modelFallbackMessage = undefined;
 			await this.schedules?.settingsChanged(entry, {
 				provider,
@@ -4654,7 +4711,30 @@ export class PiBackend {
 	}
 	async readSessionMedia(sessionId: string, request: import("@percho/shared").MediaRequest) {
 		const cwd = this.mediaDirectory(sessionId);
-		return readMediaFile(cwd, request, (digest) => this.media.readForDisplay(sessionId, digest), resizeImage);
+		const entry = this.requireSession(sessionId);
+		return readMediaFile(
+			cwd,
+			request,
+			async (digest) => {
+				const original = await this.media.readForDisplay(sessionId, digest);
+				if (
+					original.mimeType.startsWith("audio/") &&
+					(!this.options.nativeAudio ||
+						entry.readOnly ||
+						this.registry.get(sessionId) !== entry ||
+						!entry.session.sessionManager
+							.getBranch()
+							.some(
+								(e) =>
+									e.type === "message" &&
+									messageAudio(e.message).some((r) => r.digest === digest && r.name === request.target),
+							))
+				)
+					throw Error("Denied");
+				return original;
+			},
+			resizeImage,
+		);
 	}
 	async getSessionImage(
 		sessionId: string,
@@ -4835,7 +4915,12 @@ export class PiBackend {
 	async recallMessage(
 		sessionId: string,
 		ref: { entryId?: string; text?: string; timestamp?: number },
-	): Promise<{ text: string; images: ImageInput[]; document?: ComposerDocument }> {
+	): Promise<{
+		text: string;
+		images: ImageInput[];
+		document?: ComposerDocument;
+		audio?: import("@percho/shared").AudioInput[];
+	}> {
 		const entry = this.requireWritable(sessionId);
 		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveWork(entry)) {
 			throw new Error("Cannot recall while the agent is running or context is compacting");
@@ -4854,6 +4939,20 @@ export class PiBackend {
 				? formatSkillCommand(invocation)
 				: sourceText;
 		const images = blockImages(message.content);
+		const leaf = sm.getLeafId();
+		if (document?.audio?.length && !this.options.nativeAudio) throw Error("Denied");
+		const audio = document?.audio
+			? await Promise.all(document.audio.map((ref) => readAudio(this.media, sessionId, ref)))
+			: undefined;
+		if (
+			audio &&
+			(this.requireWritable(sessionId) !== entry ||
+				leaf !== sm.getLeafId() ||
+				entry.session.isStreaming ||
+				entry.session.isCompacting ||
+				this.hasActiveWork(entry))
+		)
+			throw Error("Session changed during recall");
 		if (sm.getLeafId() === targetId) {
 			// 悬挂的用户消息（发出后无任何回复，entry 即当前 leaf）：navigateTree 视为 no-op，
 			// 手动回退 leaf。
@@ -4880,7 +4979,7 @@ export class PiBackend {
 			if (previous !== goals.current) this.lanGoalSourceChanged.emit({ kind: "restored", sessionId });
 		}
 		log.info("recall message", sessionId, { targetId });
-		return { text, images, ...(document ? { document } : {}) };
+		return { text, images, ...(audio ? { audio } : {}), ...(document ? { document } : {}) };
 	}
 
 	async listModels(): Promise<AvailableModel[]> {
@@ -4897,12 +4996,14 @@ export class PiBackend {
 							// 该模型实际支持的思考深度（SDK 按 reasoning/thinkingLevelMap 判定；不推理的模型只有 off）
 							// + 图片输入能力（input 含 image；查不到则缺省，UI fail-open）
 							let thinkingLevels: string[] | undefined;
+							let audioInput = false;
 							let imageInput: boolean | undefined;
 							try {
 								const m = runtime.getModel(provider.id, model.id);
 								if (m) {
 									thinkingLevels = getSupportedThinkingLevels(m);
 									imageInput = m.input.includes("image");
+									audioInput = !!this.options.nativeAudio && supportsAudio(m);
 								}
 							} catch {
 								thinkingLevels = undefined;
@@ -4915,6 +5016,7 @@ export class PiBackend {
 								label: model.name,
 								authed: true,
 								thinkingLevels,
+								audioInput,
 								imageInput,
 							};
 						})

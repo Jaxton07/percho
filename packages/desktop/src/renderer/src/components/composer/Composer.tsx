@@ -24,12 +24,13 @@ import {
 	useDraftStore,
 	withDraftText,
 } from "../../stores/drafts";
-import { useSessionsStore } from "../../stores/sessions";
+import { selectAudioModel, useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
 import { PencilIcon, PlusIcon, StopIcon, TargetIcon } from "../icons";
 import { AtMenu } from "./AtMenu";
+import { AudioTray } from "./AudioTray";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
@@ -159,7 +160,11 @@ export function Composer({
 	const goalCommand = slashCommand === "goal";
 	/** 目标胶囊本身不是可发送的内容，输入正文后才会从停止切回发送。 */
 	const hasContent =
-		Boolean(text.trim()) || images.length > 0 || (!!slashCommand && !goalCommand) || quotes.length > 0;
+		Boolean(draft.audio?.length) ||
+		Boolean(text.trim()) ||
+		images.length > 0 ||
+		(!!slashCommand && !goalCommand) ||
+		quotes.length > 0;
 
 	const send = useComposerSend({
 		draftKey,
@@ -168,6 +173,8 @@ export function Composer({
 	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
 		send;
 	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
+	const audioModel = useSessionsStore(selectAudioModel);
+	const audioSupported = environment.kind === "local" && !!audioModel && !readOnly;
 	const sendWhenReady = async () => {
 		if (readOnly) return;
 		await sendAfterDraftAttachments(
@@ -203,6 +210,7 @@ export function Composer({
 				: t("composer.placeholder");
 
 	const slash = useSlashMenu({
+		hasAudio: !!draft.audio?.length,
 		activeSessionId,
 		cwd,
 		trustVersion,
@@ -424,6 +432,17 @@ export function Composer({
 						{t("interaction.prefillNote", { source: extensionPrefillSource })}
 					</div>
 				)}
+				{!!draft.audio?.length && !audioSupported && (
+					<div role="status" className="px-3 text-ui-12 text-ink">
+						{t("composer.audioUnsupported")}
+					</div>
+				)}
+				<AudioTray
+					audio={draft.audio}
+					remove={(i) =>
+						updateDraft(draftKey, (d) => ({ ...d, audio: d.audio?.filter((_, index) => index !== i) }))
+					}
+				/>
 				<ImageTray
 					images={images}
 					onPreview={setPreviewImage}

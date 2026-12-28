@@ -1,6 +1,7 @@
 import type { PendingMessage } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
+import { audioTime } from "../../lib/audio";
 import { ArrowUpIcon, ChevronRightIcon, TrashIcon, UndoIcon } from "../icons";
 
 /** 卡高 / 收起时每张错开 / 展开时卡间距 / 收起时逐级内缩（设计稿定的四个数） */
@@ -87,6 +88,7 @@ export function PendingQueue({ items, onRestore, onDelete, onSteer }: PendingQue
 						{interactive && (
 							<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">
 								{scheduled && <span className="mr-2 text-ink-faint">{t("composer.pendingScheduled")}</span>}
+								{item.document?.audio?.map((a) => `${a.name} · ${audioTime(a.duration)}`).join(", ")}{" "}
 								{item.text}
 							</span>
 						)}

@@ -1,6 +1,7 @@
-import { formatSkillCommand } from "@percho/shared";
+import { type AudioReference, formatSkillCommand } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
+import { audioTime } from "../../lib/audio";
 import { withdrawPendingMessage } from "../../lib/pending-queue";
 import {
 	goalPanelContentId,
@@ -13,10 +14,11 @@ import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { type UIMessage, useTranscriptStore } from "../../stores/transcript";
 import { ReferenceText } from "../composer/ReferenceText";
-import { TargetIcon } from "../icons";
+import { PlayCircleIcon, TargetIcon } from "../icons";
 import { HistoryImage } from "./history-image/HistoryImage";
 import { ATTACHMENT_IMAGE_MODE } from "./history-image-layout";
 import { ImagePreviewOverlay } from "./ImagePreview";
+import { Player } from "./media/Player";
 import { CopyButton, RecallButton } from "./message-actions";
 import { UserMessageText } from "./UserMessageText";
 
@@ -30,6 +32,28 @@ const bubbleClass =
 /** 引导中的横向高光：白色叠加（浅灰底用 ink 只会变脏），深色主题压到 14% */
 function SteeringSweep() {
 	return <span aria-hidden="true" className="queue-sweep pointer-events-none absolute inset-0" />;
+}
+
+function AudioAttachment({ clip, sessionId }: { clip: AudioReference; sessionId?: string | null }) {
+	const t = useT();
+	const [opened, open] = useState(false);
+	if (opened && sessionId)
+		return (
+			<Player inline showAudioName asset={clip.digest} target={clip.name} sessionId={sessionId} cwd={null} />
+		);
+	return (
+		<button
+			type="button"
+			disabled={!sessionId}
+			className="inline-flex max-w-full items-center gap-1.5 rounded-2xl bg-user-bubble px-4 py-2 align-middle text-ink"
+			onClick={() => open(true)}
+		>
+			<PlayCircleIcon className="shrink-0" />
+			<span className="sr-only">{t("media.play")} </span>
+			<span className="truncate">{clip.name}</span>
+			<span className="shrink-0 tabular-nums">· {audioTime(clip.duration)}</span>
+		</button>
+	);
 }
 
 export function UserMessage({
@@ -83,7 +107,21 @@ export function UserMessage({
 						))}
 					</div>
 				)}
-				{message.document ? (
+				{message.document?.audio?.map((clip, index) => (
+					<div
+						className="my-1 text-ui-13"
+						key={
+							clip.batch +
+							":" +
+							clip.digest +
+							":" +
+							message.document?.audio?.slice(0, index).filter((a) => a.digest === clip.digest).length
+						}
+					>
+						<AudioAttachment clip={clip} sessionId={steeringId ? null : sessionId} />
+					</div>
+				))}
+				{message.document && !message.text && message.document.audio?.length ? null : message.document ? (
 					<div className={`${bubbleClass}${steeringId ? " relative overflow-hidden" : ""}`}>
 						{steeringId && <SteeringSweep />}
 						<span className={steeringId ? "relative" : undefined}>
@@ -114,7 +152,11 @@ export function UserMessage({
 						</div>
 					)
 				)}
-				{(submissionId !== undefined || message.skill || message.text || message.images.length > 0) && (
+				{(submissionId !== undefined ||
+					message.skill ||
+					message.text ||
+					message.document?.audio?.length ||
+					message.images.length > 0) && (
 					<div className="mt-1 flex items-center justify-end gap-1">
 						{submissionId !== undefined && (
 							<GoalSubmissionButton sessionId={sessionId ?? undefined} submissionId={submissionId} />

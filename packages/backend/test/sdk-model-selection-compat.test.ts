@@ -27,6 +27,7 @@ it("离线目录提供 OpenAI/Codex Astra 档位，真实会话切换后扩展�
 			const astra = catalog.find((model) => model.provider === provider && model.id === "gpt-6.3-astra");
 			expect(astra?.thinkingLevels, provider).toEqual(expect.arrayContaining(["low"]));
 			expect(astra?.thinkingLevels, provider).not.toContain("off");
+			expect(astra?.audioInput, provider).toBe(true);
 		}
 
 		const extensionsDir = join(f.agentDir, "extensions");

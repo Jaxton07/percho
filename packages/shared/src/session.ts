@@ -3,7 +3,7 @@ import type { AgentSessionEvent as PiAgentSessionEvent } from "@earendil-works/p
 import type { AskUserReceipt } from "./ask-user";
 import type { ChannelWakePause } from "./channel-wakeup";
 import type { ChartResult } from "./chart";
-import type { ComposerDocument } from "./composer-document";
+import type { ComposerDocument, ReadAudioInfo } from "./composer-document";
 import type { DisplayImage } from "./display-image";
 import type { ModelGenerationStats } from "./model-generation";
 import type { SkillInvocationDisplay } from "./skill-invocation";
@@ -172,6 +172,7 @@ export interface SessionStats {
 export interface SessionToolCall {
 	chart?: ChartResult;
 	memoryTaskId?: string;
+	readAudio?: ReadAudioInfo;
 	/** ask_user 成功结束时的问答回执 */
 	askUser?: AskUserReceipt;
 	/** 从真实工具来源派生；LAN 不转发该工具的参数/输出，非持久化授权。 */
@@ -294,6 +295,7 @@ export interface AvailableModel {
 	thinkingLevels?: string[];
 	/** 是否支持图片输入（多模态）；未提供时按支持处理（未知不拦截，fail-open） */
 	imageInput?: boolean;
+	audioInput?: boolean;
 }
 
 /** 随消息附带的图片（pi ImageContent；data 为纯 base64，不含 data URL 前缀） */
@@ -389,6 +391,7 @@ export interface QueuedMessages {
 }
 
 export interface QueuedInput {
+	audio?: import("./composer-document").AudioInput[];
 	document: ComposerDocument;
 	images: ImageInput[];
 }

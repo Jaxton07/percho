@@ -877,6 +877,13 @@ export const en: Messages = {
 		start: "Start new chat",
 	},
 	composer: {
+		removeAudio: "Remove audio",
+		audioUnsupported: "Switch to an audio-capable model or remove the audio.",
+		audioProblem: "{reason}",
+		audioInvalid: "Cannot read audio. Check its format and duration.",
+		confirmAudio: "Send audio from this conversation to {provider}?",
+		audioCommand: "Remove audio or exit this command.",
+		audioTotal: "Audio limit exceeded. Remove clips or start a new chat.",
 		restoreFailedDraft: "Restore the last unsent message (keep the current draft)",
 		placeholder: "Ask anything, / for commands, @ for context",
 		placeholderQueued: "Queue a message — sent when the current task finishes",
