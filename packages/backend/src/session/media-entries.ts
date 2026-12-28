@@ -103,7 +103,7 @@ export function collectSessionAssets(entries: readonly unknown[]): Pick<Referenc
 		found = new Map<string, Pick<ReferenceImage, "id" | "revision">>();
 	for (const entry of entries) {
 		assertSupportedUiResult(entry);
-		if (record(entry) && entry.type === "message" && record(entry.message) && entry.message.role === "user") {
+		if (record(entry) && entry.type === "message" && record(entry.message)) {
 			for (const { digest } of messageAudio(entry.message))
 				found.set(`asset:${digest}`, { id: `asset:${digest}`, revision: digest });
 		}
@@ -155,7 +155,7 @@ export async function inlineSessionAssets<T>(
 	const result: T[] = [];
 	for (const entry of entries) {
 		assertSupportedUiResult(entry);
-		if (record(entry) && entry.type === "message" && record(entry.message) && entry.message.role === "user") {
+		if (record(entry) && entry.type === "message" && record(entry.message)) {
 			const refs = messageAudio(entry.message);
 			if (refs.length) {
 				const perchoAudio = [];

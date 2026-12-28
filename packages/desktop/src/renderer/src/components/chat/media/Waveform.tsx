@@ -36,7 +36,7 @@ export function Waveform({
 				const context = new OfflineAudioContext(1, 1, 8000);
 				const samples = await context.decodeAudioData(bytes);
 				if (signal.aborted) return;
-				const bars = Array.from({ length: 112 }, () => 0);
+				const bars = Array.from({ length: 56 }, () => 0);
 				for (let c = 0; c < samples.numberOfChannels; c++) {
 					const data = samples.getChannelData(c);
 					for (let i = 0; i < data.length; i++) {
@@ -45,7 +45,7 @@ export function Waveform({
 					}
 				}
 				const scale = Math.max(0.001, ...bars);
-				const values = bars.map((v) => Math.max(2, Math.round((30 * v) / scale)));
+				const values = bars.map((v) => Math.max(2, Math.round((18 * v) / scale)));
 				if (cache.size >= 24) cache.delete(cache.keys().next().value ?? "");
 				cache.set(version, values);
 				set(values);

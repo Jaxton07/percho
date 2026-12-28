@@ -145,6 +145,7 @@ import { scanScheduledSession } from "./schedule/replay";
 import { type ScheduledCreation, ScheduledSessions } from "./schedule/sessions";
 import { scheduleTools } from "./schedule/tools";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
+import { audioReadTool } from "./session/audio-read";
 import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
 import { catalogFingerprint } from "./session/catalog-summary";
@@ -1694,8 +1695,14 @@ export class PiBackend {
 		getPermissionMode: () => PermissionMode,
 		modeRef: PermissionModeRef,
 		includeSchedules: boolean,
+		local: { cwd: string; settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader },
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
+		if (this.options.nativeAudio && !tools.some((t) => t.name === "read")) {
+			const bridge = composerInputBridge(local.resourceLoader);
+			if (bridge && !local.resourceLoader.getExtensions().extensions.some((e) => e.tools.has("read")))
+				tools.push(audioReadTool(local.cwd, local.settingsManager.getImageAutoResize(), bridge));
+		}
 		if (this.memory) tools.push(...memoryTools(this.memory));
 		if (this.schedules && includeSchedules) {
 			const schedules = this.schedules;
@@ -2504,6 +2511,7 @@ export class PiBackend {
 						deps.getPermissionMode,
 						deps.modeRef,
 						settingsManager.isProjectTrusted(),
+						{ cwd, settingsManager, resourceLoader },
 					),
 					sessionManager: SessionManager.create(cwd),
 					settingsManager,
@@ -2675,6 +2683,7 @@ export class PiBackend {
 						deps.getPermissionMode,
 						deps.modeRef,
 						!readOnly && settingsManager.isProjectTrusted(),
+						{ cwd, settingsManager, resourceLoader },
 					),
 				});
 			},
@@ -2892,7 +2901,7 @@ export class PiBackend {
 					this.media,
 					() => this.registry.get(session.sessionId)?.session === session,
 				);
-				bridge.audio.install();
+				bridge.audio.install(bridge.audioReadDescription);
 			}
 			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
@@ -3833,6 +3842,7 @@ export class PiBackend {
 									break;
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
+									bridge?.audio?.admitPrompt(disposition, !guard);
 									accepted = true;
 									void this.resumeAutomaticDelivery(entry).then(() => resolve(disposition), reject);
 							}
@@ -4717,7 +4727,6 @@ export class PiBackend {
 							.some(
 								(e) =>
 									e.type === "message" &&
-									e.message.role === "user" &&
 									messageAudio(e.message).some((r) => r.digest === digest && r.name === request.target),
 							))
 				)

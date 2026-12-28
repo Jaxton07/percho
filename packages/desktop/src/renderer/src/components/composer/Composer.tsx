@@ -2,7 +2,6 @@ import type { ComposerDocument, ImageInput } from "@percho/shared";
 import {
 	environmentEntityRef,
 	isActiveSubagent,
-	isComposerCommand,
 	LOCAL_ENVIRONMENT,
 	normalizeComposerDocument,
 } from "@percho/shared";
@@ -15,15 +14,13 @@ import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
 import { RegionHost } from "../../plugins/RegionHost";
 import { UI_REGIONS } from "../../plugins/slots";
-import { isCurrent, prepareDraftImages, sendAfterDraftAttachments } from "../../stores/draft-attachments";
+import { prepareDraftImages, sendAfterDraftAttachments } from "../../stores/draft-attachments";
 import {
-	appendAudio,
 	COMPOSER_FOCUS_EVENT,
 	draftText,
 	EMPTY_DRAFT,
 	newSessionDraftKey,
 	restoreFailedDraft,
-	restoreRejectedDraft,
 	useDraftStore,
 	withDraftText,
 } from "../../stores/drafts";
@@ -33,7 +30,7 @@ import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
 import { PencilIcon, PlusIcon, StopIcon, TargetIcon } from "../icons";
 import { AtMenu } from "./AtMenu";
-import { AudioTray, useAudioDrop } from "./AudioTray";
+import { AudioTray } from "./AudioTray";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
@@ -44,13 +41,12 @@ import { PendingQueue } from "./PendingQueue";
 import { PermissionPicker } from "./PermissionPicker";
 import { commitFilePaste, fileReferenceParts, planFilePaste } from "./paste-files";
 import { QuoteChip } from "./QuoteChip";
-import { RecordButton } from "./RecordButton";
 import { SendErrorBar } from "./SendErrorBar";
 import { SlashMenu } from "./SlashMenu";
 import { slashPresentation } from "./slash-label";
 import { type NativeFileRef, readTransferItems, resolveTransferPaths } from "./transfer-files";
 import { useAtCompletion } from "./use-at-completion";
-import { PENDING_LIMIT, useComposerSend } from "./use-composer-send";
+import { useComposerSend } from "./use-composer-send";
 import { useSlashMenu } from "./use-slash-menu";
 
 /**
@@ -174,34 +170,17 @@ export function Composer({
 		draftKey,
 		activeSessionId,
 	});
-	const {
-		sending,
-		error,
-		setError,
-		setAudioError,
-		feedback,
-		showFeedback,
-		ensureSession,
-		runSlashCommand,
-		handleSend,
-	} = send;
+	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
+		send;
 	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
 	const audioModel = useSessionsStore(selectAudioModel);
 	const audioSupported = environment.kind === "local" && !!audioModel && !readOnly;
-	const { dropAudio, preparing, cancelPreparation } = useAudioDrop(
-		{ key: draftKey, generation: attachmentGeneration },
-		audioSupported,
-		appendAttachments,
-		setAudioError,
-	);
-	const [recording, setRecording] = useState(false);
 	const sendWhenReady = async () => {
-		if (recording) return;
 		if (readOnly) return;
 		await sendAfterDraftAttachments(
 			{ key: draftKey, generation: attachmentGeneration },
 			handleSend,
-			preparing ? setAudioError : setError,
+			setError,
 		);
 	};
 	const focusEditor = () => editorRef.current?.focus();
@@ -231,7 +210,7 @@ export function Composer({
 				: t("composer.placeholder");
 
 	const slash = useSlashMenu({
-		hasAudio: preparing || !!draft.audio?.length,
+		hasAudio: !!draft.audio?.length,
 		activeSessionId,
 		cwd,
 		trustVersion,
@@ -345,10 +324,6 @@ export function Composer({
 		};
 		const onDrop = (event: DragEvent) => {
 			if (!containsFiles(event) || !event.dataTransfer) return;
-			if (recording) {
-				event.preventDefault();
-				return;
-			}
 			event.preventDefault();
 			const { files, images } = readTransferItems(event.dataTransfer.items);
 			if (environment.kind === "ssh") {
@@ -356,9 +331,7 @@ export function Composer({
 					pushToast("warning", "remote.localFileRejected");
 				handleFiles(images);
 			} else {
-				const rest = dropAudio(files);
-				if (!rest.length) return;
-				const { refs, unreadable } = resolveTransferPaths(rest, getPi().getPathForFile);
+				const { refs, unreadable } = resolveTransferPaths(files, getPi().getPathForFile);
 				if (unreadable > 0) pushToast("warning", "composer.filePathUnavailable");
 				appendAttachments(refs);
 			}
@@ -369,7 +342,7 @@ export function Composer({
 			window.removeEventListener("dragover", onDragOver);
 			window.removeEventListener("drop", onDrop);
 		};
-	}, [appendAttachments, readOnly, environment.kind, handleFiles, dropAudio, recording]);
+	}, [appendAttachments, readOnly, environment.kind, handleFiles]);
 
 	/**
 	 * 截图/复制图片后 Ctrl+V 粘贴到输入框；从 Finder 粘贴文件落成带完整路径的文件引用。
@@ -466,8 +439,6 @@ export function Composer({
 				)}
 				<AudioTray
 					audio={draft.audio}
-					preparing={preparing}
-					cancel={cancelPreparation}
 					remove={(i) =>
 						updateDraft(draftKey, (d) => ({ ...d, audio: d.audio?.filter((_, index) => index !== i) }))
 					}
@@ -518,7 +489,7 @@ export function Composer({
 								placeholder={
 									goalCommand ? t("goal.placeholder") : slashCommand ? t("slash.argPlaceholder") : placeholder
 								}
-								readOnly={readOnly || recording}
+								readOnly={readOnly}
 								onChange={handleTextChange}
 								onKeyDown={handleKeyDown}
 								onSelectionChange={handleSelect}
@@ -543,7 +514,7 @@ export function Composer({
 							className="-ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
 							aria-label={t("composer.addImage")}
 							title={!imagesSupported ? t("composer.imageUnsupported") : undefined}
-							disabled={recording || readOnly || !imagesSupported}
+							disabled={readOnly || !imagesSupported}
 							onClick={() => fileInputRef.current?.click()}
 						>
 							<PlusIcon size={18} />
@@ -559,41 +530,6 @@ export function Composer({
 						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
 							<ModelPicker />
 						</div>
-						{audioSupported && (
-							<RecordButton
-								key={JSON.stringify([
-									draftKey,
-									attachmentGeneration,
-									cwd,
-									audioModel.provider,
-									audioModel.id,
-								])}
-								hasDraft={hasContent}
-								blocked={
-									compacting
-										? t("composer.compacting")
-										: agentActive && pendingMessages.length >= PENDING_LIMIT
-											? t("composer.queueFullTitle")
-											: slashCommand || isComposerCommand(text)
-												? t("composer.audioCommand")
-												: sending || preparing
-													? "…"
-													: undefined
-								}
-								feedback={(message) => showFeedback(message, "warn")}
-								onBusy={setRecording}
-								onClip={(clip, submit) => {
-									const withClip = appendAudio(draft, clip);
-									if (!isCurrent({ key: draftKey, generation: attachmentGeneration })) {
-										restoreRejectedDraft(draftKey, withClip, true);
-										return;
-									}
-									const unchanged = (useDraftStore.getState().bySession[draftKey] ?? EMPTY_DRAFT) === draft;
-									updateDraft(draftKey, (d) => appendAudio(d, clip));
-									if (submit && unchanged) void sendWhenReady();
-								}}
-							/>
-						)}
 						{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
 							<button
 								type="button"
@@ -605,7 +541,7 @@ export function Composer({
 							</button>
 						) : (
 							<ComposerSendButton
-								disabled={recording || readOnly || (!hasContent && !preparing) || sending}
+								disabled={readOnly || !hasContent || sending}
 								onClick={() => void sendWhenReady()}
 								label={t("composer.send")}
 							/>

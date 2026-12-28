@@ -14,7 +14,7 @@ import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { type UIMessage, useTranscriptStore } from "../../stores/transcript";
 import { ReferenceText } from "../composer/ReferenceText";
-import { TargetIcon } from "../icons";
+import { PlayCircleIcon, TargetIcon } from "../icons";
 import { HistoryImage } from "./history-image/HistoryImage";
 import { ATTACHMENT_IMAGE_MODE } from "./history-image-layout";
 import { ImagePreviewOverlay } from "./ImagePreview";
@@ -35,17 +35,23 @@ function SteeringSweep() {
 }
 
 function AudioAttachment({ clip, sessionId }: { clip: AudioReference; sessionId?: string | null }) {
+	const t = useT();
 	const [opened, open] = useState(false);
 	if (opened && sessionId)
-		return <Player inline asset={clip.digest} target={clip.name} sessionId={sessionId} cwd={null} />;
+		return (
+			<Player inline showAudioName asset={clip.digest} target={clip.name} sessionId={sessionId} cwd={null} />
+		);
 	return (
 		<button
 			type="button"
 			disabled={!sessionId}
-			className="max-w-full truncate rounded-2xl bg-user-bubble px-4 py-2 text-ink"
+			className="inline-flex max-w-full items-center gap-1.5 rounded-2xl bg-user-bubble px-4 py-2 align-middle text-ink"
 			onClick={() => open(true)}
 		>
-			▶ {clip.name} · {audioTime(clip.duration)}
+			<PlayCircleIcon className="shrink-0" />
+			<span className="sr-only">{t("media.play")} </span>
+			<span className="truncate">{clip.name}</span>
+			<span className="shrink-0 tabular-nums">· {audioTime(clip.duration)}</span>
 		</button>
 	);
 }

@@ -1,4 +1,4 @@
-import { environmentEntityRef } from "@percho/shared";
+import { environmentEntityRef, mediaType } from "@percho/shared";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
@@ -6,7 +6,15 @@ import { pausePlayback } from "../../../lib/audio";
 import { environmentLabel } from "../../../lib/environment-label";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { pushToast } from "../../../stores/toasts";
-import { CopyIcon, DownloadIcon, FolderOpenIcon, FullscreenIcon, VolumeIcon } from "../../icons";
+import {
+	AudioWaveIcon,
+	CopyIcon,
+	DownloadIcon,
+	FolderOpenIcon,
+	FullscreenIcon,
+	VolumeIcon,
+} from "../../icons";
+import { AudioLabel } from "./AudioLabel";
 import { AutomaticFrames } from "./AutomaticFrames";
 import { mediaPath } from "./media-path";
 import { useResource } from "./use-resource";
@@ -46,6 +54,7 @@ export function Player({
 	asset,
 	stills,
 	inline = false,
+	showAudioName = false,
 	startTime,
 	target,
 	sessionId,
@@ -56,6 +65,7 @@ export function Player({
 	asset?: string;
 	stills?: ReactNode;
 	inline?: boolean;
+	showAudioName?: boolean;
 	startTime?: number;
 	players?: Map<string, (time: number) => void>;
 	mediaId?: string;
@@ -157,11 +167,18 @@ export function Player({
 				.catch(() => pushToast("error", "media.failed"));
 	};
 	const copyPath = remote ? <RemotePath sessionId={sessionId} target={target} cwd={cwd} /> : null;
+	const audio = ticket
+		? ticket.mime.startsWith("audio/")
+		: !!asset || mediaType(target)?.startsWith("audio/");
 	if (!ticket || !url || error)
 		return (
 			<div
 				ref={block}
-				className="media-file flex flex-wrap items-center gap-3 rounded-xl border border-border px-3 py-3 text-ui-13"
+				className={
+					audio
+						? "media-file media-compact flex min-h-[42px] flex-wrap items-center gap-2 px-2 py-1 text-ui-12"
+						: "media-file flex flex-wrap items-center gap-3 rounded-xl border border-border px-3 py-3 text-ui-13"
+				}
 			>
 				<span className="min-w-0 flex-1 truncate" title={target}>
 					{remote ? t("media.remote") : ""}
@@ -247,7 +264,6 @@ export function Player({
 			<DownloadIcon size={16} />
 		</button>
 	);
-	const audio = ticket.mime.startsWith("audio/");
 	const Element = audio ? "audio" : "video";
 	const cacheKey = `${sessionId}\0${ticket.version || url}`;
 	const ratio = geometry?.key === cacheKey ? geometry.ratio : videoPreviews.getRatio(cacheKey);
@@ -290,26 +306,31 @@ export function Player({
 	);
 	if (audio)
 		return (
-			<div className="media-audio flex items-center gap-3 border border-border rounded-xl px-3 py-2.5 text-ui-13">
-				{player}
-				{toggle}
-				<div className="min-w-0 max-w-40">
-					<div className="truncate font-medium" title={name}>
-						{name}
+			<>
+				{showAudioName && (
+					<div className="flex min-w-0 items-center gap-1.5 py-0.5 font-mono text-ui-12 text-ink-dim">
+						<AudioWaveIcon className="shrink-0" />
+						<AudioLabel label={target} truncate>
+							{name ?? target}
+						</AudioLabel>
 					</div>
-					<div className="text-ink-dim">{clock}</div>
+				)}
+				<div className="media-audio media-compact flex min-h-[42px] items-center gap-2 px-2 py-1.5 text-ui-12">
+					{player}
+					{toggle}
+					<Waveform
+						ticket={ticket}
+						position={position}
+						duration={remote && ticket.size > 2 * 1024 * 1024 ? 0 : duration}
+					>
+						{timeline}
+					</Waveform>
+					<div className="shrink-0 whitespace-nowrap text-ink-dim">{clock}</div>
+					{speeds}
+					{copyPath}
+					{download}
 				</div>
-				<Waveform
-					ticket={ticket}
-					position={position}
-					duration={remote && ticket.size > 2 * 1024 * 1024 ? 0 : duration}
-				>
-					{timeline}
-				</Waveform>
-				{speeds}
-				{copyPath}
-				{download}
-			</div>
+			</>
 		);
 	return (
 		<div

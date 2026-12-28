@@ -1,7 +1,7 @@
 import { ASK_USER_TOOL_NAME, type AskUserReceipt, readAskUserReceipt } from "../ask-user";
 import { channelWakeDetails } from "../channel-wakeup";
 import { readChartDetails } from "../chart";
-import { readComposerDocument } from "../composer-document";
+import { readAudioInfo, readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
 import { readMemoryTaskId } from "../memory";
 import { modelGenerationStats } from "../model-generation";
@@ -96,6 +96,12 @@ function applyDisplayToolResult(state: SessionTranscriptState, result: unknown):
 		let changed = false;
 		const tools = patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
 			if (raw.isError !== true && raw.isError !== false) return tool;
+			if (tool.name === "read") {
+				const audio = raw.isError ? undefined : readAudioInfo(raw.details);
+				if (!audio || tool.readAudio?.digest === audio.digest) return tool;
+				changed = true;
+				return { ...tool, state: "done", readAudio: audio };
+			}
 			if (tool.name === ASK_USER_TOOL_NAME) {
 				const askUser = reuseAskUser(tool, receipt);
 				const nextState = raw.isError ? "error" : "done";
@@ -874,6 +880,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
 			const details = (event.result as { details?: unknown } | undefined)?.details;
+			const readAudio = event.toolName === "read" && !event.isError ? readAudioInfo(details) : undefined;
 			const memoryTaskId = readMemoryTaskId(event.toolName, details);
 			const chart = event.toolName === "show_chart" && !event.isError ? readChartDetails(details) : null;
 			const receipt =
@@ -884,6 +891,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				// 执行结束时刻（轮次计时 deriveTurnTimings 的结束分量）
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
+				...(readAudio ? { readAudio } : {}),
 				...(event.toolName === "schedule"
 					? { scheduleStatus: event.isError ? "error" : (scheduleToolStatus(details) ?? t.scheduleStatus) }
 					: {}),

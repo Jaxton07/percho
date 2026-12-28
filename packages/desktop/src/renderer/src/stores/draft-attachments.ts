@@ -2,7 +2,7 @@ import { prepareImageAttachment } from "../lib/image-attachment";
 import { EMPTY_DRAFT, newSessionDraftKey, useDraftStore } from "./drafts";
 import { useSessionsStore } from "./sessions";
 
-export interface DraftAttachmentOwner {
+interface DraftAttachmentOwner {
 	key: string;
 	/** null = existing session; undefined = new-session page without a config yet. */
 	generation: number | null | undefined;
@@ -14,7 +14,7 @@ const preparing = new Map<
 	Set<{ generation: DraftAttachmentOwner["generation"]; done: Promise<void> }>
 >();
 
-export function isCurrent({ key, generation }: DraftAttachmentOwner): boolean {
+function isCurrent({ key, generation }: DraftAttachmentOwner): boolean {
 	if (generation === null) return true;
 	const draft = useSessionsStore.getState().newSessionDraft;
 	return generation === draft?.generation && key === newSessionDraftKey(draft?.environment, draft?.cwd);
@@ -47,7 +47,7 @@ export function prepareDraftImages(owner: DraftAttachmentOwner, files: FileList 
 		trackPreparation(owner, done);
 	}
 }
-export function trackPreparation({ key, generation }: DraftAttachmentOwner, done: Promise<void>) {
+function trackPreparation({ key, generation }: DraftAttachmentOwner, done: Promise<void>) {
 	const tasks = preparing.get(key) ?? new Set();
 	preparing.set(key, tasks);
 	const task = { generation, done };

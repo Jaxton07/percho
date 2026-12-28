@@ -26,7 +26,7 @@ import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
 import { startUsageStats } from "./usage-stats";
-import { applyChromeTheme, createWindow, installAudioPermissions, resolveTheme } from "./window";
+import { applyChromeTheme, createWindow, installMediaPermissions, resolveTheme } from "./window";
 import { sanitizeWindowBounds } from "./window-bounds";
 import { windowLifecycle } from "./window-lifecycle";
 
@@ -82,7 +82,7 @@ if (process.platform !== "darwin") Menu.setApplicationMenu(null);
 nativeTheme.on("updated", () => applyChromeTheme(nativeTheme.themeSource));
 
 app.whenReady().then(async () => {
-	installAudioPermissions(session.defaultSession);
+	installMediaPermissions(session.defaultSession);
 	// 必须早于 prepareLocalStorage：它会创建并加载首个文档，后补 handler 对该文档不生效。
 	// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
 	registerMediaProtocol(() => backend);

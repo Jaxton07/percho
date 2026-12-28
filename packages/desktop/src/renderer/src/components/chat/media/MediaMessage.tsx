@@ -328,6 +328,7 @@ function Paragraph(props: ComponentProps<typeof ParagraphNode>) {
 				return (
 					<div className="media-block">
 						<Player
+							showAudioName
 							stills={
 								frames?.length ? <Pictures sessionId={sessionId} frames={frames} video={video} /> : null
 							}

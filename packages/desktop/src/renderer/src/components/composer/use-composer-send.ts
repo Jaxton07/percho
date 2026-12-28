@@ -36,7 +36,7 @@ import { buildSendUiError } from "./send-error";
 import { createSendGuard } from "./send-guard";
 
 /** 运行中最多同时等待投递的条数（排队与引导合并计算） */
-export const PENDING_LIMIT = 3;
+const PENDING_LIMIT = 3;
 
 /**
  * 本地立即执行、不进入模型队列的命令名（与 runSlashCommand 的分支保持一致）。
@@ -444,7 +444,6 @@ export function useComposerSend(options: UseComposerSendOptions) {
 		sending,
 		error,
 		setError,
-		setAudioError,
 		feedback,
 		showFeedback,
 		ensureSession,

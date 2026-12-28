@@ -16,7 +16,7 @@ import {
  */
 
 /** 读成 data URL 并剥掉前缀，得到 SDK 要的裸 base64 */
-export function readBase64(blob: Blob): Promise<string> {
+function readBase64(blob: Blob): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
 		reader.onload = () => {

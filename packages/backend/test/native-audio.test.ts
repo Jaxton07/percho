@@ -4,14 +4,17 @@ import { zstdDecompressSync } from "node:zlib";
 import { stream } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { stream as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { emptyTranscript, messagesToUIMessages, reduceEvent } from "@percho/shared";
 import { expect, it, vi } from "vitest";
 import { SessionMediaStore } from "../src/session/media-store";
+import { supportsAudio } from "../src/session/native-audio";
 import { latch, textReply, workflow } from "./helpers/subagent-workflow";
 
-function clip(sample: number) {
-	const wav = Buffer.alloc(16044, sample);
+function clip(sample: number, duration = 1) {
+	const bytes = Math.round(8000 * duration) * 2;
+	const wav = Buffer.alloc(bytes + 44, sample);
 	wav.write("RIFF");
-	wav.writeUInt32LE(16036, 4);
+	wav.writeUInt32LE(bytes + 36, 4);
 	wav.write("WAVEfmt ", 8);
 	wav.writeUInt32LE(16, 16);
 	wav.writeUInt16LE(1, 20);
@@ -21,11 +24,11 @@ function clip(sample: number) {
 	wav.writeUInt16LE(2, 32);
 	wav.writeUInt16LE(16, 34);
 	wav.write("data", 36);
-	wav.writeUInt32LE(16000, 40);
-	return { name: "sample.wav", duration: 1, mimeType: "audio/wav", data: wav.toString("base64") };
+	wav.writeUInt32LE(bytes, 40);
+	return { name: "sample.wav", duration, mimeType: "audio/wav", data: wav.toString("base64") };
 }
-async function setup(transport: "sse" | "websocket" = "sse") {
-	const f = await workflow(() => textReply("ok"));
+async function setup(transport: "sse" | "websocket" = "sse", codemode = false) {
+	const f = await workflow(() => textReply("ok"), { permissionGates: true, codemode });
 	const auth = join(f.agentDir, "auth.json");
 	const token =
 		"stub." +
@@ -42,11 +45,54 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 		}),
 	);
 	await f.backend.settings.listProviders();
-	const requests: { input: { role: string; content: { type: string; audio_url?: string }[] }[] }[] = [];
+	const requests: {
+		input: {
+			tools?: {
+				name: string;
+				description: string;
+				parameters: { properties: Record<string, { description: string }> };
+			}[];
+			type?: string;
+			output?: unknown;
+			call_id?: string;
+			role: string;
+			content: { type: string; audio_url?: string }[];
+		}[];
+	}[] = [];
 	const started = latch(),
 		release = latch();
 	let paused = false;
 	const completed = { type: "response.completed", response: { id: "r", status: "completed", output: [] } };
+	type ReadArgs = string | { path: string; offset?: number; limit?: number };
+	let paths: ReadArgs[] = [];
+	let callNumber = 0;
+	function events() {
+		const calls = paths.map((path) => {
+			const i = callNumber++;
+			return {
+				type: "function_call",
+				name: codemode ? "codemode" : "read",
+				arguments: JSON.stringify(
+					codemode
+						? { code: `text(await tools.read(${JSON.stringify({ path })}));` }
+						: typeof path === "string"
+							? { path }
+							: path,
+				),
+				call_id: `call_${i}`,
+				id: `fc_${i}`,
+				status: "completed",
+			};
+		});
+		paths = [];
+		return [
+			...calls.flatMap((item, output_index) => [
+				{ type: "response.output_item.added", output_index, item: { ...item, arguments: "" } },
+				{ type: "response.output_item.done", output_index, item },
+			]),
+			{ ...completed, response: { ...completed.response, output: calls } },
+		];
+	}
 	if (transport === "websocket")
 		vi.stubGlobal(
 			"WebSocket",
@@ -57,15 +103,15 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 				}
 				send(raw: string) {
 					requests.push(JSON.parse(raw));
-					queueMicrotask(() =>
-						this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(completed) })),
-					);
+					queueMicrotask(() => {
+						for (const event of events())
+							this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+					});
 				}
 				close() {}
 			},
 		);
 	const fetchStub: typeof fetch = async (_, init) => {
-		if (transport === "websocket") throw Error("Unexpected SSE fallback");
 		started.resolve();
 		if (paused) await release.promise;
 		const raw = init?.body;
@@ -73,7 +119,9 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 			JSON.parse(typeof raw === "string" ? raw : zstdDecompressSync(raw as Uint8Array).toString()),
 		);
 		return new Response(
-			'data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}\n\n',
+			events()
+				.map((event) => `data: ${JSON.stringify(event)}\n\n`)
+				.join(""),
 			{ headers: { "Content-Type": "text/event-stream" } },
 		);
 	};
@@ -81,7 +129,18 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 		const args = { apiKey: token, onPayload: options?.onPayload, transport, maxRetries: 0, fetch: fetchStub };
 		return model.api === "openai-responses"
 			? responses({ ...model, api: "openai-responses" }, context, args)
-			: stream({ ...model, api: "openai-codex-responses" }, context, args);
+			: stream(
+					{ ...model, api: "openai-codex-responses" },
+					context,
+					transport === "websocket"
+						? {
+								...args,
+								fetch: async () => {
+									throw Error("Unexpected SSE fallback");
+								},
+							}
+						: args,
+				);
 	});
 	const { sessionId: id, sessionFile } = await f.backend.createSession({
 		cwd: f.cwd,
@@ -105,6 +164,9 @@ async function setup(transport: "sse" | "websocket" = "sse") {
 		...f,
 		id,
 		requests,
+		read(...files: ReadArgs[]) {
+			paths = files;
+		},
 		run,
 		send: (text: string, audio?: ReturnType<typeof clip>[]) =>
 			run(() => f.backend.prompt(id, text, undefined, undefined, audio)),
@@ -292,6 +354,284 @@ it("混合消息保留文字、图片与两段同名原声，缺件时禁止追�
 		await f.send("again");
 		expect(f.requests).toHaveLength(1);
 		await expect(f.backend.exportSession(f.id, "jsonl")).rejects.toThrow();
+	} finally {
+		await f.close();
+	}
+}, 15000);
+
+it.each(["sse", "websocket"] as const)(
+	"Astra %s 按路径调用 read，音频绑定工具结果，重开不重读源文件",
+	async (transport) => {
+		const f = await setup(transport);
+		try {
+			await f.trustProject();
+			const file = join(f.cwd, "a note.WAV");
+			const audio = clip(2);
+			await writeFile(file, Buffer.from(audio.data, "base64"));
+			await writeFile(join(f.cwd, "note.txt"), "first line\nordinary text");
+			f.read({ path: "a note.WAV", offset: 1, limit: 3 }, { path: "note.txt", offset: 2, limit: 1 });
+			await f.send("read a note.WAV and note.txt");
+			const read = f.requests[0]?.input.flatMap((i) => i.tools ?? []).find((t) => t.name === "read");
+			expect(read?.description).toContain("audio files");
+			for (const field of ["offset", "limit"])
+				expect(read?.parameters.properties[field]?.description).toContain("Text files only");
+			expect(f.requests).toHaveLength(2);
+			const outputs = f.requests[1]?.input.filter((i) => i.type === "function_call_output");
+			expect(outputs?.map((o) => o.call_id)).toEqual(["call_0", "call_1"]);
+			expect(outputs?.[0]?.output).toEqual([
+				{
+					type: "input_text",
+					text: expect.stringContaining(
+						'Full audio file "a note.WAV" (audio/wav, 1.00 s). Coverage 00:00–00:01.00. One audio attachment.',
+					),
+				},
+				{ type: "input_audio", audio_url: `data:audio/wav;base64,${audio.data}` },
+			]);
+			expect(outputs?.[1]?.output).toBe("ordinary text");
+			expect(await readFile(f.sessionFile, "utf8")).not.toContain(audio.data);
+			await rename(file, `${file}.moved`);
+			await f.backend.closeSession(f.id);
+			await f.backend.openSession(f.sessionFile);
+			const result = (await f.backend.getSessionMessages(f.id))
+				.flatMap((m) => m.tools ?? [])
+				.find((t) => t.readAudio);
+			expect(result?.readAudio).toMatchObject({ name: "a note.WAV", mimeType: "audio/wav", duration: 1 });
+			const asset = result?.readAudio?.digest;
+			const request = { asset, target: "a note.WAV", version: asset, offset: 0 };
+			expect((await f.backend.readSessionMedia(f.id, request)).data).toBe(audio.data);
+			await expect(f.backend.readSessionMedia(f.id, { ...request, target: "other.wav" })).rejects.toThrow();
+			await f.send("listen again");
+			expect(f.requests).toHaveLength(3);
+			expect(JSON.stringify(f.requests.at(-1))).toContain(audio.data);
+			expect(await f.backend.exportSession(f.id, "jsonl")).toContain(audio.data);
+			await f.backend.setModel(f.id, "openai", "gpt-6.3-astra");
+			await f.send("same audio");
+			expect(f.requests).toHaveLength(4);
+			expect(JSON.stringify(f.requests.at(-1))).toContain(audio.data);
+			await f.backend.setModel(f.id, "openai", "gpt-6-astra");
+			f.read("missing.wav");
+			await f.send("check file");
+			expect(f.requests).toHaveLength(6);
+			expect(
+				f.requests
+					.at(-1)
+					?.input.flatMap((i) => i.tools ?? [])
+					.find((t) => t.name === "read")?.description,
+			).not.toContain("audio files");
+			expect(JSON.stringify(f.requests.at(-1))).not.toContain(audio.data);
+			expect(JSON.stringify(f.requests.at(-1))).toContain("cannot listen to audio");
+			const ignored = (await f.backend.getSessionMessages(f.id))
+				.flatMap((m) => m.tools ?? [])
+				.find((t) => t.output.includes("cannot listen to audio"));
+			expect(ignored?.isError).toBe(false);
+			await f.backend.setModel(f.id, "openai-codex", "gpt-6.3-astra");
+			await f.send("back to audio");
+			expect(f.requests).toHaveLength(7);
+			expect(JSON.stringify(f.requests.at(-1))).toContain(audio.data);
+			const last = (await f.backend.getSessionMessages(f.id)).findLast((m) => m.role === "assistant");
+			if (!last?.entryId) throw Error("missing assistant");
+			const fork = await f.backend.forkSession(f.id, { entryId: last.entryId });
+			await f.backend.deleteSession(f.id);
+			expect(await f.backend.exportSession(fork.sessionId, "jsonl")).toContain(audio.data);
+		} finally {
+			vi.unstubAllGlobals();
+			await f.close();
+		}
+	},
+	20000,
+);
+
+it("190.51 秒音频一次完整送达，实时消息和历史消息引用同一附件", async () => {
+	const f = await setup();
+	let state = emptyTranscript();
+	const off = f.backend.onEvent((id, event) => {
+		if (id === f.id) state = reduceEvent(state, event);
+	});
+	try {
+		await f.trustProject();
+		const audio = clip(2, 190.51);
+		await writeFile(join(f.cwd, "test.wav"), Buffer.from(audio.data, "base64"));
+		f.read({ path: "test.wav", offset: 1, limit: 3 });
+		await f.send("listen");
+		expect(f.requests).toHaveLength(2);
+		const outputs = f.requests[1]?.input.filter((i) => i.type === "function_call_output");
+		expect(outputs).toHaveLength(1);
+		const blocks = outputs?.[0]?.output as { type: string; text?: string; audio_url?: string }[];
+		expect(blocks.map((b) => b.type)).toEqual(["input_text", "input_audio"]);
+		expect(blocks[0]?.text).toContain("190.51 s). Coverage 00:00–03:10.51");
+		expect(blocks[1]?.audio_url === `data:audio/wav;base64,${audio.data}`).toBe(true);
+		const info = (messages: typeof state.messages) =>
+			messages.flatMap((m) => (m.kind === "assistant" ? m.tools : [])).find((t) => t.name === "read")
+				?.readAudio;
+		const live = info(state.messages);
+		expect(live).toEqual({
+			name: "test.wav",
+			duration: 190.51,
+			mimeType: "audio/wav",
+			digest: expect.any(String),
+		});
+		expect(info(messagesToUIMessages(await f.backend.getSessionMessages(f.id)))).toEqual(live);
+	} finally {
+		off();
+		await f.close();
+	}
+}, 15000);
+
+it("音频工具拒绝伪造容器，项目外路径沿用 read 的权限", async () => {
+	const f = await setup();
+	try {
+		const file = join(f.cwd, "..", "external.wav");
+		const audio = clip(3);
+		await writeFile(file, Buffer.from(audio.data, "base64"));
+		await writeFile(join(f.cwd, "fake.wav"), "not a wave");
+		f.read(file, "fake.wav");
+		await f.send("listen");
+		const outputs = f.requests.at(-1)?.input.filter((i) => i.type === "function_call_output");
+		expect(JSON.stringify(outputs?.[0]?.output)).toContain(audio.data);
+		expect(outputs?.[1]?.output).toContain("Unsupported");
+		expect(JSON.stringify(outputs?.[1]?.output)).not.toContain("not a wave");
+	} finally {
+		await f.close();
+	}
+}, 15000);
+
+it("仅向验证过的官方 Astra 接口开放音频，不能按名称前缀或显示名称推断", () => {
+	const model = {
+		id: "gpt-6.3-astra",
+		provider: "openai-codex",
+		api: "openai-codex-responses",
+		baseUrl: "https://chatgpt.com/backend-api",
+	} as NonNullable<Parameters<typeof supportsAudio>[0]>;
+	expect(supportsAudio(model)).toBe(true);
+	for (const change of [
+		{ id: "gpt-6.3-ultra" },
+		{ id: "gpt-6-astra" },
+		{ baseUrl: "https://example.invalid" },
+		{ api: "openai-completions" },
+		{ provider: "third-party" },
+	])
+		expect(supportsAudio({ ...model, ...change })).toBe(false);
+	expect(supportsAudio(undefined)).toBe(false);
+});
+
+it("带视频轨的 MP4 即使扩展名为 m4a 也不会上传", async () => {
+	const f = await setup();
+	try {
+		await f.trustProject();
+		// One black 16×16 MPEG-4 frame and silent AAC. MP4Parser sets hasVideo but not trackInfo.video.
+		const bytes = await readFile(new URL("./fixtures/mixed.m4a", import.meta.url));
+		await writeFile(join(f.cwd, "mixed.m4a"), bytes);
+		f.read("mixed.m4a");
+		await f.send("listen");
+		const output = f.requests[1]?.input.find((i) => i.type === "function_call_output")?.output;
+		expect(output).toContain("Video tracks are not supported");
+		expect(JSON.stringify(f.requests).includes(bytes.toString("base64"))).toBe(false);
+	} finally {
+		await f.close();
+	}
+}, 15000);
+
+it("桌面复用后台打开的会话时可读取原声，后续局域网请求不继承读取能力", async () => {
+	const f = await setup();
+	try {
+		await f.trustProject();
+		await f.send("start");
+		await f.backend.closeSession(f.id);
+		await f.backend.openSession(f.sessionFile, true);
+		await f.backend.openSession(f.sessionFile);
+		const audio = clip(5);
+		await writeFile(join(f.cwd, "file.wav"), Buffer.from(audio.data, "base64"));
+		f.read("file.wav");
+		await f.send("listen");
+		expect(JSON.stringify(f.requests.at(-1)).includes(audio.data)).toBe(true);
+		f.read("file.wav");
+		await f.run(async () => {
+			await f.backend.submitLanPrompt(f.id, "remote", () => {});
+		});
+		expect(JSON.stringify(f.requests.at(-1)).includes(audio.data)).toBe(false);
+		expect(JSON.stringify(f.requests.at(-1))).toContain("cannot listen to audio");
+	} finally {
+		await f.close();
+	}
+}, 20000);
+
+it("局域网排队不会提前打断桌面原声读取，投递时收回读取能力", async () => {
+	const f = await setup();
+	await f.trustProject();
+	const audio = clip(5);
+	await writeFile(join(f.cwd, "file.wav"), Buffer.from(audio.data, "base64"));
+	f.pause();
+	f.read("file.wav");
+	const running = f.send("listen");
+	try {
+		await f.started.promise;
+		expect(await f.backend.submitLanPrompt(f.id, "remote", () => {})).toBe("queued");
+		f.release.resolve();
+		await running;
+		expect(JSON.stringify(f.requests[1]).includes(audio.data)).toBe(true);
+		expect(f.requests.length).toBeGreaterThan(2);
+		expect(JSON.stringify(f.requests.at(-1)).includes(audio.data)).toBe(false);
+	} finally {
+		f.release.resolve();
+		await running;
+		await f.close();
+	}
+}, 20000);
+
+it("read 先解析 @ 和 ~，再执行项目外路径的显式权限规则", async () => {
+	const f = await setup();
+	try {
+		const file = join(f.cwd, "..", "private.wav");
+		const audio = clip(3);
+		await writeFile(file, Buffer.from(audio.data, "base64"));
+		await writeFile(
+			join(f.agentDir, "permissions.json"),
+			JSON.stringify({ rules: { read: { [file]: "deny" } } }),
+		);
+		f.read(`@${file}`, "~/private.wav");
+		await f.send("check permissions");
+		const outputs = f.requests[1]?.input.filter((i) => i.type === "function_call_output") ?? [];
+		expect(outputs).toHaveLength(2);
+		for (const o of outputs) expect(String(o.output).slice(0, 90)).toContain("Blocked by permission rule");
+		expect(JSON.stringify(outputs).includes(audio.data)).toBe(false);
+	} finally {
+		await f.close();
+	}
+}, 15000);
+
+it("Code Mode only 的嵌套 read 将原声绑定到实际调用结果，重开后仍可用", async () => {
+	const f = await setup("sse", true);
+	try {
+		await f.trustProject();
+		const audio = clip(6);
+		const file = join(f.cwd, "nested.wav");
+		await writeFile(file, Buffer.from(audio.data, "base64"));
+		f.read("nested.wav");
+		await f.send("listen");
+		const result = f.requests[1]?.input.find((i) => i.type === "custom_tool_call_output");
+		expect(JSON.stringify(result?.output)?.slice(0, 200)).toContain("Full audio file");
+		expect(JSON.stringify(result?.output).includes(audio.data)).toBe(true);
+		await rename(file, `${file}.moved`);
+		await f.backend.closeSession(f.id);
+		await f.backend.openSession(f.sessionFile);
+		await f.send("again");
+		expect(JSON.stringify(f.requests.at(-1)).includes(audio.data)).toBe(true);
+	} finally {
+		await f.close();
+	}
+}, 20000);
+
+it("显式禁止 read 时不能通过音频读取绕过权限", async () => {
+	const f = await setup();
+	try {
+		await writeFile(join(f.agentDir, "permissions.json"), JSON.stringify({ rules: { read: "deny" } }));
+		const audio = clip(2);
+		await writeFile(join(f.cwd, "blocked.wav"), Buffer.from(audio.data, "base64"));
+		f.read("blocked.wav");
+		await f.send("listen");
+		const output = f.requests.at(-1)?.input.find((i) => i.type === "function_call_output")?.output;
+		expect(output).toContain("Blocked by permission rule");
+		expect(JSON.stringify(f.requests.at(-1))).not.toContain(audio.data);
 	} finally {
 		await f.close();
 	}

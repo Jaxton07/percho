@@ -3,6 +3,15 @@ import type { ActivityEntry, StreamingState, SubagentRunUi } from "./types";
 
 /** reducer 内部共用工具：本地 id 生成、事件载荷解析、流式容器构造 */
 
+export function parseToolArgs(args: string): Record<string, unknown> | null {
+	try {
+		const v: unknown = JSON.parse(args);
+		return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+	} catch {
+		return null;
+	}
+}
+
 let nextMessageId = 0;
 export function newMessageId(): string {
 	return `m${nextMessageId++}`;

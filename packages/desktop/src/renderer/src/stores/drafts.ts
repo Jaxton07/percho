@@ -32,10 +32,6 @@ export function newSessionDraftKey(
 /** 请求聚焦输入框的窗口事件名（撤回回填草稿后由 store 派发，Composer 监听聚焦编辑器） */
 export const COMPOSER_FOCUS_EVENT = "pi:composer-focus";
 
-export function appendAudio(entry: DraftEntry, clip: import("@percho/shared").AudioInput): DraftEntry {
-	return { ...entry, audio: [...(entry.audio ?? []), clip] };
-}
-
 /** 一份会话草稿：文本 + 图片附件 + slash 命令胶囊 + @ 文件引用胶囊 + 选中引用胶囊 */
 export interface DraftEntry {
 	audio?: import("@percho/shared").AudioInput[];

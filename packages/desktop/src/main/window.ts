@@ -174,23 +174,10 @@ export function createWindow(
 	return window;
 }
 
-/** Electron 默认允许普通权限。仅工作台主框架可请求麦克风，禁止摄像头与屏幕捕获。 */
-export function installAudioPermissions(ses: Electron.Session) {
-	ses.setPermissionCheckHandler((contents, permission, _origin, details) => {
-		if (permission !== "media") return true;
-		return contents === getWorkbenchWindow()?.webContents && details.mediaType === "audio";
-	});
-	ses.setPermissionRequestHandler((contents, permission, respond, details) => {
-		if (permission !== "media") {
-			respond(permission !== "display-capture");
-			return;
-		}
-		respond(
-			contents === getWorkbenchWindow()?.webContents &&
-				details.isMainFrame &&
-				"mediaTypes" in details &&
-				details.mediaTypes?.length === 1 &&
-				details.mediaTypes[0] === "audio",
-		);
+/** The workbench only reads files. No microphone, camera or screen capture. */
+export function installMediaPermissions(ses: Electron.Session) {
+	ses.setPermissionCheckHandler((_contents, permission) => permission !== "media");
+	ses.setPermissionRequestHandler((_contents, permission, respond) => {
+		respond(permission !== "media" && permission !== "display-capture");
 	});
 }

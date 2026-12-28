@@ -12,6 +12,7 @@ import {
 	modelGenerationStats,
 	parseExpandedSkillInvocation,
 	readAskUserReceipt,
+	readAudioInfo,
 	readChartDetails,
 	readComposerDocument,
 	readMemoryTaskId,
@@ -469,6 +470,10 @@ export function toSessionMessages(
 					tool.output = blockText(raw.content);
 					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;
+					if (tool.name === "read" && !tool.isError) {
+						const audio = readAudioInfo(raw.details);
+						if (audio) tool.readAudio = audio;
+					}
 					const memoryTaskId = readMemoryTaskId(tool.name, raw.details);
 					if (memoryTaskId) tool.memoryTaskId = memoryTaskId;
 					if (tool.name === "show_chart") {

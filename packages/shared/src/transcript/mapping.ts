@@ -141,6 +141,7 @@ export function messagesToUIMessages(
 				: {}),
 			...(tool.diff ? { diff: tool.diff } : {}),
 			...(tool.chart ? { chart: tool.chart } : {}),
+			...(tool.readAudio ? { readAudio: tool.readAudio } : {}),
 			...(tool.memoryTaskId ? { memoryTaskId: tool.memoryTaskId } : {}),
 			...(tool.askUser ? { askUser: tool.askUser } : {}),
 			...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),

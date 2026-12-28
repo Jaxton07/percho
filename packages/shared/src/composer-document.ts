@@ -18,6 +18,10 @@ export const AUDIO_FORMATS = {
 	"audio/ogg": "ogg",
 	"audio/webm": "webm",
 } as const;
+export function audioTime(seconds: number) {
+	return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+}
+
 export interface AudioInfo {
 	name: string;
 	mimeType: string;
@@ -35,26 +39,43 @@ export interface AudioReference extends AudioInfo {
 
 export function parseAudioReferences(value: unknown): AudioReference[] {
 	if (!Array.isArray(value)) throw Error("Invalid audio attachments");
-	return value.map((item) => {
-		if (
-			!item ||
-			typeof item.batch !== "string" ||
-			typeof item.provider !== "string" ||
-			typeof item.name !== "string" ||
-			!Object.hasOwn(AUDIO_FORMATS, item.mimeType) ||
-			typeof item.digest !== "string" ||
-			!/^[a-f0-9]{64}$/.test(item.digest) ||
-			!Number.isFinite(item.duration) ||
-			item.duration <= 0 ||
-			item.duration > AUDIO_DURATION ||
-			!Number.isSafeInteger(item.decodedBytes) ||
-			item.decodedBytes <= 0
-		)
-			throw Error("Invalid audio attachment");
-		const { name, mimeType, duration, digest, decodedBytes, batch, provider } = item;
-		return { name, mimeType, duration, digest, decodedBytes, batch, provider };
-	});
+	return value.map(parseAudioReference);
 }
+
+function parseAudioReference(value: unknown): AudioReference {
+	if (!value || typeof value !== "object") throw Error("Invalid audio attachment");
+	const item = value as AudioReference;
+	if (
+		typeof item.batch !== "string" ||
+		typeof item.provider !== "string" ||
+		typeof item.name !== "string" ||
+		!Object.hasOwn(AUDIO_FORMATS, item.mimeType) ||
+		typeof item.digest !== "string" ||
+		!/^[a-f0-9]{64}$/.test(item.digest) ||
+		!Number.isFinite(item.duration) ||
+		item.duration <= 0 ||
+		item.duration > AUDIO_DURATION ||
+		!Number.isSafeInteger(item.decodedBytes) ||
+		item.decodedBytes <= 0
+	)
+		throw Error("Invalid audio attachment");
+	const { name, mimeType, duration, digest, decodedBytes, batch, provider } = item;
+	return { name, mimeType, duration, digest, decodedBytes, batch, provider };
+}
+
+export type ReadAudioInfo = AudioInfo & { digest: string };
+
+export function readAudioInfo(details: unknown): ReadAudioInfo | undefined {
+	if (!details || typeof details !== "object" || !("perchoReadAudio" in details)) return;
+	try {
+		const { name, duration, mimeType, digest } = parseAudioReference(details.perchoReadAudio);
+		return { name, duration, mimeType, digest };
+	} catch {
+		// A malformed reference in an imported transcript must not offer playback.
+		return;
+	}
+}
+
 export interface ComposerDocument {
 	audio?: AudioReference[];
 	version: 1;
