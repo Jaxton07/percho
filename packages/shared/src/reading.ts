@@ -1,7 +1,7 @@
 /** Local to the workbench. Only the explicit install action may use the network. */
 export interface SpeechSegment {
 	text: string;
-	sid: number;
+	lang: "zh" | "en";
 	speed: number;
 }
 export type ReadingRequest =

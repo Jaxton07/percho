@@ -114,7 +114,7 @@ it("plays neural speech in order with at most one segment of lookahead and no sy
 	const done = vi.fn();
 	const readSpeech = vi
 		.fn()
-		.mockResolvedValue({ state: "audio", sampleRate: 24000, samples: new Float32Array([0.1]) });
+		.mockResolvedValue({ state: "audio", sampleRate: 16000, samples: new Float32Array([0.1]) });
 	vi.stubGlobal("pi", { readSpeech });
 	const close = vi.fn().mockResolvedValue(undefined);
 	const starts: number[] = [];
@@ -141,14 +141,14 @@ it("plays neural speech in order with at most one segment of lookahead and no sy
 			}
 		},
 	);
-	readAloud("你好。Good morning.\n再见。", done, { en: "", zh: "", rate: 1.1, neuralZh: 58 });
+	readAloud("你好。Good morning.\n再见。", done, { en: "", zh: "", rate: 1.1 });
 	await vi.waitFor(() => expect(clips).toHaveLength(2));
 	expect(starts).toEqual([0, 2.08]);
-	expect(readSpeech.mock.calls.map((c) => c[0].sid)).toEqual([58, 0]);
+	expect(readSpeech.mock.calls.map((c) => c[0].lang)).toEqual(["zh", "en"]);
 	expect(readSpeech.mock.calls[0]?.[0]).toMatchObject({ text: "你好。", speed: 1.1, last: false });
 	clips[0]?.onended?.();
 	await vi.waitFor(() => expect(clips).toHaveLength(3));
-	expect(readSpeech.mock.calls[2]?.[0]).toMatchObject({ sid: 58, last: true });
+	expect(readSpeech.mock.calls[2]?.[0]).toMatchObject({ lang: "zh", last: true });
 	expect(done).not.toHaveBeenCalled();
 	clips[1]?.onended?.();
 	clips[2]?.onended?.();
@@ -179,14 +179,16 @@ it("cancels inference before the first result and ignores its late reply", async
 	expect(done).toHaveBeenCalledExactlyOnceWith(false);
 });
 
-it("uses the selected local system voice when Kokoro is absent or explicitly disabled", async () => {
+it("only uses system speech when explicitly requested on desktop", async () => {
 	const readSpeech = vi.fn().mockResolvedValue({ state: "missing" });
 	vi.stubGlobal("pi", { readSpeech });
-	readAloud("Hello", vi.fn());
-	await vi.waitFor(() => expect(synth.speak).toHaveBeenCalledOnce());
+	const done = vi.fn();
+	readAloud("Hello", done);
+	await vi.waitFor(() => expect(done).toHaveBeenCalledWith(true));
+	expect(synth.speak).not.toHaveBeenCalled();
 	readAloud("Goodbye", vi.fn(), { en: "", zh: "", rate: 1, engine: "system" });
 	expect(readSpeech).toHaveBeenCalledOnce();
-	expect(synth.speak).toHaveBeenCalledTimes(2);
+	expect(synth.speak).toHaveBeenCalledOnce();
 });
 
 it("limits neural synthesis to short segments and preserves all Chinese text", () => {

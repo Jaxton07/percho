@@ -1,7 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { pronounce } from "./pronunciation";
 import { readSpeech } from "./service";
 
 const mocks = vi.hoisted(() => ({
@@ -12,16 +11,16 @@ const mocks = vi.hoisted(() => ({
 	fork: vi.fn(),
 	fetch: vi.fn(),
 }));
+vi.mock("../audio/worker", () => ({ spawnAudio: mocks.fork }));
 vi.mock("electron", () => ({
 	app: { getAppPath: () => "/app" },
 	net: { fetch: mocks.fetch },
-	utilityProcess: { fork: mocks.fork },
 }));
 vi.mock("../workbench-window", () => ({ isWorkbenchMainFrame: mocks.mainFrame }));
-vi.mock("../dictation/pack", () => ({
+vi.mock("../audio/pack", () => ({
 	verified: mocks.verified,
 	installPack: mocks.install,
-	packDirectory: () => "/pack",
+	audioPaths: (_: string, kind: string) => ({ kind }),
 }));
 vi.mock("../dictation/service", () => ({ releaseIdleDictation: mocks.idle }));
 const owner = new EventEmitter() as WebContents;
@@ -31,10 +30,10 @@ const first = {
 	action: "synthesize",
 	text: "早上好！",
 	speed: 0.95,
-	sid: 19,
+	lang: "zh",
 	last: false,
 } as const;
-const audio = { samples: new Float32Array([0.04]), sampleRate: 24000 };
+const audio = { samples: new Float32Array([0.04]), sampleRate: 16000 };
 const child = Object.assign(new EventEmitter(), { postMessage: vi.fn(), kill: vi.fn() });
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -53,7 +52,12 @@ afterEach(() => {
 it("checks the caller and validates the synthesis request before starting native work", async () => {
 	mocks.mainFrame.mockReturnValueOnce(false);
 	await expect(readSpeech(first, event)).rejects.toThrow();
-	for (const invalid of [{ id: "" }, { sid: 103 }, { sid: 1.5 }, { speed: NaN }, { text: "a".repeat(121) }]) {
+	for (const invalid of [
+		{ id: "" },
+		{ lang: "invalid" as "zh" },
+		{ speed: NaN },
+		{ text: "a".repeat(121) },
+	]) {
 		await expect(readSpeech({ ...first, ...invalid }, event)).rejects.toThrow();
 	}
 	expect(mocks.verified).not.toHaveBeenCalled();
@@ -66,7 +70,7 @@ it("never downloads implicitly and keeps the reading and dictation packs separat
 	expect(mocks.fetch).not.toHaveBeenCalled();
 	mocks.fetch.mockResolvedValue({ ok: true, body: [] });
 	expect(await readSpeech({ action: "install", id: first.id }, event)).toEqual({ state: "ready" });
-	expect(mocks.install.mock.calls[0]?.[4]).toMatchObject({ folder: "reading", bytes: 147082503 });
+	expect(mocks.install.mock.calls[0]?.[0]).toMatchObject({ kind: "tts" });
 	expect(mocks.fork).not.toHaveBeenCalled();
 });
 
@@ -74,7 +78,7 @@ it("reuses one worker across languages, releasing it with the final audio", asyn
 	expect(await readSpeech(first, event)).toEqual({ state: "audio", ...audio });
 	expect(child.kill).not.toHaveBeenCalled();
 	expect(mocks.idle).toHaveBeenCalledOnce();
-	await readSpeech({ ...first, sid: 0, text: "Good morning!", last: true }, event);
+	await readSpeech({ ...first, lang: "en", text: "Good morning!", last: true }, event);
 	expect(mocks.fork).toHaveBeenCalledOnce();
 	expect(mocks.verified).toHaveBeenCalledOnce();
 	expect(child.kill).toHaveBeenCalledOnce();
@@ -101,11 +105,4 @@ it("prevents a cancelled startup from spawning a worker and bounds idle time", a
 	await readSpeech(first, event);
 	vi.advanceTimersByTime(30_000);
 	expect(child.kill).toHaveBeenCalledOnce();
-});
-
-it("expands numbers only in English and spells missing acronyms", () => {
-	const words = new Set("v is at three point zero five percent node".split(" "));
-	expect(pronounce("v3.05 is at 5%", true, words)).toBe("v three point zero five is at five percent");
-	expect(pronounce("API 3.05 和 CPU", false, words)).toBe("A P I 3.05 和 C P U");
-	expect(pronounce("GitHub OpenAI Node.js", false, words)).toBe("git hub open A I node J S");
 });

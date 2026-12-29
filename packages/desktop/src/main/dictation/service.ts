@@ -1,23 +1,20 @@
 import { join } from "node:path";
 import type { DictationReply, DictationRequest } from "@percho/shared";
-import { app, type IpcMainInvokeEvent, net, utilityProcess, type WebContents } from "electron";
+import { app, type IpcMainInvokeEvent, net, type WebContents } from "electron";
+import { type AudioPaths, audioPaths, installPack, verified } from "../audio/pack";
+import { spawnAudio } from "../audio/worker";
 import { isWorkbenchMainFrame } from "../workbench-window";
-import { installPack, PACK_URL, packDirectory, verified } from "./pack";
 
 const idleMs = 30_000;
 
 class SpeechProcess {
 	// Each new utterance owns native buffers that V8 cannot see. Bound warm reuse.
 	private remaining = 10;
-	private child: Electron.UtilityProcess;
+	private child: ReturnType<typeof spawnAudio>;
 	private waiting?: { resolve: (text: string) => void; reject: (error: Error) => void };
 	private timeout?: ReturnType<typeof setTimeout>;
-	constructor(dir: string) {
-		const args = [dir];
-		if (app.isPackaged) args.push(join(process.resourcesPath, "dictation-runtime", "sherpa-onnx-node"));
-		this.child = utilityProcess.fork(join(import.meta.dirname, "dictation-worker.mjs"), args, {
-			serviceName: "Percho Dictation",
-		});
+	constructor(paths: AudioPaths) {
+		this.child = spawnAudio(paths, "asr");
 		this.child.on("message", (text) => {
 			clearTimeout(this.timeout);
 			this.waiting?.resolve(text);
@@ -51,6 +48,7 @@ interface Operation {
 	owner: WebContents;
 	controller: AbortController;
 	percent: number;
+	installing: boolean;
 	listening: boolean;
 	loaded?: Promise<string>;
 	end: () => void;
@@ -89,6 +87,7 @@ function begin(id: string, owner: WebContents) {
 		owner,
 		controller: new AbortController(),
 		percent: 0,
+		installing: false,
 		listening: false,
 		end: () => release(op),
 	};
@@ -102,21 +101,25 @@ function begin(id: string, owner: WebContents) {
 
 async function prepare(op: Operation, install: boolean): Promise<DictationReply> {
 	const root = app.isPackaged ? app.getPath("userData") : join(app.getAppPath(), ".local");
-	const dir = packDirectory(root);
+	op.installing = install;
 	const { signal } = op.controller;
 	try {
-		if (!worker && !(await verified(dir))) {
+		const paths = audioPaths(root, "asr");
+		if (!worker && !(await verified(paths))) {
 			signal.throwIfAborted();
 			if (!install) return { state: "missing" };
-			const response = await net.fetch(PACK_URL, { signal, credentials: "omit" });
-			if (!response.ok || !response.body) throw new Error("Speech download failed");
-			await installPack(root, response.body, signal, (p) => {
-				op.percent = p;
-			});
+			await installPack(
+				paths,
+				(url, init) => net.fetch(url, init),
+				signal,
+				(p) => {
+					op.percent = p;
+				},
+			);
 		}
 		signal.throwIfAborted();
 		if (install) return { state: "installed" };
-		worker ??= new SpeechProcess(dir);
+		worker ??= new SpeechProcess(paths);
 		// Capture can begin while the worker loads weights. The renderer queues a bounded
 		// number of blocks and waits for each acknowledgment, including the first one.
 		op.loaded = worker.send("start");
@@ -146,6 +149,11 @@ export async function dictate(
 	)
 		throw new Error("Invalid dictation request");
 	const { action, id } = request;
+	if (action === "status") {
+		if (current?.installing) return { state: "installing", percent: current.percent };
+		const root = app.isPackaged ? app.getPath("userData") : join(app.getAppPath(), ".local");
+		return { state: worker || (await verified(audioPaths(root, "asr"))) ? "installed" : "missing" };
+	}
 	if (action === "start" || action === "install")
 		return prepare(begin(id, event.sender), action === "install");
 	const op = current;

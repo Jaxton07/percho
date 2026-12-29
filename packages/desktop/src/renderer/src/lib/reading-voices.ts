@@ -3,17 +3,7 @@ export interface ReadingPreferences {
 	zh: string;
 	en: string;
 	rate: number;
-	engine?: "system" | "kokoro";
-	neuralZh?: number;
-	neuralEn?: number;
-}
-
-// Speaker IDs belong to the v1.1 Chinese/English voice bank.
-export const neuralVoices = { zh: [19, 58, 71], en: [0, 1, 2] } as const;
-export function speaker(prefs: ReadingPreferences, lang: ReadingLanguage) {
-	const id = lang === "zh" ? prefs.neuralZh : prefs.neuralEn;
-	const choices: readonly number[] = neuralVoices[lang];
-	return id !== undefined && choices.includes(id) ? id : neuralVoices[lang][0];
+	engine?: "system" | "matcha";
 }
 
 const key = "percho.read-aloud.v1";
@@ -24,9 +14,8 @@ export function readingPreferences(): ReadingPreferences {
 	try {
 		const saved = JSON.parse(localStorage.getItem(key) ?? "null");
 		return {
-			engine: saved?.engine === "system" ? "system" : "kokoro",
-			neuralZh: saved?.neuralZh,
-			neuralEn: saved?.neuralEn,
+			engine: saved?.engine === "system" ? "system" : "matcha",
+
 			zh: typeof saved?.zh === "string" ? saved.zh : "",
 			en: typeof saved?.en === "string" ? saved.en : "",
 			rate: readingRates.includes(saved?.rate) ? saved.rate : defaults.rate,

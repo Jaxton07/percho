@@ -32,10 +32,12 @@ import { LanObserverPanel } from "./LanObserverPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { McpPanel } from "./mcp/McpPanel";
 import { ProvidersPanel } from "./providers/ProvidersPanel";
+import { ReadAloudSettings } from "./ReadAloudSettings";
 import { SkillsPanel } from "./SkillsPanel";
 
 const STATIC_CATEGORIES = [
 	"general",
+	"audio",
 	"appearance",
 	"memory",
 	"archived",
@@ -50,6 +52,7 @@ const STATIC_CATEGORIES = [
 
 const CATEGORY_ICONS = {
 	general: "gear",
+	audio: "audio",
 	appearance: "sun",
 	memory: "file",
 	archived: "archive",
@@ -65,6 +68,7 @@ const CATEGORY_ICONS = {
 /** 面板注册表：新增分类 = 写一个面板组件 + 在这里登记（未登记显示 coming soon） */
 const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
 	general: GeneralPanel,
+	audio: ReadAloudSettings,
 	appearance: AppearancePanel,
 	memory: MemoryPanel,
 	archived: ArchivedChatsPanel,
@@ -114,7 +118,7 @@ function SettingsEnvironment() {
 			useSettingsStore.getState().setCategory("general");
 			return;
 		}
-		if (environment.kind !== "local" && category !== "remote")
+		if (environment.kind !== "local" && category !== "remote" && category !== "audio")
 			getSettingsStore(environment).getState().openWith(category);
 	}, [environment, category]);
 	return (
@@ -226,7 +230,7 @@ function SettingsDialogBody({
 				{/* 顶栏底边不画 1px 实线（与对话页顶栏同一决策）：下面的内容滚动时用边界淡出区分 */}
 				<div className="settings-dialog-toolbar">
 					<div>
-						{category !== "remote" && (
+						{category !== "remote" && category !== "audio" && (
 							<>
 								<button
 									type="button"
@@ -343,7 +347,11 @@ function SettingsDialogBody({
 						}
 					>
 						<div
-							className={category === "general" || category === "remote" ? "settings-dialog-form" : undefined}
+							className={
+								category === "general" || category === "audio" || category === "remote"
+									? "settings-dialog-form"
+									: undefined
+							}
 						>
 							<h1 className="text-ui-28 font-semibold text-ink">
 								{staticCategory

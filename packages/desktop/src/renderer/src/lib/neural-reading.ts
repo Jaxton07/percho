@@ -1,5 +1,5 @@
 import { pausePlayback } from "./audio";
-import { type ReadingPreferences, speaker } from "./reading-voices";
+import type { ReadingPreferences } from "./reading-voices";
 import { spokenChunks } from "./spoken-text";
 
 // Schedule cleanly across segment boundaries and synthesize at most one segment ahead.
@@ -26,7 +26,7 @@ export async function playNeural(markdown: string, prefs: ReadingPreferences, si
 				last,
 				text: step.text,
 				speed: prefs.rate,
-				sid: speaker(prefs, step.lang),
+				lang: step.lang,
 			});
 			signal.throwIfAborted();
 			if (result.state === "missing" && index === 0) {

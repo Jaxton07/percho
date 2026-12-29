@@ -1,17 +1,17 @@
 import { join } from "node:path";
 import type { ReadingAudio, ReadingReply, ReadingRequest, SpeechSegment } from "@percho/shared";
-import { app, type IpcMainInvokeEvent, net, utilityProcess, type WebContents } from "electron";
-import { installPack, packDirectory, verified } from "../dictation/pack";
+import { app, type IpcMainInvokeEvent, net, type WebContents } from "electron";
+import { type AudioPaths, audioPaths, installPack, verified } from "../audio/pack";
+import { spawnAudio } from "../audio/worker";
 import { releaseIdleDictation } from "../dictation/service";
 import { isWorkbenchMainFrame } from "../workbench-window";
-import { KOKORO_URL, kokoroPack } from "./pack";
 
 interface Operation {
 	id: string;
 	owner: WebContents;
 	abort: AbortController;
 	percent?: number;
-	worker?: Electron.UtilityProcess;
+	worker?: ReturnType<typeof spawnAudio>;
 	busy: boolean;
 	timer?: ReturnType<typeof setTimeout>;
 	stop: () => void;
@@ -42,16 +42,10 @@ function begin(id: string, owner: WebContents) {
 	return op;
 }
 
-function synthesize(op: Operation, dir: string, segment: SpeechSegment) {
+function synthesize(op: Operation, paths: AudioPaths, segment: SpeechSegment) {
 	if (!op.worker) {
 		releaseIdleDictation();
-		const args = [dir];
-		if (app.isPackaged) args.push(join(process.resourcesPath, "dictation-runtime", "sherpa-onnx-node"));
-		op.worker = utilityProcess.fork(join(import.meta.dirname, "reading-worker.mjs"), args, {
-			serviceName: "Percho Reading",
-			// The native tokenizer may print unrecognized words from private replies.
-			stdio: "ignore",
-		});
+		op.worker = spawnAudio(paths, "tts");
 		op.worker.once("exit", op.stop);
 	}
 	const child = op.worker;
@@ -61,7 +55,12 @@ function synthesize(op: Operation, dir: string, segment: SpeechSegment) {
 		signal.addEventListener("abort", cancel, { once: true });
 		child.once("message", (audio: ReadingAudio) => {
 			signal.removeEventListener("abort", cancel);
-			if (!(audio.samples instanceof Float32Array) || !audio.samples.length || audio.sampleRate !== 24000) {
+			if (
+				!(audio.samples instanceof Float32Array) ||
+				!audio.samples.length ||
+				audio.sampleRate !== 16000 ||
+				!audio.samples.every(Number.isFinite)
+			) {
 				reject(new Error("Invalid speech audio"));
 			} else resolve(audio);
 		});
@@ -73,10 +72,10 @@ function synthesize(op: Operation, dir: string, segment: SpeechSegment) {
 export async function readSpeech(request: ReadingRequest, event?: IpcMainInvokeEvent): Promise<ReadingReply> {
 	if (!event || !isWorkbenchMainFrame(event) || !request) throw new Error("Invalid reading source");
 	const root = app.isPackaged ? app.getPath("userData") : join(app.getAppPath(), ".local");
-	const dir = packDirectory(root, kokoroPack);
+	const paths = audioPaths(root, "tts");
 	if (request.action === "status") {
 		if (current?.percent !== undefined) return { state: "installing", percent: current.percent };
-		return { state: current?.worker || (await verified(dir, kokoroPack)) ? "ready" : "missing" };
+		return { state: current?.worker || (await verified(paths)) ? "ready" : "missing" };
 	}
 	const { id } = request;
 	if (typeof id !== "string" || !id || id.length > 64) throw new Error("Invalid reading id");
@@ -89,15 +88,13 @@ export async function readSpeech(request: ReadingRequest, event?: IpcMainInvokeE
 		throw new Error("Invalid reading operation");
 	if (current && (!owns || current.busy || request.action === "install")) throw new Error("Reading busy");
 	if (request.action === "synthesize") {
-		const { text, sid, speed, last } = request;
+		const { text, lang, speed, last } = request;
 		if (
 			typeof text !== "string" ||
 			!text.trim() ||
 			text.length > 120 ||
 			text.includes("\0") ||
-			!Number.isInteger(sid) ||
-			sid < 0 ||
-			sid > 102 ||
+			(lang !== "zh" && lang !== "en") ||
 			!Number.isFinite(speed) ||
 			speed < 0.8 ||
 			speed > 1.2 ||
@@ -114,25 +111,22 @@ export async function readSpeech(request: ReadingRequest, event?: IpcMainInvokeE
 	let more = false;
 	try {
 		if (request.action === "install") op.percent = 0;
-		if (!op.worker && !(await verified(dir, kokoroPack))) {
+		if (!op.worker && !(await verified(paths))) {
 			signal.throwIfAborted();
 			if (request.action !== "install") return { state: "missing" };
-			const response = await net.fetch(KOKORO_URL, { signal, credentials: "omit" });
-			if (!response.ok || !response.body) throw new Error("Reading download failed");
 			await installPack(
-				root,
-				response.body,
+				paths,
+				(url, init) => net.fetch(url, init),
 				signal,
 				(p) => {
 					op.percent = p;
 				},
-				kokoroPack,
 			);
 		}
 		signal.throwIfAborted();
 		if (request.action !== "synthesize") return { state: "ready" };
-		const { text, sid, speed, last } = request;
-		const audio = await synthesize(op, dir, { text, sid, speed });
+		const { text, lang, speed, last } = request;
+		const audio = await synthesize(op, paths, { text, lang, speed });
 		signal.throwIfAborted();
 		more = !last;
 		return { state: "audio", ...audio };

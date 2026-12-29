@@ -84,7 +84,7 @@ export function readAloud(
 	}
 	if (preferences.engine !== "system" && typeof window.pi?.readSpeech === "function") {
 		void playNeural(markdown, preferences, controller.signal).then(
-			(result) => (result === "missing" ? system() : end()),
+			(result) => end(result === "missing"),
 			() => end(true),
 		);
 	} else system();

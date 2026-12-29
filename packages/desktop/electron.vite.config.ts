@@ -9,8 +9,6 @@ export default defineConfig({
 		build: {
 			rollupOptions: {
 				input: {
-					"dictation-worker": resolve(__dirname, "src/main/dictation/worker.ts"),
-					"reading-worker": resolve(__dirname, "src/main/reading/worker.ts"),
 					index: resolve(__dirname, "src/main/index.ts"),
 					"session-open-worker": resolve(__dirname, "../backend/src/session/session-open-worker.ts"),
 					"session-media-worker": resolve(__dirname, "../backend/src/session/media-maintenance-worker.ts"),

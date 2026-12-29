@@ -34,6 +34,7 @@ import { pushToast } from "./toasts";
 
 export type SettingsCategory =
 	| "general"
+	| "audio"
 	| "appearance"
 	| "memory"
 	| "archived"
@@ -583,6 +584,7 @@ function createSettingsStore(environment: EnvironmentRef) {
 					break;
 				case "remote":
 				case "memory":
+				case "audio":
 				case "appearance":
 				case "mcp":
 				case "about":

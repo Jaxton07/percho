@@ -11,16 +11,16 @@ const mocks = vi.hoisted(() => ({
 	fork: vi.fn(),
 	mainFrame: vi.fn(),
 }));
+vi.mock("../audio/worker", () => ({ spawnAudio: mocks.fork }));
 vi.mock("electron", () => ({
 	app: { getAppPath: () => "/app" },
 	net: { fetch: mocks.fetch },
-	utilityProcess: { fork: mocks.fork },
 }));
-vi.mock("./pack", () => ({
+vi.mock("../audio/pack", () => ({
 	verified: mocks.verified,
 	installPack: mocks.installPack,
-	PACK_URL: "https://example.invalid/pack",
-	packDirectory: () => "/pack",
+
+	audioPaths: (_: string, kind: string) => ({ kind }),
 }));
 vi.mock("../workbench-window", () => ({ isWorkbenchMainFrame: mocks.mainFrame }));
 
@@ -127,8 +127,8 @@ it("retires the process after ten consecutive dictations even with no idle time"
 
 it("aborts the network request without enabling the microphone or publishing a pack", async () => {
 	mocks.verified.mockResolvedValue(false);
-	mocks.fetch.mockImplementation(
-		(_url, { signal }) =>
+	mocks.installPack.mockImplementation(
+		(_paths, _fetch, signal) =>
 			new Promise((_ok, fail) => signal.addEventListener("abort", () => fail(new Error("aborted")))),
 	);
 	const pending = call("install");
@@ -136,6 +136,6 @@ it("aborts the network request without enabling the microphone or publishing a p
 	await Promise.resolve();
 	await call("cancel");
 	expect(await pending).toEqual({ state: "cancelled" });
-	expect(mocks.installPack).not.toHaveBeenCalled();
+	expect(mocks.installPack).toHaveBeenCalledOnce();
 	expect(canCaptureAudio(contents)).toBe(false);
 });
