@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, open, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, open, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { desktopShellBundle, prepareDesktopShell } from "../desktop-shell.mjs";
@@ -374,8 +374,34 @@ async function cleanup(state) {
 	}
 	if (!errors.length) {
 		try {
-			// Preparation can fail before the shell descriptor has been returned.
-			await retireMacApplication(desktopShellBundle(join(state.directory, "shell")), { remove: true });
+			assert.equal(await realpath(state.directory), state.directory);
+			// A partial launch may not have created the bundle. Never retire an app
+			// through a replaced shell directory or a symlink to another instance.
+			const bundle = desktopShellBundle(join(state.directory, "shell"));
+			const actual = await realpath(bundle).catch((error) => {
+				if (error.code !== "ENOENT") throw error;
+			});
+			if (actual) {
+				assert.equal(actual, bundle, "Application directory changed ownership");
+				await retireMacApplication(bundle, { remove: true });
+			}
+			// Only remove known disposable roots. Keep logs, state and evidence,
+			// and never follow paths from the stored launch environment.
+			for (const name of [
+				"shell",
+				"project",
+				"host",
+				"cache",
+				"user-data-dev",
+				"user-data",
+				"agent",
+				"home",
+				"config",
+				"data",
+				"tmp",
+			]) {
+				await rm(join(state.directory, name), { recursive: true, force: true, maxRetries: 3 });
+			}
 		} catch (error) {
 			errors.push(error.message);
 		}
