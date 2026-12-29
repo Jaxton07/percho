@@ -93,25 +93,40 @@
 .media-film[data-playing="true"]:not(:hover, :focus-within) .media-controls {
 	opacity: 0;
 }
+.media-film,
+.media-file {
+	margin-block: 10px;
+}
+.media-compact {
+	width: 420px;
+	max-width: 100%;
+	margin-block: 0;
+	container: compact-audio / inline-size;
+}
 .media-audio .media-play {
-	width: 36px;
-	height: 36px;
+	width: 26px;
+	height: 26px;
 	border-radius: 50%;
 	background: var(--color-ink);
 	color: var(--color-on-ink);
 	flex-shrink: 0;
+}
+.media-audio .media-play svg {
+	width: 14px;
+	height: 14px;
 }
 .media-audio .media-play:hover {
 	background: var(--color-accent);
 	color: var(--color-on-accent);
 }
 .media-wave {
-	height: 34px;
+	height: 28px;
+	min-width: 0;
 	flex: 1;
 	position: relative;
 	display: flex;
 	align-items: center;
-	gap: 2px;
+	gap: 1px;
 }
 .media-wave i {
 	flex: 1;
@@ -119,32 +134,32 @@
 }
 .media-wave input {
 	width: 100%;
+	min-width: 0;
 	accent-color: var(--color-ink);
 	cursor: pointer;
+	outline: none;
 }
 .media-wave[data-wave="true"] input {
 	position: absolute;
 	inset: 0;
 	opacity: 0;
 }
-.media-wave:focus-within {
-	outline: 1px solid var(--color-accent);
+.media-wave:has(input:focus-visible) {
+	outline: 1px solid var(--color-ink-faint);
+	outline-offset: 2px;
+	border-radius: 4px;
 }
-.media-audio,
-.media-film,
-.media-file {
-	margin-block: 10px;
+@container compact-audio (width < 310px) {
+	.media-total {
+		display: none;
+	}
 }
-@media (max-width: 900px) {
-	.media-audio {
-		flex-wrap: wrap;
+@container compact-audio (width < 240px) {
+	.media-wave i {
+		display: none;
 	}
-	.media-wave {
-		flex-basis: 100%;
-		order: 5;
-	}
-	.media-audio .media-play {
-		margin-right: auto;
+	.media-wave[data-wave="true"] input {
+		opacity: 1;
 	}
 }
 .media-block {
@@ -250,13 +265,6 @@
 	}
 	.media-stage[data-portrait] .media-stills:has(> :nth-child(3)) {
 		grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
-	}
-	.media-audio {
-		flex-wrap: wrap;
-	}
-	.media-wave {
-		flex-basis: 100%;
-		order: 5;
 	}
 }
 @container (width < 340px) {

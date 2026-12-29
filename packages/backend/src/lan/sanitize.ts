@@ -127,9 +127,11 @@ function sanitizeDetails(details: unknown): unknown {
 		if (!out) out = { ...d };
 		out[key] = value;
 	};
-	if ("chart" in d) {
+	if ("chart" in d || "perchoReadAudio" in d || "perchoReadAudios" in d) {
 		out = { ...d };
 		delete out.chart;
+		delete out.perchoReadAudio;
+		delete out.perchoReadAudios;
 	}
 	if (Array.isArray(d.images)) set("images", projectImages(d.images));
 	if (typeof d.image === "string") set("image", LAN_IMAGE_PLACEHOLDER);
@@ -291,12 +293,13 @@ export function projectLanSessionMessage(
 		const { sourceText: _st, markdownImages: _snapshots, ...rest } = message;
 		return {
 			...rest,
-			tools: rest.tools.map(({ chart: _chart, askUser: _askUser, fullSessionOnly, ...tool }) =>
-				fullSessionOnly || tool.name === "tool_result_read" || tool.name === "show_image"
-					? { ...tool, args: "{}", output: "" }
-					: SUBAGENT_CONTROLS.has(tool.name)
-						? { ...tool, output: publicControlText(tool.output) }
-						: tool,
+			tools: rest.tools.map(
+				({ chart: _chart, readAudio: _audio, askUser: _askUser, fullSessionOnly, ...tool }) =>
+					fullSessionOnly || tool.name === "tool_result_read" || tool.name === "show_image"
+						? { ...tool, args: "{}", output: "" }
+						: SUBAGENT_CONTROLS.has(tool.name)
+							? { ...tool, output: publicControlText(tool.output) }
+							: tool,
 			),
 			images: projectImages(message.images),
 		};

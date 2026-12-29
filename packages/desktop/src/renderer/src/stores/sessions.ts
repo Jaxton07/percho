@@ -246,7 +246,7 @@ async function optimisticSessionSetting(
 			Pick<NewSessionDraftConfig, "model" | "thinkingLevel" | "modelResolved" | "thinkingResolved">
 		>;
 		/** 真实会话的 SDK 同步；当前运行时返回实际档位，旧远端无返回值。 */
-		sync: (sessionId: string) => Promise<{ thinkingLevel: string } | undefined>;
+		sync: (sessionId: string, ownsModel: () => boolean) => Promise<{ thinkingLevel: string } | undefined>;
 	},
 ): Promise<void> {
 	const s = useSessionsStore.getState();
@@ -300,7 +300,10 @@ async function optimisticSessionSetting(
 	// 新会话页（activeSessionId === null）没有后端会话：选择只写 draft 配置 + 跟随值，不调 SDK
 	if (onDraftPage) return;
 	try {
-		const result = await sync(activeSessionId);
+		const result = await sync(
+			activeSessionId,
+			() => sessionSettingOwners.get(activeSessionId)?.model === operation,
+		);
 		const owners = sessionSettingOwners.get(activeSessionId);
 		const level = result?.thinkingLevel;
 		const appliedSession = {
@@ -348,6 +351,11 @@ async function optimisticSessionSetting(
 			sessions: patchSessionModelSettings(current.sessions, activeSessionId, sessionRollback),
 		}));
 		persist(preferenceRollback, (e) => console.error("ui-state 回滚持久化失败", e));
+		if (errText(error)?.includes("audio_confirmation_required")) return;
+		if (errText(error)?.includes("audio_unsupported")) {
+			pushToast("warning", "composer.audioUnsupported");
+			return;
+		}
 		console.error(`${label}失败`, error);
 		pushToast("warning", toastKey, errText(error));
 	} finally {
@@ -602,6 +610,12 @@ export function selectTargetModel(state: SessionsStore, sessionId = state.active
 			modelPreference(state, environmentKey(environment)).lastUsedModel)
 		: state.newSessionDraft?.model;
 	return findModel(selectEnvironmentModels(state, environment), model);
+}
+
+export function selectAudioModel(state: SessionsStore, sessionId = state.activeSessionId) {
+	if (sessionId && !state.sessions.find((session) => session.sessionId === sessionId)?.model) return;
+	const target = selectTargetModel(state, sessionId);
+	return target?.audioInput ? target : undefined;
 }
 
 export function selectTargetThinkingLevel(state: SessionsStore): string {
@@ -1117,6 +1131,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				appendDraftInput(d, {
 					document: recalled.document ?? composerDocumentFromText(recalled.text),
 					images: recalled.images,
+					audio: recalled.audio,
 				}),
 			);
 			// 重建消息流 + 队列/todo 对齐（同 fork 的恢复套路；会话 meta 不变无需更新）
@@ -1236,7 +1251,23 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				modelResolved: true,
 				thinkingResolved: true,
 			},
-			sync: (sessionId) => getExecutionApi(sessionId).setModel({ sessionId, provider, modelId }),
+			sync: async (sessionId, ownsModel) => {
+				const api = getExecutionApi(sessionId);
+				try {
+					return await api.setModel({ sessionId, provider, modelId });
+				} catch (error) {
+					if (
+						!errText(error)?.includes("audio_confirmation_required") ||
+						!ownsModel() ||
+						get().activeSessionId !== sessionId ||
+						!window.confirm(
+							translate(useI18nStore.getState().language, "composer.confirmAudio", { provider }),
+						)
+					)
+						throw error;
+					return api.setModel({ sessionId, provider, modelId, confirmAudio: true });
+				}
+			},
 		}));
 	},
 

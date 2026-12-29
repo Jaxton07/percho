@@ -173,3 +173,11 @@ export function createWindow(
 
 	return window;
 }
+
+/** The workbench only reads files. No microphone, camera or screen capture. */
+export function installMediaPermissions(ses: Electron.Session) {
+	ses.setPermissionCheckHandler((_contents, permission) => permission !== "media");
+	ses.setPermissionRequestHandler((_contents, permission, respond) => {
+		respond(permission !== "media" && permission !== "display-capture");
+	});
+}

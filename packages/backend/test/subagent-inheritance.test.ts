@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
 	type Context,
@@ -1038,6 +1039,75 @@ test.each(["direct", "deferred"])(
 			}
 		}
 	},
+);
+
+test.each([
+	[{ resources: false }, "mcp__private__echo", { text: "child receipt" }, "child receipt", "tools/call"],
+	[
+		{ resources: true },
+		"read_mcp_resource",
+		{ server: "private", uri: "test://record" },
+		"A private fixture record",
+		"resources/read",
+	],
+] as const)(
+	"a worker uses cached stdio capabilities for %s",
+	async (config, tool, input, expected, method) => {
+		let receipt: ToolResultMessage | undefined;
+		const app = await workflow((context) => {
+			if (lastUser(context).includes("CHILD_CACHED_STDIO")) {
+				receipt = context.messages.find(
+					(message) => message.role === "toolResult" && message.toolName === tool,
+				);
+				return receipt ? textReply("Worker finished") : callReply(tool, input);
+			}
+			return lastUser(context).includes("WARM_STDIO") ||
+				context.messages.some((message) => message.role === "toolResult")
+				? textReply("Parent finished")
+				: callReply("subagent", { title: "Use cached MCP", task: "CHILD_CACHED_STDIO" });
+		});
+		try {
+			const directory = join(app.cwd, "control");
+			await mkdir(directory);
+			await writeFile(join(directory, "server.json"), JSON.stringify(config));
+			const fixture = fileURLToPath(new URL("./fixtures/controlled-stdio-mcp.mjs", import.meta.url));
+			await writeFile(
+				join(app.agentDir, "mcp.json"),
+				JSON.stringify({
+					mcpServers: {
+						private: {
+							command: process.execPath,
+							args: [fixture, directory],
+							exposure: "direct",
+							protocol: "2026-07-28",
+						},
+					},
+				}),
+			);
+			const initial = await app.create();
+			await app.run(initial.sessionId, "WARM_STDIO");
+			expect(await app.backend.closeSession(initial.sessionId)).toEqual({ closed: true });
+			const log = join(directory, "events.jsonl");
+			expect((await readFile(log, "utf8")).match(/"method":"spawn"/g)).toHaveLength(1);
+
+			const parent = await app.create();
+			await app.run(parent.sessionId, "Delegate the cached MCP tool");
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("done");
+			expect(receipt?.isError, JSON.stringify(receipt)).toBe(false);
+			expect(JSON.stringify(receipt?.content)).toContain(expected);
+			const events = (await readFile(log, "utf8"))
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			expect(events.filter((event) => event.method === "spawn")).toHaveLength(2);
+			expect(events.filter((event) => event.method === method)).toHaveLength(1);
+		} finally {
+			await app.close();
+		}
+	},
+	15_000,
 );
 
 test.each(["unchanged", "denied", "withdrawn"] as const)(

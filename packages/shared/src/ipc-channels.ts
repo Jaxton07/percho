@@ -224,10 +224,14 @@ export const SESSION_CHANNELS = {
 		"session:setModel",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; provider: string; modelId: string }, { thinkingLevel: string } | undefined>({
+	)<
+		{ sessionId: string; provider: string; modelId: string; confirmAudio?: boolean },
+		{ thinkingLevel: string } | undefined
+	>({
 		sessionId: input.id,
 		provider: input.id,
 		modelId: input.id,
+		confirmAudio: input.optional(input.boolean),
 	}),
 	/** 跨全部项目目录枚举历史会话（项目管理页用，含活跃） */
 	listAllSessions: ch("session:listAll", "environment", "read")<void, SessionMeta[]>(),
@@ -330,9 +334,23 @@ export const SESSION_CHANNELS = {
 		"session:prompt",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; text: string; images?: ImageInput[]; document?: ComposerDocument }, void>({
+	)<
+		{
+			sessionId: string;
+			text: string;
+			images?: ImageInput[];
+			document?: ComposerDocument;
+			audio?: import("./composer-document").AudioInput[];
+		},
+		void
+	>({
 		sessionId: input.id,
 		text: input.text,
+		audio: input.optional(
+			input.array(
+				input.object({ name: input.text, mimeType: input.text, data: input.text, duration: input.number }),
+			),
+		),
 		images: input.optional(input.array(input.object({ data: input.text, mimeType: input.text }))),
 		document: input.optional(input.jsonObject<ComposerDocument>()),
 	}),
@@ -597,7 +615,12 @@ export const SESSION_CHANNELS = {
 		"mutation",
 	)<
 		{ sessionId: string; ref: { entryId?: string; text?: string; timestamp?: number } },
-		{ text: string; images: ImageInput[]; document?: ComposerDocument }
+		{
+			text: string;
+			images: ImageInput[];
+			document?: ComposerDocument;
+			audio?: import("./composer-document").AudioInput[];
+		}
 	>({
 		sessionId: input.id,
 		ref: input.object({

@@ -222,6 +222,14 @@ export function packagedSdkSmoke(paths, evidence, scenario, timeline) {
 				);
 				const saved = relative(join(paths.agent, "sessions"), session.sessionFile);
 				assert.ok(saved && !saved.startsWith("..") && !isAbsolute(saved), "App session must be isolated");
+				const { runtime } = await invoke("mcpConfigList", { cwd: paths.project });
+				const instance = runtime?.instances.find((item) => item.sessionId === session.sessionId);
+				assert.ok(instance?.available, "The session must own an MCP runtime instance");
+				assert.equal(
+					instance.servers.find((server) => server.name === "windows-stdio")?.state,
+					"not-started",
+				);
+				await invoke("mcpReconnect", { instanceId: instance.instanceId, name: "windows-stdio" });
 				await until(
 					async () => {
 						const current = await invoke("mcpConfigList", { cwd: paths.project });

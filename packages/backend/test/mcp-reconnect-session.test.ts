@@ -64,12 +64,17 @@ it("publishes one refresh, ignores a closing transport, and recovers the selecte
 		async ({ backend, open }) => {
 			const events = observe(backend);
 			let retry: Promise<void> | undefined;
+			let initial: Promise<void> | undefined;
 			try {
 				const session = await open();
 				const view = () => selected(backend, events, session.sessionId);
+				const target = await view();
+				expect(target.state).toBe("not-started");
+				initial = backend.reconnectMcpServer({ instanceId: target.instanceId, name: "demo" });
 				await vi.waitFor(() => expect(initialStart).toHaveBeenCalledTimes(1));
 				expect(await view()).toMatchObject({ state: "connecting", tools: [], error: undefined });
 				releaseStart.resolve();
+				await initial;
 				await vi.waitFor(async () =>
 					expect(await view()).toMatchObject({
 						state: "connected",
@@ -79,7 +84,7 @@ it("publishes one refresh, ignores a closing transport, and recovers the selecte
 				const { instanceId } = await view();
 				const serverStates = () =>
 					events.flatMap((item) => item.instances[0]?.servers.map((server) => server.state) ?? []);
-				expect(serverStates()).toEqual(["connecting", "connected"]);
+				expect(serverStates()).toEqual(["not-started", "connecting", "connected"]);
 				const before = events.length;
 				names = [];
 				await old.notify();
@@ -119,6 +124,7 @@ it("publishes one refresh, ignores a closing transport, and recovers the selecte
 			} finally {
 				releaseStart.resolve();
 				releaseClose.resolve();
+				await initial?.catch(() => undefined);
 				await retry?.catch(() => undefined);
 			}
 		},
