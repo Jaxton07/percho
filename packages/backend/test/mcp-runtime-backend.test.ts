@@ -38,6 +38,18 @@ async function reloadSdkResources(backend: InstanceType<typeof PiBackend>, sessi
 	await entry.session.reload();
 }
 
+async function startSdkServer(
+	backend: InstanceType<typeof PiBackend>,
+	cwd: string,
+	sessionId: string,
+	name: string,
+) {
+	const { runtime } = await backend.getMcpConfig({ cwd });
+	const instance = runtime?.instances.find((item) => item.sessionId === sessionId);
+	if (!instance) throw new Error("Missing SDK session");
+	await backend.reconnectMcpServer({ instanceId: instance.instanceId, name });
+}
+
 it("does not inherit defaultCwd for MCP requests and rejects stale login instances", async () => {
 	const base = resolve("../../.local/tmp");
 	mkdirSync(base, { recursive: true });
@@ -139,6 +151,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 	observers.snapshots.length = 0;
 	try {
 		const session = await backend.createSession({ cwd: root });
+		expect((await backend.getMcpConfig({ cwd: root })).global[0]?.state).toBe("not-started");
+		await startSdkServer(backend, root, session.sessionId, "my-server");
 		await vi.waitFor(
 			async () => {
 				const result = await backend.getMcpConfig({ cwd: root });
@@ -170,6 +184,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 		expect(isolated.global[0]?.state).toBe("unknown");
 		await backend.closeSession(other.sessionId);
 		await reloadSdkResources(backend, session.sessionId);
+		await startSdkServer(backend, root, session.sessionId, "my-server");
 		await vi.waitFor(
 			async () => {
 				const reloaded = await backend.getMcpConfig({ cwd: root });
@@ -217,6 +232,7 @@ it("does not dispatch reconnect while the real SDK connection is still starting"
 		}),
 	);
 	const backend = new PiBackend({ projectTrust: false, permissionGates: false });
+	let startup: Promise<void> | undefined;
 	try {
 		const meta = await backend.createSession({ cwd: root });
 		const instance = (await backend.getMcpConfig({ cwd: root })).runtime?.instances[0];
@@ -224,7 +240,12 @@ it("does not dispatch reconnect while the real SDK connection is still starting"
 			.registry;
 		const entry = registry.get(meta.sessionId);
 		if (!instance || !entry) throw new Error("Missing connecting fixture");
-		expect(instance.servers[0]?.state).toBe("connecting");
+		startup = backend
+			.reconnectMcpServer({ instanceId: instance.instanceId, name: "pending" })
+			.catch(() => undefined);
+		await vi.waitFor(async () =>
+			expect((await backend.getMcpConfig({ cwd: root })).global[0]?.state).toBe("connecting"),
+		);
 		const prompt = vi.spyOn(entry.session, "prompt");
 		await expect(
 			backend.reconnectMcpServer({ instanceId: instance.instanceId, name: "pending" }),
@@ -232,6 +253,7 @@ it("does not dispatch reconnect while the real SDK connection is still starting"
 		expect(prompt).not.toHaveBeenCalled();
 	} finally {
 		await backend.shutdown();
+		await startup;
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 		rmSync(root, { recursive: true, force: true });
@@ -278,6 +300,12 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 	try {
 		const first = await backend.createSession({ cwd: root });
 		const second = await backend.createSession({ cwd: root });
+		await Promise.all(
+			[first, second].map(async (session) => {
+				await startSdkServer(backend, root, session.sessionId, "alpha");
+				await startSdkServer(backend, root, session.sessionId, "beta");
+			}),
+		);
 		await vi.waitFor(
 			async () => {
 				const instances = (await backend.getMcpConfig({ cwd: root })).runtime?.instances ?? [];
@@ -485,7 +513,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 		const events: import("@percho/shared").McpRuntimeInventory[] = [];
 		backend.onMcpServersChanged((event) => events.push(event));
 		try {
-			await backend.createSession({ cwd: root });
+			const session = await backend.createSession({ cwd: root });
+			await startSdkServer(backend, root, session.sessionId, "demo");
 			await vi.waitFor(
 				async () => {
 					const result = await backend.getMcpConfig({ cwd: root });
@@ -591,6 +620,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 		const session = await backend.createSession({ cwd: root });
 		save(true);
 		await reloadSdkResources(backend, session.sessionId);
+		await startSdkServer(backend, root, session.sessionId, "demo");
 		await vi.waitFor(
 			async () => {
 				expect((await backend.getMcpConfig({ cwd: root })).runtime?.instances[0]?.servers[0]?.state).toBe(
@@ -666,6 +696,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 	backend.onMcpServersChanged((event) => events.push(event));
 	try {
 		const session = await backend.createSession({ cwd: root });
+		await expect(startSdkServer(backend, root, session.sessionId, "demo")).rejects.toThrow();
 		await vi.waitFor(
 			async () => {
 				const view = (await backend.getMcpConfig({ cwd: root })).global[0];
@@ -676,6 +707,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 		);
 		save(process.execPath, [server, control]);
 		await reloadSdkResources(backend, session.sessionId);
+		await startSdkServer(backend, root, session.sessionId, "demo");
 		await vi.waitFor(
 			async () => {
 				const view = (await backend.getMcpConfig({ cwd: root })).global[0];

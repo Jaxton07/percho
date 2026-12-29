@@ -1,7 +1,12 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	getCurrentTools,
+	type Model,
+} from "@earendil-works/pi-ai";
 import { type createMcpExtension, getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { expect, vi } from "vitest";
@@ -43,7 +48,8 @@ type Fixture = {
 	backend: PiBackend;
 	agent: string;
 	cwd: string;
-	open: () => ReturnType<typeof openSession>;
+	open: (project?: string) => ReturnType<typeof openSession>;
+	saveEmptyHistory: () => string;
 };
 
 export async function withMcpSession(
@@ -92,7 +98,17 @@ export async function withMcpSession(
 			backend: instance,
 			agent: dirs.agent,
 			cwd: dirs.cwd,
-			open: () => openSession(instance, dirs.cwd, dirs.agent),
+			open: (project = dirs.cwd) => openSession(instance, project, dirs.agent),
+			saveEmptyHistory: () => {
+				const session = SessionManager.create(dirs.cwd);
+				verifyLocalSession(dirs.cwd, dirs.agent, session);
+				const file = session.getSessionFile();
+				const header = session.getHeader();
+				if (!file || !header) throw new Error("Missing private session header");
+				mkdirSync(dirname(file), { recursive: true });
+				writeFileSync(file, `${JSON.stringify(header)}\n`, { flag: "wx" });
+				return file;
+			},
 		});
 	} finally {
 		try {
@@ -123,9 +139,9 @@ export function offlineModel(session: Awaited<ReturnType<typeof openSession>>) {
 	vi.spyOn(session.modelRuntime, "checkAuth").mockResolvedValue({ type: "api_key", key: "fixture" });
 	let call: { name: string; input: Record<string, unknown> } | undefined;
 	let serial = 0;
-	const requests = vi.fn();
-	session.agent.streamFunction = async () => {
-		requests();
+	const requests = vi.fn<(toolNames: string[]) => void>();
+	session.agent.streamFunction = async (_model, context) => {
+		requests(getCurrentTools(context.messages).map(({ name }) => name));
 		const message: AssistantMessage = {
 			role: "assistant",
 			api: model.api,
