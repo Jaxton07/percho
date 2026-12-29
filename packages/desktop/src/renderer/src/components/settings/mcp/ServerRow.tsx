@@ -181,7 +181,13 @@ export function ServerRow({
 								void reconnect(server.name).catch(() => {});
 							}}
 						>
-							{t(reconnecting ? "settings.mcp.reconnecting" : "settings.mcp.reconnect")}
+							{t(
+								reconnecting
+									? "settings.mcp.reconnecting"
+									: state === "not-started"
+										? "settings.mcp.connect"
+										: "settings.mcp.reconnect",
+							)}
 						</button>
 					) : null}
 					<button type="button" className={ghost} onClick={() => onEdit(server)}>

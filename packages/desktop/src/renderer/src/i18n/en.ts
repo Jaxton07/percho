@@ -1739,7 +1739,8 @@ export const en: Messages = {
 			restartRequiredRemote:
 				"Configuration saved. It applies in new sessions or after restarting the corresponding remote Percho service; existing connections remain unchanged.",
 			waitingForRestart: "Pending for this session",
-			reconnecting: "Reconnecting…",
+			connect: "Connect",
+			reconnecting: "Connecting…",
 			details: "Details",
 			pathGlobal: "Global config",
 			pathProject: "Project config",

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type {
 	InlineExtension,
 	LoadSkillsResult,
+	McpExtensionOptions,
 	McpRuntimeSnapshot,
 	ProjectTrustStore,
 	ResourceLoader,
@@ -57,6 +58,7 @@ export function composeExtensionFactories(
 	deps: {
 		openUrl?: (url: string) => void | Promise<void>;
 		mcpObserver?: () => (snapshot: McpRuntimeSnapshot) => void;
+		mcpConnectionHost?: McpExtensionOptions["connectionHost"];
 	},
 ): InlineExtension[] {
 	return [...ours, ...builtinExtensions(deps)];
@@ -98,6 +100,7 @@ export class ProjectResourceLoader {
 			};
 			/** 官方内置扩展（codemode/tool-search/mcp）的 OAuth 授权页打开方式（桌面端 = shell.openExternal） */
 			openUrl?: (url: string) => void | Promise<void>;
+			mcpConnectionHost?: McpExtensionOptions["connectionHost"];
 		},
 	) {}
 
@@ -133,6 +136,7 @@ export class ProjectResourceLoader {
 				...composeExtensionFactories(this.deps.buildExtensions(cwd, options?.confirm, options?.modeRef), {
 					openUrl: this.deps.openUrl,
 					mcpObserver: options?.mcpObserver,
+					mcpConnectionHost: this.deps.mcpConnectionHost,
 				}),
 				composer.extension,
 			],

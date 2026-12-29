@@ -39,7 +39,13 @@ export type McpConnectionState =
 
 /** 与官方 MCP 管理界面的可重连状态一致；连接尚在建立时不能再次发起。 */
 export function isMcpReconnectable(state?: McpConnectionState): boolean {
-	return state === "connected" || state === "failed" || state === "disconnected" || state === "needs-auth";
+	return (
+		state === "not-started" ||
+		state === "connected" ||
+		state === "failed" ||
+		state === "disconnected" ||
+		state === "needs-auth"
+	);
 }
 
 /** 官方扩展报告的原始服务器身份与当前运行态。 */

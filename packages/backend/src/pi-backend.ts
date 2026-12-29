@@ -122,6 +122,7 @@ import {
 	removeMcpServer,
 	upsertMcpServer,
 } from "./mcp/config-store";
+import { McpConnectionHost } from "./mcp/connection-host";
 import { McpRuntimeStore } from "./mcp/runtime-store";
 import { core, memoryExtension, memoryTools } from "./memory/chat";
 import { MemoryService } from "./memory/service";
@@ -1666,6 +1667,7 @@ export class PiBackend {
 					: undefined,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
+			mcpConnectionHost: new McpConnectionHost(),
 		});
 	}
 

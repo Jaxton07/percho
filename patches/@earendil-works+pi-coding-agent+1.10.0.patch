@@ -1689,7 +1689,7 @@ index 2550734..6017cfc 100644
  /**
   * Create a runtime with throwing stubs for action methods.
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
-index 9b9339a..f199c12 100644
+index 9b9339a..2f27e2f 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js
 @@ -2,6 +2,7 @@
@@ -1913,9 +1913,12 @@ index 9b9339a..f199c12 100644
          },
          getActiveTools() {
              assertActive();
-@@ -354,14 +405,16 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+@@ -352,16 +403,18 @@ function createExtensionAPI(extension, runtime, cwd, eventBus) {
+             assertActive();
+             return runtime.getAllTools();
          },
-         registerPendingNamespace(namespace, ready) {
+-        registerPendingNamespace(namespace, ready) {
++        registerPendingNamespace(namespace, ready, start) {
              assertActive();
 -            const entry = { namespace, ready: ready.then(() => undefined) };
 -            runtime.pendingNamespaces.set(namespace.name, entry);
@@ -1926,7 +1929,7 @@ index 9b9339a..f199c12 100644
 -            };
 -            entry.ready.then(end, end);
 +            runtime.runSessionOperationSync(() => {
-+                const entry = { namespace, ready: ready.then(() => undefined) };
++                const entry = { namespace, ready: ready.then(() => undefined), start };
 +                runtime.pendingNamespaces.set(namespace.name, entry);
 +                // A later declaration of the name replaced this one; its end is the later one's. Readers see a failure.
 +                const end = () => {
@@ -2201,10 +2204,19 @@ index f1396e2..10402dc 100644
          let currentText = text;
          let currentImages = images;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
-index 0bc0d23..d6c6095 100644
+index 0bc0d23..377d4cc 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts
-@@ -639,6 +639,8 @@ export interface SessionBeforeForkEvent {
+@@ -461,6 +461,8 @@ export interface PendingNamespace {
+      * will not come (a server that failed to connect).
+      */
+     ready: Promise<void>;
++    /** Starts an on-demand namespace when the script first addresses it. */
++    start?: () => void;
+ }
+ /** The tools of a session as {@link ToolDefinition.prepareLoadout} sees them. */
+ export interface ToolLoadout {
+@@ -639,6 +641,8 @@ export interface SessionBeforeForkEvent {
  }
  /** Fired before context compaction (can be cancelled or customized) */
  export interface SessionBeforeCompactEvent {
@@ -2213,7 +2225,16 @@ index 0bc0d23..d6c6095 100644
      type: "session_before_compact";
      preparation: CompactionPreparation;
      branchEntries: SessionEntry[];
-@@ -1631,6 +1633,9 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
+@@ -1362,7 +1366,7 @@ export interface ExtensionAPI {
+      * none of its tools are there, and a codemode script may call its tools before they are registered: the call waits
+      * for them, a minute at most. Declaring a name again replaces the earlier declaration.
+      */
+-    registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>): void;
++    registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>, start?: () => void): void;
+     /** The namespaces declared with {@link registerPendingNamespace} that are still pending. */
+     getPendingNamespaces(): PendingNamespace[];
+     /** Get a copy of the effective settings (global and project settings merged, with overrides). */
+@@ -1631,6 +1635,9 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
   * Contains flag values (defaults set during registration, CLI values set after).
   */
  export interface ExtensionRuntimeState {
@@ -2223,7 +2244,7 @@ index 0bc0d23..d6c6095 100644
      flagValues: Map<string, boolean | string>;
      /** Legacy provider-config registrations queued during extension loading, processed when runner binds. */
      pendingProviderRegistrations: Array<{
-@@ -1682,6 +1687,9 @@ export interface ExtensionRuntimeState {
+@@ -1682,6 +1689,9 @@ export interface ExtensionRuntimeState {
   * Provided to runner.initialize(), copied into the shared runtime.
   */
  export interface ExtensionActions {
@@ -2410,13 +2431,30 @@ index 6b9c06c..e70d3d5 100644
      };
  }
  /** Wrap multiple ToolDefinitions into AgentTools for the core runtime. */
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/execute.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/execute.js
+index 35dea87..0313f3e 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/execute.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/execute.js
+@@ -685,6 +685,9 @@ function createPendingCalls(ctx, options, rows) {
+ async function waitForPending(entries, signal) {
+     if (entries.length === 0)
+         return;
++    if (!signal?.aborted)
++        for (const entry of entries)
++            entry.start?.();
+     let timer;
+     const capped = Promise.race([
+         Promise.allSettled(entries.map((entry) => entry.ready)),
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
-index 41da7c2..8496001 100644
+index 41da7c2..d3651c5 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.d.ts
-@@ -32,7 +32,23 @@ import { type LoadedMcpConfig, type McpServerConfigPatch, type McpServerEntry }
+@@ -30,9 +30,41 @@
+ import type { ExtensionContext, ExtensionFactory } from "../../core/extensions/types.ts";
+ import { type LoadedMcpConfig, type McpServerConfigPatch, type McpServerEntry } from "./config.ts";
  import type { McpOAuthCredentialStore } from "./oauth.ts";
- import type { McpTransportFactory } from "./runtime.ts";
+-import type { McpTransportFactory } from "./runtime.ts";
++import type { McpServerConnection, McpTransportFactory } from "./runtime.ts";
  export type { McpTransportFactory } from "./runtime.ts";
 +export interface McpRuntimeSnapshot {
 +    phase: "starting" | "running" | "closed";
@@ -2425,46 +2463,112 @@ index 41da7c2..8496001 100644
 +        source: string;
 +        scope: "global" | "project" | "extension";
 +        override?: string;
-+        state: "connecting" | "connected" | "disconnected" | "needs-auth" | "failed" | "closed" | "disabled";
++        state: "not-started" | "connecting" | "connected" | "disconnected" | "needs-auth" | "failed" | "closed" | "disabled";
 +        error?: string;
 +        tools: Array<{ name: string; readOnly?: boolean }>;
 +    }>;
 +    errors: string[];
 +    notice?: { level: "info" | "warning" | "error"; message: string };
 +}
++export type McpConnectionObserver = {
++    onTools(connection: McpServerConnection): void;
++    onChange(connection: McpServerConnection): void;
++};
++export type McpConnectionCatalog = Pick<McpServerConnection, "tools" | "instructions" | "timeoutMs" | "hasResources">;
++export interface McpConnectionLease {
++    connection: McpServerConnection;
++    release(): Promise<void>;
++}
++export interface McpConnectionHost {
++    onDemand(entry: McpServerEntry): boolean;
++    catalog(entry: McpServerEntry, cwd: string, projectTrusted: boolean): McpConnectionCatalog | undefined;
++    acquire(entry: McpServerEntry, cwd: string, projectTrusted: boolean, create: (observer: McpConnectionObserver) => McpServerConnection, observer: McpConnectionObserver): McpConnectionLease | Promise<McpConnectionLease | undefined> | undefined;
++}
  export interface McpExtensionOptions {
++    /** Optional execution host for dormant and shared connections. */
++    connectionHost?: McpConnectionHost;
 +    /** Receives complete snapshots without config or credentials; external error text is unchanged. */
 +    onStatus?: (snapshot: McpRuntimeSnapshot) => void;
      /** Defaults to reading `mcp.json` from the agent directory and the trusted project. */
      loadConfig?: (ctx: ExtensionContext) => LoadedMcpConfig;
      /** Defaults to stdio and streamable HTTP transports built from the server config. */
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-index 9d1163a..3a3b0aa 100644
+index 9d1163a..574277f 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-@@ -258,9 +258,38 @@ export function createMcpExtension(options = {}) {
+@@ -28,23 +28,20 @@
+  * current session for registered servers.
+  */
+ import { join, resolve } from "node:path";
++import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
+ import { createMcpToolName, isMcpInputSchemaDeclarable, mcpNamespace, mcpServerSummary, } from "@earendil-works/pi-mcp";
+ import { getAgentDir } from "../../config.js";
++import { withoutInheritedToolScope } from "../../core/extensions/loader.js";
+ import { sliceHead } from "../../core/tools/truncate.js";
+ import { openBrowser } from "../../utils/open-browser.js";
+ import { CODEMODE_TOOL_NAME } from "../codemode/tool.js";
+-import { TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool.js";
++import { rankDeferredTools, toolSearchInputError, TOOL_SEARCH_TOOL_NAME } from "../tool-search/tool.js";
+ import { getMcpToolExposure, loadMcpConfig, updateMcpServerConfig, } from "./config.js";
+-import { createMcpResourceToolDefinitions, LIST_MCP_RESOURCE_TEMPLATES_TOOL, LIST_MCP_RESOURCES_TOOL, READ_MCP_RESOURCE_TOOL, } from "./resources.js";
++import { createMcpResourceToolDefinitions } from "./resources.js";
+ import { loadMcpRuntime } from "./runtime.lazy.js";
+ import { createMcpToolDefinition, createMcpToolRenderers, toToolExposure } from "./tools.js";
+ import { showMcpManager } from "./ui.js";
+ const DEFAULT_STARTUP_WAIT_MS = 10_000;
+-const RESOURCE_TOOL_NAMES = new Set([
+-    LIST_MCP_RESOURCES_TOOL,
+-    LIST_MCP_RESOURCE_TEMPLATES_TOOL,
+-    READ_MCP_RESOURCE_TOOL,
+-]);
+ const EXPOSURE_DESCRIPTIONS = {
+     codemode: "called from codemode scripts, which find them with api()",
+     deferred: "not declared until tool_search loads them, then called directly; no codemode needed",
+@@ -172,7 +169,7 @@ function describeState(server, withError = true) {
+         return "disabled";
+     const connection = server.connection;
+     if (!connection)
+-        return "starting";
++        return server.runtimeError ? (withError ? `failed: ${firstLine(server.runtimeError)}` : "failed") : server.ready ? "starting" : "not started";
+     switch (connection.state) {
+         case "needs-auth":
+             return "needs sign-in";
+@@ -231,6 +228,7 @@ export function createMcpExtension(options = {}) {
+         const startupWaitMs = options.startupWaitMs ?? DEFAULT_STARTUP_WAIT_MS;
+         /** Working directory of the session, for stdio servers. */
+         let sessionCwd = process.cwd();
++        let projectTrusted = false;
+         let credentials = options.credentials;
+         /** The session's model registry, which resolves `auth.provider` tokens. */
+         let modelRegistry;
+@@ -258,9 +256,43 @@ export function createMcpExtension(options = {}) {
              return work;
          };
          const listeners = new Set();
 +        let phase = "closed";
 +        let notice;
 +        let lastStatus;
++        const onDemand = (server) => options.connectionHost?.onDemand(server.entry) === true;
 +        const emitStatus = () => {
 +            if (!options.onStatus) return;
 +            const snapshot = {
 +                phase,
-+                servers: phase === "closed" ? [] : servers.map(({ entry, connection, runtimeError }) => ({
-+                    name: entry.name, source: entry.source, scope: entry.scope ?? "global",
-+                    ...(entry.override ? { override: entry.override } : {}),
-+                    state: !isEnabled({ entry }) ? "disabled" : runtimeError ? "failed" : connection?.state ?? "connecting",
-+                    ...((runtimeError || connection?.error) ? { error: runtimeError || connection.error } : {}),
-+                    tools: [...(serverTools.get(entry.name) ?? [])].map((name) => {
-+                        const owner = toolOwners.get(name);
-+                        const tool = connection?.tools.find((item) => owner === `${entry.name}\0${item.name}`);
-+                        const readOnly = tool?.annotations?.readOnlyHint;
-+                        return { name, ...(typeof readOnly === "boolean" ? { readOnly } : {}) };
-+                    }),
-+                })),
++                servers: phase === "closed" ? [] : servers.map((server) => {
++                    const { entry, connection, runtimeError } = server;
++                    const catalog = connection ?? server.catalog;
++                    return {
++                        name: entry.name, source: entry.source, scope: entry.scope ?? "global",
++                        ...(entry.override ? { override: entry.override } : {}),
++                        state: !isEnabled(server) ? "disabled" : runtimeError ? "failed" : connection?.state ?? (onDemand(server) && !server.ready ? "not-started" : "connecting"),
++                        ...((runtimeError || connection?.error) ? { error: runtimeError || connection.error } : {}),
++                        tools: [...(serverTools.get(entry.name) ?? [])].map((name) => {
++                            const owner = toolOwners.get(name);
++                            const tool = catalog?.tools.find((item) => owner === `${entry.name}\0${item.name}`);
++                            const readOnly = tool?.annotations?.readOnlyHint;
++                            return { name, ...(typeof readOnly === "boolean" ? { readOnly } : {}) };
++                        }),
++                    };
++                }),
 +                errors: phase === "closed" ? [] : [...configErrors],
 +                ...(phase !== "closed" && notice ? { notice: { ...notice } } : {}),
 +            };
@@ -2481,7 +2585,107 @@ index 9d1163a..3a3b0aa 100644
          };
          const subscribe = (listener) => {
              listeners.add(listener);
-@@ -440,15 +469,23 @@ export function createMcpExtension(options = {}) {
+@@ -268,7 +300,16 @@ export function createMcpExtension(options = {}) {
+                 listeners.delete(listener);
+             };
+         };
+-        const connections = () => servers.flatMap((server) => (server.connection ? [server.connection] : []));
++        const releaseConnection = (server) => {
++            server.dormant?.resolve();
++            server.dormant = undefined;
++            server.catalog = undefined;
++            server.toolsPending = false;
++            const { connection, release } = server;
++            server.connection = undefined;
++            server.release = undefined;
++            return release ? release() : connection?.close();
++        };
+         const findServer = (name) => servers.find((server) => server.entry.name === name);
+         /** Servers extensions registered, except names `mcp.json` defines, which take precedence. */
+         const registeredServers = () => {
+@@ -336,20 +377,33 @@ export function createMcpExtension(options = {}) {
+                         : toToolExposure(getMcpToolExposure(entry.config, tool.name)),
+                     namespace,
+                     timeoutMs: connection.timeoutMs,
+-                    getClient: async () => {
++                    getClient: async (signal) => {
+                         // A prepared call can outlive this definition's connection while the readiness
+                         // hook waits for a disable/re-enable. Resolve the replacement at execution time.
+                         const current = findServer(server);
+                         if (!current || !isEnabled(current))
+                             throw new Error(`MCP server "${server}" is disabled.`);
++                        if (!current.connection)
++                            await prepareConnections([current], signal);
++                        signal?.throwIfAborted();
+                         const client = current.connection;
+                         if (!client)
+-                            throw new Error(`MCP server "${server}" is still starting.`);
+-                        if (getMcpToolExposure(current.entry.config, tool.name) === "hidden" ||
+-                            (client.state === "connected" && !client.tools.some((offered) => offered.name === tool.name))) {
++                            throw new Error(`MCP server "${server}" is unavailable.`);
++                        const transportClient = await withoutInheritedToolScope(() => client.getClient());
++                        signal?.throwIfAborted();
++                        const offered = client.tools.find((candidate) => candidate.name === tool.name);
++                        if (!isEnabled(current) || client !== current.connection ||
++                            getMcpToolExposure(current.entry.config, tool.name) === "hidden" ||
++                            (client.state === "connected" && !offered)) {
+                             throw new Error(`MCP tool "${server}/${tool.name}" is no longer available.`);
+                         }
+-                        return client;
++                        if (offered && offered !== tool &&
++                            JSON.stringify([offered.inputSchema, offered.annotations]) !== JSON.stringify([tool.inputSchema, tool.annotations])) {
++                            throw new Error(`MCP tool "${server}/${tool.name}" changed. Discover its current definition before calling it.`);
++                        }
++                        // Dispatch on the stdio client whose definition was checked. A disconnect here must
++                        // not silently select a new generation between validation and the call.
++                        return onDemand(current) ? transportClient : client;
+                     },
+                     readableResources: () => resourceServers().some((current) => current.name === server),
+                 });
+@@ -377,8 +431,13 @@ export function createMcpExtension(options = {}) {
+             syncResourceTools();
+         };
+         /** Enabled servers with resources whose exposure is not `hidden`, which the resource tools reach. */
+-        const serversWithResources = () => servers.filter((server) => server.connection?.hasResources && isEnabled(server) && exposureOf(server.entry) !== "hidden");
++        const serversWithResources = () => servers.filter((server) => isEnabled(server) && exposureOf(server.entry) !== "hidden" &&
++            (server.connection?.hasResources ?? server.catalog?.hasResources ?? onDemand(server)));
+         const resourceServers = () => serversWithResources().flatMap((server) => (server.connection ? [server.connection] : []));
++        const prepareResources = (target, signal) => prepareConnections(servers.filter((server) =>
++            isEnabled(server) && exposureOf(server.entry) !== "hidden" &&
++            (target !== undefined ? server.entry.name === target
++                : !onDemand(server) || (server.connection?.hasResources ?? server.catalog?.hasResources ?? true))), signal);
+         /** Exposure the resource tools were last registered with; undefined until a server has resources. */
+         let resourceToolsExposure;
+         /**
+@@ -392,14 +451,16 @@ export function createMcpExtension(options = {}) {
+             if (next === resourceToolsExposure || (resourceToolsExposure === undefined && next === "hidden"))
+                 return;
+             const wasDirect = resourceToolsExposure === "direct";
+-            resourceToolsExposure = next;
+-            const resourceDefinitions = createMcpResourceToolDefinitions({ exposure: next, servers: resourceServers });
++            const resourceDefinitions = createMcpResourceToolDefinitions({
++                exposure: next, servers: resourceServers, prepare: prepareResources,
++            });
+             for (const definition of resourceDefinitions)
+                 pi.registerTool(definition);
+             if (wasDirect) {
+                 const names = new Set(resourceDefinitions.map((definition) => definition.name));
+                 pi.setActiveTools(pi.getActiveTools().filter((name) => !names.has(name)));
+             }
++            resourceToolsExposure = next;
+         };
+         /**
+          * Tools that are not declared to the model are reached through the codemode tool (scripts call
+@@ -416,7 +477,7 @@ export function createMcpExtension(options = {}) {
+                     continue;
+                 for (const exposure of configuredExposures(server.entry))
+                     exposures.add(exposure);
+-                if (server.connection?.tools.some((tool) => isDemoted(server.entry, tool)))
++                if ((server.connection ?? server.catalog)?.tools.some((tool) => isDemoted(server.entry, tool)))
+                     exposures.add("codemode");
+             }
+             const needsCodemode = exposures.has("codemode");
+@@ -440,15 +501,23 @@ export function createMcpExtension(options = {}) {
              if (activate.length > 0)
                  pi.setActiveTools([...active, ...activate]);
              const reachable = [...active, ...activate];
@@ -2509,8 +2713,12 @@ index 9d1163a..3a3b0aa 100644
          };
          /**
           * Make the server's namespace pending (`pi.registerPendingNamespace()`) while `attempt` connects it, when some of
-@@ -459,13 +496,17 @@ export function createMcpExtension(options = {}) {
-         const declarePending = (server, attempt) => {
+@@ -456,18 +525,22 @@ export function createMcpExtension(options = {}) {
+          * call waits. The namespace's `ready` fails with why the tools will not come: the attempt failed, or the server
+          * needs a sign-in.
+          */
+-        const declarePending = (server, attempt) => {
++        const declarePending = (server, attempt, start) => {
              if (!hasIndirectTools(server.entry))
                  return;
 -            const ready = attempt.then(() => {
@@ -2526,9 +2734,12 @@ index 9d1163a..3a3b0aa 100644
 +                checkConnection();
 +                throw error;
              });
-             pi.registerPendingNamespace(serverNamespace(server.entry), ready);
+-            pi.registerPendingNamespace(serverNamespace(server.entry), ready);
++            pi.registerPendingNamespace(serverNamespace(server.entry), ready, start);
          };
-@@ -490,21 +531,25 @@ export function createMcpExtension(options = {}) {
+         /** A reconnect is pending like a first connect while the server has no tools registered, such as after a failure. */
+         const declarePendingReconnect = (server, attempt) => {
+@@ -490,46 +563,72 @@ export function createMcpExtension(options = {}) {
                  tokensAtSignIn.set(connection, storedTokens(connection));
              emitChange();
          };
@@ -2563,18 +2774,61 @@ index 9d1163a..3a3b0aa 100644
 +                    direct.push(ready);
 +            }
 +            await Promise.allSettled(direct);
++        };
++        const updateConnectionTools = (server, connection) => {
++            try {
++                withoutInheritedToolScope(() => registerTools(connection));
++                server.toolsPending = false;
++            }
++            catch {
++                // A session can be temporarily read-only while holding an idle lease. Retry in its next turn.
++                server.toolsPending = true;
++            }
          };
          /** Create the server's connection, loading the MCP runtime on first use. */
          const createConnection = async (server, isCurrent) => {
-@@ -530,7 +575,6 @@ export function createMcpExtension(options = {}) {
+             const runtime = await loadMcpRuntime();
+             if (!isCurrent())
+                 return undefined;
+-            const connection = new runtime.McpServerConnection({
++            const create = (observer) => new runtime.McpServerConnection({
++                ...observer,
+                 entry: server.entry,
+                 cwd: sessionCwd,
+                 createTransport: options.createTransport ?? runtime.createDefaultTransport,
+                 credentials: getCredentials(runtime),
+                 providerToken: async (provider) => modelRegistry?.getApiKeyForProvider(provider),
+                 log: getServerLog(runtime),
++            });
++            const observer = {
+                 onTools: (connection) => {
+                     if (isCurrent())
+-                        registerTools(connection);
++                        updateConnectionTools(server, connection);
                  },
-             });
+                 onChange: (connection) => {
+                     if (isCurrent())
+-                        onConnectionChange(connection);
++                        withoutInheritedToolScope(() => onConnectionChange(connection));
+                     else
+                         tokensAtSignIn.delete(connection);
+                 },
+-            });
++            };
++            const lease = await options.connectionHost?.acquire(server.entry, sessionCwd, projectTrusted, create, observer);
++            if (!isCurrent()) {
++                await lease?.release();
++                return undefined;
++            }
++            const connection = lease?.connection ?? create(observer);
              server.connection = connection;
--            emitChange();
++            server.release = lease?.release;
++            if (connection.state === "connected")
++                updateConnectionTools(server, connection);
+             emitChange();
              return connection;
          };
-         /**
-@@ -544,6 +588,7 @@ export function createMcpExtension(options = {}) {
+@@ -544,20 +643,67 @@ export function createMcpExtension(options = {}) {
              const { signal } = session;
              const attempt = Symbol();
              server.attempt = attempt;
@@ -2582,7 +2836,11 @@ index 9d1163a..3a3b0aa 100644
              const isCurrent = () => !signal.aborted && server.attempt === attempt && isEnabled(server) && servers.includes(server);
              const ready = (async () => {
                  await after;
-@@ -554,8 +599,13 @@ export function createMcpExtension(options = {}) {
+                 if (!isCurrent())
+                     return;
+-                const connection = await createConnection(server, isCurrent);
++                const connection = await track(createConnection(server, isCurrent));
+                 if (!connection || !isCurrent())
                      return;
                  await connection.getClient().catch(() => undefined);
              })();
@@ -2594,11 +2852,70 @@ index 9d1163a..3a3b0aa 100644
 +                    emitChange();
 +                }
 +            });
-+            declarePending(server, ready);
++            if (onDemand(server))
++                emitChange();
++            if (server.dormant) {
++                const dormant = server.dormant;
++                server.dormant = undefined;
++                void ready.then(dormant.resolve, dormant.reject);
++            } else {
++                declarePending(server, ready);
++            }
              return ready;
          };
++        const requestConnection = (server) => {
++            if (!server.ready && !session.signal.aborted && isEnabled(server) && servers.includes(server))
++                void startConnection(server).catch(() => undefined);
++        };
++        const prepareDormant = (server) => {
++            const catalog = options.connectionHost?.catalog(server.entry, sessionCwd, projectTrusted);
++            const previous = server.catalog;
++            server.catalog = catalog;
++            if (catalog || !hasIndirectTools(server.entry)) {
++                server.dormant?.resolve();
++                server.dormant = undefined;
++            } else if (!server.dormant) {
++                server.dormant = Promise.withResolvers();
++                declarePending(server, server.dormant.promise, () => requestConnection(server));
++            }
++            if (previous === catalog)
++                return;
++            if (catalog)
++                registerTools({ ...catalog, entry: server.entry });
++            else
++                hideTools(server.entry.name);
++        };
++        const refreshDormantCatalogs = () => {
++            for (const server of servers) {
++                if (!isEnabled(server))
++                    continue;
++                if (server.connection?.state === "connected" && server.toolsPending)
++                    updateConnectionTools(server, server.connection);
++                if (onDemand(server) && !server.ready)
++                    prepareDormant(server);
++            }
++            emitStatus();
++        };
          /** Wait for the latest connection attempts, including ones queued while waiting, or an abort. */
-@@ -644,9 +694,7 @@ export function createMcpExtension(options = {}) {
+         const waitForServers = async (waiting, signal) => {
+             for (;;) {
+@@ -581,6 +727,15 @@ export function createMcpExtension(options = {}) {
+                     return;
+             }
+         };
++        const prepareConnections = async (waiting, signal) => {
++            if (signal?.aborted)
++                return;
++            withoutInheritedToolScope(() => {
++                for (const server of waiting.filter(onDemand))
++                    requestConnection(server);
++            });
++            await waitForServers(waiting, signal);
++        };
+         /**
+          * One message for everything that needs the user after startup, or only for `only`, servers
+          * that connected later.
+@@ -644,9 +799,7 @@ export function createMcpExtension(options = {}) {
              // The challenge that asked for this sign-in (for example for more scope) is answered.
              connection.challenge = undefined;
              try {
@@ -2609,7 +2926,7 @@ index 9d1163a..3a3b0aa 100644
              }
              catch (error) {
                  return `Signed in, but ${errorMessage(error)}`;
-@@ -662,19 +710,27 @@ export function createMcpExtension(options = {}) {
+@@ -662,19 +815,35 @@ export function createMcpExtension(options = {}) {
              await connection.signOut();
              return removed;
          };
@@ -2622,9 +2939,13 @@ index 9d1163a..3a3b0aa 100644
              const previous = server.ready;
              const ready = (async () => {
                  await previous;
+-                await connection.reconnect();
 +                if (signal.aborted || server.connection !== connection || !isEnabled(server) || !servers.includes(server))
 +                    throw new Error(`MCP server "${server.entry.name}" is no longer active.`);
-                 await connection.reconnect();
++                if (server.release)
++                    await connection.getClient();
++                else
++                    await connection.reconnect();
              })();
 +            // Shutdown and disable must wait even while reconnect is closing a detached transport.
              server.ready = ready.catch(() => undefined);
@@ -2634,16 +2955,98 @@ index 9d1163a..3a3b0aa 100644
 +            return ready;
 +        };
 +        const reconnect = async (server) => {
-+            const connection = server.connection;
-+            if (!connection)
++            if (!isEnabled(server))
 +                return `MCP server "${server.entry.name}" is disabled.`;
              try {
 -                await ready;
-+                await startReconnect(server, connection);
++                if (server.connection) {
++                    await startReconnect(server, server.connection);
++                } else {
++                    await startConnection(server);
++                    if (server.connection?.state === "failed")
++                        return server.connection.error ?? "Connection failed.";
++                }
                  return undefined;
              }
              catch (error) {
-@@ -1033,7 +1089,22 @@ export function createMcpExtension(options = {}) {
+@@ -687,14 +856,11 @@ export function createMcpExtension(options = {}) {
+             if (failed)
+                 return failed;
+             if (!enabled) {
+-                const connection = server.connection;
+                 server.attempt = undefined;
+-                server.connection = undefined;
+-                if (connection) {
+-                    // A reconnect may already have detached its old client while awaiting transport
+-                    // shutdown. Closing the connection alone does not wait for that reconnect.
+-                    server.closing = Promise.all([connection.close(), server.ready]).then(() => undefined);
+-                }
++                const connection = releaseConnection(server);
++                // A reconnect can still be closing a detached transport.
++                server.closing = Promise.all([connection, server.ready]).then(() => undefined);
++                server.ready = undefined;
+                 const closing = server.closing;
+                 hideTools(server.entry.name);
+                 emitChange();
+@@ -707,7 +873,13 @@ export function createMcpExtension(options = {}) {
+                 }
+                 return undefined;
+             }
+-            await startConnection(server, server.closing);
++            if (onDemand(server)) {
++                prepareDormant(server);
++                syncResourceTools();
++                emitChange();
++            } else {
++                await startConnection(server, server.closing);
++            }
+             return undefined;
+         };
+         const setExposure = (server, exposure) => {
+@@ -716,6 +888,10 @@ export function createMcpExtension(options = {}) {
+                 return failed;
+             if (server.connection?.state === "connected")
+                 registerTools(server.connection);
++            else if (server.catalog)
++                registerTools({ ...server.catalog, entry: server.entry });
++            if (onDemand(server) && !server.ready)
++                prepareDormant(server);
+             syncResourceTools();
+             // Tools no longer exposed directly leave the declared set; direct tools are activated on registration.
+             const indirect = new Set(pi
+@@ -784,8 +960,8 @@ export function createMcpExtension(options = {}) {
+                 if (state === "connected" && connection) {
+                     items.push({ value: "tools", label: "Tools", description: `${connection.tools.length} offered` });
+                 }
+-                if (state === "failed" || state === "disconnected" || state === "connected" || state === "needs-auth") {
+-                    items.push({ value: "reconnect", label: "Reconnect" });
++                if (state !== "connecting") {
++                    items.push({ value: "reconnect", label: state ? "Reconnect" : "Connect" });
+                 }
+                 if (state === "connected" && connection?.oauthUrl) {
+                     items.push({ value: "signout", label: "Sign out", description: "deletes the stored credentials" });
+@@ -955,13 +1131,14 @@ export function createMcpExtension(options = {}) {
+                 if (connection?.state === "needs-auth")
+                     return `${name}: needs sign-in, run /mcp login ${name} (${exposure})`;
+                 const tools = connection?.state === "connected" ? `, ${connection.tools.length} tools` : "";
+-                const state = !isEnabled(server)
+-                    ? "disabled"
+-                    : connection?.state === "disconnected"
++                const state = connection?.state === "disconnected" && isEnabled(server)
+                         ? "disconnected, reconnects on next call"
+-                        : (connection?.state ?? "starting");
+-                const error = connection?.error && connection.state !== "connected"
+-                    ? `\n    ${connection.error.split("\n").join("\n    ")}`
++                        : connection?.state === "connected" && isEnabled(server)
++                            ? "connected"
++                            : describeState(server, false);
++                const failure = server.runtimeError ?? (connection?.state !== "connected" ? connection?.error : undefined);
++                const error = failure
++                    ? `\n    ${failure.split("\n").join("\n    ")}`
+                     : "";
+                 return `${name}: ${state}${tools} (${exposure})${error}`;
+             });
+@@ -1033,13 +1210,29 @@ export function createMcpExtension(options = {}) {
              ctx.ui.notify(`Signed in to MCP server "${name}" (${server.connection?.tools.length ?? 0} tools).`, "info");
          };
          pi.on("session_start", (_event, ctx) => {
@@ -2667,23 +3070,189 @@ index 9d1163a..3a3b0aa 100644
              configErrors = loaded.errors;
              projectConfig = loaded.projectConfig;
              autoEnableCodemode = loaded.autoEnableCodemode ?? true;
-@@ -1047,6 +1118,7 @@ export function createMcpExtension(options = {}) {
+             warnedUnreachable = false;
+             waitedForStartup = false;
+             sessionCwd = ctx.cwd;
++            projectTrusted = options.connectionHost ? ctx.isProjectTrusted() : false;
+             modelRegistry = ctx.modelRegistry;
+             session = new AbortController();
+             const { signal } = session;
+@@ -1047,11 +1240,15 @@ export function createMcpExtension(options = {}) {
              const registered = registeredServers();
              overridden = registered.overridden;
              servers = [...loaded.servers.map((entry) => ({ entry })), ...registered.servers];
+-            emitChange();
 +            phase = "running";
-             emitChange();
              // Codemode or tool_search is activated from the config: the first prompt does not wait for
              // servers whose tools are not declared to the model, and scripts or searches wait for them.
-@@ -1191,6 +1263,8 @@ export function createMcpExtension(options = {}) {
+             ensureDiscoveryActive(ctx);
+-            const enabled = servers.filter(isEnabled);
++            for (const server of servers.filter((candidate) => isEnabled(candidate) && onDemand(candidate)))
++                prepareDormant(server);
++            syncResourceTools();
++            emitChange();
++            const enabled = servers.filter((server) => isEnabled(server) && !onDemand(server));
+             if (enabled.length === 0) {
+                 reportProblems(ctx);
+                 return;
+@@ -1079,7 +1276,12 @@ export function createMcpExtension(options = {}) {
+             if (waitedForStartup)
+                 return;
+             waitedForStartup = true;
+-            const ready = servers.flatMap((server) => isEnabled(server) && hasDirectTools(server.entry) && server.ready ? [server.ready] : []);
++            const direct = servers.filter((server) => isEnabled(server) && hasDirectTools(server.entry));
++            for (const server of direct.filter(onDemand)) {
++                if (!server.catalog)
++                    requestConnection(server);
++            }
++            const ready = direct.flatMap((server) => server.ready ? [server.ready] : []);
+             if (ready.length === 0)
+                 return;
+             let timer;
+@@ -1101,6 +1303,7 @@ export function createMcpExtension(options = {}) {
+         // waiting for a sign-in): taken before waiting, as that section saw them. A codemode tool that
+         // writes no such section leaves every server here.
+         pi.on("before_agent_start", async (event, ctx) => {
++            refreshDormantCatalogs();
+             const listed = new Set(event.systemPromptOptions.sections[CODEMODE_TOOL_NAME] !== undefined
+                 ? [
+                     ...pi
+@@ -1120,33 +1323,60 @@ export function createMcpExtension(options = {}) {
+             else
+                 delete sections[MCP_SERVERS_SECTION];
+         });
+-        // A tool that reaches other tools (`reachesTools`) waits for the servers it may reach, so their
+-        // tools are registered before it runs: tool_search for every server. Codemode reaches none ahead:
+-        // a script's calls wait for connecting servers through pending namespaces. The resource tools reach
+-        // every server, so they wait for all of them. MCP tool calls, also those of scripts, wait only for
+-        // their own server, including a reconnect still closing its old transport.
++        // For on-demand services, starting or waiting requires a selected target or an explicit
++        // resource enumeration. Code Mode requests individual namespaces as their tools are used.
+         pi.on("tool_call", async (event, ctx) => {
++            if (event.toolName === TOOL_SEARCH_TOOL_NAME || event.toolName === CODEMODE_TOOL_NAME)
++                refreshDormantCatalogs();
+             const tool = pi.getAllTools().find((candidate) => candidate.name === event.toolName);
+             if (!tool)
+                 return;
+             // Readiness can be pending while the display state is still connected: reconnect first
+             // closes the old transport, then opens a new one. Settled promises return immediately.
+-            const readyServers = servers.filter((server) => isEnabled(server) && server.ready);
+-            if (readyServers.length === 0)
+-                return;
++            const readyServers = servers.filter(isEnabled);
+             let waiting = [];
++            let discover;
+             const reach = tool.reachesTools?.(event.input);
+-            if (reach !== undefined) {
+-                waiting = readyServers.filter((server) => reachesServer(reach, server.entry.name));
++            if (tool.name === TOOL_SEARCH_TOOL_NAME && reach === "all") {
++                const { query, limit } = event.input;
++                if (toolSearchInputError(query, limit))
++                    return; // Let tool_search report its parameter error without preparing a connection.
++                const words = new Set(query.toLowerCase().split(/[^a-z0-9_-]+/));
++                const explicit = servers.find(({ entry }) =>
++                    words.has(entry.name.toLowerCase()) || words.has(mcpNamespace(entry.name).toLowerCase()));
++                if (explicit) {
++                    if (isEnabled(explicit) && hasIndirectTools(explicit.entry)) {
++                        discover = explicit;
++                        if (!explicit.catalog)
++                            waiting = [explicit];
++                    }
++                } else {
++                    await waitForServers(readyServers.filter((server) => !onDemand(server)), ctx.signal);
++                    if (ctx.signal?.aborted)
++                        return;
++                    if (rankDeferredTools(pi, query, 1, { includeActive: true }).length === 0) {
++                        const cold = readyServers.filter((server) =>
++                            onDemand(server) && !server.ready && !server.catalog && hasIndirectTools(server.entry));
++                        const match = searchCatalog({ tools: cold.map(({ entry }) => ({
++                            name: entry.name, description: entry.config.description ?? "", inputSchema: {},
++                        })), namespaces: [] }, query, 1)[0];
++                        discover = cold.find((server) => server.entry.name === match?.name) ?? cold[0];
++                        if (discover)
++                            waiting.push(discover);
++                    }
++                }
+             }
+-            else if (RESOURCE_TOOL_NAMES.has(tool.name)) {
+-                waiting = readyServers;
++            else if (reach !== undefined) {
++                waiting = readyServers.filter((server) => reachesServer(reach, server.entry.name) && (!onDemand(server) || reach !== "all"));
+             }
+             else {
+                 const owner = toolOwners.get(event.toolName)?.split("\0", 1)[0];
+                 waiting = readyServers.filter((server) => server.entry.name === owner);
+             }
+-            await waitForServers(waiting, ctx.signal);
++            await prepareConnections(waiting, ctx.signal);
++            if (discover && !ctx.signal?.aborted &&
++                (discover.runtimeError || discover.connection?.state === "failed" || discover.connection?.state === "needs-auth"))
++                return { block: true, reason: `MCP server "${discover.entry.name}": ${describeState(discover)}` };
+         });
+         // Pick up sign-ins done outside the session, such as `pi mcp login` run by the agent.
+         pi.on("turn_start", async (_event, ctx) => {
+@@ -1171,14 +1401,17 @@ export function createMcpExtension(options = {}) {
+             servers.push(...added);
+             emitChange();
+             ensureDiscoveryActive(ctx);
+-            await Promise.all(removed.map((server) => server.connection?.close()));
+-            const connecting = added.filter(isEnabled);
++            await Promise.all(removed.map(releaseConnection));
++            for (const server of added.filter((candidate) => isEnabled(candidate) && onDemand(candidate)))
++                prepareDormant(server);
++            syncResourceTools();
++            const connecting = added.filter((server) => isEnabled(server) && !onDemand(server));
+             if (signal.aborted || connecting.length === 0)
+                 return;
+             try {
+                 await Promise.all(connecting.map((server) => startConnection(server)));
+                 if (signal.aborted) {
+-                    await Promise.all(connecting.map((server) => server.connection?.close()));
++                    await Promise.all(connecting.map(releaseConnection));
+                     return;
+                 }
+             }
+@@ -1191,11 +1424,13 @@ export function createMcpExtension(options = {}) {
              reportProblems(ctx, connecting);
          });
          pi.on("session_shutdown", async () => {
 +            phase = "closed";
 +            emitStatus();
              session.abort();
-             const closing = connections();
+-            const closing = connections();
++            const closing = servers.map(releaseConnection);
              servers = [];
+             emitChange();
+-            await Promise.all([...backgroundActions, ...closing.map((connection) => connection.close())]);
++            await Promise.all([...backgroundActions, ...closing]);
+         });
+         pi.registerCommand("mcp", {
+             description: "Manage MCP servers: sign in, reconnect, enable or disable, and change exposure",
+@@ -1211,7 +1446,7 @@ export function createMcpExtension(options = {}) {
+                 if (action !== "login" && action !== "logout" && action !== "reconnect")
+                     return null;
+                 const items = servers
+-                    .filter((candidate) => action === "reconnect" ? candidate.connection !== undefined : usesOAuth(candidate))
++                    .filter((candidate) => action === "reconnect" ? isEnabled(candidate) : usesOAuth(candidate))
+                     .filter((candidate) => candidate.entry.name.startsWith(server))
+                     .map((candidate) => ({
+                     value: `${action} ${candidate.entry.name}`,
+@@ -1255,7 +1490,7 @@ export function createMcpExtension(options = {}) {
+                     }
+                     case "reconnect": {
+                         const server = await pickServer(name, ctx, {
+-                            eligible: (candidate) => candidate.connection !== undefined,
++                            eligible: isEnabled,
+                             preferred: (candidate) => candidate.connection?.state === "failed" || candidate.connection?.state === "disconnected",
+                             none: "No enabled MCP server to reconnect.",
+                         });
+@@ -1281,4 +1516,4 @@ function defaultLoadConfig(ctx) {
+     return loadMcpConfig({ agentDir: getAgentDir(), cwd: ctx.cwd, projectTrusted: ctx.isProjectTrusted() });
+ }
+ export default createMcpExtension();
+-//# sourceMappingURL=index.js.map
+\ No newline at end of file
++//# sourceMappingURL=index.js.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
 index 2041fff..57bda18 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js
@@ -2734,8 +3303,92 @@ index 2041fff..57bda18 100644
              this.error = `Failed to refresh tools: ${errorMessage(error)}`;
          }
          this.changed();
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/tool-search/tool.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/tool-search/tool.js
+index de027dd..195c5c2 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/tool-search/tool.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/tool-search/tool.js
+@@ -20,16 +20,13 @@ export const toolSearchSchema = Type.Object({
+ function isSearchable(exposure) {
+     return exposure === "codemode" || exposure === "deferred";
+ }
+-/**
+- * Rank the searchable tools that are not active yet and activate the matches, so the next model
+- * call declares them. Activation is recorded in the transcript like any tool change.
+- */
+-function searchAndLoad(tools, query, limit) {
++/** Rank searchable tools that the model can declare. */
++export function rankDeferredTools(tools, query, limit, { includeActive = false } = {}) {
+     const active = tools.getActiveTools();
+     // A tool whose parameter names providers reject (an MCP tool moved off `direct`) would fail every request.
+     const candidates = tools
+         .getAllTools()
+-        .filter((tool) => isSearchable(tool.exposure) && !active.includes(tool.name) && isMcpInputSchemaDeclarable(tool.parameters));
++        .filter((tool) => isSearchable(tool.exposure) && (includeActive || !active.includes(tool.name)) && isMcpInputSchemaDeclarable(tool.parameters));
+     const catalog = {
+         tools: candidates.map((tool) => ({
+             name: tool.name,
+@@ -40,12 +37,20 @@ function searchAndLoad(tools, query, limit) {
+         namespaces: candidates.flatMap((tool) => (tool.namespace ? [tool.namespace] : [])),
+     };
+     const matches = searchCatalog(catalog, query, limit).map((tool) => tool.name);
++    return matches.map((name) => candidates.find((tool) => tool.name === name));
++}
++export function toolSearchInputError(query, limit) {
++    if (typeof query !== "string" || query.trim() === "")
++        return "query must not be empty";
++    const max = limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
++    if (!Number.isInteger(max) || max <= 0)
++        return "limit must be a positive integer";
++}
++function searchAndLoad(tools, query, limit) {
++    const matches = rankDeferredTools(tools, query, limit);
+     if (matches.length > 0)
+-        tools.setActiveTools([...active, ...matches]);
+-    return matches.map((name) => ({
+-        name,
+-        description: candidates.find((tool) => tool.name === name)?.description ?? "",
+-    }));
++        tools.setActiveTools([...tools.getActiveTools(), ...matches.map(({ name }) => name)]);
++    return matches.map(({ name, description }) => ({ name, description: description ?? "" }));
+ }
+ /**
+  * The `tool_search` description. It does not list the searchable tools or their namespaces, so it
+@@ -64,19 +69,23 @@ export function createToolSearchToolDefinition(options = {}) {
+         // A query can match any tool that is not declared yet.
+         reachesTools: () => "all",
+         async execute(_toolCallId, { query, limit }) {
+-            if (query.trim() === "")
+-                throw new Error("query must not be empty");
+-            const max = limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
+-            if (!Number.isInteger(max) || max <= 0)
+-                throw new Error("limit must be a positive integer");
+-            const tools = options.tools ? searchAndLoad(options.tools, query, max) : [];
++            const error = toolSearchInputError(query, limit);
++            if (error)
++                throw new Error(error);
++            const tools = options.tools ? searchAndLoad(options.tools, query, limit ?? DEFAULT_TOOL_SEARCH_LIMIT) : [];
++            const alreadyAvailable = tools.length === 0 && options.tools &&
++                rankDeferredTools(options.tools, query, 1, { includeActive: true }).length > 0;
+             const text = tools.length === 0
+-                ? "No matching tools found."
++                ? (alreadyAvailable ? "Matching tools are already available." : "No matching tools found.")
+                 : `Loaded ${tools.length} tool${tools.length === 1 ? "" : "s"}. They are available from your next call:\n${tools
+                     .map((tool) => `- ${tool.name}: ${tool.description.trim().split(/\r?\n/)[0]}`)
+                     .join("\n")}`;
+-            return { content: [{ type: "text", text }], details: { loaded: tools.map((tool) => tool.name) } };
++            const dormant = options.tools?.getPendingNamespaces?.().filter((entry) => entry.start) ?? [];
++            const hint = dormant.length > 0
++                ? `\nSearch by server name to check other MCP namespaces: ${dormant.slice(0, 8).map(({ namespace }) => namespace.name).join(", ")}.`
++                : "";
++            return { content: [{ type: "text", text: text + hint }], details: { loaded: tools.map((tool) => tool.name) } };
+         },
+     };
+ }
+-//# sourceMappingURL=tool.js.map
+\ No newline at end of file
++//# sourceMappingURL=tool.js.map
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
-index d597472..764849d 100644
+index d597472..f8089b0 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 @@ -1,14 +1,14 @@
@@ -2761,7 +3414,7 @@ index d597472..764849d 100644
  export type { CodemodeStoreEntryData, CodemodeToolDetails } from "./extensions/codemode/tool.ts";
  export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } from "./extensions/mcp/config.ts";
 -export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
-+export { createMcpExtension, type McpExtensionOptions, type McpRuntimeSnapshot, type McpTransportFactory } from "./extensions/mcp/index.ts";
++export { createMcpExtension, type McpConnectionHost, type McpConnectionCatalog, type McpConnectionLease, type McpConnectionObserver, type McpExtensionOptions, type McpRuntimeSnapshot, type McpTransportFactory } from "./extensions/mcp/index.ts";
  export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
  export { type MainOptions, main } from "./main.ts";
  export { InteractiveMode, type InteractiveModeOptions, type JsonAgentSessionEvent, type ModelInfo, type PrintModeOptions, RpcClient, type RpcClientOptions, type RpcCommand, type RpcEventListener, type RpcExtensionUIRequest, type RpcExtensionUIResponse, type RpcResponse, type RpcSessionState, runPrintMode, runRpcMode, } from "./modes/index.ts";
@@ -2792,3 +3445,68 @@ index 592c645..5b1400e 100644
  export { createToolSearchExtension } from "./extensions/tool-search/index.js";
  // Main entry point
  export { main } from "./main.js";
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js
+index 07ef90a..5aa0cb6 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js
+@@ -86,7 +86,7 @@ export function createMcpToolDefinition(options) {
+         ...(annotations ? { annotations } : {}),
+         ...createMcpToolRenderers(label),
+         async execute(_toolCallId, params, signal, onUpdate) {
+-            const client = await options.getClient();
++            const client = await options.getClient(signal);
+             const result = await client.callTool(tool.name, (params ?? {}), {
+                 signal,
+                 timeoutMs: options.timeoutMs,
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.d.ts
+index 78ca0e8..532e01c 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.d.ts
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.d.ts
+@@ -49,7 +49,7 @@ export declare function createMcpToolDefinition(options: {
+     exposure: ToolExposure;
+     namespace: ToolNamespace;
+     timeoutMs: number;
+-    getClient: () => Promise<McpToolCaller>;
++    getClient: (signal?: AbortSignal) => Promise<McpToolCaller>;
+     /** Whether `read_mcp_resource` can read the server's resources. */
+     readableResources?: () => boolean;
+ }): ToolDefinition<TSchema, McpToolDetails>;
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.js b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.js
+index e0cdb04..1257b17 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.js
+@@ -166,6 +166,7 @@ export function createMcpResourceToolDefinitions(options) {
+         const cursor = stringArgument(params, "cursor");
+         const visible = (item) => !isMcpAppResource(item);
+         if (serverName) {
++            await options.prepare?.(serverName, signal);
+             const server = findServer(serverName);
+             const result = await page(server, cursor, { signal, timeoutMs: server.timeoutMs });
+             return {
+@@ -176,6 +177,7 @@ export function createMcpResourceToolDefinitions(options) {
+         }
+         if (cursor)
+             throw new Error("cursor can only be used when a server is specified");
++        await options.prepare?.(undefined, signal);
+         const servers = [...options.servers()].sort((a, b) => a.name.localeCompare(b.name));
+         const results = await Promise.allSettled(servers.map((server) => all(server, { signal, timeoutMs: server.timeoutMs })));
+         const items = [];
+@@ -236,6 +238,7 @@ export function createMcpResourceToolDefinitions(options) {
+                 throw new Error("server must be provided");
+             if (!uri)
+                 throw new Error("uri must be provided");
++            await options.prepare?.(serverName, signal);
+             const server = findServer(serverName);
+             const result = await server.readResource(uri, { signal, timeoutMs: server.timeoutMs });
+             // Several contents (for example a directory) are labeled with their URIs.
+diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.d.ts
+index d754baa..ff9d3c9 100644
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.d.ts
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/resources.d.ts
+@@ -32,5 +32,6 @@ export interface McpResourceServer {
+ export declare function createMcpResourceToolDefinitions(options: {
+     exposure: McpExposure;
+     servers: () => readonly McpResourceServer[];
++    prepare?: (server: string | undefined, signal?: AbortSignal) => Promise<void>;
+ }): ToolDefinition<TSchema, McpToolDetails>[];
+ //# sourceMappingURL=resources.d.ts.map
