@@ -1137,6 +1137,14 @@ export const APP_CHANNELS = {
 		void,
 		import("./task-notifications").NotificationSendResult
 	>(),
+	dictate: ch(
+		"composer:dictate",
+		"desktop",
+	)<import("./dictation").DictationRequest, import("./dictation").DictationReply>("domain"),
+	readSpeech: ch(
+		"message:read-speech",
+		"desktop",
+	)<import("./reading").ReadingRequest, import("./reading").ReadingReply>("domain"),
 	showComposerEditMenu: ch(
 		"composer:editMenu",
 		"desktop",

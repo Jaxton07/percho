@@ -11,6 +11,23 @@ const strokeProps = {
 	strokeWidth: 2,
 } as const;
 
+export function MicrophoneIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<rect x="9" y="2" width="6" height="12" rx="3" />
+			<path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4" />
+		</svg>
+	);
+}
+
 export function AudioWaveIcon({ size = 15, className }: IconProps) {
 	return (
 		<svg

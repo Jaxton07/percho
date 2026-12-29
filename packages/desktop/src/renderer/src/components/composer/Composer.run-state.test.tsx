@@ -26,11 +26,13 @@ import { useTranscriptStore } from "../../stores/transcript";
 import { GoalPanel } from "../chat/GoalPanel";
 import { DockSlot } from "../session/DockSlot";
 import { Composer } from "./Composer";
-import { $replaceComposerDocument } from "./editor-document";
+import { $replaceComposerDocument, $selectComposerRange } from "./editor-document";
 import { getComposerEditor, releaseComposerEditor } from "./editor-host";
 
 const fixture = vi.hoisted(() => ({
 	model: undefined as { audioInput: boolean } | undefined,
+	dictate: vi.fn(),
+	openMicrophone: vi.fn(),
 	prompt: vi.fn(),
 	createSession: vi.fn(),
 	getSessionBaseline: vi.fn(),
@@ -50,8 +52,10 @@ vi.mock("../../i18n", async (original) => ({
 		return (key: string) => key;
 	},
 }));
+vi.mock("./dictation/microphone", () => ({ openMicrophone: fixture.openMicrophone }));
 vi.mock("../../api", () => ({
 	getPi: () => ({
+		dictate: fixture.dictate,
 		getPathForFile: (file: File) => `/project/${file.name}`,
 		showComposerEditMenu: async () => {},
 		cancelComposerEditMenu: async () => {},
@@ -905,7 +909,7 @@ function selectAstra() {
 	});
 }
 
-it.each(["drop", "paste"])("Astra %s 音频仅添加路径，手动发送且没有录音按钮", async (action) => {
+it.each(["drop", "paste"])("Astra %s 音频仅添加路径，手动发送且没有原声录制按钮", async (action) => {
 	await act(() => selectAstra());
 	fixture.prompt.mockReset().mockResolvedValue(undefined);
 	await act(() => root.render(<Composer />));
@@ -934,4 +938,116 @@ it.each(["drop", "paste"])("Astra %s 音频仅添加路径，手动发送且没�
 		expect.objectContaining({ type: "file", path: "/project/note.wav" }),
 	);
 	expect(sent.audio).toBeUndefined();
+});
+
+const micButton = (action: string) =>
+	container.querySelector<HTMLButtonElement>(`[aria-label="dictation.${action}"]`);
+async function setupVoice() {
+	fixture.prompt.mockReset();
+	fixture.dictate.mockReset().mockImplementation(async ({ action }) => {
+		if (action === "start") return { state: "ready" };
+		if (action === "cancel") return { state: "cancelled" };
+		return { state: "text", text: action === "audio" ? "正在转写" : "检查 tests" };
+	});
+	const close = vi.fn();
+	const flush = vi.fn(async () => {});
+	fixture.openMicrophone.mockReset().mockImplementation(async (signal: AbortSignal) => {
+		signal.addEventListener("abort", close);
+		return { close, flush };
+	});
+	await act(async () => root.render(<Composer />));
+	await editText("fixture", "请替换。");
+	await act(() =>
+		getComposerEditor("fixture", EMPTY_DRAFT.document).editor.update(
+			() => {
+				$selectComposerRange(1, 3);
+			},
+			{ discrete: true },
+		),
+	);
+	return { close, flush };
+}
+
+it("听写在独立预览中更新，Enter 在原选区插入一次，不发送原声或草稿", async () => {
+	const { flush } = await setupVoice();
+	await act(async () => micButton("start")?.click());
+	expect(sendButton()?.disabled).toBe(true);
+	await act(async () => fixture.openMicrophone.mock.calls[0]?.[1](new Float32Array([0.1])));
+	expect(container.querySelector("bdi")?.textContent).toBe("正在转写");
+	expect(editor()?.textContent).toBe("请替换。");
+	await act(async () => {
+		editor()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+	});
+	expect(flush).toHaveBeenCalledOnce();
+	expect(editor()?.textContent).toBe("请检查 tests。");
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(useDraftStore.getState().bySession.fixture?.audio?.length ?? 0).toBe(0);
+	expect(fixture.dictate.mock.calls.map(([r]) => r.action)).toEqual(["start", "audio", "finish"]);
+});
+
+it("Esc 停止麦克风且忽略排队中的识别结果", async () => {
+	const { close } = await setupVoice();
+	await act(async () => micButton("start")?.click());
+	const late = deferred<{ state: string; text: string }>();
+	fixture.dictate.mockReturnValueOnce(late.promise);
+	await act(async () => fixture.openMicrophone.mock.calls[0]?.[1](new Float32Array([0.1])));
+	await act(() => {
+		window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+	});
+	await act(async () => late.resolve({ state: "text", text: "迟来的结果" }));
+	expect(close).toHaveBeenCalledOnce();
+	expect(micButton("start")).not.toBeNull();
+	expect(editor()?.textContent).toBe("请替换。");
+	expect(fixture.dictate).toHaveBeenLastCalledWith(expect.objectContaining({ action: "cancel" }));
+});
+
+it("切换会话后丢弃旧会话的最终转写", async () => {
+	await setupVoice();
+	await act(async () => micButton("start")?.click());
+	const late = deferred<{ state: string; text: string }>();
+	fixture.dictate.mockReturnValueOnce(late.promise);
+	await act(async () => micButton("finish")?.click());
+	await act(async () => useSessionsStore.setState({ activeSessionId: "fixture-b" }));
+	await act(async () => late.resolve({ state: "text", text: "迟来的结果" }));
+	expect(editor()?.textContent).not.toContain("迟来的结果");
+	expect(
+		composerDocumentText(useDraftStore.getState().bySession.fixture?.document ?? EMPTY_DRAFT.document),
+	).toBe("请替换。");
+	expect(fixture.prompt).not.toHaveBeenCalled();
+});
+
+it("下载前后都必须重新点击才能打开麦克风，权限失败保留原草稿", async () => {
+	await setupVoice();
+	fixture.dictate.mockResolvedValueOnce({ state: "missing" }).mockResolvedValueOnce({ state: "installed" });
+	await act(async () => micButton("start")?.click());
+	expect(container.textContent).toContain("dictation.missing");
+	expect(fixture.dictate).toHaveBeenCalledOnce();
+	await act(async () =>
+		Array.from(container.querySelectorAll("button"))
+			.find((b) => b.textContent === "dictation.download")
+			?.click(),
+	);
+	expect(fixture.openMicrophone).not.toHaveBeenCalled();
+	fixture.openMicrophone.mockRejectedValueOnce(new Error("permission denied"));
+	await act(async () => micButton("start")?.click());
+	expect(fixture.dictate.mock.calls.map(([r]) => r.action)).toEqual(["start", "install", "start", "cancel"]);
+	expect(editor()?.textContent).toBe("请替换。");
+	expect(micButton("start")).not.toBeNull();
+});
+
+it("英文听写接在已有单词后时保留词间空格", async () => {
+	await setupVoice();
+	await editText("fixture", "Please");
+	await act(() =>
+		getComposerEditor("fixture", EMPTY_DRAFT.document).editor.update(
+			() => {
+				$getRoot().selectEnd();
+			},
+			{ discrete: true },
+		),
+	);
+	await act(async () => micButton("start")?.click());
+	fixture.dictate.mockResolvedValueOnce({ state: "text", text: "continue" });
+	await act(async () => micButton("finish")?.click());
+	expect(editor()?.textContent).toBe("Please continue");
 });

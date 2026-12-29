@@ -31,7 +31,12 @@ import { $createReferenceNode } from "./ReferenceNode";
 
 export interface ComposerEditorHandle {
 	focus: (position?: number | "end") => void;
-	replaceText: (start: number, end: number, text: string, options?: { keepFocus: boolean }) => void;
+	replaceText: (
+		start: number,
+		end: number,
+		text: string,
+		options?: { keepFocus: boolean; separateWords?: boolean },
+	) => void;
 	insertReference: (start: number, end: number, reference: Exclude<ComposerPart, { type: "text" }>) => void;
 	/** 当前选区（UTF-16 偏移）；粘贴时用它把引用插在光标处并替换选区 */
 	selectionRange: () => { start: number; end: number };
@@ -93,7 +98,13 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, Props>(function C
 					() => {
 						$selectComposerRange(start, end);
 						const selection = $getSelection();
-						if ($isRangeSelection(selection)) selection.insertText(text);
+						if (!$isRangeSelection(selection)) return;
+						if (options?.separateWords && start === end) {
+							const draft = $readComposerSelection().text;
+							const before = /[a-z0-9]$/i.test(draft.slice(0, start)) && /^[a-z0-9]/i.test(text);
+							const after = /[a-z0-9]$/i.test(text) && /^[a-z0-9]/i.test(draft.slice(end));
+							selection.insertText((before ? " " : "") + text + (after ? " " : ""));
+						} else selection.insertText(text);
 					},
 					// When a command hands focus to another editor, do not reclaim it during reconciliation.
 					{

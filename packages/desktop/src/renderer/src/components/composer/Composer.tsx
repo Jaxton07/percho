@@ -35,6 +35,8 @@ import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
 import "./composer-editor.css";
+import { DictationButton, DictationStatus } from "./dictation/Dictation";
+import { useDictation } from "./dictation/use-dictation";
 import { ImageTray } from "./ImageTray";
 import { ModelPicker } from "./ModelPicker";
 import { PendingQueue } from "./PendingQueue";
@@ -173,10 +175,15 @@ export function Composer({
 	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
 		send;
 	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
+	const voice = useDictation(
+		JSON.stringify([draftKey, attachmentGeneration, cwd]),
+		readOnly || sending,
+		editorRef,
+	);
 	const audioModel = useSessionsStore(selectAudioModel);
 	const audioSupported = environment.kind === "local" && !!audioModel && !readOnly;
 	const sendWhenReady = async () => {
-		if (readOnly) return;
+		if (readOnly || voice.busy) return;
 		await sendAfterDraftAttachments(
 			{ key: draftKey, generation: attachmentGeneration },
 			handleSend,
@@ -279,6 +286,11 @@ export function Composer({
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		if (voice.busy && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+			e.preventDefault();
+			void voice.finish();
+			return;
+		}
 		if (at.handleKeyDown(e)) return;
 		if (slash.handleKeyDown(e)) return;
 		// 胶囊撤销：Esc（任意文本态，菜单未消费时）；空文本 Backspace/Delete 先 @ 胶囊后 slash 胶囊
@@ -497,6 +509,7 @@ export function Composer({
 							/>
 						</div>
 					</div>
+					<DictationStatus voice={voice} />
 					<div className="flex items-center gap-2 px-3 pb-2">
 						<input
 							ref={fileInputRef}
@@ -530,6 +543,7 @@ export function Composer({
 						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
 							<ModelPicker />
 						</div>
+						{!readOnly && !sending && <DictationButton voice={voice} />}
 						{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
 							<button
 								type="button"
@@ -541,7 +555,7 @@ export function Composer({
 							</button>
 						) : (
 							<ComposerSendButton
-								disabled={readOnly || !hasContent || sending}
+								disabled={readOnly || !hasContent || sending || voice.busy}
 								onClick={() => void sendWhenReady()}
 								label={t("composer.send")}
 							/>

@@ -4,6 +4,7 @@ import { useSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { Select } from "../ui/Select";
 import { CacheWarmingSettings } from "./CacheWarmingSettings";
+import { ReadAloudSettings } from "./ReadAloudSettings";
 import { SettingsSwitchRow } from "./SettingsSwitchRow";
 import { TaskNotificationSettings } from "./TaskNotificationSettings";
 import { UsageStatsSettings } from "./UsageStatsSettings";
@@ -78,6 +79,7 @@ export function GeneralPanel() {
 					</div>
 				</div>
 			</div>
+			<ReadAloudSettings />
 			<SettingsSwitchRow
 				title={t("settings.channelWatch")}
 				hint={t("settings.channelWatchHint")}

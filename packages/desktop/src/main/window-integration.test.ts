@@ -465,3 +465,39 @@ it("an IPC confirmation without a live request cannot quit the application", asy
 	expect(fake.quit).not.toHaveBeenCalled();
 	expect(window.isDestroyed()).toBe(false);
 });
+
+it("restricts dictation to an authorized workbench main frame requesting audio alone", async () => {
+	const service = await import("./dictation/service");
+	const { installMediaPermissions } = await import("./window");
+	const { window, auxiliary } = await setup(true);
+	const canCapture = vi.spyOn(service, "canCaptureAudio").mockReturnValue(false);
+	const check = vi.fn(),
+		request = vi.fn();
+	installMediaPermissions({
+		setPermissionCheckHandler: check,
+		setPermissionRequestHandler: request,
+	} as unknown as Electron.Session);
+	const checkAudio = (mediaType: string, isMainFrame = true) =>
+		check.mock.calls[0]?.[0](window.webContents, "media", "", { mediaType, isMainFrame });
+	const ask = (
+		mediaTypes: string[],
+		isMainFrame = true,
+		owner = window.webContents,
+		permission = "media",
+	) => {
+		const respond = vi.fn();
+		request.mock.calls[0]?.[0](owner, permission, respond, { mediaTypes, isMainFrame });
+		return respond.mock.calls[0]?.[0];
+	};
+	expect(checkAudio("audio")).toBe(false);
+	expect(ask(["audio"])).toBe(false);
+	canCapture.mockImplementation((owner) => owner === window.webContents);
+	expect(ask(["audio"])).toBe(true);
+	expect(checkAudio("audio")).toBe(true);
+	expect(checkAudio("video")).toBe(false);
+	expect(ask(["audio", "video"])).toBe(false);
+	expect(ask(["audio"], false)).toBe(false);
+	expect(ask(["audio"], true, auxiliary?.webContents)).toBe(false);
+	expect(ask([], true, window.webContents, "display-capture")).toBe(false);
+	canCapture.mockRestore();
+});

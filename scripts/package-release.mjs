@@ -8,6 +8,7 @@ import channels from "../packages/desktop/build/app-channels.json" with { type: 
 import { createWindowsTimeline } from "./ci/windows-timeline.mjs";
 import { retireMacApplication } from "./macos-app-cleanup.mjs";
 import { PI_SDK_VERSION } from "./pi-sdk-version.mjs";
+import { prepareDesktopDictation, verifyDesktopDictation } from "./release/desktop-dictation.mjs";
 import { prepareDesktopEsbuild, verifyDesktopEsbuild } from "./release/desktop-esbuild.mjs";
 import { verifyManagedNodeDistribution } from "./release/managed-node.mjs";
 import { preparePackageCatalog, verifyPackagedCatalog } from "./release/package-catalog.mjs";
@@ -60,12 +61,19 @@ async function buildPackage(output, buildOutput, platform, architectures, releas
 	const compilerStaging = join(output, "compiler-staging");
 	try {
 		const compiler = await prepareDesktopEsbuild(compilerStaging, platform, architectures, npm, env);
+		const dictation = await prepareDesktopDictation(
+			join(compilerStaging, "speech"),
+			platform,
+			architectures,
+			npm,
+			env,
+		);
 		await writeFile(
 			configPath,
 			JSON.stringify({
 				extends: resolve(root, "packages/desktop", config),
 				directories: { output: buildOutput },
-				extraResources: [compiler],
+				extraResources: [compiler, dictation],
 				extraMetadata: {
 					version: release.version,
 					perchoBuildCommit: release.sourceCommit,
@@ -126,6 +134,8 @@ async function verifyPackage({ buildOutput, platform, architectures, release, ma
 			await verifyPackagedCatalog(app, platform);
 			assertion = `Packaged UI plugin compiler matches ${platform}-${arch}`;
 			await verifyDesktopEsbuild(app, platform, arch);
+			assertion = `Packaged dictation runtime matches ${platform}-${arch}`;
+			await verifyDesktopDictation(app, platform, arch);
 			assertion = undefined;
 			if (platform === "darwin") await run("codesign", ["--verify", "--deep", "--strict", app]);
 		}
