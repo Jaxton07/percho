@@ -16,6 +16,12 @@ async function handle({ id, method, params }) {
 	if (id === undefined) return;
 	journal({ method, arguments: params?.arguments });
 	const reply = (result) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+	if (method === "initialize" && configuration.statelessOnly) {
+		process.stdout.write(
+			`${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Use server/discover" } })}\n`,
+		);
+		return;
+	}
 	if (method === "initialize" || method === "server/discover") {
 		if (configuration.failHandshake) process.exit(1);
 		while (configuration.hold && !existsSync(join(directory, "release"))) await wait(15);

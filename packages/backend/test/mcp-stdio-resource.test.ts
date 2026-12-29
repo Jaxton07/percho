@@ -28,7 +28,7 @@ it.each([
 				const session = await open();
 				const model = offlineModel(session);
 				const response = await model.prompt("codemode", {
-					code: `text(await tools.${tool}({...(${input}),server:"archive"}));`,
+					code: `text(await tools.${tool}({...(${input}),server:" archive "}));`,
 				});
 				expect(response.text).toContain(result);
 				const { global } = await backend.getMcpConfig({ cwd });

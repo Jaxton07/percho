@@ -35,6 +35,7 @@ async function configure(
 		dropCall?: boolean;
 		schemaChanged?: boolean;
 		empty?: boolean;
+		statelessOnly?: boolean;
 	} = {},
 ) {
 	const directory = join(cwd, "control");
@@ -72,6 +73,24 @@ it("starts one process for two simultaneous calls within the same session", asyn
 			await writeFile(join(directory, "release"), "");
 			await pending.catch(() => undefined);
 		}
+	});
+}, 15_000);
+
+it("keeps independent processes when auto negotiates the stateless protocol", async () => {
+	await withMcpSession({ fixture: { ...config, protocol: "auto" } }, undefined, async ({ cwd, open }) => {
+		const directory = await configure(cwd, { statelessOnly: true });
+		const [a, b] = await Promise.all([open(), open()]);
+		const outcomes = await Promise.all([
+			offlineModel(a).prompt("codemode", call("first")),
+			offlineModel(b).prompt("codemode", call("second")),
+		]);
+		expect(outcomes[0].text).toContain("first");
+		expect(outcomes[1].text).toContain("second");
+		const events = await journal(directory);
+		expect(events.filter(({ method }) => method === "server/discover")).toHaveLength(2);
+		expect(new Set(events.filter(({ method }) => method === "tools/call").map(({ pid }) => pid)).size).toBe(
+			2,
+		);
 	});
 }, 15_000);
 
@@ -293,5 +312,29 @@ it("does not replay a tool call that reached a shared process before it disconne
 			"written before disconnect",
 			"later",
 		]);
+	});
+}, 15_000);
+
+it("reconnects a shared process while another session holds an idle lease", async () => {
+	await withMcpSession({ fixture: config }, undefined, async ({ cwd, open }) => {
+		const directory = await configure(cwd, { dropCall: true });
+		const [a, b] = await Promise.all([open(), open()]);
+		const first = offlineModel(a);
+		const second = offlineModel(b);
+		for (const model of [first, second]) {
+			const discovered = await model.prompt("codemode", { code: 'text(await api("fixture"));' });
+			expect(discovered.text).toContain("mcp__fixture__echo");
+		}
+		const lease = a.tryAcquireIdleLease();
+		if (!lease) throw new Error("Missing idle lease for the first session");
+		try {
+			expect((await second.prompt("codemode", call("disconnect"))).result?.isError).toBe(true);
+			await configure(cwd);
+			expect((await second.prompt("codemode", call("survived"))).text).toContain("survived");
+		} finally {
+			lease.release();
+		}
+		expect((await first.prompt("codemode", call("after lease"))).text).toContain("after lease");
+		expect((await journal(directory)).filter(({ method }) => method === "spawn")).toHaveLength(2);
 	});
 }, 15_000);

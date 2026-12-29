@@ -56,6 +56,15 @@ export class McpConnectionHost implements SdkConnectionHost {
 		let slot = this.live.get(key);
 		if (!slot) {
 			const observers = new Set<McpConnectionObserver>();
+			const notify = (event: keyof McpConnectionObserver, current: Connection) => {
+				for (const listener of observers) {
+					try {
+						listener[event](current);
+					} catch {
+						// A session's observer cannot interrupt the shared connection or other sessions.
+					}
+				}
+			};
 			const connection = create({
 				onTools: (current) => {
 					this.catalogs.delete(key);
@@ -68,11 +77,9 @@ export class McpConnectionHost implements SdkConnectionHost {
 					// Bound memory retained by closed sessions and configurations that no longer exist.
 					const oldest = this.catalogs.keys().next();
 					if (this.catalogs.size > 64 && !oldest.done) this.catalogs.delete(oldest.value);
-					for (const listener of observers) listener.onTools(current);
+					notify("onTools", current);
 				},
-				onChange: (current) => {
-					for (const listener of observers) listener.onChange(current);
-				},
+				onChange: (current) => notify("onChange", current),
 			});
 			slot = { connection, observers };
 			this.live.set(key, slot);
