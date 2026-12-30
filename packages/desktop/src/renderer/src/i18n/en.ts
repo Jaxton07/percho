@@ -1656,6 +1656,9 @@ export const en: Messages = {
 			pickUpstreamModel: "Pick from upstream model list",
 			pickUpstreamModelEmpty: "No matching upstream models",
 			removeModelRow: "Remove row",
+			moveModelRowUp: "Move up",
+			moveModelRowDown: "Move down",
+			sortModelRows: "Sort by model ID",
 			modelsSection: "Models",
 			customModelsHint: "One model per row. Paste model IDs separated by commas or newlines.",
 			customModelsHintAll:

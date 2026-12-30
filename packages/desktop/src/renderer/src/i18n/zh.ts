@@ -1601,6 +1601,9 @@ export const zh = {
 			pickUpstreamModel: "从上游模型列表选择",
 			pickUpstreamModelEmpty: "没有匹配的上游模型",
 			removeModelRow: "删除此行",
+			moveModelRowUp: "上移",
+			moveModelRowDown: "下移",
+			sortModelRows: "按模型 ID 排序",
 			modelsSection: "模型",
 			customModelsHint: "每行一个模型，支持粘贴逗号或换行分隔的模型 ID。",
 			customModelsHintAll:
