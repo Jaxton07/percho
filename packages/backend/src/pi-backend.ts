@@ -2930,7 +2930,7 @@ export class PiBackend {
 			endBind();
 			candidateDialogs = dialogs;
 			this.assertRunning();
-			const unsubscribe = session.subscribe((event) => {
+			const unsubscribeEvents = session.subscribe((event) => {
 				goals?.observe(event);
 				autoNameSession(
 					session,
@@ -2955,6 +2955,16 @@ export class PiBackend {
 				this.emitEvent(session.sessionId, event, { traceOwner: session });
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
+			const manager = session.sessionManager;
+			const unsubscribeSettings = manager.observeModelSettingsAppend((file) => {
+				const entry = this.registry.get(session.sessionId);
+				if (entry?.session === session)
+					return this.sourceSnapshots.prepareModelSettingsAppend(entry, manager, file);
+			});
+			const unsubscribe = () => {
+				unsubscribeSettings();
+				unsubscribeEvents();
+			};
 			this.constructionGates.delete(gate);
 			try {
 				if (this.registry.has(session.sessionId))
