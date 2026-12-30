@@ -159,6 +159,75 @@ describe("SettingsService provider mutations", () => {
 		expect(refresh).toHaveBeenCalledWith({ allowNetwork: false });
 	});
 
+	it.each(["addCustomProvider", "updateCustomProvider"] as const)(
+		"%s preserves handwritten model metadata from the last matching definition",
+		async (save) => {
+			const { settings } = await seedProxy();
+			const config = JSON.parse(files.get("/agent/models.json") ?? "{}");
+			const compat = { forceAdaptiveThinking: true };
+			const cost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
+			config.providers.proxy.api = "anthropic-messages";
+			config.providers.proxy.models = [
+				null,
+				{ id: "gpt-5", compat: { forceAdaptiveThinking: false } },
+				{
+					id: "gpt-5",
+					name: "Handwritten name",
+					compat,
+					cost,
+					reasoning: true,
+					thinkingLevelMap: { high: "high" },
+					contextWindow: 128_000,
+					maxTokens: 16_384,
+					input: ["text", "image"],
+				},
+				{ id: "gpt-5-mini", compat },
+			];
+			files.set("/agent/models.json", JSON.stringify(config));
+
+			await settings[save]({
+				id: "proxy",
+				baseUrl: "https://proxy.example/v1",
+				api: "anthropic-messages",
+				models: [{ id: "gpt-5" }, { id: "gpt-5-mini-renamed" }],
+			});
+
+			expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy.models).toEqual([
+				{ id: "gpt-5", name: "Handwritten name", compat, cost },
+				{ id: "gpt-5-mini-renamed" },
+			]);
+		},
+	);
+
+	it("applies endpoint and credential changes without carrying over model routing and headers", async () => {
+		const { settings } = await seedProxy();
+		const config = JSON.parse(files.get("/agent/models.json") ?? "{}");
+		Object.assign(config.providers.proxy.models[0], {
+			api: "openai-completions",
+			baseUrl: "https://model-proxy.example/v1",
+			headers: { "x-relay-tenant": "old" },
+			compat: { forceAdaptiveThinking: true },
+		});
+		files.set("/agent/models.json", JSON.stringify(config));
+
+		await settings.updateCustomProvider({
+			id: "proxy",
+			baseUrl: "https://new-proxy.example",
+			api: "anthropic-messages",
+			apiKey: "new-test-key",
+			models: [{ id: "gpt-5", name: "New name" }],
+		});
+
+		expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy).toMatchObject({
+			api: "anthropic-messages",
+			baseUrl: "https://new-proxy.example",
+		});
+		expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy.models).toEqual([
+			{ id: "gpt-5", name: "New name", compat: { forceAdaptiveThinking: true } },
+		]);
+		expect(JSON.parse(files.get("/agent/auth.json") ?? "{}").proxy.key).toBe("new-test-key");
+	});
+
 	it("clears the display name when emptied on update", async () => {
 		const { settings } = await seedProxy();
 		await settings.updateCustomProvider({
