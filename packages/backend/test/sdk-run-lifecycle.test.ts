@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	getCurrentSystemMessage,
+	type Model,
+} from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import {
 	type AgentSession,
@@ -10,6 +15,7 @@ import {
 	createCodemodeExtension,
 	createMcpExtension,
 	DefaultResourceLoader,
+	getAgentDir,
 	type InlineExtension,
 	type ModelRuntime,
 	SessionManager,
@@ -23,6 +29,7 @@ import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitiz
 import { makePermissionGateExtension } from "../src/permissions/extension";
 import { PiBackend } from "../src/pi-backend";
 import { builtinExtensions } from "../src/project/builtin-extensions";
+import { projectFoldersContext } from "../src/project/folders-context";
 import { skillResourceId } from "../src/project/skill-identity";
 import { RuntimeWriter, readRuntimeFrames } from "../src/runtime/frames";
 import {
@@ -77,6 +84,10 @@ async function fixture(
 	mkdirSync(cwd, { recursive: true });
 	mkdirSync(agentDir);
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	expect(getAgentDir()).toBe(agentDir);
+	const sessionManager = providedManager ?? SessionManager.create(cwd);
+	if (!providedManager)
+		expect(relative(agentDir, sessionManager.getSessionDir()).split(sep)[0]).toBe("sessions");
 	mkdirSync(join(cwd, "fixture-skills"), { recursive: true });
 	const composer = createComposerInputBridge();
 	const settingsManager = SettingsManager.inMemory({
@@ -108,7 +119,7 @@ async function fixture(
 		settingsManager,
 		resourceLoader,
 		noTools,
-		sessionManager: providedManager ?? SessionManager.create(cwd),
+		sessionManager,
 		modelRuntime: {
 			getModel: () => model,
 			hasConfiguredAuth: () => true,
@@ -270,6 +281,54 @@ const historyChartOption = (name: string) => ({
 });
 
 describe("SDK real offline run lifecycle", () => {
+	it("uses current project folders in the effective prompt, including after reopening and clearing", async () => {
+		const first = "/fixture/shared docs";
+		let folders = [first];
+		const extension = projectFoldersContext(async () => folders);
+		const f = await fixture(({ cwd }) => {
+			writeFileSync(join(cwd, "AGENTS.md"), "Primary project instructions");
+			return [extension];
+		});
+		const sections = (request: unknown) =>
+			getCurrentSystemMessage(request as Parameters<typeof getCurrentSystemMessage>[0])?.sections;
+		await f.session.prompt("one");
+		expect(sections(f.requests[0])?.project_extra_folders).toContain(first);
+		expect(sections(f.requests[0])?.cwd).toContain(f.cwd);
+		expect(sections(f.requests[0])?.project_context).toContain("Primary project instructions");
+		folders = ["/fixture/replacement"];
+		await f.session.prompt("two");
+		expect(sections(f.requests[1])?.project_extra_folders).toContain("/fixture/replacement");
+		expect(sections(f.requests[1])?.project_extra_folders).not.toContain(first);
+
+		const file = f.session.sessionFile;
+		if (!file) throw new Error("Expected a persisted session");
+		expect(relative(f.agentDir, file).split(sep)[0]).toBe("sessions");
+		const resumed = await fixture(extension, "all", SessionManager.open(file));
+		folders = ["/fixture/<new>\nline"];
+		await resumed.session.prompt("three");
+		expect(sections(resumed.requests[0])?.project_extra_folders).toContain(
+			"/fixture/\\u003cnew\\u003e\\nline",
+		);
+		expect(sections(resumed.requests[0])?.project_extra_folders).not.toContain("/fixture/replacement");
+		folders = [];
+		await resumed.session.prompt("four");
+		expect(sections(resumed.requests[1])?.project_extra_folders).toBeUndefined();
+		expect(sections(resumed.requests[1])?.project_context).toContain("Primary project instructions");
+	});
+
+	it("omits project folders for a failed read and retries when the next run starts", async () => {
+		const read = vi.fn().mockRejectedValueOnce(new Error("Folder config is unavailable"));
+		read.mockResolvedValue(["/fixture/recovered"]);
+		const f = await fixture(projectFoldersContext(read));
+		const section = (request: unknown) =>
+			getCurrentSystemMessage(request as Parameters<typeof getCurrentSystemMessage>[0])?.sections
+				?.project_extra_folders;
+		await f.session.prompt("one");
+		expect(section(f.requests[0])).toBeUndefined();
+		await f.session.prompt("two");
+		expect(section(f.requests[1])).toContain("/fixture/recovered");
+	});
+
 	it("真实权限门控默认放行图表，显式 deny 阻止实际执行", async () => {
 		let confirmations = 0;
 		const f = await fixture(

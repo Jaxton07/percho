@@ -15,6 +15,7 @@ import { initializeIdleSleepPrevention } from "./idle-sleep-prevention";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
 import { shutdownLoginCallbacks } from "./login-callback-desktop";
+import { loadSessionProjectFolders } from "./project-folders";
 import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
@@ -121,6 +122,7 @@ app.whenReady().then(async () => {
 			desktopIntegration: {
 				appendSystemPrompt: desktopPrompt(pluginsDir()),
 				additionalSkillPaths: [join(uiPluginsResourcesDir(), "skills")],
+				loadProjectFolders: loadSessionProjectFolders,
 			},
 		});
 		await backend.init();

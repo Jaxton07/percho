@@ -1,10 +1,10 @@
 import type { EnvironmentRef } from "@percho/shared";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { CoffeeIcon, EditIcon, FolderIcon, FolderOpenIcon, MoreIcon, PinIcon } from "../icons";
 import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator";
 import { ContextMenu } from "../ui/ContextMenu";
-import type { MenuAnchor } from "../ui/place-menu";
+import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
 import { projectMenuItems } from "./ProjectMenu";
 import type { SidebarSessionPaging } from "./SidebarSessionList";
 
@@ -33,6 +33,7 @@ export function ProjectRow({
 	onToggle,
 	onNewSession,
 	onTogglePin,
+	onEdit,
 	onRemove,
 }: {
 	label: string;
@@ -48,11 +49,13 @@ export function ProjectRow({
 	onNewSession: () => void;
 	/** 给了才渲染 «⋯»（项目行用于置顶/移除；日常没有项目管理菜单） */
 	onTogglePin?: () => void;
+	onEdit?: (trigger: HTMLButtonElement) => void;
 	/** 给了才在 «⋯» 里出「移除项目」（日常不可移除） */
 	onRemove?: () => void;
 }) {
 	const t = useT();
-	const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
+	const [menu, setMenu] = useState<{ anchor: MenuAnchor; keyboard: boolean } | null>(null);
+	const moreButton = useRef<HTMLButtonElement>(null);
 	const togglePin = onTogglePin;
 	const remove = onRemove;
 	const icon =
@@ -98,11 +101,18 @@ export function ProjectRow({
 				{togglePin && (
 					<button
 						type="button"
+						ref={moreButton}
 						aria-label={t("sidebar.more")}
+						aria-haspopup="menu"
+						aria-expanded={!!menu}
 						className="flex h-5 w-5 items-center justify-center rounded-md text-ink-dim hover:bg-hover hover:text-ink focus-visible:text-ink"
 						onClick={(e) => {
 							// 锚在**指针点**：菜单落在点击处右下方（placeMenu 会在贴右缘时自动左翻）
-							setAnchor({ left: e.clientX, top: e.clientY, width: 0, height: 0 });
+							const keyboard = e.detail === 0;
+							const anchor = keyboard
+								? anchorOfElement(e.currentTarget)
+								: { left: e.clientX, top: e.clientY, width: 0, height: 0 };
+							setMenu({ anchor, keyboard });
 						}}
 					>
 						<MoreIcon size={14} />
@@ -117,16 +127,22 @@ export function ProjectRow({
 					<EditIcon size={14} />
 				</button>
 			</div>
-			{anchor && togglePin && (
+			{menu && togglePin && (
 				<ContextMenu
-					anchor={anchor}
+					anchor={menu.anchor}
+					keyboard={menu.keyboard}
 					items={projectMenuItems(t, {
 						cwd: kind === "project" ? cwd : undefined,
 						pinned,
 						onTogglePin: togglePin,
+						onEdit:
+							onEdit &&
+							(() => {
+								if (moreButton.current) onEdit(moreButton.current);
+							}),
 						onRemove: remove,
 					})}
-					onClose={() => setAnchor(null)}
+					onClose={() => setMenu(null)}
 				/>
 			)}
 		</div>
