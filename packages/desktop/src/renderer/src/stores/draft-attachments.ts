@@ -22,7 +22,7 @@ function isCurrent({ key, generation }: DraftAttachmentOwner): boolean {
 
 export function prepareDraftImages(owner: DraftAttachmentOwner, files: FileList | File[] | null): void {
 	if (!files?.length || !isCurrent(owner)) return;
-	const { key, generation } = owner;
+	const { key } = owner;
 	const original = useDraftStore.getState().bySession[key] ?? EMPTY_DRAFT;
 	for (const file of Array.from(files)) {
 		if (!file.type.startsWith("image/")) continue;
@@ -44,16 +44,19 @@ export function prepareDraftImages(owner: DraftAttachmentOwner, files: FileList 
 				};
 			});
 		});
-		const tasks = preparing.get(key) ?? new Set();
-		preparing.set(key, tasks);
-		const task = { generation, done };
-		tasks.add(task);
-		const forget = () => {
-			tasks.delete(task);
-			if (!tasks.size) preparing.delete(key);
-		};
-		void done.then(forget, forget);
+		trackPreparation(owner, done);
 	}
+}
+function trackPreparation({ key, generation }: DraftAttachmentOwner, done: Promise<void>) {
+	const tasks = preparing.get(key) ?? new Set();
+	preparing.set(key, tasks);
+	const task = { generation, done };
+	tasks.add(task);
+	const forget = () => {
+		tasks.delete(task);
+		if (!tasks.size) preparing.delete(key);
+	};
+	void done.then(forget, forget);
 }
 
 export async function sendAfterDraftAttachments(

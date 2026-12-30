@@ -44,6 +44,19 @@ test("runtime build lock retains production MCP and channel locks with build-onl
 	assert.notEqual(selected.lock.packages["node_modules/ignore"].dev, true);
 });
 
+test("isolated runtime retains the backend audio parser and its production dependencies", () => {
+	const { manifest, lock: selected } = runtimeBuildLock(lock, "0.0.0-test");
+	const key = "node_modules/music-metadata";
+	assert.equal(manifest.dependencies["music-metadata"], lock.packages[key].version);
+	assert.equal(selected.packages[key].integrity, lock.packages[key].integrity);
+	assert.notEqual(selected.packages[key].dev, true);
+	for (const name of Object.keys(lock.packages[key].dependencies)) {
+		const entry =
+			selected.packages[`${key}/node_modules/${name}`] ?? selected.packages[`node_modules/${name}`];
+		assert.ok(entry && !entry.dev, name);
+	}
+});
+
 test("runtime lock rejects an unexpected transitive agent-core version", () => {
 	const source = structuredClone(lock);
 	source.packages["node_modules/@earendil-works/pi-agent-core"].version = "1.7.0";

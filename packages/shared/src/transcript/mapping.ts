@@ -112,7 +112,7 @@ export function messagesToUIMessages(
 			}
 			const text = m.text;
 			const sourceText = m.sourceText;
-			if (m.skill || text || m.images.length > 0) {
+			if (m.skill || text || m.document?.audio?.length || m.images.length > 0) {
 				ui.push({
 					kind: "user",
 					...(m.fromParentAgent ? { fromParentAgent: true } : {}),
@@ -141,6 +141,7 @@ export function messagesToUIMessages(
 				: {}),
 			...(tool.diff ? { diff: tool.diff } : {}),
 			...(tool.chart ? { chart: tool.chart } : {}),
+			...(tool.readAudio ? { readAudio: tool.readAudio } : {}),
 			...(tool.memoryTaskId ? { memoryTaskId: tool.memoryTaskId } : {}),
 			...(tool.askUser ? { askUser: tool.askUser } : {}),
 			...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),

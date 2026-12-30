@@ -145,6 +145,7 @@ export async function workflow(
 		return stream;
 	});
 	const backend = new PiBackend({
+		nativeAudio: true,
 		builtinSkillsDir,
 		agentDocsDir,
 		desktopIntegration,

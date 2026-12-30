@@ -2,6 +2,9 @@ import type { UIToolCall } from "@percho/shared";
 import { categoryOf, dotsFromItems, summarizeCategories } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 
+import { summaryLabel } from "../../../../chat-presentation/labels";
+import { chatTranslator } from "../../../../chat-presentation/messages";
+
 function tool(name: string, state: UIToolCall["state"] = "done", key = name): UIToolCall {
 	return { key, id: key, name, args: "{}", output: "", state };
 }
@@ -92,6 +95,28 @@ describe("summarizeCategories", () => {
 		]);
 		// 无 subagent 的组（subagentCount=0）不显示该段
 		expect(summarizeCategories([{ tools: [tool("read")] }], 0)).toHaveLength(1);
+	});
+
+	it("同路径重试只算一次，保留调用记录，区分不同目录的同名文件", () => {
+		const retry = {
+			...tool("read", "error", "first"),
+			args: JSON.stringify({ path: "a/test.mp3", limit: 3 }),
+		};
+		const audio = {
+			...tool("read"),
+			args: JSON.stringify({ path: "a/test.mp3" }),
+			readAudio: { name: "test.mp3", duration: 190.51, mimeType: "audio/mpeg", digest: "a".repeat(64) },
+		};
+		const text = { ...tool("read"), args: JSON.stringify({ path: "notes.txt" }) };
+		const items = [{ tools: [retry, text] }, { tools: [audio, text] }];
+		const labels = (language: "zh" | "en") =>
+			summarizeCategories(items).map((seg) => summaryLabel(chatTranslator(language), seg));
+		expect(labels("zh")).toEqual(["读取音频 test.mp3 · 3:10", "读取 1 个文件"]);
+		expect(labels("en")).toEqual(["Read audio test.mp3 · 3:10", "Read 1 file"]);
+		expect(dotsFromItems(items).map((d) => d.state)).toEqual(["error", "done", "done", "done"]);
+		items.push({ tools: [{ ...audio, args: JSON.stringify({ path: "b/test.mp3" }) }] });
+		expect(labels("zh")).toEqual(["读取 2 个音频文件", "读取 1 个文件"]);
+		expect(labels("en")).toEqual(["Read 2 audio files", "Read 1 file"]);
 	});
 
 	it("show_image 不入完成摘要，保留明细与圆点（含失败调用）", () => {

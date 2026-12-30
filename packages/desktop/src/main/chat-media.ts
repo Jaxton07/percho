@@ -120,7 +120,8 @@ export function mediaHandlers(backend: PiBackend) {
 					(choose ||
 						typeof asset !== "string" ||
 						!/^[a-f0-9]{64}$/.test(asset) ||
-						!mediaType(target)?.startsWith("image/"))
+						(!mediaType(target)?.startsWith("image/") &&
+							(remote || (!mediaType(target)?.startsWith("audio/") && mediaType(target) !== "video/webm"))))
 				)
 					throw Error("Denied");
 				if (choose) {

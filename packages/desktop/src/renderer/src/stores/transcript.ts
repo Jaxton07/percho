@@ -45,6 +45,8 @@ export interface SessionEntry extends SessionTranscriptState {
 	historyLoadError?: string;
 	/** 本地历史页请求状态，不属于服务端活动态。 */
 	historyFetch?: { generation: string; cursor: string; loading: boolean; error?: string };
+	/** 已在当前基线之前安装的页数，供分页恢复限制读取深度。 */
+	olderHistoryPages?: number;
 	pendingPermissions: PermissionRequest[];
 	/** 扩展对话框待应答队列（InteractionDock 渲染队首；D6 仲裁时权限优先于对话框） */
 	pendingDialogs: ExtensionDialogRequest[];
@@ -145,6 +147,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 					...state.bySession,
 					[sessionId]: {
 						...next,
+						olderHistoryPages: next.history === prev.history ? current?.olderHistoryPages : undefined,
 						goalRun: next.agentActive && goalRun,
 						sendReservation:
 							next.agentActive && event.type !== "agent_start" ? current?.sendReservation : undefined,

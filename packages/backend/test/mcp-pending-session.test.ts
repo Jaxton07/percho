@@ -77,7 +77,7 @@ it("runs unrelated code and global search while a targeted call is waiting for i
 				return pending;
 			};
 			try {
-				await vi.waitFor(() => expect(wire.started).toHaveBeenCalledTimes(1));
+				expect(wire.started).not.toHaveBeenCalled();
 				// The literal unreachable branch used to make reachesTools wait before executing the script.
 				const unrelated = await runBeforeConnection(
 					`if (false) await tools.mcp__slow__echo({}); text("unrelated finished");`,
@@ -89,8 +89,10 @@ it("runs unrelated code and global search while a targeted call is waiting for i
 				expect(search.text).toContain("tools.read(");
 				expect(search.text).toMatch(/connecting[^\n]*mcp__slow|mcp__slow[^\n]*connecting/i);
 				expect(search.text).not.toContain("mcp__slow__echo");
+				expect(wire.started).not.toHaveBeenCalled();
 				pending = model.prompt("codemode", { code: callEcho });
 				await progress.wait();
+				await vi.waitFor(() => expect(wire.started).toHaveBeenCalledTimes(1));
 				expect(wire.list).not.toHaveBeenCalled();
 				expect(wire.calls).toEqual([]);
 				wire.release();
@@ -311,6 +313,7 @@ it("does not call an MCP tool withdrawn while the script is waiting on another n
 				);
 			let run: ReturnType<typeof model.prompt> | undefined;
 			try {
+				await model.prompt("codemode", { code: 'text(await api("ready"));' });
 				await vi.waitFor(async () =>
 					expect(await status()).toMatchObject({
 						state: "connected",
@@ -362,7 +365,36 @@ it("keeps the first prompt waiting for direct tools", async () => {
 				wire.release();
 				await prompt;
 				expect(model.requests).toHaveBeenCalledTimes(1);
-				expect(session.getActiveToolNames()).toContain("mcp__slow__echo");
+				expect(model.requests.mock.calls[0]?.[0]).toContain("mcp__slow__echo");
+			} finally {
+				wire.release();
+				await prompt.catch(() => undefined);
+				waits.stop();
+			}
+		},
+	);
+}, 15_000);
+
+it("lets the first model request proceed at the direct-tool deadline", async () => {
+	const wire = slowWire();
+	await withMcpSession(
+		{ slow: { ...slow, exposure: "direct" } },
+		() => wire.client,
+		async ({ open }) => {
+			const session = await open();
+			const model = offlineModel(session);
+			const waits = deadlines(10_000);
+			const prompt = model.prompt();
+			try {
+				await vi.waitFor(() => expect(waits.callbacks).toHaveLength(1));
+				waits.callbacks[0]();
+				await prompt;
+				expect(model.requests).toHaveBeenCalledTimes(1);
+				expect(model.requests.mock.calls[0]?.[0]).not.toContain("mcp__slow__echo");
+				wire.release();
+				await vi.waitFor(() => expect(session.getActiveToolNames()).toContain("mcp__slow__echo"));
+				await model.prompt();
+				expect(model.requests.mock.calls[1]?.[0]).toContain("mcp__slow__echo");
 			} finally {
 				wire.release();
 				await prompt.catch(() => undefined);

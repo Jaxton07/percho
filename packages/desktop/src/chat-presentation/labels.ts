@@ -1,4 +1,5 @@
 import {
+	audioTime,
 	parseMcpToolName,
 	type ScheduleToolAction,
 	type ScheduleToolStatus,
@@ -32,7 +33,12 @@ export function scheduleToolLabel(
 	return status && status !== "read" ? `${label} · ${t(`tool.schedule.result.${status}`)}` : label;
 }
 
+export function audioSummary(audio: { name: string; duration: number }) {
+	return `${audio.name} · ${audioTime(audio.duration)}`;
+}
+
 export function toolCardLabel(tool: UIToolCall, t: ChatTranslate): string {
+	if (tool.readAudio) return t("message.readAudio");
 	return tool.name === "schedule"
 		? scheduleToolLabel(
 				t,
@@ -50,6 +56,10 @@ const pluralUnit = (n: number, one: string, many: string) => (n === 1 ? one : ma
  *  other 的内置工具名走翻译，第三方工具保留原名 */
 export function summaryLabel(t: ChatTranslate, seg: SummarySegment): string {
 	switch (seg.category) {
+		case "audio":
+			return seg.audio
+				? `${t("message.readAudio")} ${audioSummary(seg.audio)}`
+				: t("message.summaryReadAudio", { n: seg.count });
 		case "read":
 			return t("message.summaryRead", { n: seg.count, unit: pluralUnit(seg.count, "file", "files") });
 		case "edit":

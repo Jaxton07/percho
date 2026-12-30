@@ -6,6 +6,8 @@ import {
 	composerDocumentText,
 	emptyTranscript,
 	environmentEntityKey,
+	environmentKey,
+	LOCAL_ENVIRONMENT,
 	REMOTE_METHOD_UNSUPPORTED,
 	type SessionBaseline,
 } from "@percho/shared";
@@ -28,6 +30,7 @@ import { $replaceComposerDocument } from "./editor-document";
 import { getComposerEditor, releaseComposerEditor } from "./editor-host";
 
 const fixture = vi.hoisted(() => ({
+	model: undefined as { audioInput: boolean } | undefined,
 	prompt: vi.fn(),
 	createSession: vi.fn(),
 	getSessionBaseline: vi.fn(),
@@ -49,6 +52,7 @@ vi.mock("../../i18n", async (original) => ({
 }));
 vi.mock("../../api", () => ({
 	getPi: () => ({
+		getPathForFile: (file: File) => `/project/${file.name}`,
 		showComposerEditMenu: async () => {},
 		cancelComposerEditMenu: async () => {},
 		saveUiState: async () => {},
@@ -74,7 +78,7 @@ vi.mock("../../environment-api", () => ({
 	}),
 }));
 vi.mock("../../hooks/use-session-state", () => ({
-	useActiveModelInfo: () => undefined,
+	useActiveModelInfo: () => fixture.model,
 	useSessionReadOnly: () => false,
 }));
 vi.mock("../../plugins/RegionHost", () => ({ RegionHost: () => null }));
@@ -94,6 +98,7 @@ vi.mock("./use-at-completion", () => ({
 let root: ReturnType<typeof createRoot>, container: HTMLDivElement;
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	fixture.model = undefined;
 	fixture.listSlashCommands.mockReset().mockResolvedValue([]);
 	vi.spyOn(useSessionsStore.getState(), "loadModels").mockResolvedValue(undefined);
 	useSessionsStore.setState({ activeSessionId: "fixture", sessions: [], newSessionDraft: null });
@@ -868,4 +873,65 @@ it("直接发送扩展填写的草稿后，空输入框不保留来源提示", a
 	});
 	expect(editor()?.textContent).toBe("");
 	expect(container.textContent).not.toContain("interaction.prefillNote");
+});
+
+function selectAstra() {
+	fixture.model = { audioInput: true };
+	const key = environmentKey(LOCAL_ENVIRONMENT);
+	useSessionsStore.setState({
+		sessions: [
+			{
+				sessionId: "fixture",
+				cwd: "/fixture",
+				sessionFile: "/fixture/test.jsonl",
+				active: true,
+				messageCount: 0,
+				createdAt: 1,
+				model: { provider: "openai", modelId: "astra" },
+			},
+		],
+		modelsByEnvironment: {
+			[key]: [
+				{
+					provider: "openai",
+					providerName: "OpenAI",
+					id: "astra",
+					label: "Astra",
+					authed: true,
+					audioInput: true,
+				},
+			],
+		},
+	});
+}
+
+it.each(["drop", "paste"])("Astra %s 音频仅添加路径，手动发送且没有录音按钮", async (action) => {
+	await act(() => selectAstra());
+	fixture.prompt.mockReset().mockResolvedValue(undefined);
+	await act(() => root.render(<Composer />));
+	expect(
+		container.querySelector('[aria-label="composer.recordAudio"],[aria-label="composer.recordDraft"]'),
+	).toBeNull();
+	const dt = new DataTransfer();
+	dt.items.add(new File(["sample"], "note.wav", { type: "audio/wav" }));
+	await act(async () => {
+		if (action === "drop") {
+			const drop = new Event("drop", { cancelable: true });
+			Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], items: dt.items } });
+			window.dispatchEvent(drop);
+		} else {
+			editor()?.dispatchEvent(
+				new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
+			);
+		}
+	});
+	expect(fixture.prompt).not.toHaveBeenCalled();
+	expect(container.textContent).toContain("note.wav");
+	await act(async () => sendButton()?.click());
+	expect(fixture.prompt).toHaveBeenCalledOnce();
+	const sent = fixture.prompt.mock.calls[0]?.[0];
+	expect(sent.document.parts).toContainEqual(
+		expect.objectContaining({ type: "file", path: "/project/note.wav" }),
+	);
+	expect(sent.audio).toBeUndefined();
 });

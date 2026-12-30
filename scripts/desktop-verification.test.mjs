@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, symlink, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { desktopShellBundle } from "./desktop-shell.mjs";
 import { start, stop } from "./desktop-verification/instance.mjs";
 import { finishCleanup } from "./desktop-verification/test-cleanup.mjs";
 
@@ -50,6 +51,7 @@ test("private production desktop is usable, queryable and stopped by its handle"
 		const stopped = await command("stop", instance.handle);
 		assert.equal(stopped.cleanup.completed, true);
 		assert.equal(stopped.phase, "stopped");
+		assert.deepEqual((await readdir(instance.directory)).sort(), ["desktop.log", "instance.json"]);
 		assert.equal((await command("status", instance.handle)).phase, "stopped");
 		assert.equal((await command("stop", instance.handle)).cleanup.completed, true);
 		await assert.rejects(fetch(`http://127.0.0.1:${instance.cdpPort}/json/list`));
@@ -68,6 +70,27 @@ test("private production desktop is usable, queryable and stopped by its handle"
 			}),
 		);
 	}
+});
+
+test("stop refuses a redirected shell and preserves evidence across a retry", {
+	skip: process.platform !== "darwin",
+}, async () => {
+	const instance = await start({ signal: AbortSignal.abort() });
+	const shell = join(instance.directory, "shell");
+	const evidence = join(instance.directory, "evidence");
+	const protectedBundle = desktopShellBundle(evidence);
+	await mkdir(protectedBundle, { recursive: true });
+	await symlink(evidence, shell, "dir");
+	try {
+		const failed = await stop(instance.handle);
+		assert.equal(failed.phase, "cleanup-failed");
+		assert.match(failed.cleanup.errors.join(" "), /changed ownership/);
+		await access(protectedBundle);
+	} finally {
+		await unlink(shell);
+	}
+	assert.equal((await stop(instance.handle)).cleanup.completed, true);
+	await access(protectedBundle);
 });
 
 test("unknown and path-like handles are rejected without a default connection", async () => {

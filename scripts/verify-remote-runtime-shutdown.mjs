@@ -114,9 +114,10 @@ try {
 	const session = await client.invoke("createSession", {
 		options: { cwd: "/state/shutdown-project", provider: "shutdown", modelId: "m" },
 	});
+	assert.equal(await exists(`${root}/mcp-pid`), false, "Opening the session must not start MCP");
+	await client.invoke("prompt", { sessionId: session.sessionId, text: "Keep streaming until stopped" });
 	await until(() => exists(`${root}/mcp-pid`), "managed MCP started");
 	const mcpPid = Number(await readFile(`${root}/mcp-pid`, "utf8"));
-	await client.invoke("prompt", { sessionId: session.sessionId, text: "Keep streaming until stopped" });
 	await seen;
 	const creating = client.invoke("createSession", {
 		options: { cwd: "/state/shutdown-late-project", provider: "shutdown", modelId: "m" },

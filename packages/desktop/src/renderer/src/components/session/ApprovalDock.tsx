@@ -80,7 +80,7 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 			)
 				return;
 			if (
-				[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
+				[...document.querySelectorAll('[role="dialog"][aria-modal="true"], dialog[open]')].some(
 					(dialog) => dialog !== cardRef.current,
 				)
 			)

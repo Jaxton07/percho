@@ -10,10 +10,25 @@ import {
 	pauseEnvironmentEvents,
 	pendingSessionBaselineToken,
 	resumeEnvironmentEvents,
+	resumeSessionBaseline,
 } from "./session-event-boundary";
 
 const env: EnvironmentRef = { kind: "ssh", connectionId: "boundary", environmentId: "data" };
 describe("baseline event boundary", () => {
+	it("can abandon a refresh without dropping live increments or replaying applied ones", () => {
+		const id = environmentEntityKey(env, "refresh");
+		const apply = (label: string) => () => applied.push(label);
+		const applied: string[] = [];
+		acceptSessionEvent(id, 5, {}, apply("already-applied"));
+		const refresh = beginSessionBaseline(id, true);
+		acceptSessionEvent(id, 5, {}, apply("duplicate"));
+		acceptSessionEvent(id, 6, {}, apply("buffered"));
+		expect(applied).toEqual(["already-applied"]);
+		expect(resumeSessionBaseline(id, refresh)).toBe(true);
+		expect(isSessionSynchronizing(id)).toBe(false);
+		acceptSessionEvent(id, 7, {}, apply("live"));
+		expect(applied).toEqual(["already-applied", "buffered", "live"]);
+	});
 	it("drops covered events and old generations while preserving increments captured during transfer", () => {
 		const id = environmentEntityKey(env, "a"),
 			applied: string[] = [];

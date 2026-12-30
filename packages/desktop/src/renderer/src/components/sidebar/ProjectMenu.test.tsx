@@ -27,19 +27,22 @@ it.each([
 ])("%s opens the project itself with platform wording", async (platform, label, cwd) => {
 	pi.platform = platform;
 	const onTogglePin = vi.fn();
+	const onEdit = vi.fn();
 	const onRemove = vi.fn();
-	const items = projectMenuItems(t, { cwd, pinned: false, onTogglePin, onRemove });
-	expect(items.map((item) => item.key)).toEqual(["pin", "open-directory", "remove"]);
-	const [pin, open, remove] = items;
-	if (!pin || !open || !remove) throw new Error("Missing project menu actions");
+	const items = projectMenuItems(t, { cwd, pinned: false, onTogglePin, onEdit, onRemove });
+	expect(items.map((item) => item.key)).toEqual(["pin", "edit", "open-directory", "remove"]);
+	const [pin, edit, open, remove] = items;
+	if (!pin || !edit || !open || !remove) throw new Error("Missing project menu actions");
 	expect(open.label).toBe(label);
 	await open.onSelect();
 	expect(pi.openPath).toHaveBeenCalledWith({ target: ".", cwd });
 	pin.onSelect();
+	edit.onSelect();
 	remove.onSelect();
 	expect(onTogglePin).toHaveBeenCalledOnce();
+	expect(onEdit).toHaveBeenCalledOnce();
 	expect(onRemove).toHaveBeenCalledOnce();
-	expect(items[2]).toMatchObject({ danger: true, separatorBefore: true });
+	expect(remove).toMatchObject({ danger: true, separatorBefore: true });
 });
 
 it("does not offer native file actions for remote projects or missing directories", () => {
@@ -48,9 +51,8 @@ it("does not offer native file actions for remote projects or missing directorie
 		"/projects/demo",
 	);
 	for (const cwd of [remote, undefined]) {
-		expect(projectMenuItems(t, { cwd, pinned: true, onTogglePin: vi.fn() }).map((item) => item.key)).toEqual([
-			"pin",
-		]);
+		const items = projectMenuItems(t, { cwd, pinned: true, onTogglePin: vi.fn(), onEdit: vi.fn() });
+		expect(items.map((item) => item.key)).toEqual(["pin"]);
 	}
 	expect(pi.openPath).not.toHaveBeenCalled();
 });
