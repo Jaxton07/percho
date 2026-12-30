@@ -11,7 +11,7 @@ const strokeProps = {
 	strokeWidth: 2,
 } as const;
 
-export function MicrophoneIcon({ size = 18, className }: IconProps) {
+export function MicrophoneIcon({ size = 16, className }: IconProps) {
 	return (
 		<svg
 			className={className}
@@ -19,11 +19,31 @@ export function MicrophoneIcon({ size = 18, className }: IconProps) {
 			height={size}
 			viewBox="0 0 24 24"
 			{...strokeProps}
+			strokeWidth={1.7}
 			strokeLinecap="round"
 			aria-hidden="true"
 		>
-			<rect x="9" y="2" width="6" height="12" rx="3" />
-			<path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4" />
+			<rect x="8.1" y="2.2" width="7.8" height="12.1" rx="3.9" />
+			<path d="M4.6 13.8a8.1 8.1 0 0 0 14.8 0M12 18.6v3.2" />
+		</svg>
+	);
+}
+
+export function ReadAloudIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeWidth={1.55}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 10.1c0-1.9.8-2.8 2.6-2.8h1c.8 0 1.4-.3 2.1-.8l3.2-2.4c1.1-.8 2.1-.3 2.1 1.1v13.6c0 1.4-1 1.9-2.1 1.1l-3.2-2.4c-.7-.5-1.3-.8-2.1-.8h-1c-1.8 0-2.6-.9-2.6-2.8Z" />
+			<path d="M17.5 9.6a5.3 5.3 0 0 1 0 4.8M20 7.4a9.1 9.1 0 0 1 0 9.2" />
 		</svg>
 	);
 }

@@ -59,7 +59,7 @@ And for those who prefer a GUI over a TUI:
 - Unified error system — in-chat error cards with one-click retry, an auto-retry status line, and full-page renderer crash recovery
 - Solid session workspace — fork from assistant turns or selected context, recall your own message back into the composer, todo panel, per-turn diff sidebar, slash-command menu and @-file completion
 - Streaming markdown rendering, image previews, message copy
-- [Local speech](docs/local-speech.md) on desktop — click a reply’s speaker to open **Settings → Audio** and start the first download. [Percho Audio](https://github.com/Jaxton07/percho-audio) provides a shared runtime, bilingual Matcha read-aloud (30 MB model) and X-ASR dictation (129 MB model). Install either feature independently and use it offline.
+- [Local speech](docs/local-speech.md) on desktop — the first click on the microphone or a reply’s speaker opens **Settings → Audio** and downloads the corresponding component. [Percho Audio](https://github.com/Jaxton07/percho-audio) provides a shared runtime, bilingual Matcha read-aloud (30 MB model) and X-ASR dictation (129 MB model). New installations use the latest stable audio release. Update either feature independently in **Settings → Audio** and use it offline.
 - Inline media — Markdown images, videos and audio appear directly in local and SSH conversations. Open an image at full size or play media in place.
 - Custom background image with adjustable overlay dimming, light/dark/system themes
 - Cross-device — monitor sessions from a phone or tablet browser via QR code; optionally enable remote prompts, stop generation, and allow-once/deny approval decisions

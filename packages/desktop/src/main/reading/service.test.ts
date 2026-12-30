@@ -5,6 +5,7 @@ import { readSpeech } from "./service";
 
 const mocks = vi.hoisted(() => ({
 	verified: vi.fn(),
+	available: vi.fn(),
 	install: vi.fn(),
 	mainFrame: vi.fn(),
 	idle: vi.fn(),
@@ -19,8 +20,10 @@ vi.mock("electron", () => ({
 vi.mock("../workbench-window", () => ({ isWorkbenchMainFrame: mocks.mainFrame }));
 vi.mock("../audio/pack", () => ({
 	verified: mocks.verified,
-	installPack: mocks.install,
-	audioPaths: (_: string, kind: string) => ({ kind }),
+	installLatest: mocks.install,
+	availablePack: mocks.available,
+	installedPaths: async (_: string, kind: string) => ({ kind }),
+	packInfo: () => ({ version: "v0.1.0" }),
 }));
 vi.mock("../dictation/service", () => ({ releaseIdleDictation: mocks.idle }));
 const owner = new EventEmitter() as WebContents;
@@ -69,8 +72,11 @@ it("never downloads implicitly and keeps the reading and dictation packs separat
 	expect(await readSpeech(first, event)).toEqual({ state: "missing" });
 	expect(mocks.fetch).not.toHaveBeenCalled();
 	mocks.fetch.mockResolvedValue({ ok: true, body: [] });
-	expect(await readSpeech({ action: "install", id: first.id }, event)).toEqual({ state: "ready" });
-	expect(mocks.install.mock.calls[0]?.[0]).toMatchObject({ kind: "tts" });
+	expect(await readSpeech({ action: "install", id: first.id }, event)).toEqual({
+		state: "ready",
+		pack: { version: "v0.1.0" },
+	});
+	expect(mocks.install.mock.calls[0]?.[1]).toBe("tts");
 	expect(mocks.fork).not.toHaveBeenCalled();
 });
 
@@ -105,4 +111,21 @@ it("prevents a cancelled startup from spawning a worker and bounds idle time", a
 	await readSpeech(first, event);
 	vi.advanceTimersByTime(30_000);
 	expect(child.kill).toHaveBeenCalledOnce();
+});
+
+it("checks releases only on request and updates even if the current reader is valid", async () => {
+	expect(await readSpeech({ action: "status" }, event)).toEqual({
+		state: "ready",
+		pack: { version: "v0.1.0" },
+	});
+	expect(mocks.available).not.toHaveBeenCalled();
+	mocks.available.mockResolvedValue({ version: "v0.2.0" });
+	expect(await readSpeech({ action: "checkUpdate" }, event)).toEqual({
+		state: "release",
+		pack: { version: "v0.2.0" },
+	});
+	expect(mocks.install).not.toHaveBeenCalled();
+	await readSpeech({ action: "install", id: "update" }, event);
+	expect(mocks.install).toHaveBeenCalledOnce();
+	expect(mocks.fork).not.toHaveBeenCalled();
 });

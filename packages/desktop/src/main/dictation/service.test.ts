@@ -6,6 +6,7 @@ import { canCaptureAudio, dictate } from "./service";
 
 const mocks = vi.hoisted(() => ({
 	verified: vi.fn(),
+	available: vi.fn(),
 	installPack: vi.fn(),
 	fetch: vi.fn(),
 	fork: vi.fn(),
@@ -18,9 +19,10 @@ vi.mock("electron", () => ({
 }));
 vi.mock("../audio/pack", () => ({
 	verified: mocks.verified,
-	installPack: mocks.installPack,
-
-	audioPaths: (_: string, kind: string) => ({ kind }),
+	installLatest: mocks.installPack,
+	availablePack: mocks.available,
+	installedPaths: async (_: string, kind: string) => ({ kind }),
+	packInfo: () => ({ version: "v0.1.0" }),
 }));
 vi.mock("../workbench-window", () => ({ isWorkbenchMainFrame: mocks.mainFrame }));
 
@@ -59,7 +61,7 @@ it("requires a separate explicit download and does not open a microphone after i
 	expect(await call("start")).toEqual({ state: "missing" });
 	expect(mocks.fetch).not.toHaveBeenCalled();
 	mocks.fetch.mockResolvedValue({ ok: true, body: [] });
-	expect(await call("install")).toEqual({ state: "installed" });
+	expect(await call("install")).toEqual({ state: "installed", pack: { version: "v0.1.0" } });
 	expect(mocks.installPack).toHaveBeenCalledOnce();
 	expect(mocks.fork).not.toHaveBeenCalled();
 	expect(canCaptureAudio(contents)).toBe(false);
@@ -128,7 +130,7 @@ it("retires the process after ten consecutive dictations even with no idle time"
 it("aborts the network request without enabling the microphone or publishing a pack", async () => {
 	mocks.verified.mockResolvedValue(false);
 	mocks.installPack.mockImplementation(
-		(_paths, _fetch, signal) =>
+		(_root, _kind, _fetch, signal) =>
 			new Promise((_ok, fail) => signal.addEventListener("abort", () => fail(new Error("aborted")))),
 	);
 	const pending = call("install");
@@ -137,5 +139,20 @@ it("aborts the network request without enabling the microphone or publishing a p
 	await call("cancel");
 	expect(await pending).toEqual({ state: "cancelled" });
 	expect(mocks.installPack).toHaveBeenCalledOnce();
+	expect(canCaptureAudio(contents)).toBe(false);
+});
+
+it("keeps local status offline and retires a warm decoder on explicit update", async () => {
+	await call("start");
+	await call("finish");
+	expect(await call("status")).toMatchObject({ state: "installed", pack: { version: "v0.1.0" } });
+	expect(mocks.available).not.toHaveBeenCalled();
+	mocks.available.mockResolvedValue({ version: "v0.2.0" });
+	expect(await call("checkUpdate")).toEqual({ state: "release", pack: { version: "v0.2.0" } });
+	expect(mocks.installPack).not.toHaveBeenCalled();
+	expect(child.kill).not.toHaveBeenCalled();
+	await call("install", "update");
+	expect(mocks.installPack).toHaveBeenCalledOnce();
+	expect(child.kill).toHaveBeenCalledOnce();
 	expect(canCaptureAudio(contents)).toBe(false);
 });

@@ -1,7 +1,14 @@
 import { join } from "node:path";
 import type { DictationReply, DictationRequest } from "@percho/shared";
 import { app, type IpcMainInvokeEvent, net, type WebContents } from "electron";
-import { type AudioPaths, audioPaths, installPack, verified } from "../audio/pack";
+import {
+	type AudioPaths,
+	availablePack,
+	installedPaths,
+	installLatest,
+	packInfo,
+	verified,
+} from "../audio/pack";
 import { spawnAudio } from "../audio/worker";
 import { isWorkbenchMainFrame } from "../workbench-window";
 
@@ -104,21 +111,22 @@ async function prepare(op: Operation, install: boolean): Promise<DictationReply>
 	op.installing = install;
 	const { signal } = op.controller;
 	try {
-		const paths = audioPaths(root, "asr");
-		if (!worker && !(await verified(paths))) {
-			signal.throwIfAborted();
-			if (!install) return { state: "missing" };
-			await installPack(
-				paths,
+		if (install) {
+			worker?.dispose();
+			const paths = await installLatest(
+				root,
+				"asr",
 				(url, init) => net.fetch(url, init),
 				signal,
 				(p) => {
 					op.percent = p;
 				},
 			);
+			return { state: "installed", pack: packInfo(paths) };
 		}
+		const paths = await installedPaths(root, "asr");
+		if (!paths || (!worker && !(await verified(paths)))) return { state: "missing" };
 		signal.throwIfAborted();
-		if (install) return { state: "installed" };
 		worker ??= new SpeechProcess(paths);
 		// Capture can begin while the worker loads weights. The renderer queues a bounded
 		// number of blocks and waits for each acknowledgment, including the first one.
@@ -149,10 +157,18 @@ export async function dictate(
 	)
 		throw new Error("Invalid dictation request");
 	const { action, id } = request;
-	if (action === "status") {
+	if (action === "status" || action === "checkUpdate") {
 		if (current?.installing) return { state: "installing", percent: current.percent };
 		const root = app.isPackaged ? app.getPath("userData") : join(app.getAppPath(), ".local");
-		return { state: worker || (await verified(audioPaths(root, "asr"))) ? "installed" : "missing" };
+		if (action === "checkUpdate")
+			return {
+				state: "release",
+				pack: await availablePack(root, "asr", (url, init) => net.fetch(url, init)),
+			};
+		const paths = await installedPaths(root, "asr");
+		return paths && (worker || (await verified(paths)))
+			? { state: "installed", pack: packInfo(paths) }
+			: { state: "missing" };
 	}
 	if (action === "start" || action === "install")
 		return prepare(begin(id, event.sender), action === "install");

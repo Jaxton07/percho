@@ -1,4 +1,5 @@
 export * from "./ask-user";
+export * from "./audio";
 export * from "./cache-warming";
 export * from "./channel-subscriptions";
 export * from "./channel-wakeup";

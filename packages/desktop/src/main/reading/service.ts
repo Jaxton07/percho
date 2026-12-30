@@ -1,7 +1,14 @@
 import { join } from "node:path";
 import type { ReadingAudio, ReadingReply, ReadingRequest, SpeechSegment } from "@percho/shared";
 import { app, type IpcMainInvokeEvent, net, type WebContents } from "electron";
-import { type AudioPaths, audioPaths, installPack, verified } from "../audio/pack";
+import {
+	type AudioPaths,
+	availablePack,
+	installedPaths,
+	installLatest,
+	packInfo,
+	verified,
+} from "../audio/pack";
 import { spawnAudio } from "../audio/worker";
 import { releaseIdleDictation } from "../dictation/service";
 import { isWorkbenchMainFrame } from "../workbench-window";
@@ -72,10 +79,15 @@ function synthesize(op: Operation, paths: AudioPaths, segment: SpeechSegment) {
 export async function readSpeech(request: ReadingRequest, event?: IpcMainInvokeEvent): Promise<ReadingReply> {
 	if (!event || !isWorkbenchMainFrame(event) || !request) throw new Error("Invalid reading source");
 	const root = app.isPackaged ? app.getPath("userData") : join(app.getAppPath(), ".local");
-	const paths = audioPaths(root, "tts");
+	if (request.action === "checkUpdate") {
+		return { state: "release", pack: await availablePack(root, "tts", (url, init) => net.fetch(url, init)) };
+	}
 	if (request.action === "status") {
 		if (current?.percent !== undefined) return { state: "installing", percent: current.percent };
-		return { state: current?.worker || (await verified(paths)) ? "ready" : "missing" };
+		const paths = await installedPaths(root, "tts");
+		return paths && (current?.worker || (await verified(paths)))
+			? { state: "ready", pack: packInfo(paths) }
+			: { state: "missing" };
 	}
 	const { id } = request;
 	if (typeof id !== "string" || !id || id.length > 64) throw new Error("Invalid reading id");
@@ -110,21 +122,22 @@ export async function readSpeech(request: ReadingRequest, event?: IpcMainInvokeE
 	op.timer = setTimeout(op.stop, request.action === "install" ? 300_000 : 45_000);
 	let more = false;
 	try {
-		if (request.action === "install") op.percent = 0;
-		if (!op.worker && !(await verified(paths))) {
-			signal.throwIfAborted();
-			if (request.action !== "install") return { state: "missing" };
-			await installPack(
-				paths,
+		if (request.action === "install") {
+			op.percent = 0;
+			const paths = await installLatest(
+				root,
+				"tts",
 				(url, init) => net.fetch(url, init),
 				signal,
 				(p) => {
 					op.percent = p;
 				},
 			);
+			return { state: "ready", pack: packInfo(paths) };
 		}
+		const paths = await installedPaths(root, "tts");
+		if (!paths || (!op.worker && !(await verified(paths)))) return { state: "missing" };
 		signal.throwIfAborted();
-		if (request.action !== "synthesize") return { state: "ready" };
 		const { text, lang, speed, last } = request;
 		const audio = await synthesize(op, paths, { text, lang, speed });
 		signal.throwIfAborted();

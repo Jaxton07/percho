@@ -1,4 +1,6 @@
-/** Local to the workbench. Only the explicit install action may use the network. */
+import type { AudioPackInfo, AudioPackReply } from "./audio";
+
+/** Local to the workbench. Only checkUpdate and install may use the network. */
 export interface SpeechSegment {
 	text: string;
 	lang: "zh" | "en";
@@ -6,7 +8,9 @@ export interface SpeechSegment {
 }
 export type ReadingRequest =
 	| { action: "status" }
-	| { action: "install" | "cancel"; id: string }
+	| { action: "checkUpdate" }
+	| { action: "install"; id: string }
+	| { action: "cancel"; id: string }
 	| ({ action: "synthesize"; id: string; last: boolean } & SpeechSegment);
 
 export interface ReadingAudio {
@@ -14,6 +18,6 @@ export interface ReadingAudio {
 	samples: Float32Array;
 }
 export type ReadingReply =
-	| { state: "ready" | "missing" | "cancelled" }
-	| { state: "installing"; percent: number }
+	| { state: "ready"; pack?: AudioPackInfo }
+	| AudioPackReply
 	| ({ state: "audio" } & ReadingAudio);

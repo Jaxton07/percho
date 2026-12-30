@@ -1,36 +1,49 @@
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
 import { pausePlayback } from "../../../lib/audio";
-import { setDictating, stopReading } from "../../../lib/read-aloud";
+import { setDictating } from "../../../lib/read-aloud";
+import { openAudioDownload, useAudioPacks } from "../../../stores/audio-packs";
 import { pushToast } from "../../../stores/toasts";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import { type Microphone, openMicrophone } from "./microphone";
 
-type Phase = "idle" | "missing" | "installing" | "starting" | "listening" | "finishing";
+type Range = ReturnType<ComposerEditorHandle["selectionRange"]>;
+type View =
+	| { phase: "idle" | "starting"; range?: undefined }
+	| { phase: "listening" | "finishing"; range: Range };
+
+function separateWords(draft: string, { start, end }: Range, text: string) {
+	if (!text || start !== end) return text;
+	const before = /[a-z0-9]$/i.test(draft.slice(0, start)) && /^[a-z0-9]/i.test(text);
+	const after = /[a-z0-9]$/i.test(text) && /^[a-z0-9]/i.test(draft.slice(end));
+	return (before ? " " : "") + text + (after ? " " : "");
+}
+
 interface Run {
+	draft: string;
+	range: Range;
 	id: string;
 	abort: AbortController;
 	mic?: Microphone;
 	queue: Promise<void>;
 	backlog: number;
 	finishing: boolean;
-	installing: boolean;
 }
 
 export function useDictation(
 	identity: string,
 	disabled: boolean,
 	editor: RefObject<ComposerEditorHandle | null>,
+	draft: string,
 ) {
-	const [phase, setPhase] = useState<Phase>("idle");
+	const [{ phase, range }, setView] = useState<View>({ phase: "idle" });
+	const restore = useRef<{ range: Range; text?: string } | null>(null);
 	const [preview, setPreview] = useState("");
-	const [percent, setPercent] = useState(0);
 	const [seconds, setSeconds] = useState(0);
 	const meter = useRef<HTMLDivElement>(null);
 	const active = useRef<Run | null>(null);
-	const missing = useRef(false);
 
-	function release(run: Run, notify = true) {
+	const release = useCallback((run: Run, notify = true) => {
 		if (active.current !== run) return;
 		active.current = null;
 		run.abort.abort();
@@ -39,13 +52,15 @@ export function useDictation(
 			void getPi()
 				.dictate({ action: "cancel", id: run.id })
 				.catch(() => {});
-	}
-	function cancel() {
-		missing.current = false;
-		if (active.current) release(active.current);
-		setPhase("idle");
-	}
-	function fail(run: Run, reason: "dictation.failed" | "dictation.microphone" | "dictation.downloadFailed") {
+	}, []);
+	const cancel = useCallback(() => {
+		if (active.current) {
+			if (active.current.mic && !document.hidden) restore.current = { range: active.current.range };
+			release(active.current);
+		}
+		setView({ phase: "idle" });
+	}, [release]);
+	function fail(run: Run, reason: "dictation.failed" | "dictation.microphone") {
 		if (active.current !== run) return;
 		cancel();
 		pushToast("error", reason);
@@ -55,7 +70,7 @@ export function useDictation(
 		const run = active.current;
 		if (!run?.mic || run.finishing) return;
 		run.finishing = true;
-		setPhase("finishing");
+		setView({ phase: "finishing", range: run.range });
 		try {
 			await run.mic.flush();
 			run.mic.close();
@@ -64,14 +79,10 @@ export function useDictation(
 			const result = await getPi().dictate({ action: "finish", id: run.id });
 			if (active.current !== run) return;
 			if (result.state !== "text") throw new Error("No result");
-			const target = editor.current;
-			if (target && result.text) {
-				const { start, end } = target.selectionRange();
-				target.replaceText(start, end, result.text, { keepFocus: true, separateWords: true });
-				target.focus();
-			} else pushToast("info", "dictation.empty");
+			restore.current = { range: run.range, text: result.text };
+			if (!result.text) pushToast("info", "dictation.empty");
 			release(run, false);
-			setPhase("idle");
+			setView({ phase: "idle" });
 		} catch {
 			fail(run, "dictation.failed");
 		}
@@ -83,7 +94,7 @@ export function useDictation(
 			let power = 0;
 			for (const v of samples) power += v * v;
 			const level = Math.min(1, Math.sqrt(power / samples.length) * 12);
-			meter.current.style.transform = `scaleX(${Math.max(0.04, level)})`;
+			meter.current.style.setProperty("--level", String(level));
 		}
 		// Serialize IPC and bound the queue even if the native process gets stuck.
 		run.backlog += samples.length;
@@ -99,50 +110,37 @@ export function useDictation(
 			.catch(() => fail(run, "dictation.failed"));
 	}
 
-	async function start(install = false) {
-		if (active.current || disabled) return;
+	async function start() {
+		if (active.current || disabled || !editor.current) return;
+		if (useAudioPacks.getState().asr.phase === "installing") return openAudioDownload("asr");
 		const run: Run = {
+			draft,
+			range: editor.current.selectionRange(),
 			id: crypto.randomUUID(),
 			abort: new AbortController(),
 			queue: Promise.resolve(),
 			backlog: 0,
 			finishing: false,
-			installing: install,
 		};
 		const { id, abort } = run;
-		missing.current = false;
 		active.current = run;
-		setPercent(0);
+		setDictating(true);
+		abort.signal.addEventListener("abort", () => setDictating(false), { once: true });
 		setSeconds(0);
 		setPreview("");
-		setPhase(install ? "installing" : "starting");
+		setView({ phase: "starting" });
 		let opening = false;
 		try {
-			if (install) {
-				const polling = window.setInterval(() => {
-					void getPi()
-						.dictate({ action: "progress", id })
-						.then((result) => {
-							if (active.current === run && result.state === "installing") setPercent(result.percent);
-						})
-						.catch(() => {});
-				}, 400);
-				abort.signal.addEventListener("abort", () => window.clearInterval(polling), { once: true });
-			}
-			const result = await getPi().dictate({ action: install ? "install" : "start", id });
+			const result = await getPi().dictate({ action: "start", id });
 			if (active.current !== run) return;
-			if (result.state === "missing" || result.state === "installed") {
+			if (result.state === "missing") {
 				release(run, false);
-				missing.current = result.state === "missing";
-				setPhase(result.state === "missing" ? "missing" : "idle");
-				if (result.state === "installed") pushToast("info", "dictation.installed");
+				setView({ phase: "idle" });
+				openAudioDownload("asr");
 				return;
 			}
 			if (result.state !== "ready") throw new Error("No recognizer");
-			stopReading();
 			pausePlayback();
-			setDictating(true);
-			abort.signal.addEventListener("abort", () => setDictating(false), { once: true });
 			opening = true;
 			run.mic = await openMicrophone(
 				abort.signal,
@@ -153,41 +151,71 @@ export function useDictation(
 				run.mic.close();
 				return;
 			}
-			editor.current?.focus();
-			setPhase("listening");
+			setView({ phase: "listening", range: run.range });
 			const started = performance.now();
 			const interval = window.setInterval(() => {
+				if (run.finishing) return;
 				const elapsed = Math.floor((performance.now() - started) / 1000);
 				setSeconds(elapsed);
 				if (elapsed >= 300) void finish();
 			}, 1000);
 			abort.signal.addEventListener("abort", () => window.clearInterval(interval), { once: true });
 		} catch {
-			fail(run, install ? "dictation.downloadFailed" : opening ? "dictation.microphone" : "dictation.failed");
+			fail(run, opening ? "dictation.microphone" : "dictation.failed");
 		}
 	}
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: session/generation changes invalidate every pending microphone callback
 	useLayoutEffect(() => {
-		missing.current = false;
-		setPhase("idle");
+		setView({ phase: "idle" });
 		const key = (event: KeyboardEvent) => {
-			if (event.key !== "Escape" || (!active.current && !missing.current)) return;
+			if (event.key !== "Escape" || !active.current) return;
 			event.preventDefault();
 			event.stopPropagation();
 			cancel();
 		};
 		const hidden = () => {
-			if (document.hidden && active.current && !active.current.installing) cancel();
+			if (document.hidden && active.current) cancel();
 		};
 		window.addEventListener("keydown", key, true);
 		document.addEventListener("visibilitychange", hidden);
 		return () => {
+			restore.current = null;
 			window.removeEventListener("keydown", key, true);
 			document.removeEventListener("visibilitychange", hidden);
 			if (active.current) release(active.current);
 		};
-	}, [identity, disabled]);
-	const busy = phase !== "idle" && phase !== "missing";
-	return { phase, preview, percent, seconds, meter, busy, cancel, start, finish };
+	}, [identity, disabled, cancel, release]);
+
+	// A replacement draft (e.g. from an extension) invalidates the captured offsets.
+	useLayoutEffect(() => {
+		if (active.current && active.current.draft !== draft) {
+			release(active.current);
+			setView({ phase: "idle" });
+		}
+	}, [draft, release]);
+
+	// Keep Lexical mounted for undo, but restore focus only once its editable DOM is visible again.
+	useLayoutEffect(() => {
+		const pending = restore.current;
+		if (phase !== "idle" || !pending || !editor.current) return;
+		restore.current = null;
+		const { start, end } = pending.range;
+		if (pending.text) {
+			editor.current.replaceText(start, end, separateWords(draft, pending.range, pending.text));
+			editor.current.focus();
+		} else editor.current.focus(pending.range);
+	}, [phase, draft, editor]);
+	const busy = phase !== "idle";
+	return {
+		phase,
+		range,
+		preview: range ? separateWords(draft, range, preview) : "",
+		seconds,
+		meter,
+		busy,
+		cancel,
+		start,
+		finish,
+	};
 }

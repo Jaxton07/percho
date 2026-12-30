@@ -1,3 +1,4 @@
+import { create } from "zustand";
 import { pausePlayback } from "./audio";
 import { playNeural } from "./neural-reading";
 import { chooseVoice, type ReadingPreferences, readingPreferences } from "./reading-voices";
@@ -6,12 +7,24 @@ import { spokenChunks } from "./spoken-text";
 export { spokenChunks } from "./spoken-text";
 
 let current: (() => void) | undefined;
-let dictating = false;
+export const useDictating = create<boolean>(() => false);
 export function setDictating(active: boolean) {
-	dictating = active;
+	if (active) stopReading();
+	useDictating.setState(active);
 }
 export function stopReading() {
 	current?.();
+}
+
+// A status check shares the same slot as playback. Starting another reading or dictation
+// invalidates the pending click, even if its status reply arrives much later.
+export function reserveReading() {
+	stopReading();
+	const cancel = () => {
+		if (current === cancel) current = undefined;
+	};
+	current = cancel;
+	return { cancel, active: () => current === cancel };
 }
 
 // Require an explicitly installed voice. The browser's implicit default may use the network.
@@ -21,7 +34,7 @@ export function readAloud(
 	preferences: ReadingPreferences = readingPreferences(),
 ) {
 	stopReading();
-	if (dictating) {
+	if (useDictating.getState()) {
 		done(false);
 		return () => {};
 	}

@@ -1,44 +1,81 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
-import release from "./release.json";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { type AudioPackInfo, compareRuntimeReleaseIds } from "@percho/shared";
+import {
+	type Asset,
+	type Download,
+	type Feature,
+	latestRelease,
+	parseRelease,
+	type Release,
+	releases,
+} from "./release";
+import legacy from "./release.json";
 
-export type Feature = "asr" | "tts";
-interface Asset {
-	name: string;
-	bytes: number;
-	digest: string;
-	files: Record<string, string>;
-}
+export type { Feature } from "./release";
+
 interface Pack extends Asset {
 	dir: string;
 }
 export interface AudioPaths {
+	tag: string;
 	runtime: Pack;
 	model: Pack;
 	binary: string;
 }
-const assets: Record<string, Asset> = release.assets;
-const origin = `https://github.com/Jaxton07/percho-audio/releases/download/${release.tag}`;
+
+const platform = `${process.platform}-${process.arch}`;
 
 export function audioPaths(
 	root: string,
 	kind: Feature,
-	target = `${process.platform}-${process.arch}`,
+	target = platform,
+	release: Release = legacy,
 ): AudioPaths {
 	const pack = (key: string) => {
-		const meta = assets[key];
-		if (!meta || release.protocol !== 1) throw new Error("Unsupported audio runtime");
+		const meta = release.assets[key];
+		if (!meta || release.protocol !== 1) throw new Error("Unsupported audio runtime or model");
 		return { ...meta, dir: join(root, "audio", `${meta.name}-${meta.digest.slice(0, 16)}`) };
 	};
 	const runtime = pack(`runtime-${target}`);
-	const model = pack(kind === "tts" ? "matcha-calibrated8" : "x-asr-480");
-	const binary = join(runtime.dir, target.startsWith("win32-") ? "percho-audio.exe" : "percho-audio");
-	return { runtime, model, binary };
+	const model = pack(release.models?.[kind] ?? (kind === "tts" ? "matcha-calibrated8" : "x-asr-480"));
+	const executable = target.startsWith("win32-") ? "percho-audio.exe" : "percho-audio";
+	if (!runtime.files[executable]) throw new Error("Missing audio binary");
+	return { tag: release.tag, runtime, model, binary: join(runtime.dir, executable) };
+}
+
+function receipt(root: string, kind: Feature) {
+	return join(root, "audio", `${kind}.json`);
+}
+
+// Before per-feature receipts, installations used the bundled v0.1.0 content hashes.
+export async function installedPaths(root: string, kind: Feature) {
+	try {
+		const release = parseRelease(await readFile(receipt(root, kind), "utf8"));
+		return audioPaths(root, kind, platform, release);
+	} catch (error) {
+		// A newly supported architecture need not exist in the legacy index.
+		if (
+			(error as NodeJS.ErrnoException).code === "ENOENT" &&
+			Object.hasOwn(legacy.assets, `runtime-${platform}`)
+		)
+			return audioPaths(root, kind);
+		return undefined;
+	}
+}
+
+export function packInfo(paths: AudioPaths): AudioPackInfo {
+	return { version: paths.tag, model: paths.model.name, modelBytes: paths.model.bytes };
+}
+
+export async function availablePack(root: string, kind: Feature, download: Download) {
+	const latest = await latestRelease(download);
+	return packInfo(audioPaths(root, kind, platform, latest));
 }
 
 async function valid(pack: Pack, dir = pack.dir) {
@@ -62,12 +99,8 @@ export async function verified(paths: AudioPaths) {
 	return (await valid(paths.runtime)) && (await valid(paths.model));
 }
 
-type Download = (
-	url: string,
-	init: { signal: AbortSignal; credentials: "omit" },
-) => Promise<{ ok: boolean; body: AsyncIterable<Uint8Array> | null }>;
-
 async function unpack(
+	tag: string,
 	pack: Pack,
 	download: Download,
 	signal: AbortSignal,
@@ -80,7 +113,10 @@ async function unpack(
 	const archive = join(stage, "pack.tar.gz");
 	const dir = join(stage, name);
 	try {
-		const response = await download(`${origin}/${name}.tar.gz`, { signal, credentials: "omit" });
+		const response = await download(`${releases}/download/${tag}/${name}.tar.gz`, {
+			signal,
+			credentials: "omit",
+		});
 		const body = response.body;
 		if (!response.ok || !body) throw new Error("Audio download failed");
 		const hash = createHash("sha256");
@@ -110,12 +146,17 @@ async function unpack(
 				env: { ...process.env, TAR_OPTIONS: "" },
 			},
 		);
-		if (files["percho-audio"]) await chmod(join(dir, "percho-audio"), 0o755);
+		if (files["percho-audio"]) {
+			const executable = join(dir, "percho-audio");
+			if (!(await lstat(dir)).isDirectory() || !(await lstat(executable)).isFile())
+				throw new Error("Invalid audio executable");
+			await chmod(executable, 0o755);
+		}
 		if (!(await valid(pack, dir))) throw new Error("Audio file verification failed");
 		if (name.startsWith("runtime-")) {
 			const exe = join(dir, process.platform === "win32" ? "percho-audio.exe" : "percho-audio");
 			const info = await promisify(execFile)(exe, ["version"], { signal, windowsHide: true, timeout: 10000 });
-			if (info.stdout.trim() !== `percho-audio ${release.tag.slice(1)} protocol 1`)
+			if (info.stdout.trim() !== `percho-audio ${tag.slice(1)} protocol 1`)
 				throw new Error("Incompatible runtime");
 		}
 		signal.throwIfAborted();
@@ -143,7 +184,7 @@ export async function installPack(
 	if (needRuntime) {
 		const install = runtimeInstall.then(async () => {
 			signal.throwIfAborted();
-			if (!(await valid(runtime))) await unpack(runtime, download, signal, report);
+			if (!(await valid(runtime))) await unpack(paths.tag, runtime, download, signal, report);
 		});
 		runtimeInstall = install.catch(() => {});
 		await install;
@@ -151,7 +192,58 @@ export async function installPack(
 		report(0);
 	}
 	signal.throwIfAborted();
-	if (needModel) await unpack(model, download, signal, report);
+	if (needModel) await unpack(paths.tag, model, download, signal, report);
 	signal.throwIfAborted();
+}
+
+// Switch only this feature after both content-addressed packages have passed verification.
+// Never let a failed or cancelled update select a half-installed runtime/model pair.
+export async function installLatest(
+	root: string,
+	kind: Feature,
+	download: Download,
+	signal: AbortSignal,
+	progress: (percent: number) => void,
+) {
+	const release = await latestRelease(download, signal);
+	const paths = audioPaths(root, kind, platform, release);
+	const current = await installedPaths(root, kind);
+	signal.throwIfAborted();
+	if (current) {
+		const order = compareRuntimeReleaseIds(paths.tag, current.tag);
+		if (order < 0) throw new Error("Audio downgrade refused");
+		if (order === 0 && !isDeepStrictEqual(current, paths))
+			throw new Error("Audio release changed under the same tag");
+	}
+	await installPack(paths, download, signal, progress);
+	const active = receipt(root, kind);
+	const temp = `${active}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(temp, JSON.stringify(release), { flag: "wx", signal });
+		signal.throwIfAborted();
+		await rename(temp, active);
+	} catch (error) {
+		await rm(temp, { force: true });
+		throw error;
+	}
+	if (current && current.tag !== paths.tag) {
+		const other = await installedPaths(root, kind === "tts" ? "asr" : "tts");
+		const keep = [paths.runtime.dir, paths.model.dir, other?.runtime.dir, other?.model.dir];
+		for (const pack of [current.runtime, current.model]) {
+			if (!keep.includes(pack.dir)) await retire(pack).catch(() => {});
+		}
+	}
 	progress(100);
+	return paths;
+}
+
+// Never prune a shared runtime or unrelated files added to a package directory.
+async function retire(pack: Pack) {
+	const files = await readdir(pack.dir);
+	if (
+		files.length !== Object.keys(pack.files).length ||
+		files.some((name) => !Object.hasOwn(pack.files, name))
+	)
+		return;
+	if (await valid(pack)) await rm(pack.dir, { recursive: true, force: true });
 }
