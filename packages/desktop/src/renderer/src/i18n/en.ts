@@ -1341,6 +1341,11 @@ export const en: Messages = {
 		failed: "Could not archive",
 	},
 	sessionMenu: {
+		copyId: "Copy session ID",
+		copyTitle: "Copy session title",
+		copyIdDone: "Session ID copied",
+		copyTitleDone: "Session title copied",
+		copyFailed: "Could not copy. Try again.",
 		copyDiagnostics: "Copy diagnostics",
 		delete: "Delete session",
 		deleteTitle: "Delete this session?",

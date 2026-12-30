@@ -7,6 +7,8 @@ import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { RenamePopover } from "../session/RenamePopover";
 import {
 	copySessionDiagnostics,
+	copySessionId,
+	copySessionTitle,
 	renameSession,
 	sessionMenuItems,
 	sidebarMenuKind,
@@ -45,6 +47,9 @@ export function useSessionMenu() {
 						session: menu.session,
 						pinned: pinnedSessions.includes(menu.session.sessionId),
 						onRename: () => setRenaming({ session: menu.session, anchor: menu.anchor }),
+						// 复制只读该行的标识/标题，不打开会话、不换当前会话（issue #283）
+						onCopyId: () => void copySessionId(menu.session.sessionId),
+						onCopyTitle: () => void copySessionTitle(menu.session, t),
 						onCopyDiagnostics: () => void copySessionDiagnostics(menu.session),
 						onMediaMaintenance: menu.session.sessionFile
 							? () => useSessionMediaMaintenanceStore.getState().open(menu.session)
