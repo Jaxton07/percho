@@ -1423,6 +1423,7 @@ export const en: Messages = {
 		readFailed: "Could not load folder settings.",
 		retry: "Retry",
 		pickFailed: "Could not open the folder picker. Try again.",
+		folderUnavailable: "Could not access the selected folder. Choose an available folder.",
 		saveFailed: "Could not save. Your changes are still here. Try again.",
 	},
 	projects: {

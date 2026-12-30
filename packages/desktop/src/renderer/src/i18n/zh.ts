@@ -1376,6 +1376,7 @@ export const zh = {
 		readFailed: "无法读取文件夹配置。",
 		retry: "重试",
 		pickFailed: "无法打开文件夹选择器。请重试。",
+		folderUnavailable: "无法访问所选文件夹。请选择可访问的文件夹。",
 		saveFailed: "保存失败，草稿已保留。请重试。",
 	},
 	projects: {

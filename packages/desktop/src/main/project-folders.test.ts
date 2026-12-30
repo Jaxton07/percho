@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { environmentEntityKey, MAX_PROJECT_FOLDERS } from "@percho/shared";
+import { environmentEntityKey, MAX_PROJECT_FOLDERS, projectFolderKey } from "@percho/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadProjectFolders, loadSessionProjectFolders, saveProjectFolders } from "./project-folders";
 
@@ -10,6 +10,8 @@ vi.mock("electron", () => ({ app: { getPath: () => fixture.userData } }));
 vi.mock("./daily", () => ({ getDailyDir: () => fixture.daily }));
 
 let root: string;
+const spacedFolder = process.platform === "win32" ? "shared  docs" : "shared docs ";
+const secondSpacedFolder = process.platform === "win32" ? "local  docs" : "docs ";
 beforeEach(async () => {
 	const parent = fileURLToPath(new URL("../../../../.local/tmp/project-extra-folders/", import.meta.url));
 	await mkdir(parent, { recursive: true });
@@ -17,8 +19,8 @@ beforeEach(async () => {
 	fixture.userData = join(root, "user-data");
 	fixture.daily = join(root, "daily");
 	await Promise.all(
-		["project", "other", "one", "two", "daily", "docs", "docs ", "assets", "shared docs "].map((name) =>
-			mkdir(join(root, name)),
+		["project", "other", "one", "two", "daily", "docs", secondSpacedFolder, "assets", spacedFolder].map(
+			(name) => mkdir(join(root, name)),
 		),
 	);
 });
@@ -29,7 +31,7 @@ afterEach(async () => {
 
 it("reads a saved folder only for the project that added it", async () => {
 	const cwd = join(root, "project");
-	const folder = join(dirname(cwd), "shared docs ");
+	const folder = join(dirname(cwd), spacedFolder);
 	expect(await loadProjectFolders(cwd)).toEqual({ primary: cwd, folders: [] });
 	await saveProjectFolders(cwd, [folder]);
 	expect(await loadSessionProjectFolders(cwd)).toEqual([folder]);
@@ -55,7 +57,7 @@ it("keeps each project's changes and commits overlapping saves in order", async 
 
 it("keeps valid literal paths in order and rejects invalid paths or an over-limit list", async () => {
 	const project = join(root, "one");
-	const docs = join(root, "docs ");
+	const docs = join(root, secondSpacedFolder);
 	const assets = join(root, "assets");
 	const remote = environmentEntityKey({ kind: "ssh", connectionId: "host", environmentId: "peer" }, project);
 	await saveProjectFolders(project, [project, docs, assets, docs]);
@@ -92,6 +94,55 @@ it("uses the same project and extra folders through directory aliases and exclud
 	expect(await loadSessionProjectFolders(dailyAlias)).toEqual([]);
 	await rm(assets, { recursive: true });
 	expect(await loadSessionProjectFolders(project)).toEqual([assets]);
+});
+
+it("normalizes Windows separators without merging distinct canonical names", () => {
+	expect(projectFolderKey("C:\\Work\\Project\\", "win32")).toBe("C:/Work/Project");
+	expect(projectFolderKey("C:/Work/project", "win32")).not.toBe(projectFolderKey("C:/Work/Project", "win32"));
+});
+
+it("recognizes alternate casing only when it names the same directory on disk", async () => {
+	const project = join(root, "project");
+	const upperProject = join(root, "PROJECT");
+	const docs = join(root, "docs");
+	const upperDocs = join(root, "DOCS");
+	const caseInsensitive = await stat(upperProject).then(
+		() => true,
+		(error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return false;
+			throw error;
+		},
+	);
+	if (caseInsensitive) {
+		await saveProjectFolders(project, [upperProject, upperDocs, docs]);
+		expect(await loadSessionProjectFolders(upperProject)).toEqual([docs]);
+	} else {
+		await Promise.all([mkdir(upperProject), mkdir(upperDocs)]);
+		await saveProjectFolders(project, [upperProject, upperDocs, docs]);
+		expect(await loadSessionProjectFolders(project)).toEqual([upperProject, upperDocs, docs]);
+		expect(await loadSessionProjectFolders(upperProject)).toEqual([]);
+	}
+});
+
+it("reads and clears the saved folders after a case-only rename on a case-insensitive volume", async (context) => {
+	const project = join(root, "project");
+	const renamed = join(root, "PROJECT");
+	try {
+		await stat(renamed);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		context.skip("Requires a case-insensitive fixture volume");
+	}
+	const docs = join(root, "docs");
+	const file = join(fixture.userData, "project-folders.json");
+	await saveProjectFolders(project, [docs]);
+	const temporary = join(root, "project-before-rename");
+	await rename(project, temporary);
+	await rename(temporary, renamed);
+	expect(await loadSessionProjectFolders(renamed)).toEqual([docs]);
+	await saveProjectFolders(renamed, []);
+	expect(await loadSessionProjectFolders(renamed)).toEqual([]);
+	expect(JSON.parse(await readFile(file, "utf8"))).toEqual({});
 });
 
 it("keeps a previously saved unavailable folder without accepting it as a new folder", async () => {

@@ -40,7 +40,9 @@ export function ProjectFoldersDialog({
 	const [draft, setDraft] = useState<string[]>([]);
 	const [readAttempt, setReadAttempt] = useState(0);
 	const [pending, setPending] = useState<"pick" | "save" | null>(null);
-	const [error, setError] = useState<"readFailed" | "pickFailed" | "saveFailed" | null>(null);
+	const [error, setError] = useState<"readFailed" | "pickFailed" | "folderUnavailable" | "saveFailed" | null>(
+		null,
+	);
 	const [notice, setNotice] = useState<"primaryAlreadyListed" | "alreadyListed" | null>(null);
 	const atLimit = draft.length >= MAX_PROJECT_FOLDERS;
 	const disabled = !saved || !!pending;
@@ -87,7 +89,10 @@ export function ProjectFoldersDialog({
 		setNotice(null);
 		const pi = getPi();
 		try {
-			const selected = await pi.pickDirectory();
+			const selected = await pi.pickDirectory().catch(() => {
+				if (dialog.current?.open) setError("pickFailed");
+				return null;
+			});
 			if (!selected || !dialog.current?.open) return;
 			const path = await getExecutionApi(LOCAL_ENVIRONMENT).validateProjectDirectory({ path: selected });
 			if (!dialog.current?.open) return;
@@ -97,7 +102,7 @@ export function ProjectFoldersDialog({
 				setNotice("alreadyListed");
 			else setDraft([...draft, path]);
 		} catch {
-			if (dialog.current?.open) setError("pickFailed");
+			if (dialog.current?.open) setError("folderUnavailable");
 		} finally {
 			if (dialog.current?.open) {
 				setPending(null);
@@ -163,7 +168,7 @@ export function ProjectFoldersDialog({
 						<FolderIcon size={15} className="mt-0.5 shrink-0 text-ink-dim" />
 						<span
 							ref={primaryPath}
-							className="edge-fade max-h-16 min-w-0 flex-1 overflow-y-auto wrap-anywhere select-text"
+							className="edge-fade max-h-16 min-w-0 flex-1 overflow-y-auto wrap-anywhere whitespace-break-spaces select-text"
 						>
 							{cwd}
 						</span>
@@ -181,7 +186,9 @@ export function ProjectFoldersDialog({
 								<div className="fade-rule" />
 								<div className="flex items-start gap-2.5 px-3 py-2.5 text-ui-13 text-ink-2">
 									<FolderIcon size={15} className="mt-0.5 shrink-0 text-ink-dim" />
-									<span className="min-w-0 flex-1 wrap-anywhere select-text">{folder}</span>
+									<span className="min-w-0 flex-1 wrap-anywhere whitespace-break-spaces select-text">
+										{folder}
+									</span>
 									<button
 										type="button"
 										aria-label={t("projectFolders.remove", { path: folder })}
@@ -203,21 +210,21 @@ export function ProjectFoldersDialog({
 						))}
 					</ul>
 					<div className="fade-rule shrink-0" />
-					<div className="relative flex shrink-0 items-center">
+					<div className="flex shrink-0 items-center">
 						<button
 							ref={addButton}
 							type="button"
 							disabled={disabled || atLimit}
-							className="flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-ui-13 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+							className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-ui-13 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
 							onClick={() => {
 								if (saved) void add(saved.primary);
 							}}
 						>
-							<SettingsIcon name="folder" size={15} />
+							<SettingsIcon name="folder" size={15} className="shrink-0" />
 							{t("projectFolders.add")}
 						</button>
 						{atLimit && (
-							<span role="status" className="pointer-events-none absolute right-3 text-ui-12 text-ink-dim">
+							<span role="status" className="max-w-[60%] px-3 py-2 text-right text-ui-12 text-ink-dim">
 								{t("projectFolders.limit", { count: MAX_PROJECT_FOLDERS })}
 							</span>
 						)}

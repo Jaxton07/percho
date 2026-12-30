@@ -42,6 +42,29 @@ function appendFolder(folders: string[], seen: Set<string>, folder: string): voi
 	folders.push(folder);
 }
 
+// A case-only rename or an older Windows key can leave a different spelling on disk.
+// Check the filesystem before matching it to a project on a case-sensitive volume.
+async function equivalentProjectKeys(projects: Record<string, string[]>, project: string): Promise<string[]> {
+	const variants = Object.keys(projects).filter(
+		(saved) => saved !== project && saved.toLowerCase() === project.toLowerCase(),
+	);
+	const matches = await Promise.all(
+		variants.map(async (saved) => {
+			const canonical = await realpath(saved).catch(() => null);
+			return canonical !== null && key(canonical) === project ? saved : null;
+		}),
+	);
+	return matches.filter((match) => match !== null);
+}
+
+async function foldersForProject(primary: string): Promise<string[]> {
+	const project = key(primary);
+	const projects = await store().readStrict();
+	if (projects[project]) return projects[project];
+	const [previous] = await equivalentProjectKeys(projects, project);
+	return previous === undefined ? [] : (projects[previous] ?? []);
+}
+
 function store(): JsonStore<Record<string, string[]>> {
 	return new JsonStore({
 		path: join(app.getPath("userData"), "project-folders.json"),
@@ -68,12 +91,12 @@ function store(): JsonStore<Record<string, string[]>> {
 export async function loadProjectFolders(cwd: string): Promise<ProjectFolderSettings> {
 	const primary = await projectDirectory(cwd);
 	if (!primary) throw new Error("Daily chat does not have project folder settings");
-	return { primary, folders: (await store().readStrict())[key(primary)] ?? [] };
+	return { primary, folders: await foldersForProject(primary) };
 }
 
 export async function loadSessionProjectFolders(cwd: string): Promise<string[]> {
 	const primary = await projectDirectory(cwd);
-	return primary ? ((await store().readStrict())[key(primary)] ?? []) : [];
+	return primary ? foldersForProject(primary) : [];
 }
 
 let lastSave = Promise.resolve();
@@ -84,7 +107,10 @@ export function saveProjectFolders(cwd: string, input: readonly string[]): Promi
 		if (!primary) throw new Error("Daily chat does not have project folder settings");
 		const project = key(primary);
 		const persistence = store();
-		const previous = new Set(((await persistence.readStrict())[project] ?? []).map(key));
+		const projects = await persistence.readStrict();
+		const equivalentKeys = await equivalentProjectKeys(projects, project);
+		const previousKey = projects[project] ? project : (equivalentKeys[0] ?? project);
+		const previous = new Set(projects[previousKey] ?? []);
 		const seen = new Set([project]);
 		const folders: string[] = [];
 		for (const path of new Set(input)) {
@@ -92,10 +118,11 @@ export function saveProjectFolders(cwd: string, input: readonly string[]): Promi
 			const folderKey = key(folder);
 			if (seen.has(folderKey)) continue;
 			// Previously saved paths remain editable even if they no longer point to an available folder.
-			const canonical = previous.has(folderKey) ? folder : await validateProjectDirectory(folder);
+			const canonical = previous.has(folder) ? folder : await validateProjectDirectory(folder);
 			appendFolder(folders, seen, canonical);
 		}
 		await persistence.update((projects) => {
+			for (const equivalent of equivalentKeys) delete projects[equivalent];
 			if (folders.length) projects[project] = folders;
 			else delete projects[project];
 		});

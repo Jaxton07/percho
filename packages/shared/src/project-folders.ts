@@ -5,10 +5,10 @@ export interface ProjectFolderSettings {
 	folders: string[];
 }
 
-/** Compare native picker paths and saved paths without altering their display spelling. */
+/** Compare canonical directory paths without folding case on case-sensitive volumes. */
 export function projectFolderKey(path: string, platform: string): string {
-	const normalized = platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path;
+	const normalized = platform === "win32" ? path.replaceAll("\\", "/") : path;
 	const key = normalized.replace(/\/+$/, "");
-	if (platform === "win32" && /^[a-z]:$/.test(key)) return `${key}/`;
+	if (platform === "win32" && /^[A-Za-z]:$/.test(key)) return `${key}/`;
 	return key || "/";
 }
