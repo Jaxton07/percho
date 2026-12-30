@@ -1,5 +1,6 @@
 import type { SessionHistoryPage, SessionHistoryWindow, SessionNavigation, UIMessage } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
+import { errText } from "../lib/error-text";
 import { isSessionSynchronizing } from "./session-event-boundary";
 import { historyOpenEpoch } from "./session-history";
 import { useTranscriptStore } from "./transcript";
@@ -23,6 +24,10 @@ function sameSource(a: SessionHistoryWindow | undefined, b: SessionHistoryWindow
 		a.sourceVersion === b.sourceVersion &&
 		a.hydrationToken === b.hydrationToken
 	);
+}
+
+export function isInvalidHistoryCursor(error: string | undefined): boolean {
+	return errText(error)?.startsWith("HISTORY_CURSOR_INVALID:") ?? false;
 }
 
 function isCurrent(
@@ -82,6 +87,7 @@ export function installOlderHistory(
 					},
 					history: page.history,
 					historyFetch: undefined,
+					olderHistoryPages: (current.olderHistoryPages ?? 0) + 1,
 				},
 			},
 		};
@@ -212,6 +218,7 @@ export async function loadHistoryThrough(
 	while (isCurrent(sessionId, opening, history) && intentIsCurrent()) {
 		const current = useTranscriptStore.getState().bySession[sessionId];
 		if (current?.messages.some(matches)) return true;
+		if (isInvalidHistoryCursor(current?.historyFetch?.error)) return false;
 		const cursor = current?.history?.cursor;
 		if (!current?.history?.hasOlder || !cursor || seen.has(cursor)) return false;
 		seen.add(cursor);
@@ -226,4 +233,25 @@ export async function loadHistoryThrough(
 		if (!isCurrent(sessionId, opening, history) || !intentIsCurrent()) return false;
 	}
 	return false;
+}
+
+/** Rebuild the previous page boundary before resuming the original request for an earlier page. */
+export async function continueOlderHistory(
+	sessionId: string,
+	previous: { firstEntryId?: string; pages: number },
+	fresh: SessionHistoryWindow,
+	intentIsCurrent: () => boolean,
+): Promise<void> {
+	const opening = historyOpenEpoch(sessionId);
+	const wanted = () => isCurrent(sessionId, opening, fresh) && intentIsCurrent();
+	while (wanted()) {
+		const current = useTranscriptStore.getState().bySession[sessionId];
+		const cursor = current?.history?.cursor;
+		// A replaced branch can lose the old boundary. Rebuild only the depth the user had loaded, plus one page.
+		if (!cursor || current.historyFetch?.error || (current.olderHistoryPages ?? 0) > previous.pages) return;
+		const reachedBoundary = current.history?.firstEntryId === previous.firstEntryId;
+		await loadOlderHistory(sessionId, undefined, wanted);
+		if (reachedBoundary || useTranscriptStore.getState().bySession[sessionId]?.history?.cursor === cursor)
+			return;
+	}
 }

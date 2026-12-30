@@ -1338,7 +1338,7 @@ async function reopenCachedRemoteSession(sessionId: string, file: string): Promi
 	return false;
 }
 
-export async function reloadSessionHistory(sessionId: string, full = false): Promise<void> {
+export async function reloadSessionHistory(sessionId: string, full = false, recovering?: () => boolean) {
 	const meta = useSessionsStore.getState().sessions.find((entry) => entry.sessionId === sessionId);
 	if (
 		meta?.active === false &&
@@ -1347,7 +1347,7 @@ export async function reloadSessionHistory(sessionId: string, full = false): Pro
 		!(await reopenCachedRemoteSession(sessionId, meta.sessionFile))
 	)
 		return;
-	await sessionLoader.reloadHistory(sessionId, full);
+	return sessionLoader.reloadHistory(sessionId, full, recovering);
 }
 export function invalidateEnvironmentSessions(
 	environment: EnvironmentRef,

@@ -186,8 +186,10 @@ import { registerEnvironment } from "./environment-registry";
 import { NEW_SESSION_DRAFT_KEY, newSessionDraftKey, useDraftStore } from "./stores/drafts";
 import {
 	acceptSessionEvent,
+	beginSessionBaseline,
 	pauseEnvironmentEvents,
 	resumeEnvironmentEvents,
+	resumeSessionBaseline,
 } from "./stores/session-event-boundary";
 import { clearSessionHistory } from "./stores/session-history";
 import { loadOlderHistory } from "./stores/session-history-paging";
@@ -1242,6 +1244,24 @@ describe("session ownership through the actual renderer execution boundary", () 
 			"different execution",
 		);
 		expect(fixture.local.abort).not.toHaveBeenCalled();
+	});
+
+	it("allows remote prompt during a recoverable history refresh and rejects it during required sync", async () => {
+		const id = environmentEntityKey(remote, "same-id");
+		const refresh = beginSessionBaseline(id, true);
+		await getExecutionApi(id).prompt({ sessionId: id, text: "during refresh" });
+		expect(resumeSessionBaseline(id, refresh)).toBe(true);
+		beginSessionBaseline(id);
+		await expect(
+			getExecutionApi(id).prompt({ sessionId: id, text: "during initial sync" }),
+		).rejects.toMatchObject({
+			feedbackKey: "remote.synchronizing",
+		});
+		expect(fixture.remote.prompt).toHaveBeenCalledExactlyOnceWith({
+			sessionId: "same-id",
+			text: "during refresh",
+		});
+		clearSessionHistory(id);
 	});
 
 	it("routes goal actions and events to their session's environment even when IDs match", async () => {

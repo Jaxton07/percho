@@ -6,6 +6,7 @@ import {
 	failSessionBaseline,
 	forgetSessionBoundary,
 	isCurrentSessionBaseline,
+	resumeSessionBaseline,
 } from "./session-event-boundary";
 import { setSessionHistoryLoadError } from "./transcript";
 
@@ -19,6 +20,7 @@ const pending = new Map<
 		isOpen: () => boolean;
 		land: (baseline: SessionBaseline) => void;
 		full?: boolean;
+		recovering?: () => boolean;
 	}
 >();
 const inFlight = new Map<string, number>();
@@ -66,20 +68,25 @@ export function reloadSessionHistory(
 	isOpen: () => boolean,
 	land: (baseline: SessionBaseline) => void,
 	full = false,
-): Promise<void> {
+	recovering?: () => boolean,
+): Promise<SessionBaseline | undefined> {
 	const current = pending.get(sessionId);
 	if (current && Boolean(current.full) === full && inFlight.get(sessionId) === current.generation)
 		return retrySessionHistory(sessionId);
-	ready.delete(sessionId);
-	pending.set(sessionId, { generation: ++generation, isOpen, land, full });
+	if (!recovering) ready.delete(sessionId);
+	pending.set(sessionId, { generation: ++generation, isOpen, land, full, recovering });
 	return retrySessionHistory(sessionId);
 }
-export async function retrySessionHistory(sessionId: string): Promise<void> {
+export async function retrySessionHistory(sessionId: string): Promise<SessionBaseline | undefined> {
 	const work = pending.get(sessionId);
 	if (!work || inFlight.get(sessionId) === work.generation || !work.isOpen()) return;
+	if (work.recovering && !work.recovering()) {
+		pending.delete(sessionId);
+		return;
+	}
 	inFlight.set(sessionId, work.generation);
 	const opening = historyOpenEpoch(sessionId);
-	const token = beginSessionBaseline(sessionId);
+	const token = beginSessionBaseline(sessionId, Boolean(work.recovering));
 	try {
 		const baseline = await getExecutionApi(sessionId).getSessionBaseline({
 			sessionId,
@@ -93,14 +100,21 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 			!isCurrentSessionBaseline(sessionId, token)
 		)
 			return;
-		if (installSessionBaseline(sessionId, token, baseline, () => work.land(baseline)))
+		if (work.recovering && !work.recovering()) {
+			if (!resumeSessionBaseline(sessionId, token)) failSessionBaseline(sessionId, token);
+			return;
+		}
+		if (installSessionBaseline(sessionId, token, baseline, () => work.land(baseline))) {
 			finishSessionHistory(sessionId, baseline.hydrationToken);
+			return baseline;
+		}
 	} catch (error) {
-		failSessionBaseline(sessionId, token);
+		if (!work.recovering || !resumeSessionBaseline(sessionId, token)) failSessionBaseline(sessionId, token);
 		if (
 			isCurrentSessionBaseline(sessionId, token) &&
 			historyOpenEpoch(sessionId) === opening &&
-			work.isOpen()
+			work.isOpen() &&
+			(!work.recovering || work.recovering())
 		)
 			setSessionHistoryLoadError(sessionId, error);
 		console.warn("会话历史补拉失败，等待下次重试", error);
@@ -109,7 +123,8 @@ export async function retrySessionHistory(sessionId: string): Promise<void> {
 		// 过期读取无论成功或失败，都不能保留重试资格抢占较新的基线。
 		if (
 			pending.get(sessionId) === work &&
-			(historyOpenEpoch(sessionId) !== opening ||
+			(work.recovering ||
+				historyOpenEpoch(sessionId) !== opening ||
 				!work.isOpen() ||
 				!isCurrentSessionBaseline(sessionId, token))
 		)

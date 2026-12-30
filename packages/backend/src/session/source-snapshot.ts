@@ -6,6 +6,7 @@ import {
 	parseSessionEntries,
 	type SessionEntry,
 	type SessionHeader,
+	type SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type DisplayImage,
@@ -248,6 +249,30 @@ export class SessionSourceSnapshots {
 		if (file && current && shareable)
 			this.remember(file, { owner: input.sessionId, version, fingerprint: current });
 		return view;
+	}
+
+	prepareModelSettingsAppend(owner: object, manager: SessionManager, file: string) {
+		if (this.disposed.has(owner)) return;
+		const view = this.views.get(owner);
+		const loaded = this.loaded.get(manager);
+		const expected = view?.fingerprint ?? loaded?.fingerprint;
+		if (!expected) return;
+		try {
+			file = realpathSync(file);
+			if ((view ? view.file === file : loaded?.trusted) && same(expected, fingerprint(file))) {
+				return (entry: SessionEntry) => {
+					if (view) this.noteAppend(owner, entry, manager.getEntryCount(), file, manager);
+					else this.notePersisted(manager, file, entry);
+				};
+			}
+		} catch {
+			// A missing or unreadable source cannot prove an append.
+		}
+		// Check before writing as well as after: a same-size external rewrite can leave a valid appended tail.
+		this.metadata.delete(file);
+		if (view?.file) this.metadata.delete(view.file);
+		this.views.delete(owner);
+		this.loaded.set(manager, { fingerprint: expected, trusted: false });
 	}
 
 	/** SDK entry_appended在实际持久化后发出。仅可信追加保留旧图版本，不把外部换文件当追加。 */
