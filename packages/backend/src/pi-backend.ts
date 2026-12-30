@@ -13,6 +13,7 @@ import {
 	type ExtensionError,
 	getAgentDir,
 	hasTrustRequiringProjectResources,
+	type InlineExtension,
 	loadSkillsFromDir,
 	ModelRuntime,
 	ProjectTrustStore,
@@ -122,6 +123,7 @@ import {
 	removeMcpServer,
 	upsertMcpServer,
 } from "./mcp/config-store";
+import { McpConnectionHost } from "./mcp/connection-host";
 import { McpRuntimeStore } from "./mcp/runtime-store";
 import { core, memoryExtension, memoryTools } from "./memory/chat";
 import { MemoryService } from "./memory/service";
@@ -135,6 +137,7 @@ import {
 import { PermissionGate } from "./permissions/gate";
 import { validateProjectDirectory, validateProjectReference } from "./project/directory";
 import { walkProjectFiles } from "./project/files";
+import { projectFoldersContext } from "./project/folders-context";
 import { resolveProjectTrust, TrustGate } from "./project/trust";
 import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
@@ -298,6 +301,7 @@ export interface PiBackendOptions {
 	desktopIntegration?: {
 		appendSystemPrompt: string[];
 		additionalSkillPaths: string[];
+		loadProjectFolders?: (cwd: string) => Promise<readonly string[]>;
 	};
 	/**
 	 * 打开外部链接（官方内置扩展用；桌面端传 `shell.openExternal`）：
@@ -1666,6 +1670,7 @@ export class PiBackend {
 					: undefined,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
+			mcpConnectionHost: new McpConnectionHost(),
 		});
 	}
 
@@ -1880,16 +1885,10 @@ export class PiBackend {
 		cwd: string,
 		confirm: PermissionConfirm | undefined,
 		modeRef?: PermissionModeRef,
-	): Array<
-		| ReturnType<typeof makeTodoReminderExtension>
-		| ReturnType<typeof makeChannelsExtension>
-		| ReturnType<typeof makeCompactionGuardExtension>
-	> {
-		const factories: Array<
-			| ReturnType<typeof makeTodoReminderExtension>
-			| ReturnType<typeof makeChannelsExtension>
-			| ReturnType<typeof makeCompactionGuardExtension>
-		> = [];
+	): InlineExtension[] {
+		const factories: InlineExtension[] = [];
+		const loadProjectFolders = this.options.desktopIntegration?.loadProjectFolders;
+		if (loadProjectFolders) factories.push(projectFoldersContext(() => loadProjectFolders(cwd)));
 		if (this.memory) factories.push(memoryExtension(this.memory));
 		factories.push((pi) => {
 			pi.on("input", () => (this.stopping ? { action: "handled" } : { action: "continue" }));
@@ -2928,7 +2927,7 @@ export class PiBackend {
 			endBind();
 			candidateDialogs = dialogs;
 			this.assertRunning();
-			const unsubscribe = session.subscribe((event) => {
+			const unsubscribeEvents = session.subscribe((event) => {
 				goals?.observe(event);
 				autoNameSession(
 					session,
@@ -2953,6 +2952,16 @@ export class PiBackend {
 				this.emitEvent(session.sessionId, event, { traceOwner: session });
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
+			const manager = session.sessionManager;
+			const unsubscribeSettings = manager.observeModelSettingsAppend((file) => {
+				const entry = this.registry.get(session.sessionId);
+				if (entry?.session === session)
+					return this.sourceSnapshots.prepareModelSettingsAppend(entry, manager, file);
+			});
+			const unsubscribe = () => {
+				unsubscribeSettings();
+				unsubscribeEvents();
+			};
 			this.constructionGates.delete(gate);
 			try {
 				if (this.registry.has(session.sessionId))

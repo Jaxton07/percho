@@ -1,0 +1,36 @@
+diff --git a/node_modules/@earendil-works/pi-codemode/dist/discovery.js b/node_modules/@earendil-works/pi-codemode/dist/discovery.js
+index 8c976c0..0f90c97 100644
+--- a/node_modules/@earendil-works/pi-codemode/dist/discovery.js
++++ b/node_modules/@earendil-works/pi-codemode/dist/discovery.js
+@@ -101,11 +101,22 @@ export function namedNamespaces(catalog, global, args) {
+         if (typeof name !== "string")
+             return;
+         const wanted = looseName(name);
++        let longest = 0;
++        let matches = [];
+         for (const namespace of catalog.namespaces) {
+             const aliases = [namespace.name, ...(namespace.aliases ?? [])].map(looseName);
+-            if (aliases.some((alias) => wanted === alias || wanted.startsWith(`${alias}__`)))
+-                named.add(namespace);
++            for (const alias of aliases) {
++                if (!alias || alias.length < longest || (wanted !== alias && !wanted.startsWith(`${alias}__`)))
++                    continue;
++                if (alias.length > longest) {
++                    longest = alias.length;
++                    matches = [];
++                }
++                matches.push(namespace);
++            }
+         }
++        for (const namespace of matches)
++            named.add(namespace);
+     };
+     const [first, second] = args;
+     switch (global) {
+@@ -662,4 +673,4 @@ function union(types) {
+         return "unknown";
+     return unique.length === 0 ? "never" : unique.join(" | ");
+ }
+-//# sourceMappingURL=discovery.js.map
+\ No newline at end of file
++//# sourceMappingURL=discovery.js.map

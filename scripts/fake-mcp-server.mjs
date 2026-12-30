@@ -43,6 +43,17 @@ process.stdin.on("data", (chunk) => {
 });
 const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 function handle(msg) {
+	const stateless = msg.params?._meta?.["io.modelcontextprotocol/protocolVersion"] === "2026-07-28";
+	const reply = (result) =>
+		send({
+			jsonrpc: "2.0",
+			id: msg.id,
+			result: stateless ? { resultType: "complete", ...result } : result,
+		});
+	if (msg.method === "server/discover") {
+		reply({ supportedVersions: ["2026-07-28"], capabilities: { tools: {} } });
+		return;
+	}
 	if (msg.method === "initialize") {
 		send({
 			jsonrpc: "2.0",
@@ -57,37 +68,29 @@ function handle(msg) {
 	}
 	if (msg.method === "notifications/initialized" || msg.method === undefined) return; // 通知不回
 	if (msg.method === "tools/list") {
-		send({
-			jsonrpc: "2.0",
-			id: msg.id,
-			result: {
-				tools: [
-					{
-						name: "echo",
-						description: "Echo text back (read-only demo).",
-						inputSchema: {
-							type: "object",
-							properties: { text: { type: "string" } },
-							required: ["text"],
-						},
-						annotations: { readOnlyHint: true },
+		reply({
+			tools: [
+				{
+					name: "echo",
+					description: "Echo text back (read-only demo).",
+					inputSchema: {
+						type: "object",
+						properties: { text: { type: "string" } },
+						required: ["text"],
 					},
-					{
-						name: "nuke",
-						description: "Destructive demo tool (no annotations).",
-						inputSchema: { type: "object", properties: {} },
-					},
-				],
-			},
+					annotations: { readOnlyHint: true },
+				},
+				{
+					name: "nuke",
+					description: "Destructive demo tool (no annotations).",
+					inputSchema: { type: "object", properties: {} },
+				},
+			],
 		});
 		return;
 	}
 	if (msg.method === "tools/call") {
-		send({
-			jsonrpc: "2.0",
-			id: msg.id,
-			result: { content: [{ type: "text", text: `ok:${JSON.stringify(msg.params?.arguments ?? {})}` }] },
-		});
+		reply({ content: [{ type: "text", text: `ok:${JSON.stringify(msg.params?.arguments ?? {})}` }] });
 		return;
 	}
 	if (msg.method === "resources/list") {

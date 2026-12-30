@@ -1,7 +1,8 @@
 import type { AvailableModel } from "@percho/shared";
 
-/** 模型弹层的分组结构：provider 显示名 + 该 provider 下的模型 */
+/** 模型弹层的分组结构：provider ID + 显示名 + 该 provider 下的模型 */
 export interface ModelGroup {
+	provider: string;
 	name: string;
 	items: AvailableModel[];
 }
@@ -25,7 +26,7 @@ export function filterModelGroups(groups: ModelGroup[], query: string): ModelGro
 			const text = haystack(model, group.name);
 			return terms.every((term) => text.includes(term));
 		});
-		if (items.length > 0) result.push({ name: group.name, items });
+		if (items.length > 0) result.push({ provider: group.provider, name: group.name, items });
 	}
 	return result;
 }

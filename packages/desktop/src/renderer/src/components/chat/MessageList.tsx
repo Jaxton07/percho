@@ -28,10 +28,13 @@ import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { isSessionSynchronizing } from "../../stores/session-event-boundary";
 import { historyOpenEpoch } from "../../stores/session-history";
 import {
+	continueOlderHistory,
+	isInvalidHistoryCursor,
 	loadHistoryThrough,
 	loadOlderHistory,
 	loadSessionNavigation,
 } from "../../stores/session-history-paging";
+import { currentNavigationToken, isLatestNavigation } from "../../stores/session-navigation";
 import { onConversationSend, sessionReadingPositions } from "../../stores/session-reading-position";
 import { reloadSessionHistory, useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
@@ -137,7 +140,21 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	);
 	const streaming = transcript.streaming;
 	const historyGeneration = transcript.history?.generation ?? transcript.baselineRevision;
-	const historyError = transcript.historyFetch?.error ?? transcript.historyLoadError;
+	// Session ids are environment-qualified. Epoch also rejects close/reopen of the same id.
+	const opening = activeSessionId ? historyOpenEpoch(activeSessionId) : 0;
+	const historyRequest = useRef<{ sessionId: string; opening: number; cancelled: boolean } | undefined>(
+		undefined,
+	);
+	const [recoveringHistory, setRecoveringHistory] = useState<{ sessionId: string; opening: number }>();
+	const recovering =
+		recoveringHistory?.sessionId === activeSessionId && recoveringHistory?.opening === opening;
+	const historyLoading = recovering || transcript.historyFetch?.loading;
+	const pageError = transcript.historyFetch?.error;
+	const historyError = recovering
+		? undefined
+		: ((isInvalidHistoryCursor(pageError) ? transcript.historyLoadError : undefined) ??
+			pageError ??
+			transcript.historyLoadError);
 	const historyTooLarge = historyError?.includes("HISTORY_PAGE_TOO_LARGE") ?? false;
 
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
@@ -193,6 +210,8 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	const cancelIntent = useCallback(
 		(kind: "following" | "reading", supersede = true) => {
 			if (supersede) supersedeScheduledJump();
+			if (supersede && kind === "following" && historyRequest.current)
+				historyRequest.current.cancelled = true;
 			const previous = intentRef.current;
 			intentRef.current = { kind, sequence: previous.sequence + 1 };
 			setRestoring(false);
@@ -210,9 +229,6 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		},
 		[supersedeScheduledJump, updateFollowing],
 	);
-
-	// Session ids are environment-qualified. Epoch also rejects close/reopen of the same id.
-	const opening = activeSessionId ? historyOpenEpoch(activeSessionId) : 0;
 
 	const pinToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
 		const el = scrollRef.current;
@@ -475,20 +491,65 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	}, [activeSessionId, historyGeneration, scheduleLayout]);
 
 	// —— 历史分页 ——
-	const requestOlderHistory = (retry = false) => {
+	const requestOlderHistory = async (retry = false) => {
+		const sessionId = activeSessionId;
+		const history = transcript.history;
 		if (
-			!activeSessionId ||
-			!transcript.history?.hasOlder ||
-			transcript.historyFetch?.loading ||
+			!sessionId ||
+			!history?.hasOlder ||
+			historyLoading ||
+			(historyRequest.current?.sessionId === sessionId && historyRequest.current.opening === opening) ||
 			(!retry && transcript.historyFetch?.error)
 		)
 			return;
-		if (retry && restoreDeferred.current) {
+		if (retry && restoreDeferred.current && !isInvalidHistoryCursor(pageError)) {
 			restorePosition();
 			return;
 		}
+		const request = { sessionId, opening, cancelled: false };
+		historyRequest.current = request;
+		const navigation = currentNavigationToken();
+		const isCurrent = () =>
+			historyRequest.current === request &&
+			!request.cancelled &&
+			isLatestNavigation(navigation) &&
+			scrollRef.current !== null &&
+			historyOpenEpoch(sessionId) === opening &&
+			useSessionsStore.getState().activeSessionId === sessionId;
+		const current = () => useTranscriptStore.getState().bySession[sessionId];
 		updateFollowing(false);
-		void loadOlderHistory(activeSessionId, captureAnchor);
+		try {
+			if (!isInvalidHistoryCursor(pageError)) await loadOlderHistory(sessionId, captureAnchor, isCurrent);
+			const failed = current();
+			if (
+				!isCurrent() ||
+				(isSessionSynchronizing(sessionId) && !failed?.historyLoadError) ||
+				intentRef.current.kind === "jump" ||
+				failed?.history?.generation !== history.generation ||
+				failed.history.cursor !== history.cursor ||
+				!isInvalidHistoryCursor(failed.historyFetch?.error)
+			)
+				return;
+			if (intentRef.current.kind === "following")
+				intentRef.current = { kind: "reading", sequence: intentRef.current.sequence };
+			needsReadingSnapshot.current = true;
+			rememberReadingRef.current(true);
+			setRecoveringHistory(request);
+			const baseline = await reloadSessionHistory(sessionId, false, isCurrent);
+			const fresh = baseline?.transcript.history;
+			if (fresh?.cursor)
+				await continueOlderHistory(
+					sessionId,
+					{ firstEntryId: history.firstEntryId, pages: failed.olderHistoryPages ?? 0 },
+					fresh,
+					isCurrent,
+				);
+		} finally {
+			if (historyRequest.current === request) {
+				historyRequest.current = undefined;
+				setRecoveringHistory(undefined);
+			}
+		}
 	};
 	const reloadHistory = (full = false) => {
 		if (!activeSessionId) return;
@@ -568,7 +629,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 		// 不用「窗口 start===0」，它在下一帧才更新，连续滚轮时一直是旧值（实测停在 scrollTop 0 却不翻页）
 		if (upward && el.scrollTop - rowTop() < HISTORY_TRIGGER_PX && intentRef.current.kind !== "jump") {
 			if (el.scrollTop === 0) captureAnchor();
-			requestOlderHistory();
+			void requestOlderHistory();
 		}
 	};
 
@@ -730,6 +791,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 	) => {
 		const sid = activeSessionId;
 		if (!sid) return;
+		if (historyRequest.current) historyRequest.current.cancelled = true;
 		if (!scheduled) supersedeScheduledJump();
 		positionContent(
 			node.index >= 0 ? behavior : "instant",
@@ -1114,7 +1176,7 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 						// 已在顶部时向上滚不会产生 scroll 事件（scrollTop 已是 0），分页只能从这里触发（与基线一致）
 						if (el && el.scrollTop - rowTop() < HISTORY_TRIGGER_PX && intentRef.current.kind !== "jump") {
 							if (el.scrollTop === 0) captureAnchor();
-							requestOlderHistory();
+							void requestOlderHistory();
 						}
 					}}
 					onTouchMove={() => {
@@ -1141,12 +1203,10 @@ export function MessageList({ scheduledRun }: { scheduledRun?: ScheduleRun } = {
 								<button
 									type="button"
 									className="hover:text-ink"
-									disabled={transcript.historyFetch?.loading}
-									onClick={() => requestOlderHistory(true)}
+									disabled={historyLoading}
+									onClick={() => void requestOlderHistory(true)}
 								>
-									{transcript.historyFetch?.loading
-										? t("message.historyLoading")
-										: t("message.historyLoadEarlier")}
+									{historyLoading ? t("message.historyLoading") : t("message.historyLoadEarlier")}
 								</button>
 							)}
 							{historyError && (
