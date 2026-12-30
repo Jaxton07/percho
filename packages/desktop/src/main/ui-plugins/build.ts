@@ -22,6 +22,9 @@ async function importEsbuild(): Promise<typeof import("esbuild")> {
 	}
 }
 
+const ESBUILD_IDLE_MS = 5_000;
+let activeBuilds = 0;
+let idleTimer: NodeJS.Timeout | undefined;
 let esbuildPromise: Promise<typeof import("esbuild")> | undefined;
 /** internal：导出仅供 build-env.test.ts 验证 env 现场恢复 */
 export function loadEsbuild(): Promise<typeof import("esbuild")> {
@@ -132,9 +135,12 @@ export async function buildPlugin(
 ): Promise<{ ok: true; code?: string } | { ok: false; error: string }> {
 	// 免确认的内置插件只使用当前进程构建的内存产物。
 	const outDir = options?.outDir ?? join(pluginDir, "dist");
+	let compiler: typeof import("esbuild") | undefined;
 	try {
-		const { build } = await loadEsbuild();
-		const result = await build({
+		compiler = await loadEsbuild();
+		clearTimeout(idleTimer);
+		activeBuilds++;
+		const result = await compiler.build({
 			write: !options?.inMemory,
 			entryPoints: [join(pluginDir, mainEntry)],
 			bundle: true,
@@ -165,5 +171,17 @@ export async function buildPlugin(
 			? ` (${first.location.file}:${first.location.line}:${first.location.column})`
 			: "";
 		return { ok: false, error: `${text}${location}`.replace(/\n/g, " ").slice(0, 500) };
+	} finally {
+		if (compiler && --activeBuilds === 0) {
+			// 只停服务，保留首次导入时捕获的随包编译器路径；下次 build 会自动重启。
+			const { stop } = compiler;
+			idleTimer = setTimeout(async () => {
+				try {
+					await stop();
+				} catch {
+					console.warn("Failed to stop idle UI plugin compiler");
+				}
+			}, ESBUILD_IDLE_MS).unref();
+		}
 	}
 }
