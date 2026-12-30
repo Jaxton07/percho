@@ -110,18 +110,19 @@ function assertNotLegacyProviderId(id: string): void {
 
 /** percho 表单管理的字段（用户输入决定，可被清空删除）；其余顶层字段（pi 手写的 apiKey/headers/compat 等）更新时保留，防编辑丢配置 */
 const MANAGED_PROVIDER_FIELDS = ["name", "baseUrl", "api", "models"] as const;
-/** 同上，作用于 models[] 里的单个模型（按 id 对应旧条目） */
-const MANAGED_MODEL_FIELDS = [
-	"id",
+/** 仅继承模型元数据。表单保存后仍以服务商的地址和协议发请求，避免新密钥被发送到模型手写的旧端点。 */
+const PRESERVED_MODEL_METADATA = [
 	"name",
-	"reasoning",
-	"thinkingLevelMap",
-	"contextWindow",
-	"maxTokens",
-	"input",
+	"compat",
+	"cost",
+	"inputLimits",
+	"promptCache",
+	"samplingParams",
+	"samplingParamsByThinkingLevel",
 ] as const;
 
 type JsonObject = Record<string, unknown>;
+type CustomProviderEntry = JsonObject & { models?: { id: string }[] };
 
 /** 联网刷新模型目录的整体超时（SDK fetchWithRetry 默认无超时，网络不可达时会一直挂） */
 const NETWORK_REFRESH_TIMEOUT_MS = 15_000;
@@ -205,16 +206,33 @@ export class SettingsService {
 	}
 
 	/** 从 models.json 原文提取 per-model 元数据（保留「未设置」状态，编辑表单预填用） */
-	private customModelMeta(customEntry: JsonObject | undefined): Map<string, JsonObject> {
+	private customModelMeta(customEntry: unknown): Map<string, JsonObject> {
 		const map = new Map<string, JsonObject>();
-		const rawModels = customEntry?.models;
+		const rawModels = isRecord(customEntry) ? customEntry.models : undefined;
 		if (!Array.isArray(rawModels)) return map;
 		for (const raw of rawModels) {
-			if (raw && typeof raw === "object" && typeof (raw as JsonObject).id === "string") {
-				map.set((raw as JsonObject).id as string, raw as JsonObject);
+			if (isRecord(raw) && typeof raw.id === "string") {
+				map.set(raw.id, raw);
 			}
 		}
 		return map;
+	}
+
+	private preserveModelMetadata(entry: CustomProviderEntry, existing: unknown): CustomProviderEntry {
+		if (!entry.models) return entry;
+		const previousModels = this.customModelMeta(existing);
+		return {
+			...entry,
+			models: entry.models.map((model) => {
+				const previous = previousModels.get(model.id);
+				if (!previous) return model;
+				const metadata: JsonObject = {};
+				for (const field of PRESERVED_MODEL_METADATA) {
+					if (Object.hasOwn(previous, field)) metadata[field] = previous[field];
+				}
+				return { ...metadata, ...model };
+			}),
+		};
 	}
 
 	async listProviders(options?: ListProvidersOptions): Promise<ProviderInfo[]> {
@@ -383,7 +401,7 @@ export class SettingsService {
 	}
 
 	/** 校验并构建 models.json 条目（add/update 共用）；id 由调用方单独校验。`baseUrl` 传实测可用的地址 */
-	private buildCustomEntry(input: CustomProviderInput, baseUrl = input.baseUrl.trim()): JsonObject {
+	private buildCustomEntry(input: CustomProviderInput, baseUrl = input.baseUrl.trim()): CustomProviderEntry {
 		if (!input.baseUrl.trim()) throw new Error("baseUrl 不能为空");
 		if (!/^https?:\/\//i.test(input.baseUrl.trim())) {
 			throw new Error("baseUrl 必须以 http(s):// 开头");
@@ -473,7 +491,7 @@ export class SettingsService {
 		const baseUrl = await this.effectiveBaseUrlForSave(input.baseUrl, input.api, input.apiKey, id);
 		await jsonStoreFor(this.modelsJsonPath).update((draft) => {
 			const providers = (draft.providers as JsonObject | undefined) ?? {};
-			providers[id] = { ...entry, baseUrl };
+			providers[id] = this.preserveModelMetadata({ ...entry, baseUrl }, providers[id]);
 			draft.providers = providers;
 		});
 
@@ -511,19 +529,10 @@ export class SettingsService {
 			if (!(id in providers)) throw new Error(`自定义 provider 不存在：${id}`);
 			// 保留 pi TUI 手写的、表单不管理的字段（apiKey/headers/compat/modelOverrides 等）；
 			// 表单管理字段（name/baseUrl/api/models）以表单为准。
-			const preserved = { ...(providers[id] as JsonObject) };
+			const previous = providers[id];
+			const preserved = { ...(previous as JsonObject) };
 			for (const field of MANAGED_PROVIDER_FIELDS) delete preserved[field];
-			// 模型级手写字段（compat 等）同样保留
-			const previousModels = (providers[id] as JsonObject).models;
-			const models = (entry.models as JsonObject[] | undefined)?.map((model) => {
-				const previous = Array.isArray(previousModels)
-					? (previousModels as JsonObject[]).find((m) => m.id === model.id)
-					: undefined;
-				const kept = { ...previous };
-				for (const field of MANAGED_MODEL_FIELDS) delete kept[field];
-				return { ...kept, ...model };
-			});
-			providers[id] = { ...preserved, ...entry, ...(models ? { models } : {}), baseUrl };
+			providers[id] = this.preserveModelMetadata({ ...preserved, ...entry, baseUrl }, previous);
 			draft.providers = providers;
 		});
 
