@@ -11,7 +11,7 @@ vi.mock("../../i18n", () => ({ useT: () => (key: string) => key }));
 vi.mock("./message-actions", () => ({
 	CopyButton: (props: unknown) => {
 		actions.copy(props);
-		return null;
+		return <span data-copy-action />;
 	},
 	RecallButton: (props: unknown) => {
 		actions.recall(props);
@@ -96,6 +96,19 @@ const references: ComposerPart[] = [
 	{ type: "file", path: "/example/docs", label: "docs", kind: "directory" },
 	{ type: "skill", id: "example-skill", label: "/example-skill" },
 ];
+
+it("目标提交即使不再可打开，也在复制前保留带禁用原因的目标按钮且不能撤回", async () => {
+	const value = { ...message(), goalSubmissionId: "historical" };
+	await render(value);
+	const target = element('button[aria-label="goal.expand"]');
+	expect(target.nextElementSibling).toBe(element("[data-copy-action]"));
+	expect(target.getAttribute("aria-disabled")).toBe("true");
+	expect(target.getAttribute("aria-description")).toBe("goal.submissionUnavailable");
+	expect(target.hasAttribute("aria-expanded")).toBe(false);
+	expect(target.hasAttribute("aria-controls")).toBe(false);
+	expect(actions.copy).toHaveBeenCalledWith({ text: value.text });
+	expect(actions.recall).not.toHaveBeenCalled();
+});
 
 describe("用户引用消息共用正文折叠", () => {
 	it("主代理消息显示来源并可复制，不能作为用户消息撤回", async () => {

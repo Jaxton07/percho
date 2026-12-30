@@ -55,7 +55,11 @@ import {
 	type RuntimeManifest,
 	readRuntimeManifest,
 } from "./remote-runtime-download";
-import { observeTaskNotification, taskNotificationObserver } from "./task-notifications";
+import {
+	observeTaskNotification,
+	pendingInteractionNotifications,
+	taskNotificationObserver,
+} from "./task-notifications";
 
 const MAX_UNCERTAIN_OPERATIONS = 128;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -270,7 +274,10 @@ class RecordConnection {
 			);
 	}
 	private clearTransport(): void {
-		if (this.status.environment) taskNotificationObserver.detach(this.status.environment);
+		if (this.status.environment) {
+			taskNotificationObserver.detach(this.status.environment);
+			pendingInteractionNotifications.detach(this.status.environment);
+		}
 		clearTimeout(this.retryTimer);
 		this.retryTimer = undefined;
 		this.approvedTarget = undefined;
@@ -820,6 +827,27 @@ class RecordConnection {
 							)?.meta;
 						});
 					}
+					if (method === "onPermissionRequest" || method === "onExtensionDialogRequest") {
+						const request = payload as { id: string; sessionId: string };
+						pendingInteractionNotifications.request({
+							environment,
+							sessionId: request.sessionId,
+							interaction: {
+								id: request.id,
+								kind: method === "onPermissionRequest" ? "permission" : "dialog",
+							},
+						});
+					} else if (method === "onPermissionResolved" || method === "onExtensionDialogResolved") {
+						const result = payload as { requestId: string; sessionId: string };
+						pendingInteractionNotifications.resolve({
+							environment,
+							sessionId: result.sessionId,
+							interaction: {
+								id: result.requestId,
+								kind: method === "onPermissionResolved" ? "permission" : "dialog",
+							},
+						});
+					}
 					const definition = SUBSCRIPTION_TABLE[method as keyof typeof SUBSCRIPTION_TABLE];
 					if (definition?.scope === "environment")
 						sendToRenderer(
@@ -965,7 +993,10 @@ class RecordConnection {
 			return this.status;
 		} catch (error) {
 			if (connection && this.connection === connection) {
-				if (environment) taskNotificationObserver.detach(environment);
+				if (environment) {
+					taskNotificationObserver.detach(environment);
+					pendingInteractionNotifications.detach(environment);
+				}
 				this.detach?.();
 				this.detach = undefined;
 				this.connection = undefined;

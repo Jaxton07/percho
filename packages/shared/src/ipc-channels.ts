@@ -194,6 +194,7 @@ export const SESSION_CHANNELS = {
 				draft: input.jsonObject<import("./scheduled-tasks").ScheduleDraft>(),
 			}),
 			input.object({ action: input.oneOf("reject", "confirmChange"), proposalId: input.id }),
+			input.object({ action: input.oneOf("reviewFailure"), planId: input.id, runId: input.id }),
 			input.object({ action: input.oneOf("run", "pause", "resume", "end", "delete"), planId: input.id }),
 		),
 	}),
@@ -223,10 +224,14 @@ export const SESSION_CHANNELS = {
 		"session:setModel",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; provider: string; modelId: string }, { thinkingLevel: string } | undefined>({
+	)<
+		{ sessionId: string; provider: string; modelId: string; confirmAudio?: boolean },
+		{ thinkingLevel: string } | undefined
+	>({
 		sessionId: input.id,
 		provider: input.id,
 		modelId: input.id,
+		confirmAudio: input.optional(input.boolean),
 	}),
 	/** 跨全部项目目录枚举历史会话（项目管理页用，含活跃） */
 	listAllSessions: ch("session:listAll", "environment", "read")<void, SessionMeta[]>(),
@@ -329,9 +334,23 @@ export const SESSION_CHANNELS = {
 		"session:prompt",
 		"environment",
 		"mutation",
-	)<{ sessionId: string; text: string; images?: ImageInput[]; document?: ComposerDocument }, void>({
+	)<
+		{
+			sessionId: string;
+			text: string;
+			images?: ImageInput[];
+			document?: ComposerDocument;
+			audio?: import("./composer-document").AudioInput[];
+		},
+		void
+	>({
 		sessionId: input.id,
 		text: input.text,
+		audio: input.optional(
+			input.array(
+				input.object({ name: input.text, mimeType: input.text, data: input.text, duration: input.number }),
+			),
+		),
 		images: input.optional(input.array(input.object({ data: input.text, mimeType: input.text }))),
 		document: input.optional(input.jsonObject<ComposerDocument>()),
 	}),
@@ -351,7 +370,12 @@ export const SESSION_CHANNELS = {
 		"mutation",
 	)<SessionGoalInput, void>(
 		input.union<SessionGoalInput>(
-			input.object({ sessionId: input.id, action: input.oneOf("start"), text: input.text }),
+			input.object({
+				sessionId: input.id,
+				action: input.oneOf("start"),
+				text: input.text,
+				source: input.optional(input.oneOf("composer")),
+			}),
 			input.object({
 				sessionId: input.id,
 				action: input.oneOf("update"),
@@ -591,7 +615,12 @@ export const SESSION_CHANNELS = {
 		"mutation",
 	)<
 		{ sessionId: string; ref: { entryId?: string; text?: string; timestamp?: number } },
-		{ text: string; images: ImageInput[]; document?: ComposerDocument }
+		{
+			text: string;
+			images: ImageInput[];
+			document?: ComposerDocument;
+			audio?: import("./composer-document").AudioInput[];
+		}
 	>({
 		sessionId: input.id,
 		ref: input.object({
@@ -1027,8 +1056,37 @@ export const SETTINGS_CHANNELS = {
 	)<{ requestId: string; answer: TrustAnswer }, void>({ requestId: input.id, answer: input.number }),
 } as const;
 
+export type PendingActionsWindowCommand =
+	| { kind: "prepare" }
+	| { kind: "layout"; token: string; width: number; height: number }
+	| { kind: "hit"; token: string; active: boolean }
+	| { kind: "dragStart" | "dragMove" | "dragEnd"; token: string; x: number; y: number }
+	| { kind: "dragCancel" | "restore" | "close"; token: string };
+
 /** 应用域：窗口级功能（对话框/背景/更新/tabs/ui-state/git/外链等，多为非透传 handler） */
 export const APP_CHANNELS = {
+	windowPendingActions: ch(
+		"pendingActions:window",
+		"desktop",
+	)<{ command: PendingActionsWindowCommand }, string | boolean | null>({
+		command: input.union<PendingActionsWindowCommand>(
+			input.object({ kind: input.oneOf("prepare") }),
+			input.object({
+				kind: input.oneOf("layout"),
+				token: input.id,
+				width: input.nonNegativeInt,
+				height: input.nonNegativeInt,
+			}),
+			input.object({ kind: input.oneOf("hit"), token: input.id, active: input.boolean }),
+			input.object({
+				kind: input.oneOf("dragStart", "dragMove", "dragEnd"),
+				token: input.id,
+				x: input.number,
+				y: input.number,
+			}),
+			input.object({ kind: input.oneOf("dragCancel", "restore", "close"), token: input.id }),
+		),
+	}),
 	getMemoryModel: ch("memory:model", "desktop", "read")<void, import("./session").SessionModelRef>(),
 	previewMemory: ch(
 		"memory:preview",
@@ -1469,6 +1527,13 @@ function subscription<P, S extends ChannelScope = "environment">(scope: S = "env
 		};
 }
 
+/** A live, settled task outcome, independent of OS notification preferences. */
+export interface TaskVoiceOutcome {
+	source: "session" | "scheduled";
+	status: "completed" | "failed";
+	sessionId?: string;
+}
+
 /** Sole subscription definition: API key + explicit legacy alias + channel + payload type. */
 export const SUBSCRIPTION_TABLE = {
 	onMemoryChanged: subscription<null, "desktop">("desktop")("MemoryChanged", "memory:changed"),
@@ -1488,6 +1553,10 @@ export const SUBSCRIPTION_TABLE = {
 	onTaskNotificationClick: subscription<import("./task-notifications").TaskNotificationClick, "desktop">(
 		"desktop",
 	)("TaskNotificationClick", "notifications:clicked"),
+	onTaskVoiceOutcome: subscription<TaskVoiceOutcome, "desktop">("desktop")(
+		"TaskVoiceOutcome",
+		"tasks:voiceOutcome",
+	),
 	onStorageStartup: subscription<StorageStartupState, "desktop">("desktop")(
 		"StorageStartup",
 		"storageStartup:changed",

@@ -11,6 +11,40 @@ const strokeProps = {
 	strokeWidth: 2,
 } as const;
 
+export function AudioWaveIcon({ size = 15, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 10v4m4.5-8v12M12 3v18m4.5-13v8M21 10v4" />
+		</svg>
+	);
+}
+
+export function PlayCircleIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="9.5" />
+			<path d="M10 8.5v7l5.5-3.5Z" fill="currentColor" strokeLinejoin="round" strokeWidth="1.4" />
+		</svg>
+	);
+}
+
 export function TargetIcon({ size = 18, className }: IconProps) {
 	return (
 		<svg

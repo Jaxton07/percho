@@ -581,8 +581,6 @@ describe("LanObserverServer", () => {
 			const { sessionId, sessionFile } = await app.create();
 			if (!sessionFile) throw Error("Expected an isolated persisted session source");
 			await app.run(sessionId, "Seed the conversation");
-			await app.backend.setSessionGoal({ sessionId, action: "start", text: "Check the test suite" });
-			await working.promise;
 			server = await start(0, app.backend, {
 				remoteControl: true,
 				onConfig: (v) => {
@@ -591,8 +589,25 @@ describe("LanObserverServer", () => {
 			});
 			const base = `http://127.0.0.1:${server.status().port}`;
 			const snapshot = async () => JSON.parse((await request(`${base}/api/snapshot?t=${token}`)).text);
+			const feed = sseCollect(`${base}/api/stream?t=${token}`, (raw) => raw.includes('"submission":'));
+			await vi.waitFor(() => expect(server?.status().clients).toBe(1));
+			await app.backend.setSessionGoal({
+				sessionId,
+				action: "start",
+				text: "Check the test suite",
+				source: "composer",
+			});
+			await working.promise;
 			const initial = await snapshot();
 			const { id: goalId } = initial.views[0].goal;
+			const bubble = { goalSubmissionId: goalId, text: "Check the test suite" };
+			const submissions = initial.transcripts[0].state.messages.filter(
+				(m: { goalSubmissionId?: string }) => m.goalSubmissionId,
+			);
+			expect(submissions).toMatchObject([{ ...bubble, kind: "user", id: `goal-submission:${goalId}` }]);
+			const frames = await feed;
+			expect(frames).toContain(`"type":"goal_update","goal":null,"submission":{"id":"${goalId}"`);
+			expect(frames).not.toContain("Private summary");
 			expect(initial.views[0].goal).toMatchObject({
 				status: "active",
 				canControl: true,
@@ -644,6 +659,11 @@ describe("LanObserverServer", () => {
 				status: "paused",
 				canControl: false,
 			});
+			const replaySubmissions = JSON.parse(history.text).messages.filter(
+				(m: { goalSubmissionId?: string }) => m.goalSubmissionId,
+			);
+			expect(replaySubmissions).toMatchObject([{ ...bubble, role: "user" }]);
+			expect(replaySubmissions[0]).not.toHaveProperty("entryId");
 			expect(history.text).not.toContain("Private summary");
 			expect((await write("resume")).status).toBe(404);
 			expect(app.backend.getLoadedSessions()).toEqual([]);

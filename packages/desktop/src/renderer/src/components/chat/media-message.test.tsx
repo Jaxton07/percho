@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
-import { environmentEntityKey } from "@percho/shared";
+import { environmentEntityKey, type UIToolCall } from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useSessionViewStore } from "../../stores/session-view";
+import { SessionViewContext } from "../ui/DeferredDetails";
 import { HistoryImageRootProvider } from "./history-image/history-image-root";
 import { invalidateImageEnvironment } from "./history-image/image-lifetime";
 import { Markdown } from "./Markdown";
+import { MetaGroup } from "./MetaGroup";
 import { SavedPictures } from "./media/MediaMessage";
 
 const api = vi.hoisted(() => ({
@@ -34,10 +37,63 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	await act(() => root.unmount());
+	useSessionViewStore.getState().forget("audio-session");
 	host.remove();
 	vi.clearAllMocks();
 	vi.unstubAllGlobals();
 });
+it("音频卡片折叠时只显示文件名和时长，展开才挂载会话播放器", async () => {
+	const readAudio = { name: "test.mp3", duration: 190.51, mimeType: "audio/mpeg", digest: "e".repeat(64) };
+	const tool: UIToolCall = {
+		key: "call",
+		id: "call",
+		name: "read",
+		args: JSON.stringify({ path: "dir/test.mp3", limit: 2 }),
+		output: "Full audio file ...",
+		state: "done",
+		readAudio,
+	};
+	useSessionViewStore.getState().ensure("audio-session");
+	const render = (tools: UIToolCall[]) =>
+		act(() =>
+			root.render(
+				<SessionViewContext.Provider value="audio-session">
+					<MetaGroup items={[{ thinking: "", tools }]} working={false} />
+				</SessionViewContext.Provider>,
+			),
+		);
+	await render([tool]);
+	expect(host.textContent).toContain("test.mp3 · 3:10");
+	expect(host.textContent).not.toContain("dir/");
+	expect(api.prepareMedia).not.toHaveBeenCalled();
+	await act(async () => host.querySelector("summary")?.click());
+	const label = Array.from(host.querySelectorAll("summary span")).find(
+		(el) => el.childElementCount === 0 && el.textContent === "test.mp3 · 3:10",
+	);
+	expect(label).toBeTruthy();
+	await act(async () => {
+		label?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+	});
+	expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("dir/test.mp3\naudio/mpeg · 190.51 s");
+	await act(async () => {
+		label?.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+	});
+	expect(document.querySelector('[role="tooltip"]')).toBeNull();
+	expect(host.querySelector("pre")).toBeNull();
+	expect(host.textContent?.match(/test\.mp3/g)).toHaveLength(1);
+	expect(host.querySelector(".media-compact input[type=range]")).not.toBeNull();
+	expect(host.querySelectorAll(".media-compact button")).toHaveLength(3);
+	expect(api.prepareMedia).toHaveBeenCalledWith(
+		expect.objectContaining({ sessionId: "audio-session", asset: readAudio.digest, target: "test.mp3" }),
+	);
+	expect(host.querySelector("audio")?.autoplay).toBe(false);
+	const failed: UIToolCall = { ...tool, key: "retry", id: "retry", state: "error", readAudio: undefined };
+	await render([failed, tool]);
+	expect(host.querySelector("summary")?.textContent).toContain("test.mp3 · 3:10");
+	await act(async () => host.querySelector("summary")?.click());
+	expect(host.querySelectorAll("details")).toHaveLength(3);
+});
+
 async function show(text: string, streaming = false, isolated = false) {
 	await act(async () =>
 		root.render(
@@ -70,6 +126,16 @@ it("recognizes standalone project media with either Markdown link syntax", async
 	expect(host.querySelectorAll("video")).toHaveLength(1);
 	expect(host.querySelectorAll("audio")).toHaveLength(1);
 	expect(api.prepareMedia).toHaveBeenCalledTimes(4);
+});
+
+it("正文音频和读取详情使用同一行播放器，正文保留文件名，视频样式独立", async () => {
+	await show("[Listen](./music.mp3)\n\n[Watch](./movie.mp4)");
+	const player = host.querySelector(".media-block .media-audio.media-compact");
+	expect(player?.querySelector("audio")?.autoplay).toBe(false);
+	expect(player?.querySelector(".media-wave input[type=range]")).not.toBeNull();
+	expect(player?.querySelectorAll("button")).toHaveLength(3);
+	expect(player?.closest(".media-block")?.textContent?.match(/music\.mp3/g)).toHaveLength(1);
+	expect(host.querySelector("video")?.closest(".media-compact")).toBeNull();
 });
 
 it("does not promote image links in prose, code, web links or isolated messages", async () => {

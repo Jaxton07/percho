@@ -370,6 +370,7 @@ test("an actual startup storage failure is retained and cleaned without adopting
 		assert.equal(instance.ok, false);
 		assert.match(instance.failure.message, /private storage initialization failed/i);
 		assert.equal(instance.cleanup.completed, true);
+		await assert.rejects(fs.access(agent), { code: "ENOENT" });
 		assert.equal((await status(instance.handle)).phase, "failed");
 		assert.equal(
 			JSON.parse(await fs.readFile(join(instance.directory, "instance.json"), "utf8")).phase,
@@ -378,12 +379,7 @@ test("an actual startup storage failure is retained and cleaned without adopting
 	} finally {
 		fs.rename = rename;
 		syncBuiltinESMExports();
-		await finishCleanup([
-			() => stopOwned(instance),
-			async () => {
-				if (agent) await fs.rm(join(agent, ".percho-local-storage.json"));
-			},
-		]);
+		await stopOwned(instance);
 	}
 });
 

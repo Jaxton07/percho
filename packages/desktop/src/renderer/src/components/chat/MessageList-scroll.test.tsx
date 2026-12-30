@@ -11,6 +11,8 @@ const fixture = vi.hoisted(() => ({
 	load: vi.fn(),
 	navigation: vi.fn(),
 	older: vi.fn(),
+	reload: vi.fn(),
+	continueOlder: vi.fn(),
 	windowed: false,
 	longWindow: false,
 	rail: false,
@@ -27,6 +29,7 @@ vi.mock("@percho/shared", async (importOriginal) => {
 	};
 });
 vi.mock("../../stores/sessions", () => ({
+	reloadSessionHistory: fixture.reload,
 	useSessionsStore: Object.assign(
 		(select: any) =>
 			select({
@@ -50,10 +53,12 @@ vi.mock("../../stores/transcript", () => ({
 	}),
 }));
 vi.mock("../../stores/session-history", () => ({ historyOpenEpoch: () => 1, reloadSessionHistory: vi.fn() }));
-vi.mock("../../stores/session-history-paging", () => ({
+vi.mock("../../stores/session-history-paging", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../stores/session-history-paging")>()),
 	loadHistoryThrough: fixture.load,
 	loadOlderHistory: fixture.older,
 	loadSessionNavigation: fixture.navigation,
+	continueOlderHistory: fixture.continueOlder,
 }));
 vi.mock("../../stores/ui-preferences", () => ({
 	useUiPreferencesStore: (select: any) =>
@@ -214,6 +219,8 @@ beforeEach(async () => {
 	fixture.load.mockReset();
 	fixture.navigation.mockReset().mockResolvedValue(null);
 	fixture.older.mockReset();
+	fixture.reload.mockReset();
+	fixture.continueOlder.mockReset();
 	fixture.windowed = false;
 	fixture.longWindow = false;
 	fixture.rail = false;
@@ -386,7 +393,7 @@ describe("MessageList scroll regressions", () => {
 		scrollTop = 0;
 		await render();
 		await act(async () => scroller().dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true })));
-		expect(fixture.older).toHaveBeenCalledWith("A", expect.any(Function));
+		expect(fixture.older).toHaveBeenCalledWith("A", expect.any(Function), expect.any(Function));
 		const beforePrepend = fixture.older.mock.calls[0]?.[1];
 		if (!beforePrepend) throw new Error("Missing prepend anchor callback");
 		// An intervening update consumes the initial wheel anchor while the page is loading.
@@ -500,6 +507,34 @@ it("keeps reading through replacement history and a passive near-bottom resize",
 	});
 	await drainFrames();
 	expect(writes.at(-1)).toBe(2000);
+});
+
+it("captures and restores the visible message during automatic cursor recovery", async () => {
+	await readAt(315);
+	sessionReadingPositions.delete("A");
+	fixture.older.mockImplementationOnce(async () => {
+		fixture.transcripts.A.historyFetch = { error: "HISTORY_CURSOR_INVALID: source or open instance changed" };
+	});
+	fixture.reload.mockImplementationOnce(async () => {
+		fixture.transcripts.A = {
+			...fixture.transcripts.A,
+			historyFetch: undefined,
+			history: { generation: 2, hasOlder: true, cursor: "fresh" },
+			messages: [message("restored-present", "present"), message("newest-user")],
+		};
+		root.render(<MessageList />);
+		return { transcript: { history: fixture.transcripts.A.history } };
+	});
+	await click("message.historyLoadEarlier");
+	await drainFrames();
+	expect(fixture.reload).toHaveBeenCalledExactlyOnceWith("A", false, expect.any(Function));
+	expect(fixture.continueOlder).toHaveBeenCalledExactlyOnceWith(
+		"A",
+		{ firstEntryId: undefined, pages: 0 },
+		expect.objectContaining({ cursor: "fresh" }),
+		expect.any(Function),
+	);
+	expect(visibleOffset("restored-present")).toBe(-15);
 });
 
 it("follows an explicit send, not a user row received in the background", async () => {

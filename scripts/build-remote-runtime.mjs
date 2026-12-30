@@ -86,6 +86,7 @@ try {
 	await mkdir(patches);
 	for (const name of [
 		`@earendil-works+pi-agent-core+${PI_SDK_VERSION}.patch`,
+		`@earendil-works+pi-codemode+${PI_SDK_VERSION}.patch`,
 		`@earendil-works+pi-coding-agent+${PI_SDK_VERSION}.patch`,
 	]) {
 		await copyFile(join(repo, "patches", name), join(patches, name));

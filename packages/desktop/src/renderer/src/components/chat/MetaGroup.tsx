@@ -4,7 +4,7 @@ import { ThinkingOrb } from "thinking-orbs";
 import { summaryLabel } from "../../../../chat-presentation/labels";
 import { useT } from "../../i18n";
 import { thinkingViewKey } from "../../lib/session-view-keys";
-import { ExpandArrowIcon } from "../icons";
+import { AudioWaveIcon, ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { ActivityStatusRow } from "./ActivityStatusRow";
@@ -192,6 +192,9 @@ export const MetaGroup = memo(function MetaGroup({
 									{segments.map((seg, i) => (
 										<Fragment key={seg.key}>
 											{i > 0 && <span className="opacity-50"> · </span>}
+											{seg.category === "audio" && (
+												<AudioWaveIcon className="mr-1 inline-block align-[-0.18em]" />
+											)}
 											{summaryLabel(t, seg)}
 										</Fragment>
 									))}

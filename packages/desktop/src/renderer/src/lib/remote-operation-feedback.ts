@@ -32,5 +32,5 @@ export function assertSessionCanSend(sessionId: string): void {
 	const environment = environmentEntityRef(sessionId).environment;
 	const blocked = environmentPauseReason(environment);
 	if (blocked) throw new RemoteOperationBlocked(blocked);
-	if (isSessionSynchronizing(sessionId)) throw new RemoteOperationBlocked("session");
+	if (isSessionSynchronizing(sessionId, { allowRefresh: true })) throw new RemoteOperationBlocked("session");
 }

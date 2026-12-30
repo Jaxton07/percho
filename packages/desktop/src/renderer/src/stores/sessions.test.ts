@@ -992,6 +992,19 @@ describe("乐观会话设置（optimisticSessionSetting 骨架）", () => {
 		expect(piMock.saveUiState).toHaveBeenLastCalledWith({ state: { lastUsedThinkingLevel: "off" } });
 	});
 
+	it("先前的原声确认迟到，不重发旧切换也不弹失败提示", async () => {
+		useSessionsStore.setState({ sessions: [realMeta("s1", "/p")], activeSessionId: "s1" });
+		const pending = deferred<never>();
+		piMock.setModel.mockReturnValueOnce(pending.promise);
+		const old = useSessionsStore.getState().setCurrentModel("openai", "gpt-6.3-astra");
+		await useSessionsStore.getState().setCurrentModel("openai-codex", "gpt-6.3-astra");
+		pending.reject(Error("audio_confirmation_required"));
+		await old;
+		expect(piMock.setModel).toHaveBeenCalledTimes(2);
+		expect(useSessionsStore.getState().sessions[0]?.model?.provider).toBe("openai-codex");
+		expect(toastKeys()).not.toContain("toast.modelSwitchFailed");
+	});
+
 	it("切模型答复迟到时不覆盖随后选择的思考档位", async () => {
 		useSessionsStore.setState({
 			sessions: [{ ...realMeta("s1", "/p"), thinkingLevel: "medium" }],

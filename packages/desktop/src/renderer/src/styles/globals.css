@@ -294,19 +294,6 @@
 		opacity: 1;
 	}
 }
-.pending-card-enter {
-	animation: pending-card-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-@keyframes pending-card-in {
-	from {
-		opacity: 0;
-		transform: translateY(-4px) scale(0.985);
-	}
-	to {
-		opacity: 1;
-		transform: none;
-	}
-}
 @keyframes approval-exit {
 	from {
 		transform: translateY(0);
@@ -322,8 +309,7 @@
 	.approval-exit,
 	.approval-composer-enter,
 	.dock-in,
-	.dock-exit,
-	.pending-card-enter {
+	.dock-exit {
 		animation: none;
 	}
 }

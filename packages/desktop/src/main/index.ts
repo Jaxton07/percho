@@ -4,7 +4,7 @@ import "./fix-path";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
-import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, shell } from "electron";
+import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, session, shell } from "electron";
 // Dev/build generate the single-file LAN shell before bundling the main process.
 import lanWebHtml from "../lan-web/dist/lan-web/index.html?raw";
 import { releaseChannel } from "./app-identity";
@@ -19,13 +19,14 @@ import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
 import { captureScheduledRunNotification } from "./task-notifications";
+import { publishScheduledVoiceOutcome } from "./task-voice-outcomes";
 import { desktopPrompt } from "./ui-plugins/desktop-prompt";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
 import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
 import { startUsageStats } from "./usage-stats";
-import { applyChromeTheme, createWindow, resolveTheme } from "./window";
+import { applyChromeTheme, createWindow, installMediaPermissions, resolveTheme } from "./window";
 import { sanitizeWindowBounds } from "./window-bounds";
 import { windowLifecycle } from "./window-lifecycle";
 
@@ -81,6 +82,7 @@ if (process.platform !== "darwin") Menu.setApplicationMenu(null);
 nativeTheme.on("updated", () => applyChromeTheme(nativeTheme.themeSource));
 
 app.whenReady().then(async () => {
+	installMediaPermissions(session.defaultSession);
 	// 必须早于 prepareLocalStorage：它会创建并加载首个文档，后补 handler 对该文档不生效。
 	// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
 	registerMediaProtocol(() => backend);
@@ -107,6 +109,7 @@ app.whenReady().then(async () => {
 			? process.resourcesPath
 			: fileURLToPath(new URL("../", import.meta.resolve("@percho/backend")));
 		backend = new PiBackend({
+			nativeAudio: true,
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
 			agentDocsDir: join(resources, "agent-docs"),
 			builtinSkillsDir: join(resources, "skills"),
@@ -141,6 +144,7 @@ app.whenReady().then(async () => {
 		await uiPluginsManager.init();
 		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
+		backend.onScheduledRunFinished(publishScheduledVoiceOutcome);
 		// A locked or damaged scheduler must not prevent access to ordinary chats.
 		await backend
 			.startSchedules(captureScheduledRunNotification)

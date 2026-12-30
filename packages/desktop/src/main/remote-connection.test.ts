@@ -52,6 +52,7 @@ vi.mock("electron", () => ({
 vi.mock("./task-notifications", () => ({
 	observeTaskNotification: fixture.observe,
 	taskNotificationObserver: { detach: fixture.detachNotices, delete: vi.fn(), unload: vi.fn() },
+	pendingInteractionNotifications: { detach: vi.fn(), request: vi.fn(), resolve: vi.fn() },
 }));
 vi.mock("./ipc/send", () => ({ sendToRenderer: fixture.send }));
 vi.mock("./remote-runtime-download", () => ({

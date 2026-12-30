@@ -1,7 +1,7 @@
 import type { AskUserReceipt } from "../ask-user";
 import type { ChannelWakePause } from "../channel-wakeup";
 import type { ChartResult } from "../chart";
-import type { ComposerDocument } from "../composer-document";
+import type { ComposerDocument, ReadAudioInfo } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
 import type { ModelGenerationStats } from "../model-generation";
@@ -67,6 +67,7 @@ interface UIBaseMessage {
 export type UIMessage =
 	| (UIBaseMessage & {
 			kind: "user";
+			goalSubmissionId?: string;
 			fromParentAgent?: true;
 			document?: ComposerDocument;
 			images: DisplayImage[];
@@ -151,6 +152,7 @@ export interface UIToolCall {
 	activityRootId?: string;
 	chart?: ChartResult;
 	memoryTaskId?: string;
+	readAudio?: ReadAudioInfo;
 	/** ask_user 成功结束时的问答回执（聊天记录在工具组下方显示） */
 	askUser?: AskUserReceipt;
 	/** 本地稳定标识（React key 用）：创建时分配，不随 toolcall_end 改写（id 会从 "" 翻转为真实 id） */
@@ -226,6 +228,8 @@ export interface StreamingState {
 export type SessionPhase = "idle" | "streaming" | "awaiting_permission";
 
 export interface SessionTranscriptState {
+	/** Live automatic report delivery state, independent of child execution status. */
+	subagentReportPending?: boolean;
 	/** Authoritative owned delegations; independent of the parent's SDK streaming state. */
 	subagents?: import("../subagent").SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;

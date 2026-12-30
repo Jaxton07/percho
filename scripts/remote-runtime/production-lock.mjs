@@ -11,6 +11,7 @@ export function runtimeBuildLock(lock, version) {
 		"@earendil-works/pi-coding-agent": PI_SDK_VERSION,
 		"@earendil-works/pi-ai": PI_SDK_VERSION,
 		ignore: "7.0.8",
+		"music-metadata": "11.16.1",
 		"proper-lockfile": "4.1.2",
 	};
 	// pi-coding-agent 自带的 CJS 依赖提升到顶层：backend 直接 import hosted-git-info，而 esbuild 无法把

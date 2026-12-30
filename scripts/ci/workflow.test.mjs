@@ -206,6 +206,33 @@ test("selected routes retain native checks, desktop build and complete full pack
 	}
 });
 
+test("desktop packages use one pinned catalog artifact instead of downloading it on each runner", () => {
+	const { jobs } = readWorkflow(".github/workflows/desktop-package.yml");
+	const producer = jobs["catalog-seed"];
+	assert.equal(producer?.["runs-on"], "ubuntu-latest");
+	const prepare = producer.steps.findIndex((step) => step.run === "node scripts/prepare-package-catalog.mjs");
+	const upload = producer.steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact"));
+	assert.ok(prepare >= 0 && upload > prepare);
+	const artifact = producer.steps[upload];
+	assert.equal(artifact.with.path, "packages/desktop/resources/package-catalog/catalog-v1.json");
+	assert.equal(artifact.with["if-no-files-found"], "error");
+	assert.match(producer.outputs.artifact_id, new RegExp(`steps\\.${artifact.id}\\.outputs\\.artifact-id`));
+	for (const job of [jobs["build-and-verify"], jobs["windows-build"]]) {
+		assert.ok(job.needs.includes("catalog-seed"));
+		const download = job.steps.findIndex((step) =>
+			step.with?.["artifact-ids"]?.includes("needs.catalog-seed.outputs.artifact_id"),
+		);
+		assert.ok(download >= 0);
+		const from = job.steps[download].with;
+		assert.equal(from["digest-mismatch"], "error");
+		const stage = job.steps.findIndex(
+			(step) => step.run === `node scripts/prepare-package-catalog.mjs ${from.path}/catalog-v1.json`,
+		);
+		const packageStep = job.steps.findIndex((step) => step.run?.includes("npm run package:release"));
+		assert.ok(download < stage && stage < packageStep);
+	}
+});
+
 test("Windows freezes its package before acceptance and only the accepted package enters the bundle", () => {
 	const { jobs } = readWorkflow(".github/workflows/desktop-package.yml");
 	const build = jobs["windows-build"];
@@ -227,7 +254,8 @@ test("Windows freezes its package before acceptance and only the accepted packag
 	const fallback = jobs["windows-preflight"];
 	assert.equal(fallback.uses, early.uses);
 	assert.match(fallback.if, /!inputs\.windows_preflight_passed/);
-	assert.equal(build.needs, "windows-preflight");
+	assert.deepEqual(build.needs, ["catalog-seed", "windows-preflight"]);
+	assert.match(build.if, /needs\.catalog-seed\.result == 'success'/);
 	assert.match(build.if, /needs\.windows-preflight\.result == 'success'/);
 	assert.match(build.if, /inputs\.windows_preflight_passed && needs\.windows-preflight\.result == 'skipped'/);
 	const release = readWorkflow(".github/workflows/release.yml");

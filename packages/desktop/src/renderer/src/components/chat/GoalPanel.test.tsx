@@ -24,6 +24,7 @@ import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { GoalPanel } from "./GoalPanel";
 import { SystemMessage } from "./SystemMessage";
+import { UserMessage } from "./UserMessage";
 
 const goal = {
 	id: "goal-id",
@@ -34,8 +35,29 @@ const goal = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-async function view(id?: string) {
-	await act(() => root.render(<GoalPanel key={id} sessionId={id} />));
+async function view(id?: string, submissions: string[] = []) {
+	await act(() =>
+		root.render(
+			<>
+				<GoalPanel key={id} sessionId={id} />
+				{submissions.map((submissionId) => (
+					<div key={submissionId} data-submission={submissionId}>
+						<UserMessage
+							sessionId={id}
+							message={{
+								kind: "user",
+								id: submissionId,
+								goalSubmissionId: submissionId,
+								text: goal.text,
+								images: [],
+								timestamp: 1,
+							}}
+						/>
+					</div>
+				))}
+			</>,
+		),
+	);
 }
 function publish(sessionId: string, goal: SessionGoal | null) {
 	return act(() => useTranscriptStore.getState().applyEvent(sessionId, { type: "goal_update", goal }));
@@ -70,6 +92,18 @@ function button(label: string) {
 async function click(label: string) {
 	await act(async () => button(label).click());
 }
+function target(submissionId: string) {
+	const result = container.querySelector<HTMLButtonElement>(`[data-submission="${submissionId}"] button`);
+	if (!result) throw new Error(`Missing goal message action: ${submissionId}`);
+	return result;
+}
+function escapeEditor() {
+	return act(() => {
+		const editor = container.querySelector("textarea");
+		editor?.focus();
+		editor?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+	});
+}
 async function edit(value: string) {
 	const editor = container.querySelector("textarea");
 	if (!editor) throw new Error("Missing editor");
@@ -97,6 +131,110 @@ afterEach(async () => {
 	container.remove();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+it("links the focusable message action and the capsule header to one disclosure, by submission ID", async () => {
+	await publish("message", { ...goal, submissionId: "latest" });
+	await view("message", ["older", "latest"]);
+	const latest = target("latest");
+	const older = target("older");
+	const disclosure = button("Expand goal");
+	const controls = disclosure.getAttribute("aria-controls");
+	expect(controls).toBeTruthy();
+	expect(latest.getAttribute("aria-controls")).toBe(controls);
+	expect(latest.getAttribute("aria-expanded")).toBe("false");
+	expect(older.getAttribute("aria-disabled")).toBe("true");
+	await act(() => older.click());
+	expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+
+	// Native focusable button: mouse and keyboard activation share the click handler.
+	expect(latest.type).toBe("button");
+	latest.focus();
+	expect(document.activeElement).toBe(latest);
+	await act(() => latest.click());
+	expect(document.activeElement).toBe(latest);
+	expect(latest.getAttribute("aria-expanded")).toBe("true");
+	expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+	await publish("message", { ...goal, status: "paused", text: "Revised goal", submissionId: "latest" });
+	expect(container.querySelector("textarea")?.value).toBe("Revised goal");
+	await escapeEditor();
+	expect(document.activeElement).toBe(disclosure);
+	expect(latest.getAttribute("aria-expanded")).toBe("false");
+	await click("Expand goal");
+	expect(latest.getAttribute("aria-expanded")).toBe("true");
+	latest.focus();
+	await act(() => latest.click());
+	expect(document.activeElement).toBe(latest);
+	expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+	expect(setSessionGoal).not.toHaveBeenCalled();
+});
+
+it("only opens a completed capsule on explicit activation and never opens a replacement or deleted goal", async () => {
+	const completed = {
+		...goal,
+		status: "completed" as const,
+		text: "Finished after an edit",
+		submissionId: "done",
+	};
+	await publish("completed", completed);
+	await view("completed", ["done"]);
+	const done = target("done");
+	expect(container.querySelector("section")).toBeNull();
+	expect(done.getAttribute("aria-expanded")).toBe("false");
+	done.focus();
+	await act(() => done.click());
+	expect(document.activeElement).toBe(done);
+	expect(done.getAttribute("aria-expanded")).toBe("true");
+	const header = button("Collapse goal");
+	expect(done.getAttribute("aria-controls")).toBe(header.getAttribute("aria-controls"));
+	const editor = container.querySelector("textarea");
+	expect(editor?.value).toBe(completed.text);
+	expect(editor?.readOnly).toBe(true);
+	expect(container.querySelector("section")?.querySelectorAll("button")).toHaveLength(1);
+	await act(() =>
+		editor?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })),
+	);
+	expect(setSessionGoal).not.toHaveBeenCalled();
+	expect(startGoal).not.toHaveBeenCalled();
+	await escapeEditor();
+	expect(container.querySelector("section")).toBeNull();
+	expect(done.getAttribute("aria-expanded")).toBe("false");
+	await act(() => done.click());
+	await click("Collapse goal");
+	expect(done.getAttribute("aria-expanded")).toBe("false");
+
+	await act(() => done.click());
+	await act(() => {
+		useTranscriptStore.getState().applyEvent("completed", {
+			type: "goal_update",
+			goal: { ...goal, id: "new-goal", submissionId: "new" },
+		});
+		// The enabled DOM can outlast the authoritative update until React commits.
+		done.click();
+	});
+	expect(done.getAttribute("aria-disabled")).toBe("true");
+	await act(() => done.click());
+	expect(button("Expand goal").getAttribute("aria-expanded")).toBe("false");
+	await publish("completed", null);
+	await act(() => done.click());
+	expect(container.querySelector("section")).toBeNull();
+});
+
+it("restores the unsent replacement after inspecting the completed goal from its message", async () => {
+	const submittedGoal = { ...goal, submissionId: "original" };
+	await publish("replacement", submittedGoal);
+	await view("replacement", ["original"]);
+	await click("Expand goal");
+	await edit("Keep this replacement");
+	await publish("replacement", { ...submittedGoal, status: "completed" });
+	const original = target("original");
+	await act(() => original.click());
+	expect(container.querySelector("textarea")?.value).toBe(goal.text);
+	await escapeEditor();
+	expect(original.getAttribute("aria-expanded")).toBe("false");
+	expect(container.querySelector("textarea")?.readOnly).toBe(false);
+	expect(container.querySelector("textarea")?.value).toBe("Keep this replacement");
+	expect(button("Start goal").disabled).toBe(false);
 });
 
 it("opens an existing goal without work, preserves unsaved text, and updates only on submit", async () => {

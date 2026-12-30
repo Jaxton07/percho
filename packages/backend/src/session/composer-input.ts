@@ -106,19 +106,25 @@ export function composerInputBridge(loader: ResourceLoader): ComposerInputBridge
 }
 
 export class ComposerInputBridge {
+	audioReadDescription?: string;
+	audio?: import("./native-audio").NativeAudio;
 	private busy = false;
 	private current: Submission | undefined;
 	readonly extension: InlineExtension = {
 		name: "percho-composer-input",
 		factory: (pi) => {
+			pi.on("tool_result", (event) => this.audio?.toolResult(event));
 			pi.on("input", (event) => {
 				if (event.source !== "rpc" || !this.current) return { action: "continue" };
 				return { action: "transform", text: encode(event.text, this.current), images: event.images };
 			});
-			pi.on("message_end", (event, ctx) => {
+			pi.on("message_end", async (event, ctx) => {
 				if (event.message.role !== "user") return;
+				this.audio?.deliverPrompt(event.message);
 				try {
 					const message = normalizeComposerMessage(event.message);
+					const doc = readComposerDocument(message);
+					if (doc?.audio?.length) await this.audio?.publish(doc);
 					return message === event.message ? undefined : { message };
 				} catch (error) {
 					// Handler exceptions alone are swallowed by the SDK. Abort and replace the damaged payload.

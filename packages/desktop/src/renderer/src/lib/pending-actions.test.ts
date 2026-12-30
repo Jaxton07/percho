@@ -1,6 +1,8 @@
 import type {
 	ExtensionDialogRequest,
 	PermissionRequest,
+	ScheduledPlan,
+	ScheduleRun,
 	ScheduleSnapshot,
 	SessionMeta,
 } from "@percho/shared";
@@ -163,6 +165,62 @@ describe("pending action projection", () => {
 		};
 		expect(projectPendingItems(input({ schedule }))).toEqual([]);
 		expect(scheduledPendingContexts(schedule).get("s1")?.plan.name).toBe("每日构建检查");
+	});
+
+	it("keeps only unreviewed scheduled failures after live requests and does not expose diagnostics", () => {
+		const plan: ScheduledPlan = {
+			id: "plan",
+			version: 1,
+			name: "每日巡检",
+			prompt: "check",
+			cwd: "/repo",
+			status: "active",
+			anchorAt: 1,
+			timeZone: "UTC",
+			rule: { type: "interval", minutes: 30 },
+			mode: "fresh",
+			notify: false,
+		};
+		const failure: ScheduleRun = {
+			id: "failure",
+			planId: plan.id,
+			version: 1,
+			trigger: "scheduled",
+			dueAt: 100,
+			endedAt: 300,
+			status: "failed",
+			needsReview: true,
+			summary: "Private model error",
+		};
+		const options = input({
+			entries: [{ sessionId: "s1", kind: "permission", permission: permission() }],
+			schedule: {
+				plans: [
+					plan,
+					{ ...plan, id: "deleted", status: "deleted" },
+					{ ...plan, id: "memory", mode: "memory" },
+				],
+				runs: [
+					failure,
+					{ ...failure, id: "reviewed-or-legacy", needsReview: undefined },
+					{ ...failure, id: "completed", status: "done", needsReview: undefined },
+					{ ...failure, id: "deleted-failure", planId: "deleted" },
+					{ ...failure, id: "memory-failure", planId: "memory" },
+				],
+				proposals: [],
+			},
+		});
+		const items = projectPendingItems(options);
+		expect(items.map((item) => item.glyph)).toEqual(["approval", "failure"]);
+		expect(items[1]).toMatchObject({
+			id: "schedule-failure:failure",
+			source: "定时任务 · 每日巡检",
+			tone: "danger",
+			createdAt: 300,
+			actions: [],
+			scheduledFailure: { planId: plan.id, runId: failure.id },
+		});
+		expect(JSON.stringify(items[1])).not.toContain(failure.summary);
 	});
 
 	it("projects dialog kinds with minimal quick actions and plain one-line summaries", async () => {

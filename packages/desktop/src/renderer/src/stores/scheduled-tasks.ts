@@ -21,13 +21,19 @@ import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 
 export const EMPTY_SCHEDULE: ScheduleSnapshot = { plans: [], runs: [], proposals: [] };
+type ScheduledHistoryDestination = {
+	page: "history";
+	planId: string;
+	returnFocus?: HTMLElement;
+	failureRunId?: string;
+};
 export type ScheduledDestination =
 	| { page: "plans" }
-	| { page: "history"; planId: string; returnFocus?: HTMLElement }
+	| ScheduledHistoryDestination
 	| {
 			page: "chat";
 			sessionId: string;
-			from: { page: "plans" } | { page: "history"; planId: string; returnFocus?: HTMLElement };
+			from: { page: "plans" } | ScheduledHistoryDestination;
 			returnFocus?: HTMLElement;
 			runId?: string;
 			fromNotification?: boolean;
@@ -341,7 +347,12 @@ export async function openScheduledPlanChat(planId: string, session: ScheduleSes
 	if (plan) await openChat(plan, session, plansPage, trigger);
 }
 
-export async function openScheduledRun(planId: string, runId: string, trigger?: HTMLElement) {
+export async function openScheduledRun(
+	planId: string,
+	runId: string,
+	trigger?: HTMLElement,
+	view: "result" | "session" = "result",
+) {
 	let { snapshot, destination } = useScheduledTasksStore.getState();
 	const owner = startNavigation();
 	// Native notices can arrive before the first snapshot or before its change notification.
@@ -360,5 +371,9 @@ export async function openScheduledRun(planId: string, runId: string, trigger?: 
 		destination?.page === "history" && destination.planId === planId
 			? destination
 			: { page: "history" as const, planId };
+	if (view === "result" && run.status === "failed" && plan.mode !== "memory") {
+		useScheduledTasksStore.setState({ destination: { ...from, failureRunId: runId }, unavailable: null });
+		return;
+	}
 	await openChat(plan, run.session, from, trigger, run, owner);
 }

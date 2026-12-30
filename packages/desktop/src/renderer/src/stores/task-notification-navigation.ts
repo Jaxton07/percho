@@ -1,7 +1,9 @@
 import { environmentEntityKey, sameEnvironment, type TaskNotificationClick } from "@percho/shared";
 import { getPi } from "../api";
+import { openPendingSession } from "../components/pending-actions/usePendingActions";
 import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "./remote-connection";
+import { refreshScheduledTasks } from "./scheduled-tasks";
 import { currentUserIntentToken } from "./session-navigation";
 import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
@@ -59,6 +61,12 @@ export function initTaskNotificationNavigation(openScheduledRun: (planId: string
 					);
 				})());
 		if (!current()) return;
+		if ("interaction" in target) {
+			// Preparing scheduled sessions can ask before they are openable as ordinary chats.
+			if (target.environment.kind === "local") await refreshScheduledTasks();
+			if (current()) await openPendingSession(id);
+			return;
+		}
 		if (useSessionsStore.getState().sessions.some((meta) => meta.sessionId === id)) {
 			useSessionsStore.getState().switchSession(id);
 			return;

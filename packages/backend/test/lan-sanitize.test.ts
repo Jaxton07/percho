@@ -8,6 +8,51 @@ import { describe, expect, it } from "vitest";
 import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitize";
 
 describe("sanitizeSessionMessage", () => {
+	it("音频读取的会话资源引用不进入局域网历史、工具事件或整轮结果", () => {
+		const readAudio = { name: "test.mp3", duration: 3, mimeType: "audio/mpeg", digest: "a".repeat(64) };
+		const ref = { ...readAudio, provider: "private-provider", batch: "private-batch", decodedBytes: 100 };
+		const history = sanitizeSessionMessage({
+			role: "assistant",
+			text: "",
+			thinking: "",
+			images: [],
+			timestamp: 1,
+			tools: [{ id: "t", name: "read", args: "{}", output: "Full audio file", isError: false, readAudio }],
+		});
+		expect(JSON.stringify(history)).not.toContain(readAudio.digest);
+		for (const toolName of ["read", "codemode"]) {
+			const details = toolName === "read" ? { perchoReadAudio: ref } : { perchoReadAudios: [ref] };
+			const result = { content: [{ type: "text" as const, text: "Full audio file" }], details };
+			const message = {
+				...result,
+				role: "toolResult" as const,
+				toolName,
+				toolCallId: "t",
+				isError: false,
+				timestamp: 1,
+			};
+			for (const event of [
+				sanitizeSessionEvent({
+					type: "tool_execution_end",
+					toolName,
+					toolCallId: "t",
+					result,
+					isError: false,
+				}),
+				sanitizeSessionEvent({ type: "agent_end", messages: [message] }),
+				sanitizeSessionEvent({
+					type: "turn_end",
+					message: { role: "assistant", content: [], timestamp: 1 } as never,
+					toolResults: [message],
+				}),
+			]) {
+				expect(JSON.stringify(event)).toContain("Full audio file");
+				expect(JSON.stringify(event)).not.toMatch(
+					/private-batch|private-provider|perchoReadAudio|decodedBytes|digest/,
+				);
+			}
+		}
+	});
 	it("keeps snapshot paths and asset revisions out of live LAN events", () => {
 		const result = sanitizeSessionEvent({
 			type: "turn_end",
@@ -457,6 +502,7 @@ describe("FORWARDABLE 派生自 REDUCED_EVENT_TYPES（单一事实源）", () =>
 			"stream_guard_tripped",
 			"channel_wake_pause",
 			"goal_update",
+			"subagent_report_pending",
 		]);
 		for (const type of reduced) {
 			// 最小合成事件：载荷字段可能缺失（sanitize 内部访问会抛 TypeError）——

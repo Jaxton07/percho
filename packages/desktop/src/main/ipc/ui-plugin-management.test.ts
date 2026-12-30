@@ -301,6 +301,22 @@ it("excludes only bundled code from legacy remote consent", async () => {
 	expect((await loadUiPluginsConfig()).plugins.system?.workbenchTrusted).toBeUndefined();
 });
 
+it("enables the bundled voice alerts manifest by default but preserves an explicit disable", async () => {
+	const manifest = await readFile(
+		fileURLToPath(new URL("../../../resources/ui-plugins/builtin/voice-alerts/plugin.json", import.meta.url)),
+		"utf8",
+	);
+	const dir = await plugin(join(host.root, "builtin", "voice-alerts"), "voice-alerts");
+	await writeFile(join(dir, "plugin.json"), manifest);
+	// A fresh manager discovers the newly installed bundled plugin.
+	manager = new UiPluginManager();
+	await manager.scanAll();
+	expect(manager.info("voice-alerts")).toMatchObject({ builtin: true, enabled: true });
+	await updateUiPluginsConfig({ kind: "set-plugin-enabled", name: "voice-alerts", enabled: false });
+	await manager.scanAll();
+	expect(manager.info("voice-alerts")).toMatchObject({ builtin: true, enabled: false });
+});
+
 it("honors bundled defaults until explicitly disabled, never third-party defaults", async () => {
 	const external = await plugin(managed("custom"), "custom");
 	for (const [name, dir] of [

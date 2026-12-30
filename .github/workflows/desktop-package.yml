@@ -24,7 +24,28 @@ env:
   PERCHO_BUILD_SOURCE_COMMIT: ${{ github.sha }}
 
 jobs:
+  # Fetch the pinned seed once; native runners only need the same-run artifact.
+  catalog-seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: node scripts/prepare-package-catalog.mjs
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: package-catalog-seed-${{ github.run_attempt }}
+          path: packages/desktop/resources/package-catalog/catalog-v1.json
+          if-no-files-found: error
+
   build-and-verify:
+    needs: catalog-seed
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -47,6 +68,13 @@ jobs:
           pattern: remote-runtime-*
           path: .local/runtime-release
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.catalog-seed.outputs.artifact_id }}
+          digest-mismatch: error
+          path: .local/catalog-seed
+          merge-multiple: true
+      - run: node scripts/prepare-package-catalog.mjs .local/catalog-seed/catalog-v1.json
       - name: Prepare video skill smoke dependencies
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
@@ -88,8 +116,8 @@ jobs:
     uses: ./.github/workflows/windows-preflight.yml
 
   windows-build:
-    needs: windows-preflight
-    if: ${{ !cancelled() && (needs.windows-preflight.result == 'success' || (inputs.windows_preflight_passed && needs.windows-preflight.result == 'skipped')) }}
+    needs: [catalog-seed, windows-preflight]
+    if: ${{ !cancelled() && needs.catalog-seed.result == 'success' && (needs.windows-preflight.result == 'success' || (inputs.windows_preflight_passed && needs.windows-preflight.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     outputs:
@@ -112,6 +140,17 @@ jobs:
           pattern: remote-runtime-*
           path: .local/runtime-release
           merge-multiple: true
+      - name: Download the pinned catalog seed
+        id: catalog-input
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.catalog-seed.outputs.artifact_id }}
+          digest-mismatch: error
+          path: .local/catalog-seed
+          merge-multiple: true
+      - name: Verify and stage the pinned catalog seed
+        id: catalog-stage
+        run: node scripts/prepare-package-catalog.mjs .local/catalog-seed/catalog-v1.json
       - name: Build and freeze unverified Windows candidate
         id: capture
         run: npm run package:release -- --phase capture --arch x64 --output .local/release-output --candidate .local/windows-candidate
@@ -143,10 +182,10 @@ jobs:
             echo "- Actions artifact SHA-256: $ARTIFACT_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Report candidate build setup failure
-        if: always() && (steps.dependencies.outcome == 'failure' || steps.runtime-inputs.outcome == 'failure')
+        if: always() && (steps.dependencies.outcome == 'failure' || steps.runtime-inputs.outcome == 'failure' || steps.catalog-input.outcome == 'failure' || steps.catalog-stage.outcome == 'failure')
         shell: bash
         env:
-          FAILED_STEP: ${{ steps.dependencies.outcome == 'failure' && 'Install candidate build dependencies' || 'Download remote runtime build inputs' }}
+          FAILED_STEP: ${{ steps.dependencies.outcome == 'failure' && 'Install candidate build dependencies' || steps.runtime-inputs.outcome == 'failure' && 'Download remote runtime build inputs' || steps.catalog-input.outcome == 'failure' && 'Download the pinned catalog seed' || 'Verify and stage the pinned catalog seed' }}
         run: |
           printf '## Windows candidate build did not start\n\n- Failed step: %s. No runtime timeline was produced.\n' "$FAILED_STEP" >> "$GITHUB_STEP_SUMMARY"
 

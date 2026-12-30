@@ -17,7 +17,11 @@ import { initializeNativeNotifications, nativeNotifications } from "../native-no
 import { remoteConnectionManager } from "../remote-connection";
 import { logRendererRemoteDiagnostic } from "../remote-diagnostics";
 import { discoverSshAliases } from "../ssh-config";
-import { initializeTaskNotifications, observeTaskNotification } from "../task-notifications";
+import {
+	initializeTaskNotifications,
+	observeTaskNotification,
+	pendingInteractionNotifications,
+} from "../task-notifications";
 import { loadUiPluginsConfig } from "../ui-plugins/config";
 import type { UiPluginManager } from "../ui-plugins/manager";
 import { UiWorkbenchTrust } from "../ui-plugins/workbench-trust";
@@ -128,6 +132,34 @@ export function registerIpc(
 			sequence: backend.getSessionEventSequence(sessionId),
 		});
 	});
+	backend.onPermissionRequest((request) =>
+		pendingInteractionNotifications.request({
+			environment: LOCAL_ENVIRONMENT,
+			sessionId: request.sessionId,
+			interaction: { id: request.id, kind: "permission" },
+		}),
+	);
+	backend.onPermissionResolved((result) =>
+		pendingInteractionNotifications.resolve({
+			environment: LOCAL_ENVIRONMENT,
+			sessionId: result.sessionId,
+			interaction: { id: result.requestId, kind: "permission" },
+		}),
+	);
+	backend.onExtensionDialogRequest((request) =>
+		pendingInteractionNotifications.request({
+			environment: LOCAL_ENVIRONMENT,
+			sessionId: request.sessionId,
+			interaction: { id: request.id, kind: "dialog" },
+		}),
+	);
+	backend.onExtensionDialogResolved((result) =>
+		pendingInteractionNotifications.resolve({
+			environment: LOCAL_ENVIRONMENT,
+			sessionId: result.sessionId,
+			interaction: { id: result.requestId, kind: "dialog" },
+		}),
+	);
 	forward(backend.onPermissionRequest.bind(backend), IpcChannels.PermissionRequest);
 	// 权限裁决也回投渲染端：LAN 远程应答 / 其他来源应答时桌面卡片要同步撤掉
 	forward(backend.onPermissionResolved.bind(backend), IpcChannels.PermissionResolved);

@@ -209,6 +209,14 @@ declare module "@percho/plugin-api" {
 	export const helpers: {
 		summarizeArgs(args: string): string;
 		displayToolName(name: string): string;
+		/** Live settled outcomes only; does not replay history or depend on system notifications. */
+		subscribeTaskOutcome(
+			listener: (outcome: {
+				source: "session" | "scheduled";
+				status: "completed" | "failed";
+				sessionId?: string;
+			}) => void,
+		): () => void;
 	};
 	export type UiPluginFeedSnapshot =
 		| Readonly<{ status: "loading" }>
@@ -278,6 +286,7 @@ declare module "@percho/plugin-api" {
 	export const ImagePreview: typeof components.ImagePreview;
 	export const summarizeArgs: typeof helpers.summarizeArgs;
 	export const displayToolName: typeof helpers.displayToolName;
+	export const subscribeTaskOutcome: typeof helpers.subscribeTaskOutcome;
 	export const useT: typeof hooks.useT;
 	export const useContextUsage: typeof hooks.useContextUsage;
 	export const useQuota: typeof hooks.useQuota;
@@ -296,7 +305,7 @@ declare module "@percho/plugin-api" {
 	export default api;
 }
 
-/* ---------- 静态资产（构建器 dataurl loader 内联为 data: URL，SPEC §3/§11） ---------- */
+/* ---------- 静态资产（构建器内联为 data: URL，SPEC §3/§11） ---------- */
 
 /* 图片：CSP img-src data: */
 declare module "*.png" {

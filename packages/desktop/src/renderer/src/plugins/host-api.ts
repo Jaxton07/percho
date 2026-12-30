@@ -18,7 +18,7 @@ import { useTranscriptStore } from "../stores/transcript";
 import { useUiStore } from "../stores/ui";
 import { useUiPreferencesStore } from "../stores/ui-preferences";
 import type { PerchoUiApi } from "./env";
-import { useHostData } from "./host-data";
+import { subscribeTaskOutcome, useHostData } from "./host-data";
 import { usePluginFeed } from "./plugin-feed";
 import { usePluginState } from "./plugin-state";
 
@@ -44,6 +44,7 @@ window.PerchoUI = {
 	helpers: {
 		summarizeArgs,
 		displayToolName: displayName,
+		subscribeTaskOutcome,
 	},
 	hooks: {
 		useT,

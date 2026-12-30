@@ -2,6 +2,7 @@ import {
 	type ComposerDocument,
 	composerDocumentFromText,
 	composerDocumentText,
+	isComposerCommand,
 	normalizeComposerDocument,
 	type PendingMessage,
 	type QueuedInput,
@@ -24,7 +25,7 @@ import {
 	useDraftStore,
 } from "../../stores/drafts";
 import { notifyConversationSend } from "../../stores/session-reading-position";
-import { selectTargetModel, useSessionsStore } from "../../stores/sessions";
+import { selectAudioModel, selectTargetModel, useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
 import { useTranscriptStore } from "../../stores/transcript";
@@ -35,7 +36,7 @@ import { buildSendUiError } from "./send-error";
 import { createSendGuard } from "./send-guard";
 
 /** 运行中最多同时等待投递的条数（排队与引导合并计算） */
-export const PENDING_LIMIT = 3;
+const PENDING_LIMIT = 3;
 
 /**
  * 本地立即执行、不进入模型队列的命令名（与 runSlashCommand 的分支保持一致）。
@@ -89,10 +90,27 @@ export function useComposerSend(options: UseComposerSendOptions) {
 							: undefined,
 			},
 		}));
+	const setAudioError = (reason: string, key = options.draftKey) =>
+		useDraftStore.setState((s) => ({
+			errorsBySession: {
+				...s.errorsBySession,
+				[key]: {
+					severity: "warning",
+					source: "session",
+					titleKey: "composer.audioProblem",
+					titleParams: { reason },
+					actions: [],
+					timestamp: Date.now(),
+				},
+			},
+		}));
 	const setOperationError = (error: unknown, key: string) => {
 		if (error instanceof RemoteOperationBlocked || error instanceof GoalStartError)
 			return setError(error, key);
 		const message = error instanceof Error ? error.message : String(error);
+		if (message.includes("audio_invalid")) return setAudioError(t("composer.audioInvalid"), key);
+		if (message.includes("audio_too_large")) return setAudioError(t("composer.audioTotal"), key);
+		if (message.includes("audio_unsupported")) return setAudioError(t("composer.audioUnsupported"), key);
 		setError(scheduleDiagnostic(t, message) ?? message, key);
 	};
 	const setPending = (key: string, pending: boolean) =>
@@ -188,7 +206,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				setPending(recoveryKey, true);
 			}
 			if (goalText !== undefined) {
-				await startGoal(sessionId, goalText);
+				await startGoal(sessionId, goalText, "composer");
 				return;
 			}
 			if (isRetiredComposerSession(sessionId)) throw new Error(t("toast.remoteDailyUnavailable"));
@@ -212,6 +230,7 @@ export function useComposerSend(options: UseComposerSendOptions) {
 				text: content,
 				document,
 				images: draft.images.length ? draft.images : undefined,
+				...(draft.audio?.length ? { audio: draft.audio } : {}),
 			});
 		} catch (error) {
 			if (sessionId && rollback) {
@@ -258,7 +277,15 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			: undefined;
 		if (document) content = composerDocumentText(document);
 		// 运行中（streaming）不拦截：prompt 走 followUp 排队；仅防双击重发（sending）
-		if ((!content && images.length === 0) || useDraftStore.getState().pendingBySession[options.draftKey])
+		if (currentDraft.audio?.length) {
+			if (!selectAudioModel(useSessionsStore.getState(), options.activeSessionId))
+				return setAudioError(t("composer.audioUnsupported"));
+			if (slashCommand || isComposerCommand(content)) return setAudioError(t("composer.audioCommand"));
+		}
+		if (
+			(!content && images.length === 0 && !currentDraft.audio?.length) ||
+			useDraftStore.getState().pendingBySession[options.draftKey]
+		)
 			return;
 		if (options.activeSessionId && isRetiredComposerSession(options.activeSessionId)) {
 			setError(t("toast.remoteDailyUnavailable"));
@@ -276,6 +303,8 @@ export function useComposerSend(options: UseComposerSendOptions) {
 			try {
 				const sessionId = options.activeSessionId ?? undefined;
 				if (!goalText.trim()) {
+					// A completed command pill is still a draft, not a request to open the goal panel.
+					if (slashCommand === "goal") return;
 					openComposerGoal(sessionId);
 					setError(null);
 					takeDraft(options.draftKey);

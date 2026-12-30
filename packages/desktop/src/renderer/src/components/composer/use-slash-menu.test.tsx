@@ -73,7 +73,7 @@ function key(name: string) {
 }
 
 it.each(["Enter", "Tab", "click"])(
-	"choosing /goal via %s opens the panel without sending",
+	"choosing /goal via %s leaves a command pill in the draft without opening the panel or sending",
 	async (method) => {
 		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 		fixture.list.mockResolvedValueOnce([
@@ -113,11 +113,11 @@ it.each(["Enter", "Tab", "click"])(
 				if (method === "click") await actions.handleSlashPick(goal);
 				else actions.handleKeyDown(key(method));
 			});
-			expect(host.querySelector('[aria-label="goal.content"]')).not.toBeNull();
+			expect(host.querySelector('[aria-label="goal.content"]')).toBeNull();
 			expect(ensureSession).not.toHaveBeenCalled();
 			expect(handleSend).not.toHaveBeenCalled();
-			expect(setSlashCommand).not.toHaveBeenCalled();
-			expect(replaceText).toHaveBeenCalledExactlyOnceWith(5, 8, "", { keepFocus: false });
+			expect(setSlashCommand).toHaveBeenCalledExactlyOnceWith("goal");
+			expect(replaceText).toHaveBeenCalledExactlyOnceWith(5, 8, "");
 		} finally {
 			await act(async () => root.unmount());
 			vi.unstubAllGlobals();

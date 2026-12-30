@@ -206,8 +206,8 @@ export function createSessionLoader(ports: SessionDataPorts) {
 		return isCurrent() ? meta : null;
 	}
 
-	function reloadHistory(sessionId: string, full = false): Promise<void> {
-		return reloadSessionHistory(sessionId, () => ports.isOpen(sessionId), landBaseline, full);
+	function reloadHistory(sessionId: string, full = false, recovering?: () => boolean) {
+		return reloadSessionHistory(sessionId, () => ports.isOpen(sessionId), landBaseline, full, recovering);
 	}
 
 	function forget(sessionId: string, file?: string, options: { preserveHistoryAck?: boolean } = {}): void {

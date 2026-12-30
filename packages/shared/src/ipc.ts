@@ -16,6 +16,7 @@ export {
 	LAN_CHANNELS,
 	PACKAGE_CATALOG_CHANNELS,
 	PACKAGES_CHANNELS,
+	type PendingActionsWindowCommand,
 	REMOTE_CHANNELS,
 	SESSION_CHANNELS,
 	SETTINGS_CHANNELS,
@@ -23,6 +24,7 @@ export {
 	type SubscriptionApi,
 	type SubscriptionChannel,
 	type SubscriptionPayload,
+	type TaskVoiceOutcome,
 	UI_PLUGINS_CHANNELS,
 } from "./ipc-channels";
 

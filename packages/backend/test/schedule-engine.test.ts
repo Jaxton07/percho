@@ -53,6 +53,59 @@ function engine(overrides: Partial<ConstructorParameters<typeof ScheduleEngine>[
 	return instance;
 }
 
+test("failed run review persists and only clears the matching run", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	await task.command({ action: "run", planId: plan.id });
+	const first = sent[sent.length - 1][1];
+	await task.patchRun(first.id, { status: "failed" });
+	await task.command({ action: "run", planId: plan.id });
+	const second = sent[sent.length - 1][1];
+	await task.patchRun(second.id, { status: "failed" });
+	await task.command({ action: "run", planId: plan.id });
+	const success = sent[sent.length - 1][1];
+	await task.patchRun(success.id, { status: "done" });
+	await task.stop();
+
+	const reopened = engine();
+	await reopened.start();
+	expect(reopened.snapshot().runs.map((run) => run.needsReview)).toEqual([true, true, undefined]);
+	await reopened.command({ action: "reviewFailure", planId: "wrong", runId: first.id });
+	await reopened.command({ action: "reviewFailure", planId: plan.id, runId: first.id });
+	await reopened.command({ action: "reviewFailure", planId: plan.id, runId: first.id });
+	await reopened.patchRun(first.id, { status: "failed" });
+	expect(reopened.snapshot().runs.map((run) => run.needsReview)).toEqual([undefined, true, undefined]);
+	await reopened.stop();
+	const final = engine();
+	await final.start();
+	expect(final.snapshot().runs.map((run) => run.needsReview)).toEqual([undefined, true, undefined]);
+});
+
+test("recovery flags newly verified failures without backfilling old failures", async () => {
+	const task = engine();
+	await task.start();
+	const {
+		plans: [plan],
+	} = await task.command({ action: "save", draft: draft() });
+	await task.command({ action: "run", planId: plan.id });
+	const old = sent[sent.length - 1][1];
+	await task.patchRun(old.id, { status: "failed" });
+	await task.command({ action: "run", planId: plan.id });
+	const pending = sent[sent.length - 1][1];
+	await task.stop();
+	const path = join(dir, "scheduled-tasks.json");
+	const file = JSON.parse(readFileSync(path, "utf8"));
+	delete file.runs.find((run: ScheduleRun) => run.id === old.id).needsReview;
+	writeFileSync(path, JSON.stringify(file));
+	const reopened = engine({ recover: async () => ({ status: "failed" }) });
+	await reopened.start();
+	expect(reopened.snapshot().runs.find((run) => run.id === old.id)?.needsReview).toBeUndefined();
+	expect(reopened.snapshot().runs.find((run) => run.id === pending.id)?.needsReview).toBe(true);
+});
+
 test("startup rejects a persisted claim with no run, without attempting recovery or delivery", async () => {
 	const first = engine();
 	await first.start();

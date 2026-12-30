@@ -120,10 +120,11 @@ export async function readMediaFile(
 		if (!readAsset || !/^[a-f0-9]{64}$/.test(asset) || (version !== undefined && version !== asset))
 			throw Error("Denied");
 		const { bytes, mimeType: mime } = await readAsset(asset);
-		if (mime !== mediaType(target) || !mime.startsWith("image/")) throw Error("Unsupported");
+		if (mime !== mediaType(target) && !(mime === "audio/webm" && mediaType(target) === "video/webm"))
+			throw Error("Unsupported");
 		const info = { size: bytes.length, mime, version: asset };
 		if (offset === undefined)
-			return request.thumbnail && resizeImage
+			return mime.startsWith("image/") && request.thumbnail && resizeImage
 				? { ...info, thumbnail: await thumbnail(resizeImage, async () => bytes, mime) }
 				: info;
 		if (version !== asset || !Number.isSafeInteger(offset) || offset < 0 || offset >= bytes.length)

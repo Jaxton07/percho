@@ -11,6 +11,7 @@ import {
 	type UIMessage,
 } from "@percho/shared";
 import { RUNTIME_MESSAGE_BYTES } from "../runtime/frames";
+import { goalSubmission, readGoalRecord } from "./goal-record";
 import { blockImages, blockText, deriveUserMessage } from "./messages";
 import type { SourceSnapshot } from "./source-snapshot";
 
@@ -44,7 +45,10 @@ const user = (entry: SessionEntry | undefined): entry is Extract<SessionEntry, {
 	entry?.type === "message" && entry.message.role === "user";
 const parentInput = (entry: SessionEntry | undefined): string | null =>
 	entry?.type === "custom_message" ? readSubagentInputText({ ...entry, role: "custom" }) : null;
-const startsTurn = (entry: SessionEntry | undefined): boolean => user(entry) || parentInput(entry) !== null;
+const isGoalSubmission = (entry: SessionEntry | undefined): boolean =>
+	!!entry && !!goalSubmission(readGoalRecord(entry));
+const startsTurn = (entry: SessionEntry | undefined): boolean =>
+	user(entry) || parentInput(entry) !== null || isGoalSubmission(entry);
 const fail = (message: string): never => {
 	throw new Error(`HISTORY_CURSOR_INVALID: ${message}`);
 };
@@ -105,22 +109,28 @@ export class SessionHistoryPager {
 			return fail("persistent prefix is not from this source");
 		const entries: SessionNavigationEntry[] = [];
 		const clip = (text: string) => previewExcerpt(text, 120);
+		let navigationTurn: SessionNavigationEntry | undefined;
 		for (const entry of prefix) {
+			if (isGoalSubmission(entry)) {
+				navigationTurn = undefined;
+				continue;
+			}
 			const parentText = parentInput(entry);
 			if (parentText !== null) {
-				entries.push({
+				navigationTurn = {
 					excerpt: clip(parentText),
 					timestamp: Date.parse(entry.timestamp),
 					images: 0,
 					entryId: entry.id,
 					ordinal: entries.length,
-				});
+				};
+				entries.push(navigationTurn);
 				continue;
 			}
 			if (entry.type !== "message") continue;
 			const raw = entry.message as import("./messages").RawMessage;
 			if (raw.role === "assistant") {
-				const last = entries.at(-1);
+				const last = navigationTurn;
 				if (last && last.reply === undefined) {
 					let reply = this.navigationReplies.get(entry);
 					if (reply === undefined) {
@@ -143,7 +153,8 @@ export class SessionHistoryPager {
 				};
 				this.navigationUsers.set(entry, preview);
 			}
-			entries.push({ ...preview, entryId: entry.id, ordinal: entries.length });
+			navigationTurn = { ...preview, entryId: entry.id, ordinal: entries.length };
+			entries.push(navigationTurn);
 		}
 		return { entries };
 	}

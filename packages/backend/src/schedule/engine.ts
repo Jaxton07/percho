@@ -175,7 +175,11 @@ function applyRunPatch(
 	)
 		plan.target ??= run.session;
 	if (patch.summary !== undefined) run.summary = patch.summary;
-	if (terminal(run)) run.endedAt = patch.endedAt ?? now;
+	if (terminal(run)) {
+		run.endedAt = patch.endedAt ?? now;
+		if (run.status === "failed" && plan.id !== MEMORY_PLAN_ID && plan.status !== "deleted")
+			run.needsReview = true;
+	}
 }
 
 function resolveDirectory(cwd: string) {
@@ -387,6 +391,8 @@ function parseState(raw: string): State {
 				"unknown",
 			].includes(run.status) ||
 			(run.requireResult !== undefined && run.requireResult !== true) ||
+			(run.needsReview !== undefined &&
+				(run.needsReview !== true || run.status !== "failed" || plan.id === MEMORY_PLAN_ID)) ||
 			(run.status === "unreported" && !run.requireResult) ||
 			(terminal(run) ? !instant(run.endedAt) : run.endedAt !== undefined) ||
 			(run.startedAt !== undefined && !instant(run.startedAt)) ||
@@ -1228,7 +1234,11 @@ export class ScheduleEngine {
 			}
 			const next = structuredClone(this.state);
 			let applied: ScheduleSnapshot["applied"];
-			if (command.action === "save") {
+			if (command.action === "reviewFailure") {
+				const run = next.runs.find((item) => item.id === command.runId && item.planId === command.planId);
+				if (run?.status !== "failed" || !run.needsReview) return {};
+				delete run.needsReview;
+			} else if (command.action === "save") {
 				const planId = await this.save(next, command);
 				if (command.proposalId) applied = { proposalId: command.proposalId, planId };
 			} else if (command.action === "confirmChange") {

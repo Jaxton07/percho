@@ -37,7 +37,7 @@ Object.defineProperties(HTMLElement.prototype, {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const execution = vi.hoisted(() => ({ verifySessionCatalog: vi.fn() }));
+const execution = vi.hoisted(() => ({ verifySessionCatalog: vi.fn(), scheduleCommand: vi.fn() }));
 vi.mock("../../environment-api", async (original) => ({
 	...(await original<typeof import("../../environment-api")>()),
 	getExecutionApi: () => execution,
@@ -85,7 +85,7 @@ it("keeps an unreported check reply as a readable history link without marking i
 	}
 });
 
-it("pre-delivery failures explain the missing turn without opening a chat from history or notifications", async () => {
+it("shows and reviews the exact failed run even without a turn or a recent history row", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	useI18nStore.setState({ language: "en" });
 	const session = { sessionId: "chat", sessionFile: "/fixture.jsonl" };
@@ -96,6 +96,7 @@ it("pre-delivery failures explain the missing turn without opening a chat from h
 		trigger: "manual",
 		dueAt: plan.anchorAt,
 		status: "failed",
+		needsReview: true,
 		summary: "Could not deliver report",
 		session,
 	};
@@ -108,6 +109,11 @@ it("pre-delivery failures explain the missing turn without opening a chat from h
 	]);
 	useSessionsStore.setState({ openFromHistory: openChat });
 	useScheduledTasksStore.setState({ snapshot: { plans: [plan], runs: [run, queued], proposals: [] } });
+	execution.scheduleCommand.mockClear().mockResolvedValue({
+		plans: [plan],
+		runs: [{ ...run, needsReview: undefined }, queued],
+		proposals: [],
+	});
 	const host = document.createElement("div");
 	document.body.append(host);
 	const root = createRoot(host);
@@ -117,13 +123,31 @@ it("pre-delivery failures explain the missing turn without opening a chat from h
 		);
 		expect(host.textContent).toContain("This run’s message could not be located.");
 		const labels = [...host.querySelectorAll("button")].map((button) => button.textContent);
-		expect(labels.some((label) => label?.includes("Could not deliver report"))).toBe(false);
+		expect(labels.some((label) => label?.includes("Could not deliver report"))).toBe(true);
 		expect(labels.some((label) => label?.includes("Waiting for this chat"))).toBe(true);
 		await openScheduledRun(plan.id, run.id);
 		expect(openChat).not.toHaveBeenCalled();
+		expect(execution.scheduleCommand).not.toHaveBeenCalled();
 		expect(useScheduledTasksStore.getState()).toMatchObject({
-			destination: { page: "history", planId: plan.id },
-			unavailable: { runId: run.id, reason: "noTurn" },
+			destination: { page: "history", planId: plan.id, failureRunId: run.id },
+			unavailable: null,
+		});
+		await act(() =>
+			root.render(
+				<RunHistory
+					plan={plan}
+					now={plan.anchorAt + 40 * 86_400_000}
+					runs={[run, queued]}
+					failureRunId={run.id}
+					onRun={vi.fn()}
+				/>,
+			),
+		);
+		const details = host.querySelector(`[data-scheduled-failure-details="${run.id}"]`);
+		expect(details?.textContent).toContain("Could not deliver report");
+		expect(details?.querySelector("button")).toBeNull();
+		expect(execution.scheduleCommand).toHaveBeenCalledExactlyOnceWith({
+			command: { action: "reviewFailure", planId: plan.id, runId: run.id },
 		});
 	} finally {
 		await act(() => root.unmount());

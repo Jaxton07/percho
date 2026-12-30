@@ -68,6 +68,7 @@ export class SubagentGroup {
 	private readonly pendingReturns = new Map<string, SubagentReportRef>();
 	private handlingReport = false;
 	private returnPaused = false;
+	private publishedPending = false;
 	private readonly returnSource: DeliverySource = {
 		pending: () => this.hasPendingReturn(),
 		attempt: (context) => this.returnReports(context),
@@ -85,6 +86,7 @@ export class SubagentGroup {
 				this.append(type, data);
 			},
 			epoch: () => this.stopGeneration,
+			onDelivered: () => this.reconcileReportPending(),
 			onUndelivered: (refs) => {
 				this.pauseReturn("filtered", refs);
 			},
@@ -125,6 +127,7 @@ export class SubagentGroup {
 			availability?: (session: AgentSession) => "ready" | "busy" | "paused";
 			onReturnBlocked?: (sessionId: string) => void;
 			onSnapshot?: (sessionId: string, runs: SubagentRunData[]) => void;
+			onReportPending?: (sessionId: string, pending: boolean) => void;
 			onError: (error: unknown) => void;
 		},
 	) {}
@@ -146,19 +149,28 @@ export class SubagentGroup {
 			toolCallId: execution.call.source.toolCallId,
 		};
 		this.pendingReturns.set(subagentReportKey(ref), ref);
-		this.notifyReturn();
+		this.reconcileReportPending();
 	}
 	private notifyReturn(): void {
 		if (this.parentId) this.deps.delivery.notify(this.parentId, this.returnSource);
 	}
 	private hasPendingReturn(): boolean {
-		if (this.closing || this.returnPaused || !this.boundParent) return false;
+		if (this.closing || this.returnPaused || !this.boundParent || this.pendingReturns.size === 0)
+			return false;
 		const delivered = this.reports?.delivered();
 		return [...this.pendingReturns.keys()].some((key) => !delivered?.has(key));
+	}
+	/** Publish only changes to the live fact, including delivery recorded by the stream observer. */
+	reconcileReportPending(): void {
+		const pending = this.hasPendingReturn();
+		if (pending === this.publishedPending) return;
+		this.publishedPending = pending;
+		if (this.parentId) this.deps.onReportPending?.(this.parentId, pending);
 	}
 	private pauseReturn(reason: "filtered" | "unavailable", refs: SubagentReportRef[], error?: unknown): void {
 		if (this.returnPaused || this.closing) return;
 		this.returnPaused = true;
+		this.reconcileReportPending();
 		if (this.parentId) this.deps.delivery.cancel(this.parentId, this.returnSource);
 		this.reports?.clearPending();
 		if (this.parentId) this.deps.onReturnBlocked?.(this.parentId);
@@ -198,10 +210,13 @@ export class SubagentGroup {
 		const delivered = this.reports?.delivered();
 		for (const ref of this.pendingReturns.values())
 			if (delivered?.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
-		if (!this.pendingReturns.size) return [];
+		if (!this.pendingReturns.size) {
+			this.reconcileReportPending();
+			return [];
+		}
 		const owned = this.snapshots(parent);
 		let records: UiResult[] | undefined;
-		return [...this.pendingReturns.values()]
+		const items = [...this.pendingReturns.values()]
 			.sort((a, b) => Number(a.shortId.slice(1)) - Number(b.shortId.slice(1)) || a.round - b.round)
 			.flatMap((ref) => {
 				const current = owned.find(
@@ -232,6 +247,11 @@ export class SubagentGroup {
 					.find(matches);
 				return run ? [{ run, ref }] : [];
 			});
+		// A report no longer in the authenticated branch cannot hold the parent open.
+		const deliverable = new Set(items.map(({ ref }) => subagentReportKey(ref)));
+		for (const key of this.pendingReturns.keys()) if (!deliverable.has(key)) this.pendingReturns.delete(key);
+		this.reconcileReportPending();
+		return items;
 	}
 	atBoundary(outcome: AgentActivityOutcome): BoundaryResult | undefined {
 		const parent = this.boundParent;
@@ -247,6 +267,7 @@ export class SubagentGroup {
 				return;
 			}
 			this.returnPaused = true;
+			this.reconcileReportPending();
 			if (this.parentId) this.deps.delivery.cancel(this.parentId, this.returnSource);
 			this.reports?.clearPending();
 			return;
@@ -255,6 +276,7 @@ export class SubagentGroup {
 	}
 	resumeParent(): void {
 		this.returnPaused = false;
+		this.reconcileReportPending();
 		this.notifyReturn();
 	}
 	private async returnReports(context: DeliveryContext): Promise<DeliveryResult> {
@@ -264,13 +286,11 @@ export class SubagentGroup {
 		if (!parent.isIdle || this.deps.availability?.(parent) === "busy") return "busy";
 		if (!this.canReturn(parent)) {
 			this.returnPaused = true;
+			this.reconcileReportPending();
 			return "paused";
 		}
 		const items = this.returnItems(parent);
-		if (!items.length) {
-			this.pendingReturns.clear();
-			return "done";
-		}
+		if (!items.length) return "done";
 		const work = context.start(parent, () => {
 			this.handlingReport = true;
 			return reports.queue(items, "automatic");
@@ -282,6 +302,7 @@ export class SubagentGroup {
 			const delivered = reports.delivered();
 			for (const ref of this.pendingReturns.values())
 				if (delivered.has(subagentReportKey(ref))) this.pendingReturns.delete(subagentReportKey(ref));
+			this.reconcileReportPending();
 			if (items.some((item) => !delivered.has(subagentReportKey(item.ref))))
 				this.pauseReturn(
 					"unavailable",
@@ -819,13 +840,14 @@ export class SubagentGroup {
 		} finally {
 			this.executions.delete(identity.shortId);
 			this.running--;
+			execution.terminal = structuredClone(call.results[index]);
+			this.stageReturn(execution);
 			try {
 				this.persist(call, ctx);
 			} catch (error) {
 				this.reportError(error);
 			}
-			execution.terminal = structuredClone(call.results[index]);
-			this.stageReturn(execution);
+			this.notifyReturn();
 			execution.complete();
 			this.drain();
 		}
@@ -868,11 +890,12 @@ export class SubagentGroup {
 			const id = call.results[index]?.shortId;
 			if (id) this.executions.delete(id);
 			execution.terminal = structuredClone(call.results[index]);
+			this.stageReturn(execution);
 			execution.complete();
 		}
 		try {
 			this.persist(call, ctx);
-			if (queued) this.stageReturn(execution);
+			if (queued) this.notifyReturn();
 		} finally {
 			await execution.completion;
 		}
@@ -881,6 +904,7 @@ export class SubagentGroup {
 		this.stopGeneration++;
 		if (this.parentId) this.deps.delivery.cancel(this.parentId, this.returnSource);
 		this.pendingReturns.clear();
+		this.reconcileReportPending();
 		this.reports?.clearPending();
 		const results = await Promise.allSettled(
 			[...this.executions.values()].map((execution) => this.stopExecution(execution)),

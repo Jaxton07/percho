@@ -138,6 +138,8 @@ export interface ScheduleRun {
 	startedAt?: number;
 	endedAt?: number;
 	status: ScheduleRunStatus;
+	/** A failed run awaiting explicit review. */
+	needsReview?: true;
 	session?: ScheduleSession;
 	/** Actual SDK user entry, not the latest turn. */
 	entryId?: string;
@@ -217,4 +219,5 @@ export type ScheduleCommand =
 	| { action: "save"; draft: ScheduleDraft; planId?: string; proposalId?: string }
 	| { action: "reject"; proposalId: string }
 	| { action: "confirmChange"; proposalId: string }
+	| { action: "reviewFailure"; planId: string; runId: string }
 	| { action: "run" | "pause" | "resume" | "end" | "delete"; planId: string };

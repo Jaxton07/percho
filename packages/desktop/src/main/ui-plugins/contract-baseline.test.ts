@@ -390,8 +390,8 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 		const pets = await source("../../renderer/src/plugins/DesktopPets.tsx");
 		expect(fields(data.declaration, "DesktopPetProps")).toEqual(fields(pets, "PetProps"));
 		expect(fields(data.declaration, "DesktopPetProps")).toEqual(fields(snippets, "DesktopPetProps"));
-		const assets = objectVariable(data.build, "ASSET_LOADERS")
-			.properties.map((prop) => name(prop.name))
+		const assets = ["ASSET_LOADERS", "AUDIO_MIME_TYPES"]
+			.flatMap((variable) => objectVariable(data.build, variable).properties.map((prop) => name(prop.name)))
 			.sort();
 		const declared = find(data.declaration, ts.isModuleDeclaration)
 			.map((node) => name(node.name))
@@ -631,8 +631,10 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 		const dir = await mkdtemp(join(tmpdir(), "plugin-contract-"));
 		try {
 			await mkdir(join(dir, "src"));
-			const ids = Object.keys(data.shims),
-				assets = objectVariable(data.build, "ASSET_LOADERS").properties.map((prop) => name(prop.name));
+			const ids = Object.keys(data.shims);
+			const assets = ["ASSET_LOADERS", "AUDIO_MIME_TYPES"].flatMap((variable) =>
+				objectVariable(data.build, variable).properties.map((prop) => name(prop.name)),
+			);
 			for (const ext of assets) await writeFile(join(dir, `src/fixture${ext}`), Buffer.from("fixture"));
 			await writeFile(
 				join(dir, "src/index.ts"),
@@ -654,7 +656,12 @@ describe("V07 complete plugin contract guard (no import of side-effectful host A
 				}
 			}
 			expect(module.exports.assets).toHaveLength(assets.length);
-			for (const url of module.exports.assets) expect(url.startsWith("data:")).toBe(true);
+			for (const [i, url] of module.exports.assets.entries()) {
+				const ext = assets[i];
+				if (ext === ".mp3")
+					expect(url).toBe(`data:audio/mpeg;base64,${Buffer.from("fixture").toString("base64")}`);
+				else expect(url).toMatch(/^data:(audio|image)\//);
+			}
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
