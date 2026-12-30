@@ -11,6 +11,7 @@ import { setIdleSleepPrevention } from "../idle-sleep-prevention";
 import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
 import { pendingActionsWindowCommand } from "../pending-actions-window";
+import { loadProjectFolders, saveProjectFolders } from "../project-folders";
 import {
 	beginIsolatedSessionSwitchProbe,
 	finishIsolatedSessionSwitchProbe,
@@ -98,6 +99,8 @@ export function registerAppIpc(backend: PiBackend, execution: EnvironmentHandler
 			});
 			return result.canceled ? null : (result.filePaths[0] ?? null);
 		},
+		loadProjectFolders: ({ cwd }) => loadProjectFolders(cwd),
+		saveProjectFolders: ({ cwd, folders }) => saveProjectFolders(cwd, folders),
 		openExternal: ({ url }) => {
 			// 只允许 http(s) 链接，防 file:// 等协议滥用
 			if (typeof url === "string" && /^https?:\/\//.test(url)) return shell.openExternal(url);

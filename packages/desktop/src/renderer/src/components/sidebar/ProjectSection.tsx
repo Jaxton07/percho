@@ -5,6 +5,7 @@ import type { SidebarProjectEntry } from "../../lib/sidebar-groups";
 import { PlusIcon } from "../icons";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { AddProjectDialog } from "./AddProjectDialog";
+import { ProjectFoldersDialog } from "./ProjectFoldersDialog";
 import { SidebarGroup } from "./SidebarGroup";
 import type { SidebarBatching } from "./useSidebarBatching";
 
@@ -41,7 +42,10 @@ export function ProjectSection({
 	const t = useT();
 	const [adding, setAdding] = useState(false);
 	const addButton = useRef<HTMLButtonElement>(null);
-	const [preview, setPreview] = useState<{ cwd: string; label: string } | null>(null);
+	const [editing, setEditing] = useState<{ cwd: string; label: string; trigger: HTMLButtonElement } | null>(
+		null,
+	);
+	const [preview, setPreview] = useState<{ cwd: string; label: string; fromEditor?: boolean } | null>(null);
 	const [error, setError] = useState<{ cwd: string; label: string } | null>(null);
 	const generation = useRef(0);
 	const context = useRef({ activeSessionId, activeCwd, visible });
@@ -56,7 +60,7 @@ export function ProjectSection({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset dialogs on navigation or visibility changes
 	useEffect(() => {
 		setAdding(false);
-		setPreview(null);
+		setPreview((current) => (current?.fromEditor ? current : null));
 		setError(null);
 	}, [activeSessionId, activeCwd, visible]);
 	useEffect(
@@ -65,17 +69,33 @@ export function ProjectSection({
 		},
 		[],
 	);
-	const startPreview = (cwd: string, label: string) => {
+	const startPreview = (cwd: string, label: string, fromEditor = false) => {
 		generation.current++;
 		setError(null);
-		setPreview({ cwd, label });
+		setPreview({ cwd, label, fromEditor });
 	};
 	return (
 		<div>
 			{visible && adding && <AddProjectDialog onClose={() => setAdding(false)} returnFocusRef={addButton} />}
-			{visible && preview && (
+			{editing && (
+				<ProjectFoldersDialog
+					key={editing.cwd}
+					cwd={editing.cwd}
+					name={editing.label}
+					onClose={() => {
+						setEditing(null);
+						requestAnimationFrame(() => {
+							const target = editing.trigger.isConnected ? editing.trigger : addButton.current;
+							target?.focus({ preventScroll: true });
+						});
+					}}
+					onRemoveProject={() => startPreview(editing.cwd, editing.label, true)}
+				/>
+			)}
+			{preview && (visible || preview.fromEditor) && (
 				<ConfirmDialog
 					danger
+					nativeModal={preview.fromEditor}
 					title={t("sidebar.removeProjectTitle", { name: preview.label })}
 					description={t("sidebar.removeProjectDesc")}
 					confirmLabel={t("sidebar.removeProject")}
@@ -84,6 +104,10 @@ export function ProjectSection({
 					onConfirm={() => {
 						const current = ++generation.current;
 						setPreview(null);
+						if (preview.fromEditor) {
+							setEditing(null);
+							requestAnimationFrame(() => addButton.current?.focus({ preventScroll: true }));
+						}
 						void onRemoveProject(preview.cwd).catch(() => {
 							if (generation.current === current) setError({ cwd: preview.cwd, label: preview.label });
 						});
@@ -122,6 +146,10 @@ export function ProjectSection({
 					batching={batching}
 					paging={paging}
 					onTogglePin={onTogglePin}
+					onEdit={(trigger) => {
+						trigger.focus({ preventScroll: true });
+						setEditing({ cwd: project.cwd, label: project.label ?? project.cwd, trigger });
+					}}
 					onRemove={() => startPreview(project.cwd, project.label ?? project.cwd)}
 				/>
 			))}

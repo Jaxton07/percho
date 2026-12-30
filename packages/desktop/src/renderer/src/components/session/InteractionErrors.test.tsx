@@ -164,6 +164,17 @@ it("浏览任务列表或历史时，屏幕外的审批卡不能响应快捷键�
 	await key("Escape");
 	expect(api.respondPermission).not.toHaveBeenCalled();
 	await show(false);
+	const dialog = document.createElement("dialog");
+	document.body.append(dialog);
+	try {
+		dialog.showModal();
+		await key("a");
+		await key("Escape");
+		expect(api.respondPermission).not.toHaveBeenCalled();
+	} finally {
+		dialog.close();
+		dialog.remove();
+	}
 	await key("Enter");
 	expect(api.respondPermission).toHaveBeenCalledExactlyOnceWith({ requestId: "approval", answer: "allow" });
 });

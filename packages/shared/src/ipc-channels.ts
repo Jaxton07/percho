@@ -37,6 +37,7 @@ import type {
 	PackageUpdateInfo,
 	PackageUpdateResult,
 } from "./packages";
+import type { ProjectFolderSettings } from "./project-folders";
 import { RENDERER_REMOTE_DIAGNOSTICS, type RendererRemoteDiagnosticReport } from "./remote-diagnostics";
 import type {
 	MutationReceipt,
@@ -1167,6 +1168,19 @@ export const APP_CHANNELS = {
 	}),
 	/** 目录选择对话框（取消返回 null） */
 	pickDirectory: ch("project:pickDirectory", "desktop")<void, string | null>(),
+	loadProjectFolders: ch(
+		"project:loadFolders",
+		"desktop",
+	)<{ cwd: string }, ProjectFolderSettings>({
+		cwd: input.id,
+	}),
+	saveProjectFolders: ch(
+		"project:saveFolders",
+		"desktop",
+	)<{ cwd: string; folders: string[] }, void>({
+		cwd: input.id,
+		folders: input.array(input.text),
+	}),
 	getGitBranch: ch(
 		"project:getGitBranch",
 		"environment",

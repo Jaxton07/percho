@@ -46,6 +46,7 @@ export function SidebarGroup({
 	pinned = false,
 	totalSessions = 0,
 	onTogglePin,
+	onEdit,
 	onRemove,
 	paging,
 }: {
@@ -56,6 +57,7 @@ export function SidebarGroup({
 	pinned?: boolean;
 	totalSessions?: number;
 	onTogglePin?: (cwd: string) => void;
+	onEdit?: (trigger: HTMLButtonElement) => void;
 	onRemove?: () => void;
 	paging?: {
 		search: string;
@@ -161,6 +163,7 @@ export function SidebarGroup({
 				onToggle={() => batching.toggleGroup(group.key, !expanded)}
 				onNewSession={openNewSession}
 				onTogglePin={onTogglePin ? () => onTogglePin(group.cwd) : undefined}
+				onEdit={onEdit}
 				onRemove={onRemove}
 			/>
 			<div

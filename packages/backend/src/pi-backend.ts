@@ -13,6 +13,7 @@ import {
 	type ExtensionError,
 	getAgentDir,
 	hasTrustRequiringProjectResources,
+	type InlineExtension,
 	loadSkillsFromDir,
 	ModelRuntime,
 	ProjectTrustStore,
@@ -136,6 +137,7 @@ import {
 import { PermissionGate } from "./permissions/gate";
 import { validateProjectDirectory, validateProjectReference } from "./project/directory";
 import { walkProjectFiles } from "./project/files";
+import { projectFoldersContext } from "./project/folders-context";
 import { resolveProjectTrust, TrustGate } from "./project/trust";
 import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
@@ -299,6 +301,7 @@ export interface PiBackendOptions {
 	desktopIntegration?: {
 		appendSystemPrompt: string[];
 		additionalSkillPaths: string[];
+		loadProjectFolders?: (cwd: string) => Promise<readonly string[]>;
 	};
 	/**
 	 * 打开外部链接（官方内置扩展用；桌面端传 `shell.openExternal`）：
@@ -1882,16 +1885,10 @@ export class PiBackend {
 		cwd: string,
 		confirm: PermissionConfirm | undefined,
 		modeRef?: PermissionModeRef,
-	): Array<
-		| ReturnType<typeof makeTodoReminderExtension>
-		| ReturnType<typeof makeChannelsExtension>
-		| ReturnType<typeof makeCompactionGuardExtension>
-	> {
-		const factories: Array<
-			| ReturnType<typeof makeTodoReminderExtension>
-			| ReturnType<typeof makeChannelsExtension>
-			| ReturnType<typeof makeCompactionGuardExtension>
-		> = [];
+	): InlineExtension[] {
+		const factories: InlineExtension[] = [];
+		const loadProjectFolders = this.options.desktopIntegration?.loadProjectFolders;
+		if (loadProjectFolders) factories.push(projectFoldersContext(() => loadProjectFolders(cwd)));
 		if (this.memory) factories.push(memoryExtension(this.memory));
 		factories.push((pi) => {
 			pi.on("input", () => (this.stopping ? { action: "handled" } : { action: "continue" }));
