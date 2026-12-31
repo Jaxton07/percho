@@ -10,7 +10,7 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import type { MenuAnchor } from "./place-menu";
 
 /**
- * 文件路径右键菜单（轮末文件行 / 变更侧栏文件卡共用）：
+ * 文件路径菜单（聊天文件链接 / 轮末文件行 / 变更侧栏文件卡共用）：
  * 打开文件（系统默认应用）/ 在系统文件管理器中显示（文案按平台）/ 复制路径。
  * 本机路径解析保留原生规则；远端只复制字面 POSIX 路径，不访问文件系统。
  * 路径不存在时三个动作各自 toast 报错（不做禁用态 —— 禁用态说不清原因）。
@@ -21,10 +21,12 @@ export function FilePathMenu({
 	anchor,
 	onClose,
 	fileUrl = false,
+	keyboard = false,
 }: {
 	/** 模型给出的原始路径文本（可能是相对路径） */
 	target: string;
 	fileUrl?: boolean;
+	keyboard?: boolean;
 	/** 会话工作目录（相对路径基准） */
 	cwd: string | null;
 	anchor: MenuAnchor;
@@ -88,6 +90,8 @@ export function FilePathMenu({
 
 	return (
 		<ContextMenu
+			keyboard={keyboard}
+			fitContent={environment.kind === "local"}
 			anchor={anchor}
 			items={
 				environment.kind === "ssh"
