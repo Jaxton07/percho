@@ -154,15 +154,9 @@ function ModelIdField({
 	);
 }
 
-/** 行标识只活在编辑器内部（issue #280）：重排 / 排序后 key 跟着行走，
- *  输入框焦点与思考档位的展开态不会串到邻居行。不写进 ModelRow —— 落盘与外部比较只认模型字段。 */
-let nextRowKey = 0;
-const newRowKey = () => `model-row-${nextRowKey++}`;
-
-/** 一行 + 它的稳定标识（结构性变更必须同时更新两者，见 applyRows） */
-interface KeyedRow {
-	row: ModelRow;
-	key: string;
+/** 表单内的稳定标识同时记录模型定义的原始顺序，新行在定义末尾追加。 */
+export interface ModelRowDraft extends ModelRow {
+	key: number;
 }
 
 /** 模型行编辑器：每行一个模型；ctx/out 留空跟随 SDK 默认（128k/16k），非法值红框且禁止保存 */
@@ -173,9 +167,11 @@ export function ModelRowsEditor({
 	fetching = false,
 	fetchError = null,
 	onFetch,
+	reorderable = false,
 }: {
-	rows: ModelRow[];
-	onChange: (rows: ModelRow[]) => void;
+	rows: ModelRowDraft[];
+	onChange: (rows: ModelRowDraft[]) => void;
+	reorderable?: boolean;
 	/** 从上游 /models 拉到的候选（已带 SDK 目录补全的能力）；空 = 还没获取过 */
 	upstream?: readonly UpstreamModelInfo[];
 	fetching?: boolean;
@@ -184,69 +180,49 @@ export function ModelRowsEditor({
 	onFetch?: () => void;
 }) {
 	const t = useT();
-
-	const [rowKeys, setRowKeys] = useState<string[]>(() => rows.map(newRowKey));
-	// 行数被外部改动（切换服务商 / 保存后重置）时补齐 key；已有的 key 一律不动，免得整行重挂载
-	const rowCount = rows.length;
-	useEffect(() => {
-		setRowKeys((prev) =>
-			prev.length === rowCount ? prev : Array.from({ length: rowCount }, (_, i) => prev[i] ?? newRowKey()),
-		);
-	}, [rowCount]);
-
-	const keyedRows: KeyedRow[] = rows.map((row, i) => ({
-		row,
-		key: rowKeys[i] ?? `model-row-fallback-${i}`,
-	}));
-	/** 结构性变更（增删 / 上下移 / 排序 / 粘贴）的唯一出口：行与 key 必须一起换，否则状态会串行 */
-	const applyRows = (next: KeyedRow[]) => {
-		setRowKeys(next.map((entry) => entry.key));
-		onChange(next.map((entry) => entry.row));
-	};
+	const nextKey = useRef(rows.length);
+	const newRow = (id = ""): ModelRowDraft => ({ ...EMPTY_MODEL_ROW, id, key: nextKey.current++ });
 
 	const updateRow = (index: number, update: (row: ModelRow) => ModelRow) =>
-		onChange(rows.map((row, i) => (i === index ? update(row) : row)));
+		onChange(rows.map((row, i) => (i === index ? { ...update(row), key: row.key } : row)));
 	const setRow = (index: number, patch: Partial<ModelRow>) =>
 		updateRow(index, (row) => ({ ...row, ...patch }));
 
 	const removeRow = (index: number) => {
-		const next = keyedRows.filter((_, i) => i !== index);
-		applyRows(next.length > 0 ? next : [{ row: { ...EMPTY_MODEL_ROW }, key: newRowKey() }]);
+		const next = rows.filter((_, i) => i !== index);
+		onChange(next.length ? next : [newRow()]);
 	};
 
 	/** 上移 / 下移一行：只换顺序，不改任何字段（issue #280） */
 	const moveRow = (index: number, delta: number) => {
 		const target = index + delta;
-		if (target < 0 || target >= keyedRows.length) return;
-		const next = [...keyedRows];
-		const [moved] = next.splice(index, 1);
-		if (!moved) return;
-		next.splice(target, 0, moved);
-		applyRows(next);
+		const from = rows[index];
+		const to = rows[target];
+		if (!from || !to) return;
+		const next = [...rows];
+		next[index] = to;
+		next[target] = from;
+		onChange(next);
 	};
 
 	/** 按模型 ID 自然排序，把同系列模型归拢到一起；空 ID 的草稿行留在末尾 */
-	const sortRows = () => applyRows([...keyedRows].sort((a, b) => compareModelRowsById(a.row, b.row)));
+	const sortRows = () => onChange([...rows].sort(compareModelRowsById));
 
 	/** 中转站文档常是模型列表，粘贴逗号/换行分隔文本时自动拆成多行 */
 	const onIdPaste = (index: number) => (e: React.ClipboardEvent<HTMLInputElement>) => {
 		const ids = splitPastedModelIds(e.clipboardData.getData("text"));
 		if (!ids) return;
 		e.preventDefault();
-		const next = [...keyedRows];
+		const next = [...rows];
 		const current = next[index];
 		if (!current) return;
-		if (current.row.id.trim()) {
-			next.splice(index + 1, 0, ...ids.map((id) => ({ row: { ...EMPTY_MODEL_ROW, id }, key: newRowKey() })));
+		if (current.id.trim()) {
+			next.splice(index + 1, 0, ...ids.map(newRow));
 		} else {
-			next[index] = { row: { ...current.row, id: ids[0] }, key: current.key };
-			next.splice(
-				index + 1,
-				0,
-				...ids.slice(1).map((id) => ({ row: { ...EMPTY_MODEL_ROW, id }, key: newRowKey() })),
-			);
+			next[index] = { ...current, id: ids[0] };
+			next.splice(index + 1, 0, ...ids.slice(1).map(newRow));
 		}
-		applyRows(next);
+		onChange(next);
 	};
 
 	const numberField = (value: string, placeholder: string, onValue: (v: string) => void, tooltip: string) => {
@@ -265,12 +241,11 @@ export function ModelRowsEditor({
 
 	return (
 		<div className="mt-2.5">
-			{keyedRows.map(({ row, key }, i) => {
+			{rows.map((row, i) => {
 				return (
-					// key 来自编辑器内部的行标识：挪动行时焦点与展开态跟着行走（issue #280）
-					<div key={key} className="mb-3 space-y-2 rounded-lg border border-border p-2.5">
+					<div key={row.key} className="mb-3 space-y-2 rounded-lg border border-border p-2.5">
 						<div className="flex items-center gap-2">
-							{keyedRows.length > 1 && (
+							{reorderable && rows.length > 1 && (
 								<div className="flex shrink-0 flex-col">
 									<button
 										type="button"
@@ -284,7 +259,7 @@ export function ModelRowsEditor({
 									<button
 										type="button"
 										aria-label={t("settings.providers.moveModelRowDown")}
-										disabled={i === keyedRows.length - 1}
+										disabled={i === rows.length - 1}
 										className="flex h-4 w-5 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
 										onClick={() => moveRow(i, 1)}
 									>
@@ -352,16 +327,16 @@ export function ModelRowsEditor({
 					</div>
 				);
 			})}
-			<div className="mt-2 flex items-center gap-2">
+			<div className="mt-2 flex flex-wrap items-center gap-2">
 				<button
 					type="button"
 					className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-ui-11 text-ink-dim transition-colors hover:border-border-strong hover:text-ink"
-					onClick={() => applyRows([...keyedRows, { row: { ...EMPTY_MODEL_ROW }, key: newRowKey() }])}
+					onClick={() => onChange([...rows, newRow()])}
 				>
 					<PlusIcon size={10} />
 					{t("settings.providers.addModelRow")}
 				</button>
-				{keyedRows.length > 1 && (
+				{reorderable && rows.length > 1 && (
 					<button
 						type="button"
 						className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-ui-11 text-ink-dim transition-colors hover:border-border-strong hover:text-ink"
@@ -385,7 +360,7 @@ export function ModelRowsEditor({
 					<button
 						type="button"
 						className="ml-auto rounded-md px-2 py-1.5 text-ui-11 text-ink-faint transition-colors hover:bg-hover hover:text-ink-dim"
-						onClick={() => applyRows([{ row: { ...EMPTY_MODEL_ROW }, key: newRowKey() }])}
+						onClick={() => onChange([newRow()])}
 					>
 						{t("settings.providers.clearModelRows")}
 					</button>

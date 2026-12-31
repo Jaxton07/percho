@@ -1,6 +1,7 @@
 import { isModelVisible, type ModelPrefs, type ProviderInfo } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../../i18n";
+import { inModelDisplayOrder, providerDisplayOrder } from "../../../lib/model-display-order";
 import { useSettingsStore } from "../../../stores/settings";
 import { SearchIcon } from "../../icons";
 import { Switch } from "../../ui/Switch";
@@ -27,7 +28,12 @@ export function ModelVisibilityList({ provider }: { provider: ProviderInfo }) {
 
 	if (provider.models.length === 0) return null;
 	const query = search.trim();
-	const models = query ? provider.models.filter((model) => matchesQuery(model, query)) : provider.models;
+	const ordered = inModelDisplayOrder(
+		provider.models,
+		providerDisplayOrder(modelPrefs.modelDisplayOrder, provider.id),
+		(model) => model.id,
+	);
+	const models = query ? ordered.filter((model) => matchesQuery(model, query)) : ordered;
 
 	return (
 		<div className="mt-4 border-t border-border pt-3">

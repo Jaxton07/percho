@@ -15,6 +15,7 @@ import type {
 	WebSearchSettings,
 	WebSearchSettingsInput,
 } from "@percho/shared";
+import { duplicateModelIds } from "@percho/shared";
 import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { JsonStore } from "../json-store";
 import { readWebSearchSettings, writeWebSearchOverride } from "../tools/websearch";
@@ -270,10 +271,10 @@ export class SettingsService {
 					id: provider.id,
 					name: provider.name || provider.id,
 					custom: entryKey !== undefined,
-					// 覆写 = models.json 条目存在、有 baseUrl 且 id 为内置（仅填 key 不算覆写）；全新 id = 真自定义
+					// 内置 ID 的端点或模型定义覆写（仅填 key 不算覆写）。
 					overridesBuiltin:
 						(entryKey !== undefined &&
-							typeof customEntry?.baseUrl === "string" &&
+							(typeof customEntry?.baseUrl === "string" || modelMeta.size > 0) &&
 							BUILTIN_PROVIDER_IDS.has(provider.id)) ||
 						undefined,
 					configured: status.configured,
@@ -408,6 +409,8 @@ export class SettingsService {
 		}
 		if (!input.api.trim()) throw new Error("api 协议不能为空");
 		const models = input.models.filter((m) => m.id.trim());
+		const duplicates = duplicateModelIds(models.map((model) => model.id));
+		if (duplicates.length) throw new Error(`模型 ID 重复：${duplicates.join(", ")}`);
 		return {
 			...(input.name?.trim() ? { name: input.name.trim() } : {}),
 			baseUrl,

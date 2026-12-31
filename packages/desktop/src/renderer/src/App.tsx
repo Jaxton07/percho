@@ -42,6 +42,7 @@ import { isProjectHidden } from "./stores/project-visibility";
 import { initRemoteConnectionBridge } from "./stores/remote-connection";
 import { initScheduledTasks, openScheduledRun, useScheduledTasksStore } from "./stores/scheduled-tasks";
 import { useSessionsStore } from "./stores/sessions";
+import { useLocalSettingsStore } from "./stores/settings";
 import { useHasParentRelation } from "./stores/subagent-return";
 import { initTaskNotificationNavigation } from "./stores/task-notification-navigation";
 import { backgroundImageUrl, useThemeStore } from "./stores/theme";
@@ -127,9 +128,10 @@ export default function App() {
 		// 开屏就绪信号：首批数据（模型列表）settle 后收场（finishSplash 幂等）。
 		// v10：**不再恢复上次打开的会话**（启动纯空 = 新会话页，与 pi 原生 / Codex 一致）；
 		// 历史全在左栏，点一下才按需加载
-		void Promise.allSettled([useSessionsStore.getState().loadModels(LOCAL_ENVIRONMENT)]).then(() =>
-			finishSplash(),
-		);
+		void Promise.allSettled([
+			useSessionsStore.getState().loadModels(LOCAL_ENVIRONMENT),
+			useLocalSettingsStore.getState().loadModelPrefs(),
+		]).then(() => finishSplash());
 		// 后台恢复工作区成员与顺序；历史内容只在用户点击会话时加载。
 		void finishNavigationRestore();
 		initUpdateStore();

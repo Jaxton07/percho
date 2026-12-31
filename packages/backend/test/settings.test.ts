@@ -35,6 +35,24 @@ import { SettingsService } from "../src/settings/settings";
 describe("SettingsService provider mutations", () => {
 	beforeEach(() => files.clear());
 
+	it("拒绝同一服务商内去掉空格后重复的模型 ID", async () => {
+		const refresh = vi.fn();
+		const settings = new SettingsService(async () => ({ refresh }) as unknown as ModelRuntime);
+		await expect(
+			settings.addCustomProvider({
+				id: "proxy",
+				baseUrl: "https://proxy.example/v1",
+				api: "openai-completions",
+				models: [
+					{ id: "a", contextWindow: 128000 },
+					{ id: " a ", contextWindow: 32000 },
+				],
+			}),
+		).rejects.toThrow(/模型 ID 重复.*a/);
+		expect(files.has("/agent/models.json")).toBe(false);
+		expect(refresh).not.toHaveBeenCalled();
+	});
+
 	it("adds a custom provider without starting an unbounded network refresh", async () => {
 		const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map() });
 		const settings = new SettingsService(async () => ({ refresh }) as unknown as ModelRuntime);

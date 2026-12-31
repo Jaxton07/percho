@@ -1659,6 +1659,8 @@ export const en: Messages = {
 			moveModelRowUp: "Move up",
 			moveModelRowDown: "Move down",
 			sortModelRows: "Sort by model ID",
+			duplicateModelIds: "Model IDs must be unique: {ids}",
+			saveFailed: "Could not save the model settings. Please try again.",
 			modelsSection: "Models",
 			customModelsHint: "One model per row. Paste model IDs separated by commas or newlines.",
 			customModelsHintAll:

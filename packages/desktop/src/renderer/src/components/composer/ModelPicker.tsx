@@ -1,9 +1,12 @@
-import type { AvailableModel } from "@percho/shared";
+import { type AvailableModel, type EnvironmentRef, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
 import { useActiveModelInfo, useThinkingLevelState } from "../../hooks/use-session-state";
 import { useT } from "../../i18n";
+import { inModelDisplayOrder, providerDisplayOrder } from "../../lib/model-display-order";
 import { thinkingLevelKey } from "../../lib/thinking";
 import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions";
+import { getSettingsStore } from "../../stores/settings";
 import { CheckIcon, ChevronDownIcon, CloseIcon, SearchIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { filterModelGroups, type ModelGroup } from "./model-filter";
@@ -24,9 +27,13 @@ function modelKey(m: AvailableModel): string {
 }
 
 /** 输入框模型快速切换：chip 按钮 + 向上弹出分组列表（带搜索过滤 + ↑↓/Enter 键盘导航） */
-export function ModelPicker() {
+export function ModelPicker({ environment = LOCAL_ENVIRONMENT }: { environment?: EnvironmentRef }) {
 	const t = useT();
-	const models = useSessionsStore(selectEnvironmentModels);
+	const models = useSessionsStore((state) => selectEnvironmentModels(state, environment));
+	const displayOrder = useStore(
+		getSettingsStore(environment),
+		(state) => state.modelPrefs?.modelDisplayOrder,
+	);
 	const current = useActiveModelInfo() ?? null;
 	const setCurrentModel = useSessionsStore((s) => s.setCurrentModel);
 	// chip 上的档位后缀 + 底部横条共用同一份状态（clamp 只作用于显示，不回写）
@@ -59,8 +66,15 @@ export function ModelPicker() {
 				map.set(m.provider, { provider: m.provider, name: m.providerName || m.provider, items: [m] });
 			}
 		}
-		return Array.from(map.values());
-	}, [models]);
+		return Array.from(map.values(), (group) => ({
+			...group,
+			items: inModelDisplayOrder(
+				group.items,
+				providerDisplayOrder(displayOrder, group.provider),
+				(m) => m.id,
+			),
+		}));
+	}, [models, displayOrder]);
 
 	const filtered = useMemo(() => filterModelGroups(groups, query), [groups, query]);
 	/** 过滤后的拍平列表：键盘导航在它上面走（跳过被过滤掉的分组） */

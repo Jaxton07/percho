@@ -3,7 +3,7 @@ import { act, type ReactElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useI18nStore } from "../../../i18n";
-import { ModelRowsEditor } from "./ModelRowsEditor";
+import { type ModelRowDraft, ModelRowsEditor } from "./ModelRowsEditor";
 import { EMPTY_MODEL_ROW, type ModelRow } from "./model-rows";
 
 let host: HTMLDivElement;
@@ -37,13 +37,14 @@ const click = async (element: HTMLElement) => {
 
 /** 受控组件：行写回 state，模拟服务商表单（编辑器只受 props 驱动） */
 function Harness({ initial, onRows }: { initial: ModelRow[]; onRows: (rows: ModelRow[]) => void }) {
-	const [rows, setRows] = useState(initial);
+	const [rows, setRows] = useState<ModelRowDraft[]>(() => initial.map((model, key) => ({ ...model, key })));
 	return (
 		<ModelRowsEditor
 			rows={rows}
+			reorderable
 			onChange={(next) => {
 				setRows(next);
-				onRows(next);
+				onRows(next.map(({ key: _key, ...model }) => model));
 			}}
 		/>
 	);
