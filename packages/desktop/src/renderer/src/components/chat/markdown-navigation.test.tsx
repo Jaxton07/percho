@@ -57,7 +57,7 @@ async function renderLink(
 			</>,
 		),
 	);
-	const link = host.querySelectorAll(".markdown-body a[href]")[index];
+	const link = host.querySelectorAll<HTMLAnchorElement>(".markdown-body a[href]")[index];
 	if (!link) throw new Error(`No clickable link rendered for ${text}`);
 	return link;
 }
@@ -127,6 +127,61 @@ it("reveals the right-clicked document relative to the session without opening i
 	expect(revealPath).toHaveBeenCalledExactlyOnceWith({ target: "./docs/First%20steps.md", cwd });
 	expect(openPath).not.toHaveBeenCalled();
 });
+
+it("opens the focused file link's menu with Shift+F10 on macOS and restores focus on Escape", async () => {
+	const directory = "/project";
+	const link = await renderLink(
+		"[Overview](./index.md) [Getting started](./docs/First%20steps.md)",
+		{ platform: "darwin", directory },
+		1,
+	);
+	link.focus();
+	const press = async (key: string, shiftKey = false) => {
+		const event = new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true });
+		await act(async () => document.activeElement?.dispatchEvent(event));
+		return event;
+	};
+	expect((await press("F10")).defaultPrevented).toBe(false);
+	expect(document.querySelector('[role="menu"]')).toBeNull();
+	expect((await press("F10", true)).defaultPrevented).toBe(true);
+	expect(document.activeElement?.textContent).toBe("Open File");
+	expect(openPath).not.toHaveBeenCalled();
+	expect(revealPath).not.toHaveBeenCalled();
+	await press("Escape");
+	expect(document.querySelector('[role="menu"]')).toBeNull();
+	expect(document.activeElement).toBe(link);
+
+	await press("F10", true);
+	await press("ArrowDown");
+	const reveal = document.activeElement as HTMLButtonElement;
+	expect(reveal.textContent).toBe("Reveal in Finder");
+	await act(async () => reveal.click());
+	expect(revealPath).toHaveBeenCalledExactlyOnceWith({ target: "./docs/First%20steps.md", cwd: directory });
+	expect(openPath).not.toHaveBeenCalled();
+	expect(document.activeElement).toBe(link);
+});
+
+it.each([
+	{ platform: "win32", directory: cwd, target: "./doc.md" },
+	{ platform: "darwin", directory: remoteCwd, target: "./doc.md" },
+	{ platform: "darwin", directory: "/project", target: "./doc.md", isolated: true },
+	{ platform: "darwin", directory: "/project", target: "https://example.com/doc.md" },
+])(
+	"leaves Shift+F10 to the platform outside supported macOS file links for %o",
+	async ({ target, ...options }) => {
+		const link = await renderLink(`[Document](${target})`, options);
+		link.focus();
+		const event = new KeyboardEvent("keydown", {
+			key: "F10",
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		await act(async () => link.dispatchEvent(event));
+		expect(event.defaultPrevented).toBe(false);
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+	},
+);
 
 it("only offers file URL actions for local destinations", async () => {
 	const link = await renderLink("[Document](file:///docs/report.md)");
