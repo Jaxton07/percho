@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type MenuAnchor, placeMenu } from "./place-menu";
+import { type MenuAnchor, placeMenu, placeSubmenu } from "./place-menu";
 
 const viewport = { width: 1200, height: 800 };
 
@@ -56,5 +56,18 @@ describe("placeMenu", () => {
 
 	it("gap 可定制（重命名浮层 8px）", () => {
 		expect(placeMenu(anchor({}), menu, viewport, { gap: 8 }).y).toBe(136);
+	});
+});
+
+describe("placeSubmenu", () => {
+	it("aligns the first item beside the parent without a pointer gap", () => {
+		expect(placeSubmenu(anchor({}), anchor({ top: 170 }), menu, viewport)).toEqual({ x: 259, y: 165 });
+	});
+
+	it("opens to the left and stays inside the viewport near a corner", () => {
+		expect(placeSubmenu(anchor({ left: 1000 }), anchor({ top: 780 }), menu, viewport)).toEqual({
+			x: 825,
+			y: 730,
+		});
 	});
 });

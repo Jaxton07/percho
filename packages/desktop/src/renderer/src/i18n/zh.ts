@@ -1295,6 +1295,12 @@ export const zh = {
 		failed: "归档失败",
 	},
 	sessionMenu: {
+		copy: "复制",
+		copyIdentity: "复制会话 ID 和标题",
+		copyIdentityDone: "已复制会话 ID 和标题",
+		identityId: "会话 ID：{id}",
+		identityTitle: "会话标题：{title}",
+		copyFailed: "复制失败，请重试",
 		copyDiagnostics: "复制诊断信息",
 		delete: "删除会话",
 		deleteTitle: "删除会话？",
