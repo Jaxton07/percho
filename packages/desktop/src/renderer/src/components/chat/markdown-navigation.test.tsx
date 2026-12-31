@@ -14,6 +14,8 @@ const remoteCwd = environmentEntityKey(
 	"/srv/project",
 );
 const openPath = vi.fn(async (_request: { target: string; cwd: string }) => {});
+const revealPath = vi.fn(async () => {});
+const forEnvironment = vi.fn();
 const openExternal = vi.fn(async () => {});
 const prepareMedia = vi.fn(async () => null);
 let host: HTMLDivElement;
@@ -35,8 +37,18 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-async function click(text: string, { platform = "win32", directory = cwd, isolated = false } = {}) {
-	vi.stubGlobal("pi", { platform, openPath, openExternal, prepareMedia });
+interface LinkOptions {
+	platform?: string;
+	directory?: string | null;
+	isolated?: boolean;
+}
+
+async function renderLink(
+	text: string,
+	{ platform = "win32", directory = cwd, isolated = false }: LinkOptions = {},
+	index = 0,
+) {
+	vi.stubGlobal("pi", { platform, openPath, revealPath, forEnvironment, openExternal, prepareMedia });
 	await act(async () =>
 		root.render(
 			<>
@@ -45,8 +57,13 @@ async function click(text: string, { platform = "win32", directory = cwd, isolat
 			</>,
 		),
 	);
-	const link = host.querySelector(".markdown-body a[href]");
+	const link = host.querySelectorAll<HTMLAnchorElement>(".markdown-body a[href]")[index];
 	if (!link) throw new Error(`No clickable link rendered for ${text}`);
+	return link;
+}
+
+async function click(text: string, options?: LinkOptions) {
+	const link = await renderLink(text, options);
 	const event = new MouseEvent("click", { bubbles: true, cancelable: true });
 	await act(async () => link.dispatchEvent(event));
 	expect(event.defaultPrevented).toBe(true);
@@ -85,7 +102,122 @@ it.each([{ platform: "darwin", directory: "/project" }, { directory: remoteCwd }
 	},
 );
 
+async function rightClick(link: Element) {
+	const event = new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true });
+	await act(async () => link.dispatchEvent(event));
+	expect(openPath).not.toHaveBeenCalled();
+	expect(revealPath).not.toHaveBeenCalled();
+	expect(forEnvironment).not.toHaveBeenCalled();
+	expect(prepareMedia).not.toHaveBeenCalled();
+	expect(openExternal).not.toHaveBeenCalled();
+	return event;
+}
+
+it("reveals the right-clicked document relative to the session without opening it", async () => {
+	const link = await renderLink("[Overview](./index.md) [Getting started](./docs/First%20steps.md)", {}, 1);
+	const event = await rightClick(link);
+	expect(event.defaultPrevented).toBe(true);
+	const reveal = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+		(item) => item.textContent === "Show in File Explorer",
+	);
+	expect(reveal).toBeDefined();
+	await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" })));
+	expect(document.activeElement).toBe(reveal);
+	await act(async () => reveal?.click());
+	expect(revealPath).toHaveBeenCalledExactlyOnceWith({ target: "./docs/First%20steps.md", cwd });
+	expect(openPath).not.toHaveBeenCalled();
+});
+
+it("opens the focused file link's menu with Shift+F10 on macOS and restores focus on Escape", async () => {
+	const directory = "/project";
+	const link = await renderLink(
+		"[Overview](./index.md) [Getting started](./docs/First%20steps.md)",
+		{ platform: "darwin", directory },
+		1,
+	);
+	link.focus();
+	const press = async (key: string, shiftKey = false) => {
+		const event = new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true });
+		await act(async () => document.activeElement?.dispatchEvent(event));
+		return event;
+	};
+	expect((await press("F10")).defaultPrevented).toBe(false);
+	expect(document.querySelector('[role="menu"]')).toBeNull();
+	expect((await press("F10", true)).defaultPrevented).toBe(true);
+	expect(document.activeElement?.textContent).toBe("Open File");
+	expect(openPath).not.toHaveBeenCalled();
+	expect(revealPath).not.toHaveBeenCalled();
+	await press("Escape");
+	expect(document.querySelector('[role="menu"]')).toBeNull();
+	expect(document.activeElement).toBe(link);
+
+	await press("F10", true);
+	await press("ArrowDown");
+	const reveal = document.activeElement as HTMLButtonElement;
+	expect(reveal.textContent).toBe("Reveal in Finder");
+	await act(async () => reveal.click());
+	expect(revealPath).toHaveBeenCalledExactlyOnceWith({ target: "./docs/First%20steps.md", cwd: directory });
+	expect(openPath).not.toHaveBeenCalled();
+	expect(document.activeElement).toBe(link);
+});
+
+it.each([
+	{ platform: "win32", directory: cwd, target: "./doc.md" },
+	{ platform: "darwin", directory: remoteCwd, target: "./doc.md" },
+	{ platform: "darwin", directory: "/project", target: "./doc.md", isolated: true },
+	{ platform: "darwin", directory: "/project", target: "https://example.com/doc.md" },
+])(
+	"leaves Shift+F10 to the platform outside supported macOS file links for %o",
+	async ({ target, ...options }) => {
+		const link = await renderLink(`[Document](${target})`, options);
+		link.focus();
+		const event = new KeyboardEvent("keydown", {
+			key: "F10",
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		await act(async () => link.dispatchEvent(event));
+		expect(event.defaultPrevented).toBe(false);
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+	},
+);
+
+it("only offers file URL actions for local destinations", async () => {
+	const link = await renderLink("[Document](file:///docs/report.md)");
+	// Exercise the delegated handler even when the Markdown parser filters hosted URLs.
+	link.setAttribute("href", "file://test-host/share/report.md");
+	expect((await rightClick(link)).defaultPrevented).toBe(false);
+	expect(document.querySelector('[role="menu"]')).toBeNull();
+	link.setAttribute("href", "file:///docs/report.md");
+	expect((await rightClick(link)).defaultPrevented).toBe(true);
+});
+
+it("does not restore a stale file menu when switching sessions and back", async () => {
+	const text = "[Document](./report.md)";
+	await rightClick(await renderLink(text));
+	expect(document.querySelector('[role="menu"]')).not.toBeNull();
+	for (const sessionId of ["other", "test"]) {
+		await act(async () => root.render(<Markdown text={text} cwd={cwd} sessionId={sessionId} />));
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+	}
+});
+
 const shareTarget = String.raw`\\test-host\shared\.docs\file.md`;
+it.each([
+	{ target: "https://example.com/doc.md" },
+	{ target: "#section" },
+	{ target: shareTarget },
+	{ target: "./doc.md", directory: remoteCwd },
+	{ target: "./doc.md", isolated: true },
+	{ target: "./doc.md", directory: null },
+])("leaves the context menu alone for %o", async ({ target, ...options }) => {
+	const link = await renderLink(`[Document](${target})`, options);
+	const event = await rightClick(link);
+	expect(event.defaultPrevented).toBe(false);
+	expect(document.querySelector('[role="menu"], [role="dialog"]')).toBeNull();
+});
+
 it.each([
 	`[共享文档](${shareTarget})`,
 	`[共享文档](<${shareTarget}> "title")`,

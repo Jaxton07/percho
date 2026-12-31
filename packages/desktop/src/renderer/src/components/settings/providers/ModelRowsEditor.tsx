@@ -1,11 +1,12 @@
 import type { UpstreamModelInfo } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../../i18n";
-import { ChevronDownIcon, CloseIcon, DownloadIcon, PlusIcon } from "../../icons";
+import { ArrowUpIcon, ChevronDownIcon, CloseIcon, DownloadIcon, PlusIcon } from "../../icons";
 import { SelectionMenu } from "../../ui/SelectionMenu";
 import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";
 import {
+	compareModelRowsById,
 	EMPTY_MODEL_ROW,
 	type ModelRow,
 	parseTokenCount,
@@ -153,6 +154,11 @@ function ModelIdField({
 	);
 }
 
+/** 表单内的稳定标识同时记录模型定义的原始顺序，新行在定义末尾追加。 */
+export interface ModelRowDraft extends ModelRow {
+	key: number;
+}
+
 /** 模型行编辑器：每行一个模型；ctx/out 留空跟随 SDK 默认（128k/16k），非法值红框且禁止保存 */
 export function ModelRowsEditor({
 	rows,
@@ -161,9 +167,11 @@ export function ModelRowsEditor({
 	fetching = false,
 	fetchError = null,
 	onFetch,
+	reorderable = false,
 }: {
-	rows: ModelRow[];
-	onChange: (rows: ModelRow[]) => void;
+	rows: ModelRowDraft[];
+	onChange: (rows: ModelRowDraft[]) => void;
+	reorderable?: boolean;
 	/** 从上游 /models 拉到的候选（已带 SDK 目录补全的能力）；空 = 还没获取过 */
 	upstream?: readonly UpstreamModelInfo[];
 	fetching?: boolean;
@@ -172,16 +180,33 @@ export function ModelRowsEditor({
 	onFetch?: () => void;
 }) {
 	const t = useT();
+	const nextKey = useRef(rows.length);
+	const newRow = (id = ""): ModelRowDraft => ({ ...EMPTY_MODEL_ROW, id, key: nextKey.current++ });
 
 	const updateRow = (index: number, update: (row: ModelRow) => ModelRow) =>
-		onChange(rows.map((row, i) => (i === index ? update(row) : row)));
+		onChange(rows.map((row, i) => (i === index ? { ...update(row), key: row.key } : row)));
 	const setRow = (index: number, patch: Partial<ModelRow>) =>
 		updateRow(index, (row) => ({ ...row, ...patch }));
 
 	const removeRow = (index: number) => {
 		const next = rows.filter((_, i) => i !== index);
-		onChange(next.length > 0 ? next : [{ ...EMPTY_MODEL_ROW }]);
+		onChange(next.length ? next : [newRow()]);
 	};
+
+	/** 上移 / 下移一行：只换顺序，不改任何字段（issue #280） */
+	const moveRow = (index: number, delta: number) => {
+		const target = index + delta;
+		const from = rows[index];
+		const to = rows[target];
+		if (!from || !to) return;
+		const next = [...rows];
+		next[index] = to;
+		next[target] = from;
+		onChange(next);
+	};
+
+	/** 按模型 ID 自然排序，把同系列模型归拢到一起；空 ID 的草稿行留在末尾 */
+	const sortRows = () => onChange([...rows].sort(compareModelRowsById));
 
 	/** 中转站文档常是模型列表，粘贴逗号/换行分隔文本时自动拆成多行 */
 	const onIdPaste = (index: number) => (e: React.ClipboardEvent<HTMLInputElement>) => {
@@ -192,10 +217,10 @@ export function ModelRowsEditor({
 		const current = next[index];
 		if (!current) return;
 		if (current.id.trim()) {
-			next.splice(index + 1, 0, ...ids.map((id) => ({ ...EMPTY_MODEL_ROW, id })));
+			next.splice(index + 1, 0, ...ids.map(newRow));
 		} else {
 			next[index] = { ...current, id: ids[0] };
-			next.splice(index + 1, 0, ...ids.slice(1).map((id) => ({ ...EMPTY_MODEL_ROW, id })));
+			next.splice(index + 1, 0, ...ids.slice(1).map(newRow));
 		}
 		onChange(next);
 	};
@@ -218,10 +243,30 @@ export function ModelRowsEditor({
 		<div className="mt-2.5">
 			{rows.map((row, i) => {
 				return (
-					// 行随增删变化，无稳定 id，用序号做 key（局部编辑器，重排场景不存在）
-					// biome-ignore lint/suspicious/noArrayIndexKey: 行编辑器无稳定标识
-					<div key={i} className="mb-3 space-y-2 rounded-lg border border-border p-2.5">
+					<div key={row.key} className="mb-3 space-y-2 rounded-lg border border-border p-2.5">
 						<div className="flex items-center gap-2">
+							{reorderable && rows.length > 1 && (
+								<div className="flex shrink-0 flex-col">
+									<button
+										type="button"
+										aria-label={t("settings.providers.moveModelRowUp")}
+										disabled={i === 0}
+										className="flex h-4 w-5 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+										onClick={() => moveRow(i, -1)}
+									>
+										<ArrowUpIcon size={9} />
+									</button>
+									<button
+										type="button"
+										aria-label={t("settings.providers.moveModelRowDown")}
+										disabled={i === rows.length - 1}
+										className="flex h-4 w-5 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+										onClick={() => moveRow(i, 1)}
+									>
+										<ArrowUpIcon size={9} className="rotate-180" />
+									</button>
+								</div>
+							)}
 							<ModelIdField
 								value={row.id}
 								options={upstream}
@@ -282,15 +327,24 @@ export function ModelRowsEditor({
 					</div>
 				);
 			})}
-			<div className="mt-2 flex items-center gap-2">
+			<div className="mt-2 flex flex-wrap items-center gap-2">
 				<button
 					type="button"
 					className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-ui-11 text-ink-dim transition-colors hover:border-border-strong hover:text-ink"
-					onClick={() => onChange([...rows, { ...EMPTY_MODEL_ROW }])}
+					onClick={() => onChange([...rows, newRow()])}
 				>
 					<PlusIcon size={10} />
 					{t("settings.providers.addModelRow")}
 				</button>
+				{reorderable && rows.length > 1 && (
+					<button
+						type="button"
+						className="flex items-center gap-1 rounded-lg border border-border px-2.5 py-1.5 text-ui-11 text-ink-dim transition-colors hover:border-border-strong hover:text-ink"
+						onClick={sortRows}
+					>
+						{t("settings.providers.sortModelRows")}
+					</button>
+				)}
 				{onFetch && (
 					<button
 						type="button"
@@ -306,7 +360,7 @@ export function ModelRowsEditor({
 					<button
 						type="button"
 						className="ml-auto rounded-md px-2 py-1.5 text-ui-11 text-ink-faint transition-colors hover:bg-hover hover:text-ink-dim"
-						onClick={() => onChange([{ ...EMPTY_MODEL_ROW }])}
+						onClick={() => onChange([newRow()])}
 					>
 						{t("settings.providers.clearModelRows")}
 					</button>

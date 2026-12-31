@@ -30,6 +30,7 @@ export function ContextMenu({
 	items,
 	onClose,
 	keyboard = false,
+	fitContent = false,
 	portalRoot = document.body,
 	focusFallback,
 }: {
@@ -37,6 +38,7 @@ export function ContextMenu({
 	items: ContextMenuItem[];
 	onClose: () => void;
 	keyboard?: boolean;
+	fitContent?: boolean;
 	/** Native modal dialogs sit above portals mounted to body. */
 	portalRoot?: HTMLElement;
 	focusFallback?: () => void;
@@ -157,7 +159,9 @@ export function ContextMenu({
 		<div
 			ref={ref}
 			role="menu"
-			className="no-drag fixed z-50 w-44 rounded-xl border border-border bg-surface p-1 shadow-pop"
+			className={`no-drag fixed z-50 rounded-xl border border-border bg-surface p-1 shadow-pop ${
+				fitContent ? "w-max min-w-44 max-w-[calc(100vw-12px)]" : "w-44"
+			}`}
 			style={{
 				left: pos?.x ?? 0,
 				top: pos?.y ?? 0,

@@ -6,7 +6,16 @@ import "markstream-react/index.css";
 // KaTeX 只在公式出现时才会被 markstream 动态 import（mermaid 的依赖里也有 katex）；
 // 它的 CSS 必须显式引入：缺了它 katex-mathml 层不会被隐藏，公式会重影地多一份 MathML 文本。
 import "katex/dist/katex.min.css";
-import { type ComponentProps, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type ComponentProps,
+	type KeyboardEvent,
+	type MouseEvent,
+	type SyntheticEvent,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
@@ -17,7 +26,7 @@ import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
-import { classifyMarkdownLink, type MarkdownLink } from "./markdown-link";
+import { classifyMarkdownLink, hasNetworkPathPrefix, type MarkdownLink } from "./markdown-link";
 import { preserveMarkdownNetworkShares } from "./markdown-network-share";
 import { markdownParseOptions } from "./markdown-parse-options";
 import { plainParagraphNodes } from "./plain-paragraph";
@@ -131,7 +140,13 @@ export function Markdown({
 }) {
 	const t = useT();
 	const isDark = useThemeStore((s) => s.resolved === "dark");
-	const [menu, setMenu] = useState<{ target: string; cwd: string; anchor: MenuAnchor } | null>(null);
+	const [menu, setMenu] = useState<{
+		target: string;
+		cwd: string;
+		sessionId: string | null;
+		anchor: MenuAnchor;
+	} | null>(null);
+	if (menu && (isolated || menu.cwd !== cwd || menu.sessionId !== sessionId)) setMenu(null);
 	const [networkShare, setNetworkShare] = useState<
 		(Extract<MarkdownLink, { kind: "network-share" }> & { cwd: string; sessionId: string | null }) | null
 	>(null);
@@ -142,16 +157,56 @@ export function Markdown({
 		!isolated && allowWindowsDrive && networkShare?.cwd === cwd && networkShare.sessionId === sessionId
 			? networkShare
 			: null;
-	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
+	const linkAt = (event: SyntheticEvent<HTMLDivElement>) => {
 		const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
 		if (!anchor || !event.currentTarget.contains(anchor)) return;
 		const href = anchor.getAttribute("href");
 		if (!href) return;
+		return { anchor, link: classifyMarkdownLink(href, { allowWindowsDrive }) };
+	};
+	const openLocalFileMenu = (event: SyntheticEvent<HTMLDivElement>, pointerAnchor?: MenuAnchor) => {
+		if (isolated || remote || !cwd || event.defaultPrevented) return;
+		const hit = linkAt(event);
+		if (hit?.link.kind !== "file") return;
+		const { target } = hit.link;
+		if (/^file:/i.test(target)) {
+			const url = URL.parse(target);
+			if (!url || url.hostname || hasNetworkPathPrefix(url.pathname)) return;
+		}
+		event.preventDefault();
+		setMenu({
+			target,
+			cwd,
+			sessionId,
+			anchor: pointerAnchor ?? anchorOfElement(hit.anchor),
+		});
+	};
+	const onLinkContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+		const pointerAnchor =
+			event.button === 2 ? { left: event.clientX, top: event.clientY, width: 0, height: 0 } : undefined;
+		openLocalFileMenu(event, pointerAnchor);
+	};
+	const onLinkKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// Chromium does not dispatch contextmenu for Shift+F10 on macOS.
+		if (
+			platform === "darwin" &&
+			event.key === "F10" &&
+			event.shiftKey &&
+			!event.altKey &&
+			!event.ctrlKey &&
+			!event.metaKey
+		) {
+			openLocalFileMenu(event);
+		}
+	};
+	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
+		const hit = linkAt(event);
+		if (!hit) return;
 		if (isolated) {
 			event.preventDefault();
 			return;
 		}
-		const link = classifyMarkdownLink(href, { allowWindowsDrive });
+		const { anchor, link } = hit;
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
 		event.preventDefault();
@@ -165,7 +220,7 @@ export function Markdown({
 			return;
 		}
 		if (link.kind === "file" && cwd && remote) {
-			setMenu({ target: link.target, cwd, anchor: anchorOfElement(anchor) });
+			setMenu({ target: link.target, cwd, sessionId, anchor: anchorOfElement(anchor) });
 			return;
 		}
 		const operation =
@@ -202,12 +257,13 @@ export function Markdown({
 	}, [text, streaming]);
 	return (
 		<>
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates native anchor clicks */}
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: native anchors dispatch keyboard clicks */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates events from native anchors */}
 			<div
 				className="markdown-body text-ui-15 leading-[1.75] text-ink select-text"
 				data-single-spaced-prose={singleSpaced ? "" : undefined}
 				onClick={onLinkClick}
+				onContextMenu={onLinkContextMenu}
+				onKeyDown={onLinkKeyDown}
 			>
 				{/* key 里带 codeFontSize：monaco 的字号/行高**只在编辑器创建时**应用（库内没有 updateOptions
 			    调用，`monacoOptions` 换了也不会生效），所以换代码字号时必须让代码块重新挂载。
@@ -275,6 +331,7 @@ export function Markdown({
 					target={menu.target}
 					cwd={menu.cwd}
 					fileUrl
+					keyboard={!remote}
 					anchor={menu.anchor}
 					onClose={() => setMenu(null)}
 				/>

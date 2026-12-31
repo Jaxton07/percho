@@ -113,6 +113,8 @@ export function createExecutionHandlers(
 			backend.settings.setProviderBaseUrl(providerId, baseUrl, apiKey),
 		testProvider: ({ providerId, modelId }) => backend.settings.testProvider(providerId, modelId),
 		getModelPrefs: () => backend.modelPrefs.getPrefs(),
+		setModelDisplayOrder: ({ provider, modelIds }) =>
+			backend.modelPrefs.setModelDisplayOrder(provider, modelIds),
 		setModelHidden: ({ provider, modelId, hidden }) =>
 			backend.modelPrefs.setModelHidden(provider, modelId, hidden),
 		setModelsHidden: ({ provider, modelIds, hidden }) =>

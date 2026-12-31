@@ -64,6 +64,7 @@ vi.mock("./interactions", () => ({
 
 vi.mock("./toasts", () => ({ pushToast: vi.fn() }));
 vi.mock("./settings", () => ({
+	getSettingsStore: () => ({ getState: () => ({ loadModelPrefs: async () => {} }) }),
 	invalidateRemoteSettings: vi.fn(),
 	useSettingsStore: { getState: () => ({ setOpen: fixture.closeSettings }), subscribe: () => () => {} },
 }));
