@@ -50,7 +50,11 @@ async function mount(kind: string) {
 				ariaLabel="Models"
 			/>
 		) : (
-			<ModelRowsEditor rows={[{ ...EMPTY_MODEL_ROW, id: "b" }]} upstream={models} onChange={changed} />
+			<ModelRowsEditor
+				rows={[{ ...EMPTY_MODEL_ROW, id: "b", key: 0 }]}
+				upstream={models}
+				onChange={changed}
+			/>
 		),
 	);
 	const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
@@ -92,7 +96,7 @@ describe.each(["select", "models"])("%s 复用选择菜单", (kind) => {
 			expect(menu()).toBeNull();
 			expect(document.activeElement).toBe(input);
 			expect(changed).toHaveBeenCalledWith([
-				{ ...EMPTY_MODEL_ROW, id: "c", contextWindow: "128k", maxTokens: "16384" },
+				{ ...EMPTY_MODEL_ROW, id: "c", contextWindow: "128k", maxTokens: "16384", key: 0 },
 			]);
 			return;
 		}
@@ -131,7 +135,7 @@ describe.each(["select", "models"])("%s 复用选择菜单", (kind) => {
 			);
 			if (!option) throw new Error("Missing model option");
 			await click(option);
-			expect(changed).toHaveBeenCalledExactlyOnceWith([{ ...EMPTY_MODEL_ROW, id: "b" }]);
+			expect(changed).toHaveBeenCalledExactlyOnceWith([{ ...EMPTY_MODEL_ROW, id: "b", key: 0 }]);
 			expect(menu()).toBeNull();
 			expect(document.activeElement).toBe(input);
 			return;
@@ -160,10 +164,12 @@ it("模型输入框也可用方向键展开，能力摘要保留；候选失效�
 	expect(document.activeElement).toBe(input);
 	await click(input);
 	expect(menu()).not.toBeNull();
-	await render(<ModelRowsEditor rows={[{ ...EMPTY_MODEL_ROW, id: "b" }]} upstream={[]} onChange={changed} />);
+	await render(
+		<ModelRowsEditor rows={[{ ...EMPTY_MODEL_ROW, id: "b", key: 0 }]} upstream={[]} onChange={changed} />,
+	);
 	expect(menu()).toBeNull();
 	await render(
-		<ModelRowsEditor rows={[{ ...EMPTY_MODEL_ROW, id: "b" }]} upstream={models} onChange={changed} />,
+		<ModelRowsEditor rows={[{ ...EMPTY_MODEL_ROW, id: "b", key: 0 }]} upstream={models} onChange={changed} />,
 	);
 	expect(menu()).toBeNull();
 });

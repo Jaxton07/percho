@@ -11,6 +11,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
+import { modelsInDisplayOrder } from "../../lib/model-display-order";
 import { scheduleDiagnostic } from "../../lib/scheduled-display";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { isProjectHidden, useProjectVisibilityStore } from "../../stores/project-visibility";
@@ -29,6 +30,7 @@ import {
 } from "../../stores/scheduled-tasks";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
 import { ChatBackButton } from "../chat/SubagentBackButton";
 import { ClockIcon } from "../icons";
@@ -458,6 +460,7 @@ function ScheduledEditor({
 }) {
 	const t = useT();
 	const models = useSessionsStore((s) => selectEnvironmentModels(s, LOCAL_ENVIRONMENT));
+	const displayOrder = useLocalSettingsStore((s) => s.modelPrefs?.modelDisplayOrder);
 	const preference = useSessionsStore(
 		(s) => s.modelPreferencesByEnvironment[localKey]?.lastUsedModel ?? undefined,
 	);
@@ -535,7 +538,7 @@ function ScheduledEditor({
 			getEntryAnchor={proposal ? getEntryAnchor : undefined}
 			defaultCwd={defaultCwd}
 			projects={projects}
-			models={models}
+			models={modelsInDisplayOrder(models, displayOrder)}
 			defaultModel={
 				models.some(
 					(model) =>

@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useI18nStore, useT } from "../../i18n";
+import { modelsInDisplayOrder } from "../../lib/model-display-order";
 import { formatScheduledTime } from "../../lib/scheduled-display";
 
 import { changeMemory, useMemory } from "../../stores/memory";
@@ -40,6 +41,7 @@ export function MemoryPanel() {
 	const [busy, setBusy] = useState(false);
 	const [confirm, setConfirm] = useState(false);
 	const [models, setModels] = useState<AvailableModel[]>([]);
+	const displayOrder = useLocalSettingsStore((s) => s.modelPrefs?.modelDisplayOrder);
 	const [range, setRange] = useState<MemoryRange>(7);
 	const [switchModel, setSwitchModel] = useState<{
 		command: MemoryCommand;
@@ -154,7 +156,7 @@ export function MemoryPanel() {
 									value={model ? `${model.provider}/${model.modelId}` : ""}
 									options={[
 										fallback,
-										...models
+										...modelsInDisplayOrder(models, displayOrder)
 											.filter((m) => m.authed)
 											.map((m) => ({
 												value: `${m.provider}/${m.id}`,

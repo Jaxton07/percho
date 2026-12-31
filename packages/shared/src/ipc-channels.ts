@@ -920,6 +920,15 @@ export const SETTINGS_CHANNELS = {
 	}),
 	/** 用户级模型偏好：隐藏模型 + 子代理模型/思考深度覆盖 + 执行器偏好 */
 	getModelPrefs: ch("settings:getModelPrefs", "environment", "read")<void, ModelPrefs>(),
+	/** 保存服务商内的展示顺序；空数组恢复目录顺序。 */
+	setModelDisplayOrder: ch(
+		"settings:setModelDisplayOrder",
+		"environment",
+		"mutation",
+	)<{ provider: string; modelIds: string[] }, ModelPrefs>({
+		provider: input.id,
+		modelIds: input.array(input.id),
+	}),
 	/** 设置模型在选择器中的可见性；隐藏不影响已经选中的会话运行 */
 	setModelHidden: ch(
 		"settings:setModelHidden",
