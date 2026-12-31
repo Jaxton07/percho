@@ -177,6 +177,19 @@ export function rowsValid(rows: ModelRow[]): boolean {
 	);
 }
 
+/**
+ * 模型 ID 自然排序（issue #280）：gpt-4 < gpt-5 < gpt-10，忽略大小写。
+ * 空 ID 的草稿行统一排到末尾（它们不是模型，只是待填的新行）。
+ */
+const modelIdCollator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
+export function compareModelRowsById(left: ModelRow, right: ModelRow): number {
+	const a = left.id.trim();
+	const b = right.id.trim();
+	if (!a || !b) return a ? -1 : b ? 1 : 0;
+	return modelIdCollator.compare(a, b);
+}
+
 /** 粘贴文本含逗号/换行时拆成模型 ID 列表（中转站文档常是列表，直接粘贴成多行） */
 export function splitPastedModelIds(text: string): [string, ...string[]] | null {
 	if (!/[,\n]/.test(text)) return null;

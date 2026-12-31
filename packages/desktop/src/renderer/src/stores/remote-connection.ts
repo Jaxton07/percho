@@ -44,7 +44,7 @@ import {
 	synchronizeEnvironmentSessions,
 	useSessionsStore,
 } from "./sessions";
-import { invalidateRemoteSettings, useSettingsStore } from "./settings";
+import { getSettingsStore, invalidateRemoteSettings, useSettingsStore } from "./settings";
 import { pushToast } from "./toasts";
 
 export interface RemoteProjectEntry {
@@ -323,6 +323,10 @@ export const useRemoteConnectionStore = create<RemoteConnectionStore>((set, get)
 			startSynchronization(environment, token);
 			void useProjectsStore.getState().load(environment);
 			void useSessionsStore.getState().loadModels(environment, "reconnect");
+			void getSettingsStore(environment)
+				.getState()
+				.loadModelPrefs()
+				.catch(() => {});
 		}
 	},
 	checkOperation: async (id) => {

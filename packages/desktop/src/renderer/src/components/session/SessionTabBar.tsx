@@ -39,7 +39,7 @@ import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon, SearchIcon } from "../icons";
 import { SessionSearchDialog } from "../session-search/SessionSearchDialog";
-import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
+import { ContextMenu } from "../ui/ContextMenu";
 import type { MenuAnchor } from "../ui/place-menu";
 import { Tooltip } from "../ui/Tooltip";
 import { RenamePopover } from "./RenamePopover";
@@ -313,7 +313,7 @@ export function SessionTabBar() {
 		setMenu({ sessionId, anchor });
 	};
 	/** 右键菜单项（重命名 + 置顶/取消置顶）：规则与动作在 components/session/session-menu.tsx，与悬浮面板共用一份 */
-	const contextMenuItems = (sessionId: string): ContextMenuItem[] =>
+	const contextMenuItems = (sessionId: string) =>
 		sessionMenuItems(t, {
 			sessionId,
 			session: barSessions.find((s) => s.sessionId === sessionId),

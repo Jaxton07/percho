@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { CustomProviderModelInput, ProviderInfo } from "@percho/shared";
+import type { CustomProviderModelInput, ModelPrefs, ProviderInfo } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const settings = vi.hoisted(() => ({
 	listUpstreamModels: vi.fn(),
 	updateCustom: vi.fn(async () => {}),
-	modelPrefs: null,
+	setModelDisplayOrder: vi.fn(async () => {}),
+	modelPrefs: null as ModelPrefs | null,
 	setModelHidden: vi.fn(async () => {}),
 }));
 vi.mock("../../../stores/settings", () => ({
@@ -23,6 +24,7 @@ let root: Root;
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.clearAllMocks();
+	settings.modelPrefs = null;
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -35,6 +37,10 @@ afterEach(async () => {
 });
 
 async function render(...customModels: CustomProviderModelInput[]) {
+	await renderProvider({ customModels });
+}
+
+async function renderProvider(overrides: Partial<ProviderInfo>, onDone = vi.fn()) {
 	const provider: ProviderInfo = {
 		id: "fixture",
 		name: "fixture",
@@ -42,9 +48,9 @@ async function render(...customModels: CustomProviderModelInput[]) {
 		custom: true,
 		configured: true,
 		models: [],
-		customModels,
+		...overrides,
 	};
-	await act(async () => root.render(<CustomProviderEditForm provider={provider} onDone={() => {}} />));
+	await act(async () => root.render(<CustomProviderEditForm provider={provider} onDone={onDone} />));
 }
 
 function byText(scope: ParentNode, selector: string, text: string): HTMLButtonElement {
@@ -84,6 +90,70 @@ const thinkingToggle = () => {
 const expandThinking = () => act(async () => thinkingToggle().click());
 const saveButton = () => byText(host, "button", "common.save");
 const save = () => act(async () => saveButton().click());
+
+const modelIds = () => [
+	...host.querySelectorAll<HTMLInputElement>('input[placeholder="settings.providers.customModelId"]'),
+];
+const sort = () => act(() => byText(host, "button", "settings.providers.sortModelRows").click());
+const enter = (input: HTMLInputElement | undefined, value: string) =>
+	act(() => {
+		if (!input) throw new Error("Missing model input");
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+
+describe("模型展示顺序", () => {
+	it("纯排序只写展示偏好，重开时跳过已删除项并追加新模型", async () => {
+		await render({ id: "b" }, { id: "a" });
+		await sort();
+		await save();
+		expect(settings.updateCustom).not.toHaveBeenCalled();
+		expect(settings.setModelDisplayOrder).toHaveBeenCalledExactlyOnceWith("fixture", ["a", "b"]);
+
+		await act(() => root.render(null));
+		settings.modelPrefs = {
+			hiddenModels: {},
+			subagentModels: {},
+			modelDisplayOrder: { fixture: ["a", "deleted", "b"] },
+		};
+		await render({ id: "b" }, { id: "c" }, { id: "a" });
+		expect(modelIds().map((input) => input.value)).toEqual(["a", "b", "c"]);
+	});
+
+	it("编辑参数并排序时按原顺序保存定义，偏好写入失败只重试偏好", async () => {
+		const done = vi.fn();
+		await renderProvider({ customModels: [{ id: "b" }, { id: "a" }] }, done);
+		await sort();
+		await enter(host.querySelectorAll<HTMLInputElement>('input[placeholder="ctx 128k"]')[0], "32k");
+		settings.setModelDisplayOrder.mockRejectedValueOnce(new Error("preferences unavailable"));
+		await save();
+		expect(settings.updateCustom).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				models: [
+					expect.objectContaining({ id: "b" }),
+					expect.objectContaining({ id: "a", contextWindow: 32000 }),
+				],
+			}),
+		);
+		expect(host.querySelector('[role="alert"]')?.textContent).toBe("preferences unavailable");
+		expect(done).not.toHaveBeenCalled();
+		await save();
+		expect(settings.updateCustom).toHaveBeenCalledTimes(1);
+		expect(settings.setModelDisplayOrder).toHaveBeenLastCalledWith("fixture", ["a", "b"]);
+		expect(done).toHaveBeenCalledOnce();
+	});
+
+	it("重复 ID 阻止保存，内置覆写不显示排序操作", async () => {
+		await renderProvider({ overridesBuiltin: true, customModels: [{ id: "a" }, { id: "b" }] });
+		expect(host.querySelector('[aria-label="settings.providers.moveModelRowDown"]')).toBeNull();
+		await enter(modelIds()[1], " a ");
+		expect(host.querySelector('[role="alert"]')?.textContent).toBe("settings.providers.duplicateModelIds");
+		expect(saveButton().disabled).toBe(true);
+		await save();
+		expect(settings.updateCustom).not.toHaveBeenCalled();
+		expect(settings.setModelDisplayOrder).not.toHaveBeenCalled();
+	});
+});
 
 const customModel = {
 	id: "m",

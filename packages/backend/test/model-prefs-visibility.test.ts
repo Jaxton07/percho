@@ -20,6 +20,30 @@ afterEach(async () => {
 });
 
 describe("ModelPrefsService provider defaults", () => {
+	it("保存展示顺序并重启，保留其他偏好与 models.json 原文", async () => {
+		const { path, service } = await makeService();
+		const modelsPath = join(path, "..", "models.json");
+		const original = '{"providers":{"proxy":{"models":[{"id":"b"},{"id":"a"}]}}}\n';
+		await writeFile(modelsPath, original);
+		await Promise.all([
+			service.setModelDisplayOrder("proxy", [" a ", "b", "a"]),
+			service.setModelHidden("proxy", "b", true),
+			service.setSubagentModel("scout", "proxy/b"),
+		]);
+		const restart = new ModelPrefsService(path);
+		const prefs = await restart.getPrefs();
+		expect(prefs).toEqual({
+			hiddenModels: { proxy: ["b"] },
+			subagentModels: { scout: "proxy/b" },
+			modelDisplayOrder: { proxy: ["a", "b"] },
+		});
+		prefs.modelDisplayOrder?.proxy.reverse();
+		expect((await restart.getPrefs()).modelDisplayOrder).toEqual({ proxy: ["a", "b"] });
+		await restart.setModelDisplayOrder("proxy", []);
+		expect(await new ModelPrefsService(path).getPrefs()).not.toHaveProperty("modelDisplayOrder");
+		expect(await readFile(modelsPath, "utf8")).toBe(original);
+	});
+
 	it("空批量保持零写盘，但仍按队列读取先前修改", async () => {
 		const { path, service } = await makeService();
 		await service.setProviderModelsHidden("p", true);

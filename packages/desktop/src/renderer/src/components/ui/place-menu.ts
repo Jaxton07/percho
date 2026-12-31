@@ -54,3 +54,22 @@ export function anchorOfElement(el: Element): MenuAnchor {
 		y: clamp(y, margin, viewport.height - size.height - margin),
 	};
 }
+
+/** 将子菜单贴到主菜单侧面，首行对齐触发项，靠近视口边缘时翻向另一侧。 */
+export function placeSubmenu(
+	parent: MenuAnchor,
+	trigger: MenuAnchor,
+	size: MenuSize,
+	viewport: ViewportSize,
+): { x: number; y: number } {
+	const margin = 6;
+	// 重叠一像素，指针可以从主菜单直接移入子菜单。
+	const right = parent.left + parent.width - 1;
+	const left = parent.left - size.width + 1;
+	const maxX = viewport.width - size.width - margin;
+	const useRight = right <= maxX || (left < margin && viewport.width - right >= parent.left);
+	return {
+		x: clamp(useRight ? right : left, margin, maxX),
+		y: clamp(trigger.top - 5, margin, viewport.height - size.height - margin),
+	};
+}

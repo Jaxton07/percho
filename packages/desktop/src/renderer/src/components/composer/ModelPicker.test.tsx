@@ -3,6 +3,7 @@ import type { AvailableModel } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { ModelPicker } from "./ModelPicker";
 
 const { defaultModels, models, setCurrentModel } = vi.hoisted(() => {
@@ -39,6 +40,7 @@ beforeEach(async () => {
 	vi.useFakeTimers();
 	models.splice(0, models.length, ...defaultModels);
 	setCurrentModel.mockClear();
+	useLocalSettingsStore.setState({ modelPrefs: null });
 	// happy-dom has no layout; model the measured text width, not just the label length in production.
 	vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
 		return this.matches("[data-model-key] > .truncate") ? (this.textContent?.length ?? 0) * 8 : 0;
@@ -66,6 +68,28 @@ const key = async (value: string) =>
 			.querySelector("input")
 			?.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })),
 	);
+
+it("applies saved order only to visible options and keeps the current model selected", async () => {
+	await act(() =>
+		useLocalSettingsStore.setState({
+			modelPrefs: {
+				hiddenModels: {},
+				subagentModels: {},
+				modelDisplayOrder: { "test-provider": ["model-short", "missing", "model-standard"] },
+			},
+		}),
+	);
+	expect(rows().map((row) => row.dataset.modelKey?.split("/").at(-1))).toEqual([
+		"model-short",
+		"model-standard",
+		"model-extended",
+		"model-preview",
+	]);
+	expect(models[0]?.id).toBe("model-standard");
+	expect(setCurrentModel).not.toHaveBeenCalled();
+	await key("Enter");
+	expect(setCurrentModel).toHaveBeenCalledExactlyOnceWith("test-provider", "model-standard");
+});
 
 it("shows the full hovered label outside the scroll container without changing selection", async () => {
 	const row = rows()[1];

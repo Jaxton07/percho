@@ -124,6 +124,8 @@ interface SettingsStore {
 	/** 内置 provider 的可选 baseUrl 覆写（留空 = 清除覆写回官方） */
 	setProviderBaseUrl: (providerId: string, baseUrl: string, apiKey?: string) => Promise<void>;
 	test: (providerId: string) => Promise<void>;
+	loadModelPrefs: () => Promise<void>;
+	setModelDisplayOrder: (provider: string, modelIds: string[]) => Promise<void>;
 	setModelHidden: (provider: string, modelId: string, hidden: boolean) => Promise<void>;
 	setModelsHidden: (provider: string, modelIds: string[], hidden: boolean) => Promise<void>;
 	setProviderModelsHidden: (provider: string, hidden: boolean) => Promise<void>;
@@ -862,6 +864,18 @@ function createSettingsStore(environment: EnvironmentRef) {
 					set({ error: errorMessage(error) });
 					throw error;
 				}
+			},
+
+			loadModelPrefs: readPrefs,
+			setModelDisplayOrder: (provider, modelIds) => {
+				const ids = [...modelIds];
+				return enqueuePrefs(async () => {
+					confirmedPrefs = await getExecutionApi(environment).setModelDisplayOrder({
+						provider,
+						modelIds: ids,
+					});
+					publishPrefs();
+				});
 			},
 
 			setModelHidden: async (provider, modelId, hidden) =>

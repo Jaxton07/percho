@@ -1,4 +1,4 @@
-import type { SessionMeta } from "@percho/shared";
+import { environmentEntityRef, type SessionMeta } from "@percho/shared";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import type { Translate } from "../../i18n";
@@ -6,10 +6,11 @@ import { buildDiagnosticsText } from "../../lib/diagnostics";
 import { useProjectsStore } from "../../stores/projects";
 import { archiveDisabledReason, archiveHasSubscriptions, archiveSession } from "../../stores/session-archive";
 import { useSessionsStore } from "../../stores/sessions";
-import { useToastsStore } from "../../stores/toasts";
+import { pushToast, useToastsStore } from "../../stores/toasts";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ArchiveIcon, CopyIcon, ImageIcon, PencilIcon, PinIcon, TrashIcon } from "../icons";
-import type { ContextMenuItem } from "../ui/ContextMenu";
+import type { ContextMenuEntry, ContextMenuItem } from "../ui/ContextMenu";
+import { sessionTitle } from "./session-status";
 
 /**
  * 会话菜单的共用规则（顶栏胶囊、悬浮会话列表、左侧栏会话行调这一份，行为必须一致；左侧轨道目前不挂菜单）：
@@ -87,8 +88,20 @@ export async function copySessionDiagnostics(session: SessionMeta): Promise<void
 	}
 }
 
-/** 菜单项：重命名 / 置顶 / 复制诊断 / 删除会话（调用方保证会话可写，见 canOpenSessionMenu）。
- *  后两项只在调用方传了处理器时出现（顶栏胶囊菜单只给前两项），删除走分隔线分组 + 危险红。 */
+/** 复制会话搜索所用的原始 ID 和侧栏显示标题。 */
+export async function copySessionIdentity(session: SessionMeta, t: Translate): Promise<void> {
+	try {
+		const { id } = environmentEntityRef(session.sessionId);
+		const title = sessionTitle(session, t("projects.untitled"), t("projects.daily"));
+		const text = [t("sessionMenu.identityId", { id }), t("sessionMenu.identityTitle", { title })].join("\n");
+		await navigator.clipboard.writeText(text);
+		pushToast("info", "sessionMenu.copyIdentityDone");
+	} catch {
+		pushToast("error", "sessionMenu.copyFailed");
+	}
+}
+
+/** 调用方保证会话可写。左侧栏提供复制子菜单以及删除入口。 */
 export function sessionMenuItems(
 	t: Translate,
 	options: {
@@ -96,11 +109,11 @@ export function sessionMenuItems(
 		session?: SessionMeta;
 		pinned: boolean;
 		onRename: () => void;
-		onCopyDiagnostics?: () => void;
+		copy?: { identity: () => void; diagnostics: () => void };
 		onMediaMaintenance?: () => void;
 		onDelete?: () => void;
 	},
-): ContextMenuItem[] {
+): ContextMenuEntry[] {
 	return [
 		{ key: "rename", label: t("tabbar.rename"), icon: <PencilIcon size={13} />, onSelect: options.onRename },
 		{
@@ -119,14 +132,27 @@ export function sessionMenuItems(
 					},
 				]
 			: []),
-		...(options.onCopyDiagnostics
+		...(options.copy
 			? [
 					{
 						key: "copy",
-						label: t("sessionMenu.copyDiagnostics"),
+						label: t("sessionMenu.copy"),
 						icon: <CopyIcon size={13} />,
-						onSelect: options.onCopyDiagnostics,
-					} satisfies ContextMenuItem,
+						submenu: [
+							{
+								key: "copy-identity",
+								label: t("sessionMenu.copyIdentity"),
+								icon: <CopyIcon size={13} />,
+								onSelect: options.copy.identity,
+							},
+							{
+								key: "copy-diagnostics",
+								label: t("sessionMenu.copyDiagnostics"),
+								icon: <CopyIcon size={13} />,
+								onSelect: options.copy.diagnostics,
+							},
+						],
+					} satisfies ContextMenuEntry,
 				]
 			: []),
 		...(options.session
