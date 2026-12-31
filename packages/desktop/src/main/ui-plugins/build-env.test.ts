@@ -93,3 +93,49 @@ describe("loadEsbuild", () => {
 		expect(process.env.ESBUILD_BINARY_PATH).toBe("/user/own/esbuild");
 	});
 });
+
+describe("UI plugin compiler lifetime", () => {
+	const build = vi.fn();
+	const stop = vi.fn(async () => {});
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.doMock("esbuild", () => ({ build, stop }));
+	});
+	afterEach(() => {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	});
+
+	it("restarts the idle delay after another build and allows builds after stop", async () => {
+		const { buildPlugin } = await import("./build");
+		await buildPlugin("plugin", "index.ts");
+		await vi.advanceTimersByTimeAsync(4_000);
+		await buildPlugin("plugin", "index.ts");
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(stop).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(stop).toHaveBeenCalledTimes(1);
+		expect(await buildPlugin("plugin", "index.ts")).toEqual({ ok: true });
+		expect(build).toHaveBeenCalledTimes(3);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(stop).toHaveBeenCalledTimes(2);
+	});
+
+	it("waits for the last overlapping build even when it fails", async () => {
+		const { buildPlugin } = await import("./build");
+		let fail!: (error: Error) => void;
+		const slow = new Promise((_, reject) => {
+			fail = reject;
+		});
+		build.mockReturnValueOnce(slow);
+		const pending = buildPlugin("slow", "index.ts");
+		expect(await buildPlugin("fast", "index.ts")).toEqual({ ok: true });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(stop).not.toHaveBeenCalled();
+		fail(new Error("invalid source"));
+		expect(await pending).toEqual({ ok: false, error: "Error: invalid source" });
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+});
