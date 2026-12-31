@@ -65,7 +65,7 @@ function synthesize(op: Operation, paths: AudioPaths, segment: SpeechSegment) {
 			if (
 				!(audio.samples instanceof Float32Array) ||
 				!audio.samples.length ||
-				audio.sampleRate !== 16000 ||
+				(audio.sampleRate !== 16000 && audio.sampleRate !== 24000) ||
 				!audio.samples.every(Number.isFinite)
 			) {
 				reject(new Error("Invalid speech audio"));

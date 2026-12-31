@@ -5,6 +5,8 @@ import type { AudioPaths, Feature } from "./pack";
 
 // Protocol 1, one outstanding frame per worker. Never send microphone data or text via argv.
 export function spawnAudio(paths: AudioPaths, kind: Feature) {
+	// Protocol 1 PCM has no rate header. Only Linxi supports native 24 kHz.
+	const sampleRate = kind === "tts" && paths.model.name === "mili-linxi" ? 24000 : 16000;
 	const child = spawn(paths.binary, [kind, paths.model.dir], {
 		stdio: ["pipe", "pipe", "ignore"],
 		windowsHide: true,
@@ -26,7 +28,8 @@ export function spawnAudio(paths: AudioPaths, kind: Feature) {
 			offset += copied;
 			if (offset < 4) return;
 			const size = header.readUInt32LE();
-			if (kind === "tts" ? !size || size % 4 || size > 16000 * 180 * 4 : size > 1024 * 1024) return kill();
+			if (kind === "tts" ? !size || size % 4 || size > sampleRate * 180 * 4 : size > 1024 * 1024)
+				return kill();
 			frame = Buffer.alloc(size);
 			offset = 0;
 			chunk = chunk.subarray(copied);
@@ -42,7 +45,7 @@ export function spawnAudio(paths: AudioPaths, kind: Feature) {
 		else
 			events.emit("message", {
 				samples: new Float32Array(data.buffer, data.byteOffset, data.length / 4),
-				sampleRate: 16000,
+				sampleRate,
 			});
 	});
 	return Object.assign(events, {
@@ -53,7 +56,11 @@ export function spawnAudio(paths: AudioPaths, kind: Feature) {
 			const data =
 				message instanceof Float32Array
 					? Buffer.from(message.buffer, message.byteOffset, message.byteLength)
-					: Buffer.from(typeof message === "string" ? message : JSON.stringify(message));
+					: Buffer.from(
+							typeof message === "string"
+								? message
+								: JSON.stringify(sampleRate === 24000 ? { ...message, sampleRate } : message),
+						);
 			const length = Buffer.alloc(4);
 			length.writeUInt32LE(data.length);
 			child.stdin.write(Buffer.concat([length, data]));

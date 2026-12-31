@@ -129,3 +129,11 @@ it("checks releases only on request and updates even if the current reader is va
 	expect(mocks.install).toHaveBeenCalledOnce();
 	expect(mocks.fork).not.toHaveBeenCalled();
 });
+
+it("accepts native Linxi audio and rejects unknown rates", async () => {
+	const native = { ...audio, sampleRate: 24000 };
+	child.postMessage.mockImplementationOnce(() => child.emit("message", native));
+	await expect(readSpeech(first, event)).resolves.toEqual({ state: "audio", ...native });
+	child.postMessage.mockImplementationOnce(() => child.emit("message", { ...audio, sampleRate: 44100 }));
+	await expect(readSpeech({ ...first, last: true }, event)).rejects.toThrow("Invalid speech audio");
+});
