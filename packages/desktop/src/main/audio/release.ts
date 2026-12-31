@@ -1,5 +1,7 @@
+import type { AudioFeature } from "@percho/shared";
+
 export const releases = "https://github.com/Jaxton07/percho-audio/releases";
-export type Feature = "asr" | "tts";
+export type Feature = AudioFeature;
 export interface Asset {
 	name: string;
 	bytes: number;

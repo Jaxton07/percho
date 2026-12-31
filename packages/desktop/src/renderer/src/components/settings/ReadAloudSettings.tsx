@@ -1,3 +1,4 @@
+import type { AudioFeature } from "@percho/shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { readAloud, stopReading } from "../../lib/read-aloud";
@@ -11,7 +12,6 @@ import {
 	voiceKey,
 } from "../../lib/reading-voices";
 import {
-	type AudioFeature,
 	cancelAudio,
 	checkAudio,
 	checkAudioUpdate,

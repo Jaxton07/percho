@@ -1,3 +1,5 @@
+export type AudioFeature = "tts" | "asr";
+
 /** Local installation metadata. No paths or download URLs cross the workbench boundary. */
 export interface AudioPackInfo {
 	version: string;

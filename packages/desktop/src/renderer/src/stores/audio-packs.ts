@@ -1,9 +1,8 @@
-import { type AudioPackInfo, compareRuntimeReleaseIds } from "@percho/shared";
+import { type AudioFeature, type AudioPackInfo, compareRuntimeReleaseIds } from "@percho/shared";
 import { create } from "zustand";
 import { getPi } from "../api";
 import { useLocalSettingsStore } from "./settings";
 
-export type AudioFeature = "tts" | "asr";
 type Phase = "checking" | "missing" | "installing" | "ready" | "failed";
 interface State {
 	phase: Phase;

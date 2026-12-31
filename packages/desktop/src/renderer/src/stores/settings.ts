@@ -1,4 +1,5 @@
 import type {
+	AudioFeature,
 	CustomProviderInput,
 	CustomProviderUpdateInput,
 	LanStatus,
@@ -28,7 +29,6 @@ import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { useEnvironment } from "../environment-context";
 import { isRemoteWriteUncertain } from "../lib/remote-operation-feedback";
-import type { AudioFeature } from "./audio-packs";
 import { environmentPauseReason, sessionBaselineToken } from "./session-event-boundary";
 import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
