@@ -29,11 +29,26 @@ export interface ModelPrefs {
 	hiddenProviders?: string[];
 	/** 默认隐藏源中的单模型显示例外；非隐藏源不保留条目 */
 	visibleModels?: Record<string, string[]>;
+	/** UI 展示顺序（provider → modelId 列表）。不参与模型选择或执行。 */
+	modelDisplayOrder?: Record<string, string[]>;
 	subagentModels: Record<string, string>;
 	/** 逐代理思考深度覆盖（agent name → level）；无键 = 跟随 agent 定义 */
 	subagentThinking?: Record<string, string>;
 	/** 内置 subagent 执行器优先（默认 true）；新会话/恢复会话生效 */
 	subagentPreferBuiltin?: boolean;
+}
+
+/** 模型 ID 保存时会 trim，大小写仍属于 ID 的一部分。 */
+export function duplicateModelIds(modelIds: Iterable<string>): string[] {
+	const seen = new Set<string>();
+	const duplicates = new Set<string>();
+	for (const value of modelIds) {
+		const id = value.trim();
+		if (!id) continue;
+		if (seen.has(id)) duplicates.add(id);
+		seen.add(id);
+	}
+	return [...duplicates];
 }
 
 /** 内置 web_search 的独立端点/凭据覆盖（<agentDir>/web-search.json）；凭据只来自这里。 */
@@ -91,7 +106,7 @@ export interface ProviderInfo {
 	name: string;
 	/** 是否来自 models.json 的自定义 provider */
 	custom: boolean;
-	/** 覆写内置 provider（models.json 有配置且 id 为内置，如 openai——pi 官方「覆写 baseUrl 共享官方模型列表」语义）；区别于真·自定义全新 id */
+	/** models.json 覆写了内置 provider 的端点或模型定义。 */
 	overridesBuiltin?: boolean;
 	/** 是否有可用凭证 */
 	configured: boolean;

@@ -14,6 +14,7 @@ const fields = Object.keys({
 	hiddenModels: true,
 	hiddenProviders: true,
 	visibleModels: true,
+	modelDisplayOrder: true,
 	subagentModels: true,
 	subagentThinking: true,
 	subagentPreferBuiltin: true,
@@ -24,12 +25,30 @@ function copyPrefs(prefs: ModelPrefs): ModelPrefs {
 		...normalizeModelVisibility(prefs),
 		subagentModels: { ...prefs.subagentModels },
 	};
+	if (prefs.modelDisplayOrder) copy.modelDisplayOrder = normalizeDisplayOrder(prefs.modelDisplayOrder);
 	// 可缺省字段：无非空内容时不写进 json（向后兼容旧文件；读侧仍视作缺省）
 	if (prefs.subagentThinking && Object.keys(prefs.subagentThinking).length > 0) {
 		copy.subagentThinking = { ...prefs.subagentThinking };
 	}
 	if (prefs.subagentPreferBuiltin !== undefined) copy.subagentPreferBuiltin = prefs.subagentPreferBuiltin;
 	return copy;
+}
+
+function normalizeOrderedIds(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return [
+		...new Set(value.filter((id): id is string => typeof id === "string").map((id) => id.trim())),
+	].filter(Boolean);
+}
+
+function normalizeDisplayOrder(value: unknown): Record<string, string[]> | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const entries = Object.entries(value).flatMap(([provider, ids]) => {
+		const key = provider.trim();
+		const order = normalizeOrderedIds(ids);
+		return key && order.length ? [[key, order] as const] : [];
+	});
+	return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 function normalizeStringMap(value: unknown): Record<string, string> {
@@ -56,6 +75,8 @@ function normalizePrefs(data: Record<string, unknown>): ModelPrefs {
 		...normalizeModelVisibility(data),
 		subagentModels: normalizeStringMap(data.subagentModels),
 	};
+	const order = normalizeDisplayOrder(data.modelDisplayOrder);
+	if (order) prefs.modelDisplayOrder = order;
 	if (Object.keys(thinking).length > 0) prefs.subagentThinking = thinking;
 	// 非 boolean 脏值按缺省处理（读取方一律 `!== false` → true）。
 	if (typeof data.subagentPreferBuiltin === "boolean")
@@ -126,6 +147,19 @@ export class ModelPrefsService {
 
 	setProviderModelsHidden(provider: string, hidden: boolean): Promise<ModelPrefs> {
 		return this.mutate((prefs) => withProviderModelsHidden(prefs, provider, hidden));
+	}
+
+	setModelDisplayOrder(provider: string, modelIds: string[]): Promise<ModelPrefs> {
+		const key = provider.trim();
+		if (!key) throw new Error("provider is required");
+		const ids = normalizeOrderedIds(modelIds);
+		return this.mutate((prefs) => {
+			const order = { ...prefs.modelDisplayOrder, [key]: ids };
+			if (!ids.length) delete order[key];
+			if (Object.keys(order).length) prefs.modelDisplayOrder = order;
+			else delete prefs.modelDisplayOrder;
+			return prefs;
+		});
 	}
 
 	async setSubagentModel(agent: string, modelRef: string | null): Promise<ModelPrefs> {

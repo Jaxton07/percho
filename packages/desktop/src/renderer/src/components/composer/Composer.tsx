@@ -528,7 +528,7 @@ export function Composer({
 						<ContextRing />
 						<RegionHost region={UI_REGIONS.ComposerFooter} />
 						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
-							<ModelPicker />
+							<ModelPicker environment={environment} />
 						</div>
 						{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
 							<button

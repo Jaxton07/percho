@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { getExecutionApi } from "../../../environment-api";
 import { useEnvironment } from "../../../environment-context";
 import { type MessageKey, useT } from "../../../i18n";
+import { modelsInDisplayOrder } from "../../../lib/model-display-order";
 import { selectEnvironmentModels, useSessionsStore } from "../../../stores/sessions";
 import { useSettingsStore } from "../../../stores/settings";
 import { Select } from "../../ui/Select";
@@ -31,6 +32,7 @@ export function SubagentPanel() {
 	const setSubagentPreferBuiltin = useSettingsStore((s) => s.setSubagentPreferBuiltin);
 	const environment = useEnvironment();
 	const models = useSessionsStore((state) => selectEnvironmentModels(state, environment));
+	const displayModels = modelsInDisplayOrder(models, prefs?.modelDisplayOrder);
 	const [conflicts, setConflicts] = useState<string[]>([]);
 
 	// 这里只生成用户级提示，不更改扩展页独立的项目选择或清单。
@@ -96,7 +98,7 @@ export function SubagentPanel() {
 												options={[
 													{ value: "", label: t("settings.models.inherit") },
 													...(selected && !hasSelectedModel ? [{ value: selected, label: selected }] : []),
-													...models.map((model) => ({
+													...displayModels.map((model) => ({
 														value: `${model.provider}/${model.id}`,
 														label: `${model.providerName} · ${model.label}`,
 													})),
