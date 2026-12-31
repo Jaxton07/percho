@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { Rect, ThemeMode } from "@percho/shared";
 import { BrowserWindow, nativeTheme, shell } from "electron";
 import { attachComposerEditMenu } from "./composer-edit-menu";
+import { canCaptureAudio } from "./dictation/service";
 import { attachLoginCallbacks } from "./login-callback-desktop";
 import { pendingActionsPopup } from "./pending-actions-window";
 import { taskNotificationNavigation } from "./task-notifications";
@@ -174,10 +175,16 @@ export function createWindow(
 	return window;
 }
 
-/** The workbench only reads files. No microphone, camera or screen capture. */
+/** Only an active dictation in the workbench main frame can open a microphone. */
 export function installMediaPermissions(ses: Electron.Session) {
-	ses.setPermissionCheckHandler((_contents, permission) => permission !== "media");
-	ses.setPermissionRequestHandler((_contents, permission, respond) => {
-		respond(permission !== "media" && permission !== "display-capture");
+	ses.setPermissionCheckHandler(
+		(contents, permission, _origin, details) =>
+			permission !== "media" ||
+			(details.isMainFrame && details.mediaType === "audio" && canCaptureAudio(contents)),
+	);
+	ses.setPermissionRequestHandler((contents, permission, respond, details) => {
+		if (permission !== "media") return respond(permission !== "display-capture");
+		const types = "mediaTypes" in details ? details.mediaTypes : undefined;
+		respond(details.isMainFrame && types?.length === 1 && types[0] === "audio" && canCaptureAudio(contents));
 	});
 }

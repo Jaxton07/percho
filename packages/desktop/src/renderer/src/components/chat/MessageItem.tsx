@@ -11,6 +11,7 @@ import { modeForImageCount } from "./history-image-layout";
 import { ImagePreviewOverlay } from "./ImagePreview";
 import { SavedPictures } from "./media/MediaMessage";
 import { CopyButton, ForkButton } from "./message-actions";
+import { ReadAloudButton } from "./ReadAloudButton";
 import { SubagentRunCard } from "./SubagentRunCard";
 import { SystemMessage } from "./SystemMessage";
 import { UserMessage } from "./UserMessage";
@@ -97,10 +98,11 @@ export const MessageItem = memo(function MessageItem({
 					metaInGroup={metaInGroup}
 				/>
 			</SavedPictures.Provider>
-			{/* 操作行（仅轮次最后一段正文）：复制正文 + 从此处分叉；agent 回复结束后出现 */}
+			{/* 操作行（仅轮次最后一段正文）：复制正文 + 本地朗读 + 从此处分叉；agent 回复结束后出现 */}
 			{!streaming && message.text && showActions && (
 				<div className="mt-0.5 flex items-center gap-1">
 					<CopyButton text={message.text} />
+					<ReadAloudButton text={message.text} />
 					<ForkButton entryId={message.entryId} matchText={message.sourceText ?? message.text} />
 				</div>
 			)}

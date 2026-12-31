@@ -6,12 +6,14 @@ import { releaseChannel } from "../app-identity";
 import { pickBackgroundImage } from "../background";
 import { mediaHandlers } from "../chat-media";
 import { cancelComposerEditMenu, showComposerEditMenu } from "../composer-edit-menu";
+import { dictate } from "../dictation/service";
 import { loadEnvironmentUiState, saveEnvironmentUiState } from "../environment-ui-state";
 import { setIdleSleepPrevention } from "../idle-sleep-prevention";
 import { cancelLoginCallback, setLoginCallbackLanguage, startLoginCallback } from "../login-callback-desktop";
 import { nativeNotifications } from "../native-notifications";
 import { pendingActionsWindowCommand } from "../pending-actions-window";
 import { loadProjectFolders, saveProjectFolders } from "../project-folders";
+import { readSpeech } from "../reading/service";
 import {
 	beginIsolatedSessionSwitchProbe,
 	finishIsolatedSessionSwitchProbe,
@@ -76,6 +78,8 @@ export function registerAppIpc(backend: PiBackend, execution: EnvironmentHandler
 			setLoginCallbackLanguage(language);
 		},
 		testTaskNotification: () => nativeNotifications.send("test"),
+		dictate,
+		readSpeech,
 		showComposerEditMenu,
 		cancelComposerEditMenu,
 		loadEnvironmentUiState,

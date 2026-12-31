@@ -35,6 +35,8 @@ import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
 import "./composer-editor.css";
+import { DictationButton, DictationPreview, DictationToolbar } from "./dictation/Dictation";
+import { useDictation } from "./dictation/use-dictation";
 import { ImageTray } from "./ImageTray";
 import { ModelPicker } from "./ModelPicker";
 import { PendingQueue } from "./PendingQueue";
@@ -173,10 +175,17 @@ export function Composer({
 	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
 		send;
 	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
+	const voice = useDictation(
+		JSON.stringify([draftKey, attachmentGeneration, cwd]),
+		readOnly || sending,
+		editorRef,
+		text,
+	);
+	const editorClass = slashCommand ? "min-w-[140px] flex-1" : "w-full";
 	const audioModel = useSessionsStore(selectAudioModel);
 	const audioSupported = environment.kind === "local" && !!audioModel && !readOnly;
 	const sendWhenReady = async () => {
-		if (readOnly) return;
+		if (readOnly || voice.busy) return;
 		await sendAfterDraftAttachments(
 			{ key: draftKey, generation: attachmentGeneration },
 			handleSend,
@@ -198,7 +207,7 @@ export function Composer({
 		const target = event.target;
 		if (target instanceof Element && target.closest(COMPOSER_FOCUS_BLOCKERS)) return;
 		event.preventDefault();
-		editorRef.current?.focus();
+		if (!voice.range) editorRef.current?.focus();
 	};
 	const isStreaming = agentActive || sending;
 	const placeholder = readOnly
@@ -279,6 +288,11 @@ export function Composer({
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		if ((voice.busy || e.repeat) && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+			e.preventDefault();
+			if (!e.repeat) void voice.finish();
+			return;
+		}
 		if (at.handleKeyDown(e)) return;
 		if (slash.handleKeyDown(e)) return;
 		// 胶囊撤销：Esc（任意文本态，菜单未消费时）；空文本 Backspace/Delete 先 @ 胶囊后 slash 胶囊
@@ -395,7 +409,7 @@ export function Composer({
 						{feedback.message}
 					</p>
 				)}
-				{slash.slashOpen && (
+				{!voice.busy && slash.slashOpen && (
 					<SlashMenu
 						commands={slash.slashCommands}
 						query={slash.slashQuery}
@@ -404,7 +418,7 @@ export function Composer({
 						onPick={(command) => void slash.handleSlashPick(command)}
 					/>
 				)}
-				{at.atOpen && (
+				{!voice.busy && at.atOpen && (
 					<AtMenu
 						files={at.atFiltered}
 						selectedIndex={at.atSelected}
@@ -485,7 +499,7 @@ export function Composer({
 								ref={editorRef}
 								draftKey={draftKey}
 								document={document}
-								className={slashCommand ? "min-w-[140px] flex-1" : "w-full"}
+								className={voice.range ? "hidden" : editorClass}
 								placeholder={
 									goalCommand ? t("goal.placeholder") : slashCommand ? t("slash.argPlaceholder") : placeholder
 								}
@@ -495,58 +509,64 @@ export function Composer({
 								onSelectionChange={handleSelect}
 								onPaste={handlePaste}
 							/>
+							{voice.range && <DictationPreview voice={voice} document={document} className={editorClass} />}
 						</div>
 					</div>
-					<div className="flex items-center gap-2 px-3 pb-2">
-						<input
-							ref={fileInputRef}
-							type="file"
-							accept="image/*"
-							multiple
-							className="hidden"
-							onChange={(e) => {
-								handleFiles(e.target.files);
-								e.target.value = "";
-							}}
-						/>
-						<button
-							type="button"
-							className="-ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
-							aria-label={t("composer.addImage")}
-							title={!imagesSupported ? t("composer.imageUnsupported") : undefined}
-							disabled={readOnly || !imagesSupported}
-							onClick={() => fileInputRef.current?.click()}
-						>
-							<PlusIcon size={18} />
-						</button>
-						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
-							<EnvironmentContext.Provider value={environment}>
-								<PermissionPicker />
-							</EnvironmentContext.Provider>
-						</div>
-						<div className="flex-1" />
-						<ContextRing />
-						<RegionHost region={UI_REGIONS.ComposerFooter} />
-						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
-							<ModelPicker environment={environment} />
-						</div>
-						{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
+					{voice.range ? (
+						<DictationToolbar voice={voice} />
+					) : (
+						<div className="flex items-center gap-2 px-3 pb-2">
+							<input
+								ref={fileInputRef}
+								type="file"
+								accept="image/*"
+								multiple
+								className="hidden"
+								onChange={(e) => {
+									handleFiles(e.target.files);
+									e.target.value = "";
+								}}
+							/>
 							<button
 								type="button"
-								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"
-								onClick={() => void send.handleStop()}
-								aria-label={t("composer.stop")}
+								className="-ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+								aria-label={t("composer.addImage")}
+								title={!imagesSupported ? t("composer.imageUnsupported") : undefined}
+								disabled={readOnly || !imagesSupported}
+								onClick={() => fileInputRef.current?.click()}
 							>
-								<StopIcon />
+								<PlusIcon size={18} />
 							</button>
-						) : (
-							<ComposerSendButton
-								disabled={readOnly || !hasContent || sending}
-								onClick={() => void sendWhenReady()}
-								label={t("composer.send")}
-							/>
-						)}
-					</div>
+							<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
+								<EnvironmentContext.Provider value={environment}>
+									<PermissionPicker />
+								</EnvironmentContext.Provider>
+							</div>
+							<div className="flex-1" />
+							<ContextRing />
+							<RegionHost region={UI_REGIONS.ComposerFooter} />
+							<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
+								<ModelPicker environment={environment} />
+							</div>
+							{!readOnly && !sending && <DictationButton voice={voice} />}
+							{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
+								<button
+									type="button"
+									className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"
+									onClick={() => void send.handleStop()}
+									aria-label={t("composer.stop")}
+								>
+									<StopIcon />
+								</button>
+							) : (
+								<ComposerSendButton
+									disabled={readOnly || !hasContent || sending || voice.busy}
+									onClick={() => void sendWhenReady()}
+									label={t("composer.send")}
+								/>
+							)}
+						</div>
+					)}
 				</ComposerSurface>
 			</div>
 			{previewImage && <ImagePreviewOverlay image={previewImage} onClose={() => setPreviewImage(null)} />}

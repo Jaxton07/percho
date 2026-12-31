@@ -75,3 +75,47 @@
 		padding: 53px 30px 30px;
 	}
 }
+
+.audio-progress {
+	--progress-fill: #65bfff;
+}
+[data-theme="dark"] .audio-progress {
+	--progress-fill: var(--color-link);
+}
+.audio-progress::-webkit-progress-bar {
+	background: var(--color-border);
+}
+.audio-progress::-webkit-progress-value {
+	background: var(--progress-fill);
+	border-radius: 999px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.audio-progress::-webkit-progress-value {
+		transition: width 120ms linear;
+	}
+}
+
+.settings-dialog[data-category="audio"] .settings-dialog-content {
+	overscroll-behavior: contain;
+}
+.settings-dialog[data-category="audio"] [role="combobox"] {
+	padding-block: 4px;
+	gap: 6px;
+}
+.settings-dialog[data-category="audio"] [role="combobox"] svg {
+	width: 10px;
+	height: 10px;
+}
+@media (max-height: 745px) {
+	.settings-dialog[data-category="audio"] {
+		height: calc(100dvh - 32px);
+	}
+}
+@media (max-width: 640px) {
+	.settings-dialog[data-category="audio"]:has([data-audio-origin]) .settings-dialog-nav {
+		display: none;
+	}
+	.settings-dialog[data-category="audio"] .settings-dialog-content {
+		padding-inline: 20px;
+	}
+}

@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { EnvironmentContext } from "../../environment-context";
 import { getEnvironments } from "../../environment-registry";
 import { useT } from "../../i18n";
+import { stopReading, useDictating } from "../../lib/read-aloud";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { PluginBoundary } from "../../plugins/PluginBoundary";
 import { EMPTY_CONTRIBUTIONS } from "../../plugins/RegionHost";
@@ -32,10 +33,12 @@ import { LanObserverPanel } from "./LanObserverPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { McpPanel } from "./mcp/McpPanel";
 import { ProvidersPanel } from "./providers/ProvidersPanel";
+import { ReadAloudSettings } from "./ReadAloudSettings";
 import { SkillsPanel } from "./SkillsPanel";
 
 const STATIC_CATEGORIES = [
 	"general",
+	"audio",
 	"appearance",
 	"memory",
 	"archived",
@@ -50,6 +53,7 @@ const STATIC_CATEGORIES = [
 
 const CATEGORY_ICONS = {
 	general: "gear",
+	audio: "audio",
 	appearance: "sun",
 	memory: "file",
 	archived: "archive",
@@ -65,6 +69,7 @@ const CATEGORY_ICONS = {
 /** 面板注册表：新增分类 = 写一个面板组件 + 在这里登记（未登记显示 coming soon） */
 const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
 	general: GeneralPanel,
+	audio: ReadAloudSettings,
 	appearance: AppearancePanel,
 	memory: MemoryPanel,
 	archived: ArchivedChatsPanel,
@@ -101,6 +106,11 @@ export function SettingsDialog() {
 }
 
 function SettingsEnvironment() {
+	const dictating = useDictating();
+	useEffect(() => {
+		if (dictating) useSettingsStore.getState().setOpen(false);
+		else stopReading();
+	}, [dictating]);
 	const [environment, setEnvironment] = useState<EnvironmentRef>(() => {
 		const state = useSessionsStore.getState();
 		return state.activeSessionId
@@ -114,9 +124,10 @@ function SettingsEnvironment() {
 			useSettingsStore.getState().setCategory("general");
 			return;
 		}
-		if (environment.kind !== "local" && category !== "remote")
+		if (environment.kind !== "local" && category !== "remote" && category !== "audio")
 			getSettingsStore(environment).getState().openWith(category);
 	}, [environment, category]);
+	if (dictating) return null;
 	return (
 		<EnvironmentContext.Provider value={environment}>
 			<SettingsDialogBody key={key} environment={environment} onEnvironmentChange={setEnvironment} />
@@ -180,7 +191,11 @@ function SettingsDialogBody({
 	useEffect(() => {
 		const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const dialog = dialogRef.current;
-		dialog?.querySelector<HTMLButtonElement>('button[aria-current="page"]')?.focus();
+		const initial =
+			useSettingsStore.getState().category === "audio"
+				? ".settings-dialog-close"
+				: 'button[aria-current="page"]';
+		dialog?.querySelector<HTMLButtonElement>(initial)?.focus({ preventScroll: true });
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!dialog || event.defaultPrevented) return;
 			const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
@@ -210,23 +225,33 @@ function SettingsDialogBody({
 		document.addEventListener("keydown", onKeyDown);
 		return () => {
 			document.removeEventListener("keydown", onKeyDown);
-			previous?.focus();
+			previous?.focus({ preventScroll: true });
 		};
 	}, [setOpen]);
 
 	return (
-		<div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/20">
+		<div
+			className={`fixed inset-0 z-40 flex items-center justify-center ${category === "audio" ? "bg-overlay/20" : "bg-ink/20"}`}
+			role="presentation"
+			onPointerDown={(event) => {
+				if (category === "audio" && event.button === 0 && event.target === event.currentTarget) {
+					event.preventDefault();
+					setOpen(false);
+				}
+			}}
+		>
 			<div
 				ref={dialogRef}
 				role="dialog"
 				aria-modal="true"
 				aria-label={t("settings.title")}
+				data-category={category}
 				className="settings-dialog relative flex flex-col overflow-hidden bg-surface shadow-dialog"
 			>
 				{/* 顶栏底边不画 1px 实线（与对话页顶栏同一决策）：下面的内容滚动时用边界淡出区分 */}
 				<div className="settings-dialog-toolbar">
 					<div>
-						{category !== "remote" && (
+						{category !== "remote" && category !== "audio" && (
 							<>
 								<button
 									type="button"
@@ -350,7 +375,13 @@ function SettingsDialogBody({
 									? t(`settings.category.${staticCategory}`)
 									: (activePluginContribution?.title ?? activePluginContribution?.pluginName)}
 							</h1>
-							<div className="settings-dialog-panel">
+							<div
+								className={
+									category === "audio"
+										? "settings-dialog-panel settings-dialog-form"
+										: "settings-dialog-panel"
+								}
+							>
 								{category === "remote" ? (
 									<RemoteConnectionPanel
 										onModelSetup={(target) => {

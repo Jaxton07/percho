@@ -1,4 +1,5 @@
 import type {
+	AudioFeature,
 	CustomProviderInput,
 	CustomProviderUpdateInput,
 	LanStatus,
@@ -34,6 +35,7 @@ import { pushToast } from "./toasts";
 
 export type SettingsCategory =
 	| "general"
+	| "audio"
 	| "appearance"
 	| "memory"
 	| "archived"
@@ -60,6 +62,7 @@ type SkillMutation = { sessionId: string; name: string } & (
 
 interface SettingsStore {
 	open: boolean;
+	audioOrigin: AudioFeature | null;
 	remoteManagement: RemoteManagementIntent | null;
 	openRemoteManagement: (target?: EnvironmentRef) => void;
 	/** 当前设置分类（/settings 命令可定位到指定面板） */
@@ -105,7 +108,7 @@ interface SettingsStore {
 	error: string | null;
 	setOpen: (open: boolean) => void;
 	/** 打开并（可选）定位到指定分类 */
-	openWith: (category?: SettingsCategory) => void;
+	openWith: (category?: SettingsCategory, audioOrigin?: AudioFeature) => void;
 	setCategory: (category: SettingsCategory) => void;
 	refresh: () => Promise<void>;
 	loadPermissionGate: () => Promise<void>;
@@ -585,6 +588,7 @@ function createSettingsStore(environment: EnvironmentRef) {
 					break;
 				case "remote":
 				case "memory":
+				case "audio":
 				case "appearance":
 				case "mcp":
 				case "about":
@@ -610,11 +614,16 @@ function createSettingsStore(environment: EnvironmentRef) {
 
 		let remoteVisit = 0;
 		const remoteIntent = (target: EnvironmentRef | null) => ({ target, visit: ++remoteVisit });
-		const showPanel = (category: SettingsCategory, target: EnvironmentRef | null = null) => {
+		const showPanel = (
+			category: SettingsCategory,
+			target: EnvironmentRef | null = null,
+			audioOrigin?: AudioFeature,
+		) => {
 			const previous = get();
 			set({
 				category,
 				open: true,
+				audioOrigin: category === "audio" ? (audioOrigin ?? null) : null,
 				remoteManagement: category === "remote" ? remoteIntent(target) : null,
 				testResults: {},
 				error: null,
@@ -626,6 +635,7 @@ function createSettingsStore(environment: EnvironmentRef) {
 		return {
 			open: false,
 			category: "general",
+			audioOrigin: null,
 			remoteManagement: null,
 			openRemoteManagement: (target) => showPanel("remote", target),
 			providers: [],
@@ -686,14 +696,24 @@ function createSettingsStore(environment: EnvironmentRef) {
 					get().openWith();
 					return;
 				}
-				set({ open, remoteManagement: open ? get().remoteManagement : null, testResults: {}, error: null });
+				set({
+					open,
+					audioOrigin: open ? get().audioOrigin : null,
+					remoteManagement: open ? get().remoteManagement : null,
+					testResults: {},
+					error: null,
+				});
 			},
 
-			openWith: (category = "general") => showPanel(category),
+			openWith: (category = "general", audioOrigin) => showPanel(category, null, audioOrigin),
 
 			setCategory: (category) => {
 				if (get().category === category) return;
-				set({ category, remoteManagement: category === "remote" ? remoteIntent(null) : null });
+				set({
+					category,
+					audioOrigin: null,
+					remoteManagement: category === "remote" ? remoteIntent(null) : null,
+				});
 				if (get().open) loadPanel(category);
 			},
 			loadPermissionGate,

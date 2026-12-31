@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 const glyphs = {
+	audio: <path d="M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4" />,
 	close: <path d="m6 6 12 12M18 6 6 18" />,
 	globe: (
 		<>
