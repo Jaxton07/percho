@@ -17,7 +17,7 @@ import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
-import { classifyMarkdownLink, type MarkdownLink } from "./markdown-link";
+import { classifyMarkdownLink, hasNetworkPathPrefix, type MarkdownLink } from "./markdown-link";
 import { preserveMarkdownNetworkShares } from "./markdown-network-share";
 import { markdownParseOptions } from "./markdown-parse-options";
 import { plainParagraphNodes } from "./plain-paragraph";
@@ -131,7 +131,13 @@ export function Markdown({
 }) {
 	const t = useT();
 	const isDark = useThemeStore((s) => s.resolved === "dark");
-	const [menu, setMenu] = useState<{ target: string; cwd: string; anchor: MenuAnchor } | null>(null);
+	const [menu, setMenu] = useState<{
+		target: string;
+		cwd: string;
+		sessionId: string | null;
+		anchor: MenuAnchor;
+	} | null>(null);
+	if (menu && (isolated || menu.cwd !== cwd || menu.sessionId !== sessionId)) setMenu(null);
 	const [networkShare, setNetworkShare] = useState<
 		(Extract<MarkdownLink, { kind: "network-share" }> & { cwd: string; sessionId: string | null }) | null
 	>(null);
@@ -142,16 +148,41 @@ export function Markdown({
 		!isolated && allowWindowsDrive && networkShare?.cwd === cwd && networkShare.sessionId === sessionId
 			? networkShare
 			: null;
-	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
+	const linkAt = (event: MouseEvent<HTMLDivElement>) => {
 		const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
 		if (!anchor || !event.currentTarget.contains(anchor)) return;
 		const href = anchor.getAttribute("href");
 		if (!href) return;
+		return { anchor, link: classifyMarkdownLink(href, { allowWindowsDrive }) };
+	};
+	const onLinkContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+		if (isolated || remote || !cwd || event.defaultPrevented) return;
+		const hit = linkAt(event);
+		if (hit?.link.kind !== "file") return;
+		const { target } = hit.link;
+		if (/^file:/i.test(target)) {
+			const url = URL.parse(target);
+			if (!url || url.hostname || hasNetworkPathPrefix(url.pathname)) return;
+		}
+		event.preventDefault();
+		setMenu({
+			target,
+			cwd,
+			sessionId,
+			anchor:
+				event.button === 2
+					? { left: event.clientX, top: event.clientY, width: 0, height: 0 }
+					: anchorOfElement(hit.anchor),
+		});
+	};
+	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
+		const hit = linkAt(event);
+		if (!hit) return;
 		if (isolated) {
 			event.preventDefault();
 			return;
 		}
-		const link = classifyMarkdownLink(href, { allowWindowsDrive });
+		const { anchor, link } = hit;
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
 		event.preventDefault();
@@ -165,7 +196,7 @@ export function Markdown({
 			return;
 		}
 		if (link.kind === "file" && cwd && remote) {
-			setMenu({ target: link.target, cwd, anchor: anchorOfElement(anchor) });
+			setMenu({ target: link.target, cwd, sessionId, anchor: anchorOfElement(anchor) });
 			return;
 		}
 		const operation =
@@ -208,6 +239,7 @@ export function Markdown({
 				className="markdown-body text-ui-15 leading-[1.75] text-ink select-text"
 				data-single-spaced-prose={singleSpaced ? "" : undefined}
 				onClick={onLinkClick}
+				onContextMenu={onLinkContextMenu}
 			>
 				{/* key 里带 codeFontSize：monaco 的字号/行高**只在编辑器创建时**应用（库内没有 updateOptions
 			    调用，`monacoOptions` 换了也不会生效），所以换代码字号时必须让代码块重新挂载。
@@ -275,6 +307,7 @@ export function Markdown({
 					target={menu.target}
 					cwd={menu.cwd}
 					fileUrl
+					keyboard={!remote}
 					anchor={menu.anchor}
 					onClose={() => setMenu(null)}
 				/>
