@@ -1,11 +1,23 @@
+import type { AudioInfo } from "../composer-document";
 import { parseMcpToolName } from "../mcp";
+import { type ScheduleToolAction, type ScheduleToolStatus, scheduleToolAction } from "../scheduled-tasks";
+import { parseToolArgs } from "./helpers";
 import type { UIToolCall } from "./types";
 
 /** 折叠组工具的语义分类（展示统计用）；未知工具归 other（按原始工具名各自计数）；subagent 为正向汇总段（不计工具明细） */
-export type ToolCategory = "read" | "edit" | "explore" | "search" | "bash" | "mcp" | "other" | "subagent";
+export type ToolCategory =
+	| "read"
+	| "audio"
+	| "edit"
+	| "explore"
+	| "search"
+	| "bash"
+	| "mcp"
+	| "other"
+	| "subagent";
 
 /**
- * 工具名 → 语义类目：edit/write 同为「编辑」，ls/glob 同为「探索」，grep 单独「搜索」，
+ * 工具名 → 语义类目：edit/write 同为「编辑」，ls/glob/find 同为「探索」，grep 单独「搜索」，
  * MCP 工具（`mcp__<server>__<tool>`）归「mcp」——一个 server 常有几十个工具，逐名成段会把状态行撑爆。
  */
 export function categoryOf(toolName: string): ToolCategory {
@@ -18,6 +30,7 @@ export function categoryOf(toolName: string): ToolCategory {
 			return "edit";
 		case "ls":
 		case "glob":
+		case "find":
 			return "explore";
 		case "grep":
 			return "search";
@@ -62,7 +75,30 @@ export interface SummarySegment {
 	name: string;
 	/** MCP server 名（category === "mcp" 时才有；显示为 `blender ×3`） */
 	server?: string;
+	schedule?: { action?: ScheduleToolAction; status?: ScheduleToolStatus };
+	audio?: Pick<AudioInfo, "name" | "duration">;
 	count: number;
+}
+
+// 仅摘要按完整路径去重。重试成功时采用音频信息，保留首次出现的位置和所有调用明细。
+function summaryTools(items: ReadonlyArray<{ tools: UIToolCall[] }>) {
+	const tools: UIToolCall[] = [];
+	const reads = new Map<string, number>();
+	for (const item of items) {
+		for (const tool of item.tools) {
+			const path = tool.name === "read" ? parseToolArgs(tool.args)?.path : undefined;
+			if (typeof path === "string" && path) {
+				const index = reads.get(path);
+				if (index !== undefined) {
+					if (tool.readAudio) tools[index] = tool;
+					continue;
+				}
+				reads.set(path, tools.length);
+			}
+			tools.push(tool);
+		}
+	}
+	return tools;
 }
 
 /** 分类汇总：按首见顺序聚合（同 toolName 的 edit/write 归并为一类，同一 MCP server 的工具归并为一段），other 各自计数；
@@ -72,25 +108,40 @@ export function summarizeCategories(
 	subagentCount = 0,
 ): SummarySegment[] {
 	const segments = new Map<string, SummarySegment>();
-	for (const item of items) {
-		for (const tool of item.tools) {
-			// show_image 的图片已在正文外展示，工具仍保留在展开明细与圆点序列中。
-			if (EXCLUDED_TOOLS.has(tool.name) || tool.name === "show_image") continue;
-			const category = categoryOf(tool.name);
-			// MCP 段按 server 归并：`blender › look` + `blender › get_scene_info` → 一段 `blender ×2`
-			const mcp = category === "mcp" ? parseMcpToolName(tool.name) : undefined;
-			const key = mcp ? `mcp:${mcp.server}` : category === "other" ? tool.name : category;
-			const existing = segments.get(key);
-			if (existing) existing.count += 1;
-			else
-				segments.set(key, {
-					key,
-					category,
-					name: tool.name,
-					...(mcp ? { server: mcp.server } : {}),
-					count: 1,
-				});
-		}
+	for (const tool of summaryTools(items)) {
+		// show_image 的图片已在正文外展示，工具仍保留在展开明细与圆点序列中。
+		if (EXCLUDED_TOOLS.has(tool.name) || tool.name === "show_image") continue;
+		const audio = tool.readAudio;
+		const category = audio ? "audio" : categoryOf(tool.name);
+		// MCP 段按 server 归并：`blender › look` + `blender › get_scene_info` → 一段 `blender ×2`
+		const mcp = category === "mcp" ? parseMcpToolName(tool.name) : undefined;
+		const schedule =
+			tool.name === "schedule"
+				? { action: scheduleToolAction(tool.args), status: tool.scheduleStatus }
+				: undefined;
+		const key = audio
+			? "read:audio"
+			: schedule
+				? `schedule:${schedule.action ?? ""}:${schedule.status ?? ""}`
+				: mcp
+					? `mcp:${mcp.server}`
+					: category === "other"
+						? tool.name
+						: category;
+		const existing = segments.get(key);
+		if (existing) {
+			existing.count += 1;
+			if (existing.audio) delete existing.audio;
+		} else
+			segments.set(key, {
+				key,
+				category,
+				name: tool.name,
+				...(audio ? { audio: { name: audio.name, duration: audio.duration } } : {}),
+				...(mcp ? { server: mcp.server } : {}),
+				...(schedule ? { schedule } : {}),
+				count: 1,
+			});
 	}
 	const result = [...segments.values()];
 	if (subagentCount > 0) {

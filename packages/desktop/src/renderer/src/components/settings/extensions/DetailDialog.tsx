@@ -1,17 +1,19 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../../i18n";
-import { CloseIcon } from "../../icons";
+import { CloseButton } from "../../ui/CloseButton";
 
 export function DetailDialog({
 	name,
 	onClose,
 	returnFocus,
+	compact = false,
 	children,
 }: {
 	name: string;
 	onClose: () => void;
 	returnFocus: HTMLElement | null;
+	compact?: boolean;
 	children: ReactNode;
 }) {
 	const t = useT();
@@ -72,19 +74,16 @@ export function DetailDialog({
 				role="dialog"
 				aria-modal="true"
 				aria-label={name}
-				className="relative z-10 flex h-[480px] max-h-[calc(100dvh-48px)] w-[560px] max-w-full flex-col overflow-hidden rounded-2xl bg-surface shadow-dialog"
+				className={`relative z-10 flex max-h-[calc(100dvh-48px)] max-w-full flex-col overflow-hidden rounded-2xl bg-surface shadow-dialog ${compact ? "w-[440px]" : "h-[480px] w-[560px]"}`}
 			>
 				<div className="flex shrink-0 items-start justify-between gap-3 px-5 pt-5 pb-3">
 					<h3 className="break-all text-ui-15 font-medium">{name}</h3>
-					<button
+					<CloseButton
 						ref={closeRef}
-						type="button"
-						className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-dim hover:bg-hover focus-visible:outline-2 focus-visible:outline-ink-faint"
-						aria-label={t("settings.extensions.card.close")}
+						label={t("settings.extensions.card.close")}
 						onClick={onClose}
-					>
-						<CloseIcon size={14} />
-					</button>
+						className="-mt-1 -mr-1"
+					/>
 				</div>
 				<section
 					aria-label={name}

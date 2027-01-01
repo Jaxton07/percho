@@ -5,6 +5,25 @@
 	"description": "跟随 agent 工作状态呼吸的悬浮桌宠（app.overlay，bottom-right 锚点）",
 	"perchoUi": 1,
 	"main": "src/index.tsx",
+	"settings": [
+		{
+			"type": "range",
+			"key": "size",
+			"label": "大小（px）",
+			"min": 32,
+			"max": 80,
+			"step": 4,
+			"default": 48
+		},
+		{ "type": "toggle", "key": "breathe", "label": "工作时呼吸动画", "default": true },
+		{
+			"type": "select",
+			"key": "look",
+			"label": "外观",
+			"options": [{ "value": "paw", "label": "爪印" }, { "value": "star", "label": "星星" }],
+			"default": "paw"
+		}
+	],
 	"contributions": [
 		{
 			"id": "pet",

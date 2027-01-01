@@ -1,12 +1,49 @@
-import type { InlineExtension, McpRuntimeSnapshot, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import type {
+	InlineExtension,
+	LoadSkillsResult,
+	McpExtensionOptions,
+	McpRuntimeSnapshot,
+	ProjectTrustStore,
+	ResourceLoader,
+} from "@earendil-works/pi-coding-agent";
 import { DefaultResourceLoader, getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { agentDocsPrompt, SCHEDULE_SKILL } from "../agent-docs";
 import { createLogger } from "../log";
+import { MEDIA_PRESENTATION_PROMPT } from "../media-prompt";
 import type { PermissionConfirm, PermissionModeRef } from "../permissions/extension";
 import { bindComposerInputBridge, createComposerInputBridge } from "../session/composer-input";
 import { builtinExtensions } from "./builtin-extensions";
+import { SessionSkills, SkillManagement } from "./skill-management";
 import { resolveProjectTrust, type TrustOptionInternal } from "./trust";
 
 const log = createLogger("backend");
+
+/** Let the SDK finish de-duplication before filtering, without discarding its diagnostics. */
+class SkillResourceLoader extends DefaultResourceLoader {
+	readonly selection: SessionSkills;
+
+	constructor(management: SkillManagement, options: ConstructorParameters<typeof DefaultResourceLoader>[0]) {
+		super(options);
+		this.selection = new SessionSkills(management, options.additionalSkillPaths ?? []);
+	}
+
+	override async reload(options?: Parameters<DefaultResourceLoader["reload"]>[0]): Promise<void> {
+		await super.reload(options);
+		this.selection.discover(super.getSkills().skills, true);
+	}
+
+	override extendResources(paths: Parameters<DefaultResourceLoader["extendResources"]>[0]): void {
+		super.extendResources(paths);
+		if (paths.skillPaths?.length) {
+			this.selection.discover(super.getSkills().skills, false);
+		}
+	}
+
+	override getSkills(): LoadSkillsResult {
+		return this.selection.snapshot(super.getSkills());
+	}
+}
 
 /**
  * 内置扩展注册顺序（**这段顺序就是语义，别调换**）：同组内**先注册者赢**
@@ -21,6 +58,7 @@ export function composeExtensionFactories(
 	deps: {
 		openUrl?: (url: string) => void | Promise<void>;
 		mcpObserver?: () => (snapshot: McpRuntimeSnapshot) => void;
+		mcpConnectionHost?: McpExtensionOptions["connectionHost"];
 	},
 ): InlineExtension[] {
 	return [...ours, ...builtinExtensions(deps)];
@@ -39,6 +77,8 @@ export type ExtensionFactoryBuilder = (
  * 不信任时项目级 settings/extensions/skills/prompts/themes 不加载。
  */
 export class ProjectResourceLoader {
+	private readonly skillManagement = new SkillManagement(getAgentDir());
+
 	constructor(
 		private readonly deps: {
 			trustStore: ProjectTrustStore;
@@ -50,6 +90,9 @@ export class ProjectResourceLoader {
 			buildExtensions: ExtensionFactoryBuilder;
 			/** false 时所有项目自动信任（无人值守场景） */
 			projectTrust?: boolean;
+			agentDocsDir?: string;
+			builtinSkillsDir?: string;
+			loadScheduleSkill?: () => LoadSkillsResult | undefined;
 			/** 桌面端集成：提示段落与 SDK 发现的 APPEND_SYSTEM.md 合并，额外技能目录透传。 */
 			desktopIntegration?: {
 				appendSystemPrompt: string[];
@@ -57,6 +100,7 @@ export class ProjectResourceLoader {
 			};
 			/** 官方内置扩展（codemode/tool-search/mcp）的 OAuth 授权页打开方式（桌面端 = shell.openExternal） */
 			openUrl?: (url: string) => void | Promise<void>;
+			mcpConnectionHost?: McpExtensionOptions["connectionHost"];
 		},
 	) {}
 
@@ -76,10 +120,15 @@ export class ProjectResourceLoader {
 		settingsManager: SettingsManager;
 		resourceLoader: DefaultResourceLoader;
 	}> {
+		await this.skillManagement.ready;
 		const agentDir = getAgentDir();
 		const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 		const composer = createComposerInputBridge();
-		const resourceLoader = new DefaultResourceLoader({
+		const packagedSkills = [
+			...(this.deps.desktopIntegration?.additionalSkillPaths ?? []),
+			...(this.deps.builtinSkillsDir ? [this.deps.builtinSkillsDir] : []),
+		];
+		const resourceLoader = new SkillResourceLoader(this.skillManagement, {
 			cwd,
 			agentDir,
 			settingsManager,
@@ -87,13 +136,28 @@ export class ProjectResourceLoader {
 				...composeExtensionFactories(this.deps.buildExtensions(cwd, options?.confirm, options?.modeRef), {
 					openUrl: this.deps.openUrl,
 					mcpObserver: options?.mcpObserver,
+					mcpConnectionHost: this.deps.mcpConnectionHost,
 				}),
 				composer.extension,
 			],
-			additionalSkillPaths: this.deps.desktopIntegration?.additionalSkillPaths,
+			additionalSkillPaths: packagedSkills,
+			// Local scheduling uses the installed manual, never a same-name project copy. On other hosts
+			// leave user skills alone and hide only the inapplicable packaged manual.
+			skillsOverride: (base) => {
+				const packagePath = this.deps.builtinSkillsDir && join(this.deps.builtinSkillsDir, SCHEDULE_SKILL);
+				const builtin = settingsManager.isProjectTrusted() ? this.deps.loadScheduleSkill?.() : undefined;
+				if (!builtin)
+					return { ...base, skills: base.skills.filter((skill) => skill.baseDir !== packagePath) };
+				return {
+					skills: [...base.skills.filter(({ name }) => name !== SCHEDULE_SKILL), ...builtin.skills],
+					diagnostics: [...base.diagnostics, ...builtin.diagnostics],
+				};
+			},
 			// appendSystemPrompt 会替换文件发现；override 在发现后合并，保留 SDK 信任/优先级规则。
 			appendSystemPromptOverride: (base) => [
 				...(this.deps.desktopIntegration?.appendSystemPrompt ?? []),
+				...agentDocsPrompt(this.deps.agentDocsDir),
+				MEDIA_PRESENTATION_PROMPT,
 				...base,
 			],
 		});
@@ -119,6 +183,12 @@ export class ProjectResourceLoader {
 			},
 		});
 		return { settingsManager, resourceLoader };
+	}
+
+	sessionSkills(loader: ResourceLoader): SessionSkills | undefined {
+		return loader instanceof SkillResourceLoader && loader.selection.management === this.skillManagement
+			? loader.selection
+			: undefined;
 	}
 
 	/**

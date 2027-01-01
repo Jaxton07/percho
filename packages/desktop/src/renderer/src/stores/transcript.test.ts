@@ -1,9 +1,10 @@
-import type { AgentSessionEvent, ExtensionDialogRequest, SessionEvent } from "@percho/shared";
+import type { AgentSessionEvent, ExtensionDialogRequest, SessionEvent, SessionGoal } from "@percho/shared";
 import {
 	appendOptimisticUserMessage,
 	emptyTranscript,
 	messagesToUIMessages,
 	REDUCED_EVENT_TYPES,
+	type ReducedEventTypeName,
 	reduceEvent,
 	removeOptimisticUserMessage,
 	syncSteeringUserMessages,
@@ -124,8 +125,9 @@ describe("transcript reducer", () => {
 			"queued",
 			"queued",
 		]);
-		results[0] = { ...results[0]!, status: "done", exitCode: 0 };
-		results[4] = { ...results[4]!, status: "running" };
+		if (!results[0] || !results[4]) throw new Error("Missing subagent fixtures");
+		results[0] = { ...results[0], status: "done", exitCode: 0 };
+		results[4] = { ...results[4], status: "running" };
 		update();
 		expect(state.streaming?.subagentRuns.map((r) => r.status)).toEqual([
 			"done",
@@ -1823,15 +1825,73 @@ describe("transcript store unseenCompletion", () => {
 		expect(entry("s1")?.unseenCompletion).toBe(false);
 	});
 
-	it("markAgentActive 乐观开工清未读；失败回滚不误置", () => {
+	const goal: SessionGoal = { id: "g1", status: "active", text: "Finish CI", elapsedMs: 0 };
+
+	it("目标中间轮次不置未读，后台目标达成只置一次", () => {
+		const store = useTranscriptStore.getState();
+		const completed = { ...goal, status: "completed" } as const;
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", { type: "goal_update", goal: completed });
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+		// 目标可在 agent_end 之前达成；其后的事件不应清除未读。
+		store.applyEvent("s1", { type: "pending_messages", pendingMessages: [] });
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+		store.markCompletionSeen("s1");
+		store.applyEvent("s1", ev("agent_end"));
+		store.applyEvent("s1", { type: "goal_update", goal: completed });
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+	});
+
+	it("最后一轮先结束时，目标达成仍会置未读", () => {
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+		store.applyEvent("s1", { type: "goal_update", goal: { ...goal, status: "completed" } });
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+	});
+
+	it("查看中的目标达成不置未读", () => {
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent(
+			"s1",
+			{ type: "goal_update", goal: { ...goal, status: "completed" } },
+			{ isActiveViewing: true },
+		);
+		store.applyEvent("s1", ev("agent_end"), { isActiveViewing: false });
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+	});
+
+	it("目标暂停后原轮次不置未读，之后的普通聊天照常置未读", () => {
+		const store = useTranscriptStore.getState();
+		store.applyEvent("s1", { type: "goal_update", goal });
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", { type: "goal_update", goal: { ...goal, status: "paused" } });
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(false);
+		store.applyEvent("s1", ev("agent_start"));
+		store.applyEvent("s1", ev("agent_end"));
+		expect(entry("s1")?.unseenCompletion).toBe(true);
+	});
+
+	it("reserveSend 乐观开工清未读；失败回滚不误置", () => {
 		const store = useTranscriptStore.getState();
 		store.applyEvent("s1", ev("agent_start"), { isActiveViewing: false });
 		store.applyEvent("s1", ev("agent_end"), { isActiveViewing: false });
 		expect(entry("s1")?.unseenCompletion).toBe(true);
-		useTranscriptStore.getState().markAgentActive("s1", true);
+		const rollback = store.reserveSend("s1");
+		expect(rollback).toBeDefined();
 		expect(entry("s1")?.unseenCompletion).toBe(false);
 		// 发送失败回滚 false：不算完成，未读保持 false
-		useTranscriptStore.getState().markAgentActive("s1", false);
+		rollback?.();
+		expect(entry("s1")?.agentActive).toBe(false);
 		expect(entry("s1")?.unseenCompletion).toBe(false);
 	});
 
@@ -1934,40 +1994,32 @@ describe("transcript store 扩展对话框/预填（issue #45）", () => {
 		store.loadHistory("s1", []);
 		expect(entry("s1")?.pendingDialogs.map((d) => d.id)).toEqual(["dlg-s1-1"]);
 	});
-
-	it("预填来源：mark 写入、首次 clearExtensionPrefill 清除（重复清除 no-op）", () => {
-		const store = useTranscriptStore.getState();
-		store.markExtensionPrefill("s1", "qna");
-		expect(entry("s1")?.extensionPrefillSource).toBe("qna");
-		store.clearExtensionPrefill("s1");
-		expect(entry("s1")?.extensionPrefillSource).toBeUndefined();
-		store.clearExtensionPrefill("s1");
-		expect(entry("s1")?.extensionPrefillSource).toBeUndefined();
-		// applyEvent 不丢预填提示
-		store.markExtensionPrefill("s1", "qna");
-		store.applyEvent("s1", ev("agent_start"));
-		expect(entry("s1")?.extensionPrefillSource).toBe("qna");
-		// 空串来源归一为 undefined（无来源不提示）
-		store.markExtensionPrefill("s2", "");
-		expect(entry("s2")?.extensionPrefillSource).toBeUndefined();
-	});
 });
 
-describe("REDUCED_EVENT_TYPES 与 reducer 分支对齐（单一事实源）", () => {
-	it("清单成员逐一过 reducer：载荷缺失抛 TypeError = 分支存在（no-op/漏配分支由专项用例覆盖）", () => {
-		for (const type of REDUCED_EVENT_TYPES) {
-			const state = emptyTranscript();
-			// 最小合成事件：分支只按 type 分发；载荷缺失会抛 TypeError（分支已命中）——
-			// 抛错与正常返回都算「有分支」，default 透传（返回原引用不抛）与漏分支会在此暴露不了，
-			// 故同时断言「非抛错路径返回新对象或原引用且类型合法」由其余 reducer 用例覆盖
-			let threw = false;
-			try {
-				const next = reduceEvent(state, { type } as SessionEvent);
-				expect(next, type).toBeDefined();
-			} catch (error) {
-				threw = error instanceof TypeError; // 载荷缺失 = 分支存在
-				expect(threw, type).toBe(true);
-			}
-		}
+describe("SDK event classification", () => {
+	it("requires every non-transcript SDK event to replay without changing a live turn", () => {
+		// New SDK event kinds must opt into the shared reducer or supply an explicit non-chat replay.
+		const outsideTranscript = {
+			entry_appended: {
+				type: "entry_appended",
+				entry: {
+					type: "session_info",
+					id: "info",
+					parentId: null,
+					timestamp: "2026-01-01T00:00:00Z",
+					name: "renamed",
+				},
+			},
+			session_info_changed: { type: "session_info_changed", name: "renamed" },
+			thinking_level_changed: { type: "thinking_level_changed", level: "low" },
+			bash_execution_update: { type: "bash_execution_update", delta: "line" },
+		} satisfies {
+			[K in Exclude<SessionEvent["type"], ReducedEventTypeName>]: Extract<AgentSessionEvent, { type: K }>;
+		};
+		const live = reduceEvent(emptyTranscript(), { type: "agent_start" });
+		for (const event of Object.values(outsideTranscript))
+			expect(reduceEvent(live, event), event.type).toBe(live);
+		expect(new Set(REDUCED_EVENT_TYPES).size).toBe(REDUCED_EVENT_TYPES.length);
+		expect(reduceEvent(live, { type: "agent_settled", aborted: false }).agentActive).toBe(false);
 	});
 });

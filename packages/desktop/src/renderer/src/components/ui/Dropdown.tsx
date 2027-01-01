@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useRef, useState } from "react";
 import { ChevronDownIcon } from "../icons";
 
 /** 轻量下拉：trigger + 上弹面板，点击外部关闭 */
 export function Dropdown({
 	trigger,
+	triggerRef,
 	children,
 	onOpen,
 }: {
 	trigger: React.ReactNode;
+	triggerRef?: Ref<HTMLButtonElement>;
 	onOpen?: () => void;
 	children: (close: () => void) => React.ReactNode;
 }) {
@@ -26,6 +28,7 @@ export function Dropdown({
 	return (
 		<div ref={ref} className="relative">
 			<button
+				ref={triggerRef}
 				type="button"
 				className="flex items-center gap-1 rounded-lg px-2 py-1 transition-colors hover:bg-hover hover:text-ink"
 				onClick={() => {

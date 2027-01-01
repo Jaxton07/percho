@@ -1,11 +1,9 @@
 import type { AgentSessionEvent as PiAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
-export type { CompactionPause } from "@earendil-works/pi-coding-agent";
-
 import type { AskUserReceipt } from "./ask-user";
 import type { ChannelWakePause } from "./channel-wakeup";
 import type { ChartResult } from "./chart";
-import type { ComposerDocument } from "./composer-document";
+import type { ComposerDocument, ReadAudioInfo } from "./composer-document";
 import type { DisplayImage } from "./display-image";
 import type { ModelGenerationStats } from "./model-generation";
 import type { SkillInvocationDisplay } from "./skill-invocation";
@@ -49,6 +47,10 @@ export interface UiState {
 	background: BackgroundSettings;
 	/** Desktop-only system task notifications; missing/invalid values default to true. */
 	taskNotificationsEnabled?: boolean;
+	/** Show actionable requests in the desktop corner; enabled unless explicitly disabled. */
+	desktopPendingActionsEnabled?: boolean;
+	/** Desktop-only opt-in to request idle sleep prevention while Percho is running. */
+	preventIdleSleep?: boolean;
 	/** 置顶会话 id（新置顶在前；只存 app 本地 ui-state.json，不写会话文件、不跨设备同步；已删除的会话 id 由写侧清理） */
 	pinnedSessions: string[];
 	/**
@@ -159,6 +161,9 @@ export interface SessionStats {
 	/** 累计 token 用量 */
 	inputTokens: number;
 	outputTokens: number;
+	/** 旧版执行端可能尚未返回缓存用量。 */
+	cacheReadTokens?: number;
+	cacheWriteTokens?: number;
 	/** 累计费用（美元） */
 	cost: number;
 }
@@ -166,6 +171,8 @@ export interface SessionStats {
 /** 历史会话中的一次工具调用（渲染用） */
 export interface SessionToolCall {
 	chart?: ChartResult;
+	memoryTaskId?: string;
+	readAudio?: ReadAudioInfo;
 	/** ask_user 成功结束时的问答回执 */
 	askUser?: AskUserReceipt;
 	/** 从真实工具来源派生；LAN 不转发该工具的参数/输出，非持久化授权。 */
@@ -178,6 +185,8 @@ export interface SessionToolCall {
 	output: string;
 	/** unified patch（仅 edit 工具成功时从 toolResult.details.patch 提取；历史回放 diff 侧栏用） */
 	diff?: string;
+	/** 历史里只有调用，没有匹配的工具结果。空文本也可以是有效结果。 */
+	missingResult?: true;
 	/** 工具执行结束时刻（jsonl toolResult entry 的 timestamp；历史回放轮次计时用） */
 	endedAt?: number;
 	isError: boolean;
@@ -205,6 +214,8 @@ interface SessionBaseMessage extends SessionMessageOrigin {
 /** 历史 user 消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export interface SessionUserMessage extends SessionBaseMessage {
 	role: "user";
+	/** Composer goal submission, not an SDK user entry or recall target. */
+	goalSubmissionId?: string;
 	/** 仅气泡投影；真实 SDK 来源仍是主代理自定义消息，不增加用户授权。 */
 	fromParentAgent?: true;
 	document?: ComposerDocument;
@@ -214,6 +225,7 @@ export interface SessionUserMessage extends SessionBaseMessage {
 
 /** 历史 assistant 消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export interface SessionAssistantMessage extends SessionBaseMessage {
+	markdownImages?: import("./chat-media").MarkdownImages;
 	role: "assistant";
 	/** 模型请求实测统计；undefined = 缺失，null = 同一回复拆出的额外展示片段，不重复计量。 */
 	generation?: ModelGenerationStats | null;
@@ -263,6 +275,7 @@ export interface SessionChannelWakeMessage extends SessionMessageOrigin {
 /** 历史会话消息（打开历史会话时回放用；不依赖 pi 内部类型） */
 export type SessionMessage =
 	| SessionChannelWakeMessage
+	| (SessionMessageOrigin & { role: "goal-completed"; text: string; timestamp: number })
 	| SessionUserMessage
 	| SessionAssistantMessage
 	| SessionImageMessage
@@ -282,6 +295,7 @@ export interface AvailableModel {
 	thinkingLevels?: string[];
 	/** 是否支持图片输入（多模态）；未提供时按支持处理（未知不拦截，fail-open） */
 	imageInput?: boolean;
+	audioInput?: boolean;
 }
 
 /** 随消息附带的图片（pi ImageContent；data 为纯 base64，不含 data URL 前缀） */
@@ -352,6 +366,8 @@ export interface QuotaInfo {
 export interface PendingMessage {
 	id: string;
 	kind: "queue" | "steer";
+	/** 定时任务保留在 SDK 队列中，但不能以人工消息取回或引导。 */
+	source?: "scheduled";
 	text: string;
 	document?: ComposerDocument;
 	images: ImageInput[];
@@ -375,6 +391,7 @@ export interface QueuedMessages {
 }
 
 export interface QueuedInput {
+	audio?: import("./composer-document").AudioInput[];
 	document: ComposerDocument;
 	images: ImageInput[];
 }
@@ -399,6 +416,8 @@ export interface PermissionRequest {
 	title: string;
 	message: string;
 	kind: PermissionRequestKind;
+	/** 请求创建时间（Unix 毫秒）；旧版执行端可能缺省，消费方按首次观察时间兜底 */
+	requestedAt?: number;
 	/** path 类越界时建议加入工作区的根目录（git 根候选；无安全候选时缺省） */
 	suggestDir?: string;
 }
@@ -478,8 +497,20 @@ export interface AppInfo {
 /** 已加载资源的作用域（用户级 <agentDir>，即 ~/.percho/agent / 项目级 / 临时合成） */
 export type ResourceScope = "user" | "project" | "temporary";
 
-/** 已加载的 skill（设置页 skills 面板数据源） */
+export interface SkillRefreshEvent {
+	sessionId: string;
+	failed: boolean;
+}
+
+export const SKILL_UNAVAILABLE = "[skill-unavailable] ";
+
+/** 设置页管理清单（含已停用项）。旧版远端没有开关字段，只读展示。 */
 export interface LoadedSkill {
+	id?: string;
+	/** 当前环境已保存的开关。 */
+	enabled?: boolean;
+	/** 会话的 SDK 资源快照；忙碌时可能还没应用保存值。 */
+	loaded?: boolean;
 	name: string;
 	description: string;
 	/** 来源作用域 */
@@ -545,18 +576,53 @@ export interface StreamGuardTrippedEvent {
 	verdict: string;
 }
 
-/** pi 事件 + Percho UI 事件，跨 IPC 统一转发。 */
+/** 仅供读取旧远端快照和诊断回放；现行 SDK 不产生暂停。 */
+export interface LegacyCompactionPause {
+	reason: "failed" | "still-over-threshold" | "nothing-to-compact" | "context-changed";
+	errorMessage?: string;
+	tokens?: number;
+	contextWindow?: number;
+	thresholdTokens?: number;
+}
+
+/** 旧快照和事件可能省略字段、写 null，或只留下空对象。 */
+export function readLegacyCompactionPause(value: unknown): LegacyCompactionPause | null {
+	if (!value || typeof value !== "object" || !("reason" in value)) return null;
+	switch (value.reason) {
+		case "failed":
+		case "still-over-threshold":
+		case "nothing-to-compact":
+		case "context-changed": {
+			const pause: LegacyCompactionPause = { reason: value.reason };
+			if ("errorMessage" in value && typeof value.errorMessage === "string")
+				pause.errorMessage = value.errorMessage;
+			for (const key of ["tokens", "contextWindow", "thresholdTokens"] as const) {
+				const amount = (value as Record<string, unknown>)[key];
+				if (typeof amount === "number" && Number.isFinite(amount)) pause[key] = amount;
+			}
+			return pause;
+		}
+		default:
+			return null;
+	}
+}
+
+/** pi 事件 + Percho UI 事件 + 旧回放事件，跨 IPC 统一读取。 */
 export type { PiAgentSessionEvent as AgentSessionEvent };
 export type SessionEvent =
 	| Exclude<PiAgentSessionEvent, { type: "turn_end" }>
 	| (Extract<PiAgentSessionEvent, { type: "turn_end" }> & {
+			markdownImages?: import("./chat-media").MarkdownImages;
 			/** Percho 转发附加：失败响应的持久化 entry，供错误卡精确核验（不靠毫秒时间判唯一）。 */
 			retryEntryId?: string;
 	  })
 	| SubagentMutexEvent
 	| StreamGuardTrippedEvent
 	| { type: "subagent_update"; runs: SubagentRunData[] }
+	| { type: "subagent_report_pending"; pending: boolean }
 	| { type: "channel_wake_pause"; pause: ChannelWakePause | null }
+	| { type: "goal_update"; goal: SessionGoal | null; submission?: GoalSubmission }
+	| { type: "compaction_pause"; pause?: LegacyCompactionPause | null }
 	/** Percho 附加事件：带身份与附件的待发送列表（SDK 的 queue_update 仍原样转发，只作 SDK 侧事实）。 */
 	| { type: "pending_messages"; pendingMessages: PendingMessage[] };
 
@@ -586,8 +652,42 @@ export interface SessionNavigationEntry {
 export interface SessionNavigation {
 	entries: SessionNavigationEntry[];
 }
+export interface GoalSubmission {
+	id: string;
+	text: string;
+	timestamp: number;
+}
+
+export interface SessionGoal {
+	id: string;
+	/** Initial goal ID for composer submissions, independent of the current execution fence. */
+	submissionId?: string;
+	text: string;
+	status: "active" | "paused" | "blocked" | "completed";
+	phase?: "working" | "reviewing" | "waiting" | "approval" | "question";
+	elapsedMs: number;
+	/** Unix timestamp in milliseconds, while the goal is accruing time. */
+	runningSince?: number;
+	reason?: string;
+	pauseReason?: "user" | "limit" | "restart" | "error";
+	failure?: "execution" | "review" | "report" | "storage";
+}
+
+export function goalElapsedMs(
+	goal: Pick<SessionGoal, "elapsedMs" | "runningSince">,
+	now = Date.now(),
+): number {
+	return goal.elapsedMs + Math.max(0, now - (goal.runningSince ?? now));
+}
+
+export type SessionGoalInput =
+	| { sessionId: string; action: "start"; text: string; source?: "composer" }
+	| { sessionId: string; action: "update"; goalId: string; text: string }
+	| { sessionId: string; action: "pause" | "resume" | "clear"; goalId: string };
+
 export interface SessionBaseline {
 	channelWakePause?: ChannelWakePause | null;
+	goal?: SessionGoal | null;
 	/** 只对本次注册实例有效，与跨GC图片revision分离。 */
 	hydrationToken: string;
 	meta: SessionMeta;
@@ -598,7 +698,8 @@ export interface SessionBaseline {
 export interface LoadedSessionSummary {
 	subagents?: SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
-	compactionPause?: import("@earendil-works/pi-coding-agent").CompactionPause | null;
+	goal?: SessionGoal | null;
+	compactionPause?: LegacyCompactionPause | null;
 	sequence: number;
 	pendingMessages: PendingMessage[];
 	permissionMode: PermissionMode;

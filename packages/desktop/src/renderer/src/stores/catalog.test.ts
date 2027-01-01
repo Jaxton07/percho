@@ -1,90 +1,55 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CatalogSnapshot } from "@percho/shared";
+import { beforeEach, expect, it, vi } from "vitest";
 
-/** window.pi 的 mock：catalog store 经 getPi() 访问，测试环境无 preload 注入 */
-const piMock = vi.hoisted(() => ({
-	searchCatalog: vi.fn(),
-	listConfiguredPackages: vi.fn(),
+const desktop = vi.hoisted(() => ({
+	getPackageCatalog: vi.fn(),
+	refreshPackageCatalog: vi.fn(),
 }));
-vi.mock("../api", () => ({
-	getPi: () =>
-		Object.assign(piMock, {
-			forEnvironment: (environment: { kind: string }) => {
-				if (environment.kind !== "local") throw new Error("Unexpected remote fixture");
-				return piMock;
-			},
-		}),
-}));
+vi.mock("../api", () => ({ getPi: () => desktop }));
 
-import { useCatalogStore } from "./catalog";
+import { usePackageCatalogStore as store } from "./package-catalog";
 
-function resetStore() {
-	useCatalogStore.setState({
-		extensionsTab: "browse",
-		catalogQuery: "",
-		catalogType: "",
-		catalogPackages: [],
-		catalogTotal: 0,
-		catalogPage: 0,
-		catalogLoading: false,
-		catalogLoadingMore: false,
-		catalogError: null,
-		catalogSeq: 0,
-		installingNames: {},
-		installErrors: {},
-		removingSources: {},
-		removeErrors: {},
-		inventory: null,
-	});
-}
+const cached: CatalogSnapshot = { generatedAt: "2026-06-01T00:00:00Z", packages: [] };
+const newer: CatalogSnapshot = { generatedAt: "2026-06-02T00:00:00Z", packages: [] };
 
 beforeEach(() => {
-	vi.clearAllMocks();
-	resetStore();
+	vi.resetAllMocks();
+	store.setState({ snapshot: null, status: "idle" });
 });
 
-afterEach(() => {
-	vi.useRealTimers();
-});
-
-describe("catalog store：防抖搜索", () => {
-	it("setCatalogQuery 后 300ms 才触发一次搜索（防抖合并连续输入）", async () => {
-		vi.useFakeTimers();
-		piMock.searchCatalog.mockResolvedValue({ packages: [], total: 0, page: 1 });
-
-		const { setCatalogQuery } = useCatalogStore.getState();
-		setCatalogQuery("c");
-		setCatalogQuery("ca");
-		setCatalogQuery("cat");
-
-		// 防抖窗口内未触发
-		await vi.advanceTimersByTimeAsync(299);
-		expect(piMock.searchCatalog).not.toHaveBeenCalled();
-
-		await vi.advanceTimersByTimeAsync(1);
-		expect(piMock.searchCatalog).toHaveBeenCalledTimes(1);
-		expect(piMock.searchCatalog).toHaveBeenCalledWith({ query: "cat", type: "", page: 1 });
+it("publishes the cached snapshot before refresh completes and coalesces overlapping entries", async () => {
+	let finish!: (snapshot: CatalogSnapshot) => void;
+	desktop.getPackageCatalog.mockResolvedValue(cached);
+	const refresh = new Promise<CatalogSnapshot>((resolve) => {
+		finish = resolve;
 	});
+	desktop.refreshPackageCatalog.mockReturnValue(refresh);
+	const first = store.getState().load();
+	expect(store.getState().load()).toBe(first);
+	await vi.waitFor(() => expect(store.getState().snapshot).toBe(cached));
+	expect(store.getState().status).toBe("refreshing");
+	expect(store.getState().load()).toBe(first);
+	expect(desktop.getPackageCatalog).toHaveBeenCalledOnce();
+	expect(desktop.refreshPackageCatalog).toHaveBeenCalledOnce();
+	finish(newer);
+	await first;
+	expect(store.getState()).toMatchObject({ snapshot: newer, status: "ready" });
 });
 
-describe("catalog store：竞态序号", () => {
-	it("陈旧响应丢弃：先发后至的搜索结果不写入", async () => {
-		let resolveFirst: (v: { packages: { name: string }[]; total: number; page: number }) => void = () => {};
-		const first = new Promise<{ packages: { name: string }[]; total: number; page: number }>((r) => {
-			resolveFirst = r;
-		});
-		piMock.searchCatalog
-			.mockImplementationOnce(() => first) // 第 1 次搜索：挂起
-			.mockResolvedValue({ packages: [{ name: "new" }], total: 1, page: 1 }); // 第 2 次：先完成
+it("retains the saved snapshot after a failed refresh, then retries on the next entry", async () => {
+	desktop.getPackageCatalog.mockResolvedValueOnce(cached).mockResolvedValueOnce(null);
+	desktop.refreshPackageCatalog.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(null);
+	await store.getState().load();
+	expect(store.getState()).toMatchObject({ snapshot: cached, status: "failed" });
+	await store.getState().load();
+	expect(store.getState()).toMatchObject({ snapshot: cached, status: "ready" });
+	expect(desktop.getPackageCatalog).toHaveBeenCalledTimes(2);
+	expect(desktop.refreshPackageCatalog).toHaveBeenCalledTimes(2);
+});
 
-		const p1 = useCatalogStore.getState().searchCatalog(false);
-		await useCatalogStore.getState().searchCatalog(false);
-		// 第 2 次搜索已写入
-		expect(useCatalogStore.getState().catalogPackages).toEqual([{ name: "new" }]);
-
-		// 第 1 次搜索此刻才返回（陈旧）：必须被丢弃
-		resolveFirst({ packages: [{ name: "stale" }], total: 9, page: 1 });
-		await p1;
-		expect(useCatalogStore.getState().catalogPackages).toEqual([{ name: "new" }]);
-		expect(useCatalogStore.getState().catalogTotal).toBe(1);
-	});
+it("can populate the catalog by refreshing when reading the saved copy fails", async () => {
+	desktop.getPackageCatalog.mockRejectedValue(new Error("cache inaccessible"));
+	desktop.refreshPackageCatalog.mockResolvedValue(newer);
+	await store.getState().load();
+	expect(store.getState()).toMatchObject({ snapshot: newer, status: "ready" });
 });

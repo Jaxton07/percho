@@ -12,7 +12,6 @@ export type RunningSessionSource = Pick<
 	| "messages"
 	| "isStreaming"
 	| "isCompacting"
-	| "compactionPause"
 	| "pendingMessageCount"
 	| "resourceLoader"
 	| "thinkingLevel"
@@ -100,9 +99,6 @@ export class ReadOnlySessionView {
 	}
 	get isCompacting(): boolean {
 		return this.live()?.isCompacting ?? false;
-	}
-	get compactionPause() {
-		return this.live()?.compactionPause;
 	}
 	get pendingMessageCount(): number {
 		return this.live()?.pendingMessageCount ?? 0;

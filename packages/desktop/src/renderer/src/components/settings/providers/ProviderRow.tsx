@@ -1,20 +1,21 @@
-import { isModelVisible, type ModelPrefs, type ProviderInfo, providerModelVisibility } from "@percho/shared";
+import { type ModelPrefs, type ProviderInfo, providerModelVisibility } from "@percho/shared";
 import { useState } from "react";
 import { useEnvironment } from "../../../environment-context";
 import { useT } from "../../../i18n";
 import { useProviderLoginStore } from "../../../stores/provider-login";
 import { useSettingsStore } from "../../../stores/settings";
-import { EditIcon, ExpandArrowIcon, LoginIcon, TestIcon, TrashIcon } from "../../icons";
+import { EditIcon, LoginIcon, TestIcon, TrashIcon } from "../../icons";
 import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";
-import { BuiltinProviderEditForm } from "./BuiltinProviderEditForm";
-import { CustomProviderEditForm } from "./CustomProviderForm";
+import { BuiltinProviderEditDialog } from "./BuiltinProviderEditForm";
+import { CustomProviderEditDialog } from "./CustomProviderForm";
 
 const EMPTY_MODEL_PREFS: ModelPrefs = { hiddenModels: {}, subagentModels: {} };
 
 /** 图标操作按钮：图标无文字，Tooltip + aria-label 必需（ProvidersPanel 刷新按钮复用） */
 export function IconAction({
 	label,
+	tooltip,
 	align,
 	danger,
 	disabled,
@@ -22,6 +23,8 @@ export function IconAction({
 	children,
 }: {
 	label: string;
+	/** 悬停提示文案；省略时沿用 aria-label（传长文案时自动换行） */
+	tooltip?: string;
 	/** 透传给 Tooltip：靠滚动容器右缘的按钮用 "end"，居中气泡会向右溢出被裁 */
 	align?: "center" | "end";
 	danger?: boolean;
@@ -30,7 +33,7 @@ export function IconAction({
 	children: React.ReactNode;
 }) {
 	return (
-		<Tooltip label={label} align={align}>
+		<Tooltip label={tooltip ?? label} align={align} multiline={tooltip !== undefined}>
 			<button
 				type="button"
 				aria-label={label}
@@ -40,7 +43,10 @@ export function IconAction({
 						? "text-ink-dim hover:bg-red-50 hover:text-red-600"
 						: "text-ink-dim hover:bg-hover hover:text-ink"
 				}`}
-				onClick={onClick}
+				onClick={(event) => {
+					event.stopPropagation();
+					onClick();
+				}}
 			>
 				{children}
 			</button>
@@ -59,7 +65,6 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 	const loginActive = useProviderLoginStore((s) => s.login !== null);
 	const testResult = useSettingsStore((s) => s.testResults[provider.id]);
 	const modelPrefs = useSettingsStore((s) => s.modelPrefs) ?? EMPTY_MODEL_PREFS;
-	const setModelHidden = useSettingsStore((s) => s.setModelHidden);
 	const setProviderModelsHidden = useSettingsStore((s) => s.setProviderModelsHidden);
 	/** 有效可见性三态；中间态点击全藏，零目录也可设定源默认策略。 */
 	const visibility = providerModelVisibility(
@@ -75,10 +80,16 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 	const fullEdit =
 		provider.custom && (!provider.overridesBuiltin || (provider.customModels?.length ?? 0) > 0);
 	const [editing, setEditing] = useState(false);
-	const [modelsOpen, setModelsOpen] = useState(false);
 
 	return (
-		<li className={`rounded-xl border-[0.5px] border-border bg-surface p-3 ${editing ? "col-span-2" : ""}`}>
+		<li className="relative rounded-xl border-[0.5px] border-border bg-surface p-3 transition-colors hover:border-border-strong">
+			<button
+				type="button"
+				aria-haspopup="dialog"
+				aria-label={t("settings.providers.editProvider", { name: provider.name })}
+				className="absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink-faint"
+				onClick={() => setEditing(true)}
+			/>
 			<div className="flex items-start justify-between gap-2">
 				<div className="min-w-0 flex-1">
 					<div className="flex items-center gap-1.5">
@@ -103,21 +114,14 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 								? t("settings.providers.configured")
 								: t("settings.providers.unconfigured")}
 						</span>
-						{provider.configured ? (
-							<button
-								type="button"
-								className="flex shrink-0 items-center gap-1 rounded hover:text-ink"
-								onClick={() => setModelsOpen((open) => !open)}
-								aria-expanded={modelsOpen}
-							>
-								{t("settings.providers.modelCount", { count: provider.models.length })}
-								<ExpandArrowIcon className={`transition-transform ${modelsOpen ? "rotate-90" : ""}`} />
-							</button>
-						) : (
-							<span className="shrink-0">
-								{t("settings.providers.modelCount", { count: provider.models.length })}
+						<span className="shrink-0">
+							{t("settings.providers.modelCount", { count: provider.models.length })}
+						</span>
+						{provider.overridesBuiltin && provider.baseUrl ? (
+							<span className="min-w-0 max-w-full truncate" title={provider.baseUrl}>
+								→ {provider.baseUrl}
 							</span>
-						)}
+						) : null}
 						{provider.configured && provider.authLabel ? (
 							<span className="min-w-0 truncate" title={provider.authLabel}>
 								{provider.authLabel}
@@ -125,32 +129,29 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 						) : null}
 					</div>
 				</div>
-				<Tooltip
-					label={
-						allHidden
-							? t("settings.providers.showAllModels", { name: provider.name })
-							: t("settings.providers.hideAllModels", { name: provider.name })
-					}
-					align="end"
-				>
-					<Switch
-						checked={allVisible}
-						indeterminate={mixed}
-						onCheckedChange={() => void setProviderModelsHidden(provider.id, !allHidden)}
-						aria-label={
+				<span className="relative flex shrink-0">
+					<Tooltip
+						label={
 							allHidden
 								? t("settings.providers.showAllModels", { name: provider.name })
 								: t("settings.providers.hideAllModels", { name: provider.name })
 						}
-					/>
-				</Tooltip>
+						align="end"
+					>
+						<Switch
+							checked={allVisible}
+							indeterminate={mixed}
+							onCheckedChange={() => void setProviderModelsHidden(provider.id, !allHidden)}
+							aria-label={
+								allHidden
+									? t("settings.providers.showAllModels", { name: provider.name })
+									: t("settings.providers.hideAllModels", { name: provider.name })
+							}
+						/>
+					</Tooltip>
+				</span>
 			</div>
-			{provider.overridesBuiltin && provider.baseUrl && (
-				<p className="mt-1 truncate text-ui-10 text-ink-dim" title={provider.baseUrl}>
-					→ {provider.baseUrl}
-				</p>
-			)}
-			<div className="mt-2 flex items-center gap-0.5">
+			<div className="relative mt-2 flex items-center gap-0.5">
 				{provider.configured && (
 					<IconAction
 						label={t("settings.providers.test")}
@@ -180,7 +181,7 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 				)}
 				<IconAction
 					label={fullEdit ? t("settings.providers.editCustom") : t("settings.providers.builtinEdit")}
-					onClick={() => setEditing((v) => !v)}
+					onClick={() => setEditing(true)}
 				>
 					<EditIcon />
 				</IconAction>
@@ -212,41 +213,12 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 						: t("settings.providers.testFailed", { error: testResult.error ?? "" })}
 				</p>
 			)}
-			{provider.configured && modelsOpen && provider.models.length > 0 && (
-				<div className="mt-2 rounded-lg bg-hover/60 px-2.5 py-2">
-					<p className="mb-1 text-ui-10 font-medium text-ink-faint">
-						{t("settings.providers.modelVisibility")}
-					</p>
-					<ul className="space-y-0.5">
-						{provider.models.map((model) => {
-							const visible = isModelVisible(modelPrefs, provider.id, model.id);
-							return (
-								<li key={model.id}>
-									<div className="flex items-center gap-2 rounded px-1 py-1 text-ui-11 text-ink-dim hover:bg-surface">
-										<span className="min-w-0 flex-1 truncate">{model.name}</span>
-										<Switch
-											checked={visible}
-											aria-label={model.name}
-											onCheckedChange={(nextVisible) =>
-												void setModelHidden(provider.id, model.id, !nextVisible)
-											}
-										/>
-									</div>
-								</li>
-							);
-						})}
-					</ul>
-				</div>
-			)}
-			{editing && (
-				<div className="mt-2">
-					{fullEdit ? (
-						<CustomProviderEditForm provider={provider} onDone={() => setEditing(false)} />
-					) : (
-						<BuiltinProviderEditForm provider={provider} onDone={() => setEditing(false)} />
-					)}
-				</div>
-			)}
+			{editing &&
+				(fullEdit ? (
+					<CustomProviderEditDialog provider={provider} onDone={() => setEditing(false)} />
+				) : (
+					<BuiltinProviderEditDialog provider={provider} onDone={() => setEditing(false)} />
+				))}
 		</li>
 	);
 }

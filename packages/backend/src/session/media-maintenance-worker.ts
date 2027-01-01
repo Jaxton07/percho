@@ -220,7 +220,7 @@ async function scan(
 			// The isolated worker only loads Node; its caller supplies the shared schema identifiers.
 			if (
 				row?.type === "custom" &&
-				row.customType === workerData.uiResultCustomType &&
+				(row.customType === workerData.uiResultCustomType || row.customType === workerData.markdownImages) &&
 				row.data?.version !== workerData.uiResultVersion
 			) {
 				result.supported = false;
@@ -229,7 +229,7 @@ async function scan(
 			}
 			const details =
 				row?.type === "custom" &&
-				row.customType === workerData.uiResultCustomType &&
+				(row.customType === workerData.uiResultCustomType || row.customType === workerData.markdownImages) &&
 				row.data?.payload?.kind === "image"
 					? row.data.payload
 					: row?.type === "message" &&

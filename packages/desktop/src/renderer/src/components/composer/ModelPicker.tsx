@@ -1,13 +1,17 @@
-import type { AvailableModel } from "@percho/shared";
+import { type AvailableModel, type EnvironmentRef, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
 import { useActiveModelInfo, useThinkingLevelState } from "../../hooks/use-session-state";
 import { useT } from "../../i18n";
+import { inModelDisplayOrder, providerDisplayOrder } from "../../lib/model-display-order";
 import { thinkingLevelKey } from "../../lib/thinking";
 import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions";
+import { getSettingsStore } from "../../stores/settings";
 import { CheckIcon, ChevronDownIcon, CloseIcon, SearchIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { filterModelGroups, type ModelGroup } from "./model-filter";
 import { ThinkingSlider } from "./ThinkingSlider";
+import { usePicker } from "./use-menu";
 
 /**
  * 列表限高护栏：弹层高 363px（搜索 33 + 列表 248 + 思考段 64 + 内距），
@@ -23,21 +27,24 @@ function modelKey(m: AvailableModel): string {
 }
 
 /** 输入框模型快速切换：chip 按钮 + 向上弹出分组列表（带搜索过滤 + ↑↓/Enter 键盘导航） */
-export function ModelPicker() {
+export function ModelPicker({ environment = LOCAL_ENVIRONMENT }: { environment?: EnvironmentRef }) {
 	const t = useT();
-	const models = useSessionsStore(selectEnvironmentModels);
+	const models = useSessionsStore((state) => selectEnvironmentModels(state, environment));
+	const displayOrder = useStore(
+		getSettingsStore(environment),
+		(state) => state.modelPrefs?.modelDisplayOrder,
+	);
 	const current = useActiveModelInfo() ?? null;
 	const setCurrentModel = useSessionsStore((s) => s.setCurrentModel);
 	// chip 上的档位后缀 + 底部横条共用同一份状态（clamp 只作用于显示，不回写）
 	const { supported, display } = useThinkingLevelState();
-	const [open, setOpen] = useState(false);
+	const { ref, open, setOpen } = usePicker();
 	/** 搜索词（每次打开重置为空） */
 	const [query, setQuery] = useState("");
 	const [tooltipKey, setTooltipKey] = useState<string | null>(null);
 	const tooltipId = useId();
 	/** 键盘高亮项（null = 落在当前选中模型 / 首项） */
 	const [activeKey, setActiveKey] = useState<string | null>(null);
-	const ref = useRef<HTMLDivElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 
@@ -49,22 +56,6 @@ export function ModelPicker() {
 		setTooltipKey(null);
 	}, [open]);
 
-	useEffect(() => {
-		if (!open) return;
-		const onPointerDown = (e: PointerEvent) => {
-			if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-		};
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setOpen(false);
-		};
-		window.addEventListener("pointerdown", onPointerDown);
-		window.addEventListener("keydown", onKeyDown);
-		return () => {
-			window.removeEventListener("pointerdown", onPointerDown);
-			window.removeEventListener("keydown", onKeyDown);
-		};
-	}, [open]);
-
 	const groups = useMemo<ModelGroup[]>(() => {
 		const map = new Map<string, ModelGroup>();
 		for (const m of models) {
@@ -72,11 +63,18 @@ export function ModelPicker() {
 			if (group) {
 				group.items.push(m);
 			} else {
-				map.set(m.provider, { name: m.providerName || m.provider, items: [m] });
+				map.set(m.provider, { provider: m.provider, name: m.providerName || m.provider, items: [m] });
 			}
 		}
-		return Array.from(map.values());
-	}, [models]);
+		return Array.from(map.values(), (group) => ({
+			...group,
+			items: inModelDisplayOrder(
+				group.items,
+				providerDisplayOrder(displayOrder, group.provider),
+				(m) => m.id,
+			),
+		}));
+	}, [models, displayOrder]);
 
 	const filtered = useMemo(() => filterModelGroups(groups, query), [groups, query]);
 	/** 过滤后的拍平列表：键盘导航在它上面走（跳过被过滤掉的分组） */
@@ -205,7 +203,7 @@ export function ModelPicker() {
 						style={{ maxHeight: LIST_MAX_HEIGHT }}
 					>
 						{filtered.map((group) => (
-							<div key={group.name}>
+							<div key={group.provider}>
 								<div className="px-2 pt-2 pb-1 text-ui-10 font-medium tracking-wide text-ink-faint uppercase">
 									{group.name}
 								</div>

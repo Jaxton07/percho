@@ -1,0 +1,100 @@
+{
+	"protocol": 1,
+	"tag": "v0.1.0",
+	"assets": {
+		"matcha-calibrated8": {
+			"name": "matcha-calibrated8",
+			"bytes": 30143847,
+			"digest": "95dcb72f473f5ebdae73dcbda7a0b5b4e941a34247d049aa3418c4961e1a291e",
+			"files": {
+				"Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+				"NOTICE.md": "a57a37f7bf9c78db1655d84ed0e91c563007c4010bf48d4bdfd792372fad92f0",
+				"date-zh.fst": "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718",
+				"lexicon.txt": "4a4909b281f58df1c5595231fd7cf89535623ddcd45b7909a2058561abc9c3c4",
+				"model-steps-3.onnx": "6e47609e2dc880411fbf9d1ba49648c4cbdab41ffd91fd056fc7b92bd56be8bb",
+				"number-zh.fst": "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd",
+				"phone-zh.fst": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
+				"tokens.txt": "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4",
+				"vocos-16khz-univ.onnx": "20259c2f759c29ed90aea7fed6509c8ab15ceebff948a8f4a921e9a644fc593e"
+			}
+		},
+		"runtime-darwin-arm64": {
+			"name": "runtime-darwin-arm64",
+			"bytes": 8361440,
+			"digest": "bb1a58af59bde19a5d44df13368ce0f5f6fbfca402704107aabe07bf14de7e38",
+			"files": {
+				"Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+				"LICENSE": "27e29ff5583c46bfba33748632fb4024427f7fa3783aeb728fc628caa002d2bd",
+				"NOTICE.md": "a57a37f7bf9c78db1655d84ed0e91c563007c4010bf48d4bdfd792372fad92f0",
+				"onnxruntime-notices.txt": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270",
+				"onnxruntime.txt": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+				"percho-audio": "eab76237502bd630bbbe8f61300a39d65f69eabb08fbe302baaa293d7267ee12"
+			}
+		},
+		"runtime-darwin-x64": {
+			"name": "runtime-darwin-x64",
+			"bytes": 9469221,
+			"digest": "f46a7371002cd7a75978356671ac07c28b63d30aede95cdcb50f9eb1b307aa89",
+			"files": {
+				"Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+				"LICENSE": "27e29ff5583c46bfba33748632fb4024427f7fa3783aeb728fc628caa002d2bd",
+				"NOTICE.md": "a57a37f7bf9c78db1655d84ed0e91c563007c4010bf48d4bdfd792372fad92f0",
+				"onnxruntime-notices.txt": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270",
+				"onnxruntime.txt": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+				"percho-audio": "3a98d0a19366f116623205af5ad40c35bc578c84cdbd964dfcbf469cb635358b"
+			}
+		},
+		"runtime-linux-arm64": {
+			"name": "runtime-linux-arm64",
+			"bytes": 11899339,
+			"digest": "c500f918ebc3075f8f64aa3525a6719f0ac03dbf1d9130e61d91a31335a6a8cf",
+			"files": {
+				"Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+				"LICENSE": "27e29ff5583c46bfba33748632fb4024427f7fa3783aeb728fc628caa002d2bd",
+				"NOTICE.md": "a57a37f7bf9c78db1655d84ed0e91c563007c4010bf48d4bdfd792372fad92f0",
+				"onnxruntime-notices.txt": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270",
+				"onnxruntime.txt": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+				"percho-audio": "8bcbb1e38c12c23137c88344340a8e61e3d4e52bda70b246d1592d75ae2c488f"
+			}
+		},
+		"runtime-linux-x64": {
+			"name": "runtime-linux-x64",
+			"bytes": 13493508,
+			"digest": "f3e0ef7b5708afaca5f8c8654faf1132f0def942583410ec370e1b2a55b458be",
+			"files": {
+				"Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+				"LICENSE": "27e29ff5583c46bfba33748632fb4024427f7fa3783aeb728fc628caa002d2bd",
+				"NOTICE.md": "a57a37f7bf9c78db1655d84ed0e91c563007c4010bf48d4bdfd792372fad92f0",
+				"onnxruntime-notices.txt": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270",
+				"onnxruntime.txt": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+				"percho-audio": "81e25ca68358f011217176567e544c529c5e55d4ecc31847eb4797f7aa1182ba"
+			}
+		},
+		"runtime-win32-x64": {
+			"name": "runtime-win32-x64",
+			"bytes": 8105144,
+			"digest": "f33f3e2ff1376a90ccde051c0b81cb2c947f9ebe0776480444671e56fcc52b8a",
+			"files": {
+				"Apache-2.0.txt": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5",
+				"LICENSE": "84292807acccd469032a40f17d18792c50d2171c550aa8924fed39bb73ba3ef4",
+				"NOTICE.md": "ff063143f0c5b480bed17de3df87d9502376959e734aa54dab5402fcac2851d0",
+				"onnxruntime-notices.txt": "bf8073fd6a112ac2a656bb60799652127e881689e51d37ad20df446cd5188b2d",
+				"onnxruntime.txt": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+				"percho-audio.exe": "329b67808695dd4d111208500604153f96d13b7c37dceffa10aa50d450430710"
+			}
+		},
+		"x-asr-480": {
+			"name": "x-asr-480",
+			"bytes": 129101885,
+			"digest": "3f1e5c1f956259415dcb091de6b2b7a8f1454d00d89665087120f8ad11e737cf",
+			"files": {
+				"Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+				"NOTICE.md": "a57a37f7bf9c78db1655d84ed0e91c563007c4010bf48d4bdfd792372fad92f0",
+				"decoder.onnx": "a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257",
+				"encoder.int8.onnx": "908596dcc137a73b95be908ca55e88caa1b3dbbe8027c171615f4b0609c5eb1e",
+				"joiner.int8.onnx": "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3",
+				"tokens.txt": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c"
+			}
+		}
+	}
+}

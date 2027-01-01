@@ -107,3 +107,18 @@ describe("轮末平均输出速度", () => {
 		expect(container.querySelector('[role="tooltip"]')).toBeNull();
 	});
 });
+
+it("折叠时只挂载文件统计，展开后可查看文件行", async () => {
+	const container = render({ changes });
+	expect(container.querySelector(".turn-diff-title")).not.toBeNull();
+	expect(container.querySelector(".turn-diff-file")).toBeNull();
+	const details = container.querySelector("details");
+	if (!details) throw new Error("Missing details");
+	flushSync(() => {
+		details.open = true;
+		details.dispatchEvent(new Event("toggle"));
+	});
+	await vi.waitFor(() =>
+		expect(container.querySelector(".turn-diff-path")?.textContent).toContain("src/example.ts"),
+	);
+});

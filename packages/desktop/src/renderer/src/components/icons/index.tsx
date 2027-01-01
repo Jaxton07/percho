@@ -11,6 +11,134 @@ const strokeProps = {
 	strokeWidth: 2,
 } as const;
 
+export function MicrophoneIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeWidth={1.7}
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<rect x="8.1" y="2.2" width="7.8" height="12.1" rx="3.9" />
+			<path d="M4.6 13.8a8.1 8.1 0 0 0 14.8 0M12 18.6v3.2" />
+		</svg>
+	);
+}
+
+export function ReadAloudIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeWidth={1.55}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 10.1c0-1.9.8-2.8 2.6-2.8h1c.8 0 1.4-.3 2.1-.8l3.2-2.4c1.1-.8 2.1-.3 2.1 1.1v13.6c0 1.4-1 1.9-2.1 1.1l-3.2-2.4c-.7-.5-1.3-.8-2.1-.8h-1c-1.8 0-2.6-.9-2.6-2.8Z" />
+			<path d="M17.5 9.6a5.3 5.3 0 0 1 0 4.8M20 7.4a9.1 9.1 0 0 1 0 9.2" />
+		</svg>
+	);
+}
+
+export function AudioWaveIcon({ size = 15, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 10v4m4.5-8v12M12 3v18m4.5-13v8M21 10v4" />
+		</svg>
+	);
+}
+
+export function PlayCircleIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="9.5" />
+			<path d="M10 8.5v7l5.5-3.5Z" fill="currentColor" strokeLinejoin="round" strokeWidth="1.4" />
+		</svg>
+	);
+}
+
+export function TargetIcon({ size = 18, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.8"
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M20.8 9.3a9.3 9.3 0 1 1-6.1-6.1" />
+			<path d="M16.9 11.1A5 5 0 1 1 12.9 7" />
+			<path d="M12 12l6-6m-1 1V4.6l3-3V4h2.4l-3 3H17Z" />
+			<circle cx="12" cy="12" r=".8" />
+		</svg>
+	);
+}
+
+export function CompactIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M4 4l6 6m0-5v5H5m15 10-6-6m0 5v-5h5" />
+		</svg>
+	);
+}
+
+export function SkillIcon({ size = 16, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="m12 2 8.5 5v10L12 22l-8.5-5V7L12 2Z" />
+			<path d="m3.5 7 8.5 5 8.5-5M12 12v10m-8.5-10 8.5 5 8.5-5" />
+		</svg>
+	);
+}
+
 export function FilterIcon({ size = 14, className }: IconProps) {
 	return (
 		<svg
@@ -518,23 +646,6 @@ export function CoffeeIcon({ size = 14, className }: IconProps) {
 	);
 }
 
-/** codex 风格「新会话」编辑图标 */
-export function ComposeIcon({ size = 14, className }: IconProps) {
-	return (
-		<svg
-			className={className}
-			width={size}
-			height={size}
-			viewBox="0 0 24 24"
-			{...strokeProps}
-			aria-hidden="true"
-		>
-			<path d="M12 20h9" />
-			<path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
-		</svg>
-	);
-}
-
 /** Diff 侧栏开关（右栏面板图形；字形占满 viewBox，与新会话铅笔视觉同尺寸） */
 export function DiffIcon({ size = 15, className }: IconProps) {
 	return (
@@ -707,6 +818,41 @@ export function UndoIcon({ size = 14, className }: IconProps) {
 		>
 			<path d="M9 14 4 9l5-5" />
 			<path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+		</svg>
+	);
+}
+
+export function ArrowRightIcon({ size = 12, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M5 12h14M13 6l6 6-6 6" />
+		</svg>
+	);
+}
+
+export function SparklesIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="m12 3-1.5 4.5L6 9l4.5 1.5L12 15l1.5-4.5L18 9l-4.5-1.5L12 3Z" />
+			<path d="m5 15-.8 2.2L2 18l2.2.8L5 21l.8-2.2L8 18l-2.2-.8L5 15Zm14-2-.8 2.2L16 16l2.2.8L19 19l.8-2.2L22 16l-2.2-.8L19 13Z" />
 		</svg>
 	);
 }
@@ -1058,6 +1204,23 @@ export function LoginIcon({ size = 13, className }: IconProps) {
 	);
 }
 
+export function HistoryIcon({ size = 14, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M3 4v5h5M3.5 9a9 9 0 1 1 .5 7M12 7.5V12l3 2" />
+		</svg>
+	);
+}
+
 /** 时钟（轮末计时 glyph，lucide clock 风格） */
 export function ClockIcon({ size = 12, className }: IconProps) {
 	return (
@@ -1131,6 +1294,43 @@ export function ChannelIcon({ size = 13, className }: IconProps) {
 			aria-hidden="true"
 		>
 			<path d="M7 3 5 17M15 3l-2 14M3 7h14M2 13h14" />
+		</svg>
+	);
+}
+
+export function VolumeIcon({ muted, size = 17 }: IconProps & { muted: boolean }) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			<path d="M3 9h4l5-4v14l-5-4H3z" />
+			{muted ? <path d="m16 10 5 5m0-5-5 5" /> : <path d="M16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />}
+		</svg>
+	);
+}
+
+export function FullscreenIcon({ active, size = 17 }: IconProps & { active: boolean }) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			{...strokeProps}
+			strokeLinejoin="round"
+			strokeLinecap="round"
+			aria-hidden="true"
+		>
+			{active ? (
+				<path d="M3 8h5V3m8 0v5h5M3 16h5v5m8 0v-5h5" />
+			) : (
+				<path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5" />
+			)}
 		</svg>
 	);
 }

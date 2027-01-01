@@ -19,7 +19,7 @@ export interface PermissionRules {
 }
 
 export interface PermissionOutside {
-	/** read/ls/show_image 越界动作（默认 allow，与 bash cat 现状对齐；拦读不换安全只损效率） */
+	/** read/ls 越界动作（默认 allow，与 bash cat 现状对齐；拦读不换安全只损效率） */
 	read: PermissionAction;
 	/** edit/write 越界动作（默认 ask） */
 	write: PermissionAction;
@@ -136,11 +136,7 @@ export function matchTextFor(toolName: string, input: Record<string, unknown>): 
 			case "write":
 			case "ls":
 				return input.path;
-			case "show_image": {
-				// 多路径参数取首个做边界抽查（数组整体逃逸是已知边角）
-				const paths = input.paths;
-				return Array.isArray(paths) ? paths[0] : input.path;
-			}
+
 			case "grep":
 			case "find":
 				return input.pattern;
@@ -167,7 +163,7 @@ function pathToolPattern(toolName: string, path: string, home: string): string {
 }
 
 /** matchText 是文件路径的工具（路径目录化记忆；与 permission-extension 的边界检查工具集对应） */
-const PATH_PATTERN_TOOLS = new Set(["read", "edit", "write", "ls", "show_image"]);
+const PATH_PATTERN_TOOLS = new Set(["read", "edit", "write", "ls"]);
 
 /**
  * ask 弹窗的模式键（PermissionGate 会话内记忆 + workspaces.json 项目级持久化）。

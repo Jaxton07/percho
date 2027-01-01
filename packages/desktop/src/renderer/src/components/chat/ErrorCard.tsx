@@ -11,6 +11,7 @@ export function ErrorCard({
 	hint,
 	meta,
 	actions,
+	headerAction,
 	copy = true,
 }: {
 	title: ReactNode;
@@ -19,6 +20,7 @@ export function ErrorCard({
 	hint?: ReactNode;
 	meta?: ReactNode;
 	actions?: ReactNode;
+	headerAction?: ReactNode;
 	copy?: boolean;
 }) {
 	const t = useT();
@@ -34,17 +36,24 @@ export function ErrorCard({
 			// 剪贴板不可用时仍可手动选择详情。
 		}
 	};
-	return (
-		<details className="error-note drawer-details">
+	const card = (
+		<details className={`error-note drawer-details${headerAction ? " error-note-with-action" : ""}`}>
 			<summary>
+				{headerAction && (
+					<span className="error-note-chev">
+						<ChevronRightIcon />
+					</span>
+				)}
 				<span className={`error-note-sev ${severityClass}`}>
 					<ErrorCircleIcon />
 				</span>
 				<span className="error-note-title truncate">{title}</span>
 				{meta && <span className="error-note-meta">{meta}</span>}
-				<span className="error-note-chev">
-					<ChevronRightIcon />
-				</span>
+				{!headerAction && (
+					<span className="error-note-chev">
+						<ChevronRightIcon />
+					</span>
+				)}
 			</summary>
 			<div className="error-note-body">
 				{detail && <pre className="error-note-detail">{detail}</pre>}
@@ -61,5 +70,13 @@ export function ErrorCard({
 				</div>
 			</div>
 		</details>
+	);
+	return headerAction ? (
+		<div className="error-note-wrapper">
+			{card}
+			{headerAction}
+		</div>
+	) : (
+		card
 	);
 }

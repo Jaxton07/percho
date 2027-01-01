@@ -1,4 +1,9 @@
-import type { ExtensionFactory, InlineExtension, McpRuntimeSnapshot } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionFactory,
+	InlineExtension,
+	McpExtensionOptions,
+	McpRuntimeSnapshot,
+} from "@earendil-works/pi-coding-agent";
 import {
 	createCodemodeExtension,
 	createMcpExtension,
@@ -12,6 +17,7 @@ type BuiltinDeps = {
 	openUrl?: (url: string) => void;
 	agentDir?: string;
 	mcpObserver?: () => (snapshot: McpRuntimeSnapshot) => void;
+	mcpConnectionHost?: McpExtensionOptions["connectionHost"];
 };
 
 const builtins: { info: BuiltinCapabilityInfo; create?: (deps: BuiltinDeps) => ExtensionFactory }[] = [
@@ -34,7 +40,11 @@ const builtins: { info: BuiltinCapabilityInfo; create?: (deps: BuiltinDeps) => E
 	{
 		info: { id: "mcp", name: "MCP", description: "Connect to MCP servers.", available: true },
 		create: (deps) => (pi) =>
-			createMcpExtension({ openUrl: deps.openUrl, onStatus: deps.mcpObserver?.() })(pi),
+			createMcpExtension({
+				openUrl: deps.openUrl,
+				onStatus: deps.mcpObserver?.(),
+				connectionHost: deps.mcpConnectionHost,
+			})(pi),
 	},
 	{
 		info: {

@@ -1,3 +1,4 @@
+import { parseToolArgs } from "./helpers";
 import { patchStat } from "./parse-patch";
 import type { UIMessage, UIToolCall } from "./types";
 
@@ -43,15 +44,6 @@ export interface TurnChanges {
 }
 
 const FILE_TOOL_NAMES = new Set(["edit", "write"]);
-
-function parseToolArgs(args: string): Record<string, unknown> | null {
-	try {
-		const v: unknown = JSON.parse(args);
-		return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-	} catch {
-		return null;
-	}
-}
 
 /** 单个工具调用 → path + DiffSection + 统计；不符合口径返回 null */
 function parseToolSection(

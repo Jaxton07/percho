@@ -7,14 +7,14 @@ const desktop = vi.hoisted(() => ({
 		show: vi.fn(),
 		restore: vi.fn(),
 		focus: vi.fn(),
-		webContents: { send: vi.fn() },
+		webContents: { send: vi.fn(), isDestroyed: () => false },
 	},
 }));
 vi.mock("electron", () => ({
 	app: { isPackaged: false },
-	BrowserWindow: { getAllWindows: () => [desktop.window] },
 	Notification: { isSupported: () => false },
 }));
+vi.mock("./workbench-window", () => ({ getWorkbenchWindow: () => desktop.window }));
 it("notification clicks restore the existing workbench, but a late click cannot revive an accepted exit", async () => {
 	const { taskNotificationNavigation } = await import("./task-notifications");
 	const { windowLifecycle } = await import("./window-lifecycle");

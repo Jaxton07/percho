@@ -1,5 +1,5 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
@@ -18,7 +18,10 @@ import {
 } from "../src/session/archive";
 import type { SessionCatalog } from "../src/session/catalog";
 
-const base = resolve("../../.local/tmp/session-archive-catalog/final-authority/fixtures");
+const base = resolve(
+	import.meta.dirname,
+	"../../../.local/tmp/session-archive-catalog/final-authority/fixtures",
+);
 const roots: string[] = [];
 afterEach(async () => {
 	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -89,6 +92,27 @@ async function fixture() {
 		},
 	};
 }
+
+it("does not recreate an offline session that disappears after maintenance is prepared", async () => {
+	const f = await fixture();
+	const backup = `${f.file}.moved`;
+	const original = await readFile(f.file, "utf8");
+	const complete = vi.fn();
+	const service = new SessionArchiveService({
+		...f.options,
+		prepareChannelMaintenance: async () => {
+			await rename(f.file, backup);
+		},
+		completeChannelMaintenance: complete,
+	});
+	await service.init();
+	await expect(service.archive(f.input)).rejects.toThrow();
+	expect(complete).not.toHaveBeenCalled();
+	expect(await readdir(dirname(f.file))).toEqual([basename(backup)]);
+	expect(await readFile(backup, "utf8")).toBe(original);
+	const record = JSON.parse(await readFile(join(f.root, "session-archive.json"), "utf8")).records[0];
+	expect(record.phase).toBe("prepared");
+});
 
 it("waits for durable channel maintenance before changing the session and unlocks only after unarchive", async () => {
 	const f = await fixture();

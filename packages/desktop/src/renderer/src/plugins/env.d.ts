@@ -14,6 +14,9 @@ import type { useSettingsStore } from "../stores/settings";
 import type { useTranscriptStore } from "../stores/transcript";
 import type { useUiStore } from "../stores/ui";
 import type { useUiPreferencesStore } from "../stores/ui-preferences";
+import type { subscribeTaskOutcome, useHostData } from "./host-data";
+import type { usePluginFeed } from "./plugin-feed";
+import type { usePluginState } from "./plugin-state";
 
 /** window.PerchoUI 的类型（插件与宿主自身代码共用；与 host-api.ts 的挂载内容一一对应） */
 export interface PerchoUiApi {
@@ -32,12 +35,16 @@ export interface PerchoUiApi {
 	helpers: {
 		summarizeArgs: typeof summarizeArgs;
 		displayToolName: typeof displayName;
+		subscribeTaskOutcome: typeof subscribeTaskOutcome;
 	};
 	hooks: {
 		useT: typeof useT;
 		useContextUsage: typeof useContextUsage;
 		useQuota: typeof useQuota;
 		useLanguage: typeof useLanguage;
+		usePluginState: typeof usePluginState;
+		usePluginFeed: typeof usePluginFeed;
+		useHostData: typeof useHostData;
 	};
 	stores: {
 		useTranscriptStore: typeof useTranscriptStore;

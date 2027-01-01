@@ -43,8 +43,9 @@ interface Deletion {
 	id: string;
 	directory: string;
 	nextAttempt: number;
-	done: Promise<void>;
-	finish: () => void;
+	canRemove: () => Promise<boolean>;
+	done: Promise<boolean>;
+	finish: (removed: boolean) => void;
 }
 
 /** One bounded queue and one writer for every session owned by this backend. */
@@ -89,6 +90,8 @@ export class SessionTraces {
 	async start(id: string, directory: string | undefined, owner?: object): Promise<void> {
 		if (!directory || this.disposed) return;
 		const file = resolve(directory, "traces", `trace-${id}.jsonl`);
+		// Keep any preceding deletion in the serial pump: dropping it here would let
+		// the old in-flight append survive in the new owner's log.
 		const previous = this.current.get(id);
 		if (previous) this.close(previous);
 		let finish!: () => void;
@@ -156,32 +159,34 @@ export class SessionTraces {
 		}
 	}
 
-	async remove(id: string, sessionFile: string): Promise<void> {
-		if (this.disposed) return;
+	/** False means not confirmed removed; the caller still owns durable cleanup responsibility. */
+	async remove(id: string, sessionFile: string, canRemove = async () => true): Promise<boolean> {
+		if (this.disposed) return false;
 		const directory = dirname(resolve(sessionFile));
 		const file = join(directory, "traces", `trace-${id}.jsonl`);
 		let alreadyTimedOut = false;
-		for (const writer of this.writers) {
-			if (writer.id !== id || writer.file !== file) continue;
-			alreadyTimedOut ||= writer.timedOut;
-			this.close(writer);
-			this.discard(writer, "deleted");
-		}
 		let request = this.deletions.get(file);
 		if (!request) {
-			let finish!: () => void;
-			const done = new Promise<void>((resolve) => {
+			for (const writer of this.writers) {
+				if (writer.id !== id || writer.file !== file) continue;
+				alreadyTimedOut ||= writer.timedOut;
+				this.close(writer);
+				this.discard(writer, "deleted");
+			}
+			let finish!: (removed: boolean) => void;
+			const done = new Promise<boolean>((resolve) => {
 				finish = resolve;
 			});
-			request = { id, directory, nextAttempt: 0, done, finish };
+			request = { id, directory, canRemove, nextAttempt: 0, done, finish };
 			this.deletions.set(file, request);
 		}
 		this.files.register(directory);
 		this.initialize();
 		void this.flush();
-		if (!alreadyTimedOut && !(await this.within(request.done))) {
-			for (const writer of this.writers) if (writer.id === id && writer.file === file) writer.timedOut = true;
-		}
+		if (alreadyTimedOut) return false;
+		if (await this.within(request.done)) return request.done;
+		for (const writer of this.writers) if (writer.id === id && writer.file === file) writer.timedOut = true;
+		return false;
 	}
 
 	disposeAll(): Promise<void> {
@@ -362,10 +367,12 @@ export class SessionTraces {
 		for (const [file, request] of this.deletions) {
 			if (request.nextAttempt - this.now() > 5000) request.nextAttempt = 0;
 			if (request.nextAttempt > this.now()) continue;
-			if (await this.files.remove(request.id, request.directory)) {
+			const result = await this.files.remove(request.id, request.directory, request.canRemove);
+			if (result === "retry") request.nextAttempt = this.now() + 5000;
+			else {
 				this.deletions.delete(file);
-				request.finish();
-			} else request.nextAttempt = this.now() + 5000;
+				request.finish(result === "removed");
+			}
 		}
 	}
 

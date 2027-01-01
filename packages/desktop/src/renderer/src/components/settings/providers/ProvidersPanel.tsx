@@ -2,7 +2,7 @@ import type { ProviderInfo } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { useT } from "../../../i18n";
 import { useSettingsStore } from "../../../stores/settings";
-import { RefreshIcon } from "../../icons";
+import { PlusIcon, RefreshIcon, SearchIcon } from "../../icons";
 import { ModelDiagnostic } from "../../ui/ModelDiagnostic";
 import { CustomProviderForm } from "./CustomProviderForm";
 import { LoginDialog } from "./LoginDialog";
@@ -16,6 +16,8 @@ type ModelSettingsTab = "providers" | "subagents";
 export function ProvidersPanel() {
 	const t = useT();
 	const [tab, setTab] = useState<ModelSettingsTab>("providers");
+	const [search, setSearch] = useState("");
+	const [adding, setAdding] = useState(false);
 	const providers = useSettingsStore((s) => s.providers);
 	const loading = useSettingsStore((s) => s.loading);
 	const refreshing = useSettingsStore((s) => s.refreshing);
@@ -53,28 +55,49 @@ export function ProvidersPanel() {
 				<SubagentPanel />
 			) : (
 				<>
-					<div className="mb-2 flex items-center justify-between gap-2">
-						<p className="text-ui-11 text-ink-faint">{t("settings.providers.catalogHint")}</p>
-						<IconAction
-							label={t("settings.providers.refresh")}
-							align="end"
-							disabled={loading || refreshing}
-							onClick={() => void refreshFromNetwork()}
-						>
-							{refreshing ? (
-								<span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
-							) : (
-								<RefreshIcon />
-							)}
-						</IconAction>
+					<div className="mt-1 mb-3 flex items-center gap-2">
+						<div className="relative min-w-0 max-w-[280px] flex-1">
+							<SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-faint" />
+							<input
+								type="text"
+								aria-label={t("settings.providers.search")}
+								placeholder={t("settings.providers.search")}
+								value={search}
+								onChange={(event) => setSearch(event.target.value)}
+								className="w-full rounded-lg border border-border bg-surface py-1.5 pr-2.5 pl-8 text-ui-12 text-ink outline-none focus:border-ink-faint"
+							/>
+						</div>
+						<div className="ml-auto flex shrink-0 items-center gap-1.5">
+							<IconAction
+								label={t("settings.providers.refresh")}
+								tooltip={t("settings.providers.catalogHint")}
+								align="end"
+								disabled={loading || refreshing}
+								onClick={() => void refreshFromNetwork()}
+							>
+								{refreshing ? (
+									<span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+								) : (
+									<RefreshIcon />
+								)}
+							</IconAction>
+							<button
+								type="button"
+								className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-ink px-2.5 text-ui-12 font-medium text-on-ink transition-colors hover:bg-ink-2"
+								onClick={() => setAdding(true)}
+							>
+								<PlusIcon size={12} />
+								{t("settings.providers.custom")}
+							</button>
+						</div>
 					</div>
 					{error && <p className="mb-2 rounded-lg bg-red-50 px-3 py-2 text-ui-12 text-red-600">{error}</p>}
 					{loading && providers.length === 0 ? (
 						<p className="py-8 text-center text-ui-13 text-ink-faint">{t("settings.loading")}</p>
 					) : (
-						<ProviderList providers={providers} />
+						<ProviderList providers={filterProviders(providers, search)} searching={search.trim() !== ""} />
 					)}
-					<CustomProviderForm />
+					{adding && <CustomProviderForm onClose={() => setAdding(false)} />}
 					<LoginDialog />
 				</>
 			)}
@@ -82,10 +105,22 @@ export function ProvidersPanel() {
 	);
 }
 
-function ProviderList({ providers }: { providers: ProviderInfo[] }) {
+function filterProviders(providers: ProviderInfo[], search: string): ProviderInfo[] {
+	const query = search.trim().toLowerCase();
+	if (!query) return providers;
+	return providers.filter(
+		(provider) => provider.name.toLowerCase().includes(query) || provider.id.toLowerCase().includes(query),
+	);
+}
+
+function ProviderList({ providers, searching }: { providers: ProviderInfo[]; searching: boolean }) {
 	const t = useT();
 	if (providers.length === 0) {
-		return <p className="py-4 text-center text-ui-13 text-ink-faint">{t("settings.providers.empty")}</p>;
+		return (
+			<p className="py-4 text-center text-ui-13 text-ink-faint">
+				{t(searching ? "settings.providers.searchEmpty" : "settings.providers.empty")}
+			</p>
+		);
 	}
 	return (
 		<ul className="grid grid-cols-2 items-start gap-2.5">

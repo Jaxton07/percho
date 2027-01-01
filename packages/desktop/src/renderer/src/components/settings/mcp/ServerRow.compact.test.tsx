@@ -8,12 +8,14 @@ vi.mock("../../../stores/mcp", () => ({
 	useMcpStore: () => ({
 		config: undefined,
 		reconnectActions: {},
-		upsert: vi.fn(),
+		toggleActions: {},
+		toggleEnabled: vi.fn(),
 		remove: vi.fn(),
 		reconnect: vi.fn(),
 		login: vi.fn(),
 	}),
 	mcpActionKey: (instance: string, name: string) => `${instance}:${name}`,
+	mcpToggleKey: () => "project:example",
 }));
 vi.mock("../../../i18n", () => ({
 	useT: () => (key: string, args?: { count?: number; name?: string }) =>

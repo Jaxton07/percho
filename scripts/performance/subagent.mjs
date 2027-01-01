@@ -7,6 +7,7 @@ import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { outputDigest } from "../desktop-verification/artifacts.mjs";
 import { createCheckpoint } from "./checkpoint.mjs";
 import { desktopOverrides, withDesktop } from "./desktop.mjs";
+import { validateWorkPath } from "./paths.mjs";
 import { SUBAGENT_PROVIDER, subagentHistory } from "./subagent-fixture.mjs";
 import { subagentModel } from "./subagent-model.mjs";
 import {
@@ -369,6 +370,22 @@ export async function runSubagent({
 								const settledInteractions = await collectInputs(80, 0);
 								assert(settledInteractions.every((sample) => sample.active === 0));
 								const saved = (await readFile(file, "utf8")).trim().split("\n").map(JSON.parse);
+								const liveSnapshots = saved.filter(
+									(entry) =>
+										entry.customType === "percho-ui-result" &&
+										entry.data.payload.kind === "subagent" &&
+										entry.data.payload.runs.some((run) => run.title?.startsWith("Live delegate")),
+								);
+								const checkpointCount = liveSnapshots.length;
+								const checkpointBytes = liveSnapshots.reduce(
+									(n, row) => n + Buffer.byteLength(JSON.stringify(row)) + 1,
+									0,
+								);
+								if (!writeContent)
+									assert(
+										checkpointCount > 0 && checkpointCount < ui.received / 2,
+										"Live progress must be coalesced on disk",
+									);
 								const latest = new Map();
 								for (const entry of saved)
 									if (entry.customType === "percho-ui-result" && entry.data.payload.kind === "subagent")
@@ -387,7 +404,11 @@ export async function runSubagent({
 											cwd,
 											writeContent,
 											[...latest.values()].filter((run) => run.title?.startsWith("Live delegate")),
-											file,
+											// The SDK writes traces in its project session directory, even for a flat fixture.
+											validateWorkPath(
+												repo,
+												await main.eval("__subMeasure.group.boundParent.sessionManager.getSessionDir()"),
+											),
 										)
 									: undefined;
 								if (traceScenario) {
@@ -407,6 +428,8 @@ export async function runSubagent({
 									);
 								}
 								const sample = {
+									checkpointCount,
+									checkpointBytes,
 									inputMeasurements,
 									traceWarm,
 									traceBefore,
@@ -472,12 +495,14 @@ export async function runSubagent({
 		status: "passed",
 		contract: { version: 2, mode: "built-renderer", fixtureHash: hash.digest("hex"), parameters, viewport },
 		metrics: samples.flatMap((s) =>
-			["inputP95Ms", "frameP95Ms", "projectionP95Ms", "batch31Ms"].map((name) => ({
-				name: `${s.snapshots}.${s.rate}.${s.launch}.${name}`,
-				value: s[name],
-				unit: "ms",
-				lowerIsBetter: true,
-			})),
+			["inputP95Ms", "frameP95Ms", "projectionP95Ms", "batch31Ms", "checkpointCount", "checkpointBytes"].map(
+				(name) => ({
+					name: `${s.snapshots}.${s.rate}.${s.launch}.${name}`,
+					value: s[name],
+					unit: name === "checkpointCount" ? "count" : name === "checkpointBytes" ? "bytes" : "ms",
+					lowerIsBetter: true,
+				}),
+			),
 		),
 		rawFiles: [`raw/${artifact}.json`],
 		notes: [

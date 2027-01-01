@@ -10,6 +10,7 @@ describe("filterCommands", () => {
 	const commands: SlashCommandInfo[] = [
 		cmd("compact", "builtin"),
 		cmd("rename", "builtin"),
+		cmd("summary", "template"),
 		cmd("skill:mindmap", "skill"),
 		cmd("skill:research", "skill"),
 		cmd("help", "extension"),
@@ -18,16 +19,15 @@ describe("filterCommands", () => {
 	it("空 query 返回全部且顺序不变", () => {
 		expect(filterCommands(commands, "")).toEqual(commands);
 	});
-	it("空 query 也按菜单分组排序，并保留组内顺序", () => {
-		const mixed = [
-			cmd("help", "extension"),
-			cmd("compact", "builtin"),
-			cmd("skill:mindmap", "skill"),
-			cmd("summary", "template"),
+	it("空查询也按菜单分组排序，键盘选择与可见顺序一致", () => {
+		expect(filterCommands([...commands].reverse(), "")).toEqual([
 			cmd("rename", "builtin"),
-		];
-
-		expect(filterCommands(mixed, "")).toEqual([mixed[1], mixed[4], mixed[3], mixed[2], mixed[0]]);
+			cmd("compact", "builtin"),
+			cmd("summary", "template"),
+			cmd("skill:research", "skill"),
+			cmd("skill:mindmap", "skill"),
+			cmd("help", "extension"),
+		]);
 	});
 	it("非 skill 命令维持前缀匹配，不误伤 skill", () => {
 		expect(filterCommands(commands, "comp")).toEqual([cmd("compact", "builtin")]);

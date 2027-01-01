@@ -1,7 +1,7 @@
 import type { LocalStorageRecord } from "@percho/backend";
+import type { LocalStorageSelection } from "@percho/backend/storage-path";
 import { IpcChannels, type Rect, STORAGE_STARTUP_CHANNELS } from "@percho/shared";
 import { app, ipcMain } from "electron";
-import type { LocalStorageSelection } from "../../../backend/src/storage/path-policy";
 import { localStorageSelection, localStorageSelectionError } from "./dev-agent-dir";
 import { StorageStartupController } from "./storage-startup-controller";
 import { createWindow } from "./window";

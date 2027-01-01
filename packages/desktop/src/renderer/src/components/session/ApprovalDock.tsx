@@ -72,13 +72,15 @@ export function ApprovalDock({ sessionId }: { sessionId: string | null }) {
 	useEffect(() => {
 		if (!shown || leaving || !sessionId) return;
 		const onKeyDown = (e: KeyboardEvent) => {
+			// The chat stays mounted during page transitions. Window events bypass inert.
+			if (!cardRef.current?.isConnected || cardRef.current.closest("[inert]") || e.defaultPrevented) return;
 			if (
 				e.target instanceof Element &&
 				e.target.closest("input, textarea, [contenteditable=true], details, button")
 			)
 				return;
 			if (
-				[...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
+				[...document.querySelectorAll('[role="dialog"][aria-modal="true"], dialog[open]')].some(
 					(dialog) => dialog !== cardRef.current,
 				)
 			)

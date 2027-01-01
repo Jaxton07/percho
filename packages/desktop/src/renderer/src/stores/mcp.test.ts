@@ -404,6 +404,46 @@ describe("MCP 完整运行态", () => {
 		expect(store.getState().config?.global[0]?.enabled).toBe(configured);
 		expect(store.getState().config?.global[0]?.state).toBe(configured ? "not-started" : "disabled");
 	});
+	it("重新进入同一页面后，迟到的保存快照不能覆盖新读取的配置", async () => {
+		const store = getMcpStore({ kind: "ssh", connectionId: "toggle-reentry", environmentId: "e" });
+		const current = config(inventory(1));
+		api.mcpConfigList.mockResolvedValue(current);
+		await store.getState().load("/a", "session-a", { reentered: true });
+		const write = deferred<{ config: McpConfigListResult }>();
+		api.mcpConfigUpsert.mockReturnValueOnce(write.promise);
+		const pending = store.getState().toggleEnabled({
+			scope: "user",
+			cwd: "/a",
+			name: server.name,
+			enabled: false,
+		});
+		await store.getState().load("/a", "session-a", { reentered: true });
+		write.resolve({ config: { ...current, global: [{ ...server, enabled: false }] } });
+		await pending;
+		expect(store.getState().config?.global[0]?.configuredEnabled).toBe(true);
+	});
+	it("同名全局与项目开关互不锁定，迟到的配置快照不能撤销另一项保存", async () => {
+		const store = getMcpStore({ kind: "ssh", connectionId: "toggle-scope", environmentId: "e" });
+		const base = { ...config(inventory(1)), project: [{ ...server, source: "project" as const }] };
+		const bothOff = {
+			...base,
+			global: [{ ...server, enabled: false }],
+			project: [{ ...base.project[0], enabled: false }],
+		};
+		api.mcpConfigList.mockResolvedValueOnce(base).mockResolvedValueOnce(bothOff);
+		await store.getState().load("/a");
+		const globalWrite = deferred<{ config: McpConfigListResult }>();
+		api.mcpConfigUpsert.mockReturnValueOnce(globalWrite.promise).mockResolvedValueOnce({ config: bothOff });
+		const global = { scope: "user" as const, cwd: "/a", name: server.name, enabled: false };
+		const first = store.getState().toggleEnabled(global);
+		await store.getState().toggleEnabled({ ...global, enabled: true });
+		await store.getState().toggleEnabled({ ...global, scope: "project" });
+		expect(api.mcpConfigUpsert.mock.calls).toEqual([[global], [{ ...global, scope: "project" }]]);
+		globalWrite.resolve({ config: { ...bothOff, project: base.project } });
+		await first;
+		expect(store.getState().config?.global[0]?.configuredEnabled).toBe(false);
+		expect(store.getState().config?.project[0]?.configuredEnabled).toBe(false);
+	});
 	it("较早写操作迟到不能覆盖较新配置", async () => {
 		const store = getMcpStore({ kind: "ssh", connectionId: "mutation-order", environmentId: "e" });
 		api.mcpConfigList.mockResolvedValueOnce(config(inventory(1)));

@@ -84,6 +84,18 @@ beforeEach(() => {
 	seed();
 });
 
+it("does not retry a rejected cursor while a delayed reading-position lookup catches up", async () => {
+	api.getSessionHistoryPage.mockRejectedValueOnce(
+		new Error("HISTORY_CURSOR_INVALID: branch or page boundary changed"),
+	);
+	await loadOlderHistory("session");
+	await expect(loadHistoryThrough("session", "not-in-tail")).resolves.toBe(false);
+	expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
+	expect(useTranscriptStore.getState().bySession.session?.historyFetch?.error).toContain(
+		"branch or page boundary changed",
+	);
+});
+
 describe("历史代隔离", () => {
 	it("真实重装后不等待旧目标请求，旧等待链及迟到成功不能污染新页", async () => {
 		const old = deferred<SessionHistoryPage>();
@@ -239,7 +251,17 @@ describe("导航与目标页", () => {
 		await expect(result).resolves.toBe(false);
 		expect(beforePrepend).not.toHaveBeenCalled();
 		expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
-		expect(useTranscriptStore.getState().bySession.session?.historyFetch?.error).toBeUndefined();
+		expect(useTranscriptStore.getState().bySession.session).toMatchObject({
+			messages: [message("tail")],
+			history: { cursor: "cursor:one" },
+		});
+		expect(useTranscriptStore.getState().bySession.session?.historyFetch).toBeUndefined();
+		api.getSessionHistoryPage.mockResolvedValueOnce(page());
+		await loadOlderHistory("session");
+		expect(api.getSessionHistoryPage).toHaveBeenLastCalledWith({
+			sessionId: "session",
+			cursor: "cursor:one",
+		});
 	});
 	it("新目标共享在途普通页，旧意图失效后仍可继续", async () => {
 		const pending = deferred<SessionHistoryPage>();

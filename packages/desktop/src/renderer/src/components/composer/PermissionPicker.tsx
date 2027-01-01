@@ -1,10 +1,11 @@
 import type { PermissionMode } from "@percho/shared";
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { useT } from "../../i18n";
 import { useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { CheckIcon, ShieldIcon, WarningIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
+import { usePicker } from "./use-menu";
 
 /** 档位定义：glyph / 标题 / 描述（spec permission-mode §6） */
 const MODES: PermissionMode[] = ["default", "fullAccess"];
@@ -30,25 +31,7 @@ export function PermissionPicker() {
 	useEffect(() => {
 		void loadPermissionGate();
 	}, [loadPermissionGate]);
-	const [open, setOpen] = useState(false);
-	const ref = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		if (!open) return;
-		const onPointerDown = (e: PointerEvent) => {
-			if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-		};
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setOpen(false);
-		};
-		window.addEventListener("pointerdown", onPointerDown);
-		window.addEventListener("keydown", onKeyDown);
-		return () => {
-			window.removeEventListener("pointerdown", onPointerDown);
-			window.removeEventListener("keydown", onKeyDown);
-		};
-	}, [open]);
-
+	const { ref, open, setOpen } = usePicker();
 	const chip = (
 		<button
 			type="button"

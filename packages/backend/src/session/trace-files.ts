@@ -143,12 +143,18 @@ export class TraceFiles {
 		}
 	}
 
-	async remove(id: string, directory: string): Promise<boolean> {
+	async remove(
+		id: string,
+		directory: string,
+		canRemove: () => Promise<boolean>,
+	): Promise<"removed" | "superseded" | "retry"> {
 		const target = resolve(directory, "traces");
 		try {
+			if (!(await canRemove())) return "superseded";
 			await this.checkDirectory(target);
 			for await (const entry of this.io.entries(target)) {
 				if (!entry.isFile() || traceName(entry.name)?.id !== id) continue;
+				if (!(await canRemove())) return "superseded";
 				const file = join(target, entry.name);
 				try {
 					await this.io.unlink(file);
@@ -163,11 +169,11 @@ export class TraceFiles {
 				await yieldToLoop();
 			}
 			this.lastError = undefined;
-			return true;
+			return "removed";
 		} catch (error) {
-			if (missing(error)) return true;
+			if (missing(error)) return "removed";
 			this.lastError = String(error).slice(0, 256);
-			return false;
+			return "retry";
 		}
 	}
 

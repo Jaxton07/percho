@@ -3,13 +3,15 @@ import { useEffect } from "react";
 import { subscribeExecutionEnvironments } from "../environment-api";
 import { translate, useI18nStore } from "../i18n";
 import { useChannelNavigation } from "../stores/channel-navigation";
-import { useDraftStore, withDraftText } from "../stores/drafts";
+import { useDraftStore } from "../stores/drafts";
 import { EventConflator } from "../stores/event-conflator";
 import { acceptInteractionEvent, useInteractionStore } from "../stores/interactions";
 import { useProjectsStore } from "../stores/projects";
+import { useScheduledTasksStore, visibleChatId } from "../stores/scheduled-tasks";
 import { acceptSessionEvent, onSessionBoundaryReset } from "../stores/session-event-boundary";
 import { retrySessionHistory } from "../stores/session-history";
 import { useSessionsStore } from "../stores/sessions";
+import { getSettingsStore } from "../stores/settings";
 import { pushExtensionToast } from "../stores/toasts";
 import { useTranscriptStore } from "../stores/transcript";
 
@@ -31,8 +33,11 @@ export function useSessionEventBridge({
 				useTranscriptStore.getState().applyEvent(sessionId, event, {
 					// 频道可保留后台活跃会话，只有会话内容实际显示时才算正在查看。
 					isActiveViewing:
-						useChannelNavigation.getState().content === "conversation" &&
-						useSessionsStore.getState().activeSessionId === sessionId,
+						visibleChatId(
+							useSessionsStore.getState().activeSessionId,
+							useChannelNavigation.getState().content === "channel",
+							useScheduledTasksStore.getState().destination,
+						) === sessionId,
 				});
 				if (event.type === "agent_settled") void retrySessionHistory(sessionId);
 			},
@@ -74,6 +79,14 @@ export function useSessionEventBridge({
 					useTranscriptStore.getState().resolveExtensionDialog(result.sessionId, result.requestId);
 				});
 			});
+			const offSkillRefresh = pi.onSkillRefresh(({ sessionId, failed }) => {
+				getSettingsStore(environment).getState().finishSkillRefresh(sessionId, failed);
+				if (failed)
+					pushExtensionToast(
+						"warning",
+						translate(useI18nStore.getState().language, "settings.skills.refreshFailed", { count: 1 }),
+					);
+			});
 			const offNotify = pi.onExtensionNotify((event) => {
 				if (
 					event.message === SUBAGENT_REPORT_BLOCKED_NOTICE &&
@@ -88,8 +101,7 @@ export function useSessionEventBridge({
 				pushExtensionToast(event.level, event.message, event.extensionPath || undefined);
 			});
 			const offEditorText = pi.onExtensionEditorText((event) => {
-				useDraftStore.getState().updateDraft(event.sessionId, (d) => withDraftText(d, event.text));
-				useTranscriptStore.getState().markExtensionPrefill(event.sessionId, event.source ?? "");
+				useDraftStore.getState().prefillFromExtension(event.sessionId, event.text, event.source);
 			});
 			const offTrust = pi.onTrustRequest((req) =>
 				acceptInteractionEvent(environment, req.revision, req, () => onTrustRequest(req)),
@@ -105,6 +117,7 @@ export function useSessionEventBridge({
 				offPermissionResolved();
 				offDialogRequest();
 				offDialogResolved();
+				offSkillRefresh();
 				offNotify();
 				offEditorText();
 				offTrust();

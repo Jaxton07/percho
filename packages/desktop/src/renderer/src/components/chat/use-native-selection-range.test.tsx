@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { RowPositions } from "./row-positions";
 import { useNativeSelectionRange } from "./use-native-selection-range";
+import { windowsWithSelection } from "./virtual-window";
 
 it("retains real selected rows across window movement, releases on collapse and rejects old owners", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -19,18 +20,19 @@ it("retains real selected rows across window movement, releases on collapse and 
 			return result;
 		}, [session, generation]);
 		const selected = useNativeSelectionRange(content, positions);
-		const start = Math.min(top, selected?.start ?? top);
-		const end = Math.max(top + 10, selected?.end ?? top + 10);
+		const ranges = windowsWithSelection({ start: top, end: top + 10 }, selected);
 		return (
 			<div ref={content}>
-				{Array.from({ length: end - start }, (_, n) => {
-					const i = start + n;
-					return (
-						<div key={`${session}-${i}`} data-chat-row-key={`row-${i}`}>
-							<p>{`${session}-${i}: ${"x".repeat(50)}`}</p>
-						</div>
-					);
-				})}
+				{ranges.flatMap(({ start, end }) =>
+					Array.from({ length: end - start }, (_, n) => {
+						const i = start + n;
+						return (
+							<div key={`${session}-${i}`} data-chat-row-key={`row-${i}`}>
+								<p>{`${session}-${i}: ${"x".repeat(50)}`}</p>
+							</div>
+						);
+					}),
+				)}
 			</div>
 		);
 	}
@@ -59,7 +61,7 @@ it("retains real selected rows across window movement, releases on collapse and 
 		await act(() => move(150));
 		expect(source.isConnected).toBe(true);
 		expect(selection.toString()).toHaveLength(40);
-		expect(host.querySelectorAll("[data-chat-row-key]")).toHaveLength(160);
+		expect(host.querySelectorAll("[data-chat-row-key]")).toHaveLength(11);
 		await act(() => {
 			selection.extend(text(155), 10);
 			change();

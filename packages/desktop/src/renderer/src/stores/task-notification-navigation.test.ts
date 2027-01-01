@@ -43,7 +43,9 @@ vi.mock("./remote-connection", () => ({
 vi.mock("./toasts", () => ({ pushToast: fixture.toast }));
 
 import { noteUserIntent } from "./session-navigation";
-import { initTaskNotificationNavigation } from "./task-notification-navigation";
+import { initTaskNotificationNavigation as initNavigation } from "./task-notification-navigation";
+
+const initTaskNotificationNavigation = (openScheduledRun = vi.fn()) => initNavigation(openScheduledRun);
 
 const target = { environment: LOCAL_ENVIRONMENT, sessionId: "s", sessionFile: "/fixture/s.jsonl" };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -58,6 +60,16 @@ beforeEach(() => {
 	fixture.open.mockResolvedValue({ ok: true, meta: { sessionId: "s" } });
 });
 describe("notification click entry point", () => {
+	it("opens the specific scheduled result rather than switching to the latest turn", async () => {
+		const openScheduledRun = vi.fn();
+		const off = initTaskNotificationNavigation(openScheduledRun);
+		fixture.listener?.({ target: { planId: "digest", runId: "yesterday" }, queued: false });
+		await flush();
+		expect(openScheduledRun).toHaveBeenCalledExactlyOnceWith("digest", "yesterday");
+		expect(fixture.switchSession).not.toHaveBeenCalled();
+		expect(fixture.open).not.toHaveBeenCalled();
+		off();
+	});
 	it("keeps remote history routing across unrelated revisions but invalidates a new connection generation", async () => {
 		const environment = { kind: "ssh", connectionId: "fixture", environmentId: "one" } as const;
 		fixture.status = {

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { emptyTranscript } from "@percho/shared";
+import { emptyTranscript, type SessionBaseline } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -34,6 +34,8 @@ vi.mock("./TurnDiffChip", () => ({ TurnDiffChip: () => null }));
 vi.mock("../../plugins/Slot", () => ({ Slot: () => null }));
 
 import { clearSessionHistory } from "../../stores/session-history";
+import { claimActivation } from "../../stores/session-navigation";
+import { notifyConversationSend, sessionReadingPositions } from "../../stores/session-reading-position";
 import { useSessionsStore } from "../../stores/sessions";
 import { setSessionHistoryLoadError, useTranscriptStore } from "../../stores/transcript";
 import { MessageList } from "./MessageList";
@@ -49,12 +51,14 @@ const history = {
 	pageEntries: 10,
 	pageTurns: 4,
 };
+const session = { sessionId: "history", cwd: "/project", active: true, messageCount: 0, createdAt: 1 };
 function button(label: string) {
 	const found = [...host.querySelectorAll("button")].find((item) => item.textContent === label);
 	if (!found) throw new Error(`Missing button ${label}`);
 	return found;
 }
 beforeEach(async () => {
+	sessionReadingPositions.delete("history");
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -67,11 +71,12 @@ beforeEach(async () => {
 	vi.stubGlobal("matchMedia", () => ({ matches: true }));
 	api.getSessionHistoryPage.mockReset();
 	api.getSessionBaseline.mockReset();
+	api.markSessionHistoryReady.mockResolvedValue(undefined);
 	api.prompt.mockReset();
-	api.getSessionNavigation.mockResolvedValue(null);
+	api.getSessionNavigation.mockReset().mockResolvedValue(null);
 	useSessionsStore.setState({
 		activeSessionId: "history",
-		sessions: [{ sessionId: "history", cwd: "/project", active: true, messageCount: 0, createdAt: 1 }],
+		sessions: [session],
 	});
 	useTranscriptStore.setState({
 		bySession: { history: { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [], history } },
@@ -121,6 +126,195 @@ it("keeps loading and empty history neutral", async () => {
 		resolve({ messages: [], history: { ...history, hasOlder: false, cursor: undefined } });
 	});
 	expect(host.querySelector("[data-history-paging]")).toBeNull();
+});
+
+const refreshedHistory = {
+	...history,
+	generation: "next",
+	sourceVersion: "next-source",
+	cursor: "next-cursor",
+};
+const refreshedBaseline = (): SessionBaseline => ({
+	meta: session,
+	sequence: 0,
+	hydrationToken: history.hydrationToken,
+	permissionMode: "default",
+	transcript: { ...emptyTranscript(), history: refreshedHistory },
+});
+
+it("reloads a stale history cursor once and continues with the new cursor", async () => {
+	api.getSessionBaseline.mockResolvedValueOnce(refreshedBaseline());
+	api.getSessionHistoryPage
+		.mockRejectedValueOnce(
+			new Error(
+				"Error invoking remote method 'history': Error: HISTORY_CURSOR_INVALID: source or open instance changed",
+			),
+		)
+		.mockResolvedValueOnce({
+			messages: [],
+			history: { ...refreshedHistory, hasOlder: false, cursor: undefined },
+		});
+	await act(async () => button("message.historyLoadEarlier").click());
+	expect(api.getSessionBaseline).toHaveBeenCalledTimes(1);
+	expect(api.getSessionHistoryPage.mock.calls).toEqual([
+		[{ sessionId: "history", cursor: "c" }],
+		[{ sessionId: "history", cursor: "next-cursor" }],
+	]);
+	expect(host.querySelector("[data-history-paging]")).toBeNull();
+});
+
+it("shows the refreshed cursor's error instead of looping if it also becomes stale", async () => {
+	api.getSessionBaseline.mockResolvedValueOnce(refreshedBaseline());
+	api.getSessionHistoryPage.mockRejectedValue(
+		new Error("HISTORY_CURSOR_INVALID: branch or page boundary changed"),
+	);
+	await act(async () => button("message.historyLoadEarlier").click());
+	expect(api.getSessionBaseline).toHaveBeenCalledTimes(1);
+	expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(2);
+	expect(host.querySelector("[data-history-paging] pre")?.textContent).toContain(
+		"branch or page boundary changed",
+	);
+});
+
+it("continues past a goal boundary omitted by the navigation index", async () => {
+	const turn = (id: string) => ({
+		kind: "user" as const,
+		id,
+		entryId: id,
+		text: id,
+		images: [],
+		timestamp: 1,
+	});
+	const old = { ...turn("already-loaded"), entryId: undefined };
+	const entryId = "raw-goal-entry";
+	await act(async () => {
+		const current = useTranscriptStore.getState().bySession.history;
+		if (!current) throw new Error("Missing history fixture");
+		useTranscriptStore.setState({
+			bySession: {
+				history: {
+					...current,
+					history: { ...history, firstEntryId: entryId },
+					olderHistoryPages: 1,
+					messages: [old],
+				},
+			},
+		});
+	});
+	api.getSessionBaseline.mockResolvedValueOnce({
+		...refreshedBaseline(),
+		transcript: { ...emptyTranscript(), history: { ...refreshedHistory, firstEntryId: "tail" } },
+	});
+	api.getSessionHistoryPage
+		.mockRejectedValueOnce(new Error("HISTORY_CURSOR_INVALID: source or open instance changed"))
+		.mockResolvedValueOnce({
+			messages: [old],
+			history: { ...refreshedHistory, firstEntryId: entryId, cursor: "before-old" },
+		})
+		.mockResolvedValueOnce({
+			messages: [turn("earlier")],
+			history: { ...refreshedHistory, hasOlder: false, cursor: undefined },
+		});
+	await act(async () => button("message.historyLoadEarlier").click());
+	expect(api.getSessionHistoryPage.mock.calls.map(([request]) => request.cursor)).toEqual([
+		"c",
+		"next-cursor",
+		"before-old",
+	]);
+	expect(useTranscriptStore.getState().bySession.history?.messages.map((message) => message.id)).toEqual([
+		"earlier",
+		old.id,
+	]);
+});
+
+it("keeps the displayed history and reports a failed automatic baseline load", async () => {
+	api.getSessionBaseline.mockRejectedValueOnce(new Error("baseline offline"));
+	api.getSessionHistoryPage.mockRejectedValueOnce(
+		new Error("HISTORY_CURSOR_INVALID: source or open instance changed"),
+	);
+	await act(async () => button("message.historyLoadEarlier").click());
+	expect(api.getSessionBaseline).toHaveBeenCalledTimes(1);
+	expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
+	expect(useTranscriptStore.getState().bySession.history?.history).toEqual(history);
+	expect(host.querySelector("[data-history-paging] pre")?.textContent).toBe("baseline offline");
+	api.getSessionBaseline.mockResolvedValueOnce(refreshedBaseline());
+	api.getSessionHistoryPage.mockResolvedValueOnce({
+		messages: [],
+		history: { ...refreshedHistory, hasOlder: false, cursor: undefined },
+	});
+	await act(async () => button("message.historyLoadEarlier").click());
+	expect(api.getSessionBaseline).toHaveBeenCalledTimes(2);
+	expect(api.getSessionHistoryPage).toHaveBeenLastCalledWith({ sessionId: "history", cursor: "next-cursor" });
+});
+
+it.each([false, true])(
+	"does not continue a page load after switching away (returns: %s)",
+	async (returns) => {
+		let finish!: (baseline: SessionBaseline) => void;
+		api.getSessionBaseline.mockReturnValueOnce(
+			new Promise<SessionBaseline>((resolve) => {
+				finish = resolve;
+			}),
+		);
+		api.getSessionHistoryPage.mockRejectedValueOnce(
+			new Error("HISTORY_CURSOR_INVALID: source or open instance changed"),
+		);
+		await act(async () => button("message.historyLoadEarlier").click());
+		expect(button("message.historyLoading").disabled).toBe(true);
+		await act(async () => {
+			claimActivation();
+			useSessionsStore.setState({ activeSessionId: null });
+			if (returns) {
+				claimActivation();
+				useSessionsStore.setState({ activeSessionId: "history" });
+			}
+			finish(refreshedBaseline());
+		});
+		expect(api.getSessionHistoryPage).toHaveBeenCalledExactlyOnceWith({ sessionId: "history", cursor: "c" });
+	},
+);
+
+it("keeps the same recovery active while the user continues scrolling up", async () => {
+	let finish!: (baseline: SessionBaseline) => void;
+	api.getSessionBaseline.mockReturnValueOnce(
+		new Promise<SessionBaseline>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	api.getSessionHistoryPage
+		.mockRejectedValueOnce(new Error("HISTORY_CURSOR_INVALID: source or open instance changed"))
+		.mockResolvedValueOnce({
+			messages: [],
+			history: { ...refreshedHistory, hasOlder: false, cursor: undefined },
+		});
+	await act(async () => button("message.historyLoadEarlier").click());
+	await act(async () => {
+		host
+			.querySelector(".chat-scrollbar")
+			?.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true }));
+		finish(refreshedBaseline());
+	});
+	expect(api.getSessionBaseline).toHaveBeenCalledTimes(1);
+	expect(api.getSessionHistoryPage).toHaveBeenLastCalledWith({ sessionId: "history", cursor: "next-cursor" });
+});
+
+it("keeps a newer follow intent and does not install an abandoned refresh", async () => {
+	let finish!: (baseline: SessionBaseline) => void;
+	api.getSessionBaseline.mockReturnValueOnce(
+		new Promise<SessionBaseline>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	api.getSessionHistoryPage.mockRejectedValueOnce(
+		new Error("HISTORY_CURSOR_INVALID: source or open instance changed"),
+	);
+	await act(async () => button("message.historyLoadEarlier").click());
+	await act(async () => {
+		notifyConversationSend("history");
+		finish(refreshedBaseline());
+	});
+	expect(useTranscriptStore.getState().bySession.history?.history).toEqual(history);
+	expect(api.getSessionHistoryPage).toHaveBeenCalledTimes(1);
 });
 
 it("keeps oversized history intact and offers the original full-history load", async () => {

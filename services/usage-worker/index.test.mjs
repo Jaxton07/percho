@@ -10,7 +10,7 @@ const valid = {
 	arch: "arm64",
 };
 
-function call(body, { method = "POST", path = "/hb", country = "CN" } = {}) {
+function call(body, { method = "POST", path = "/hb", country = "CN", length } = {}) {
 	const points = [];
 	const request = new Request(`https://stats.percho.org${path}`, {
 		method,
@@ -18,8 +18,15 @@ function call(body, { method = "POST", path = "/hb", country = "CN" } = {}) {
 			"content-type": "application/json",
 			"user-agent": "Percho",
 			"cf-connecting-ip": "203.0.113.9",
+			...(length === undefined ? {} : { "content-length": String(length) }),
 		},
-		body: method === "POST" ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
+		duplex: "half",
+		body:
+			method !== "POST"
+				? undefined
+				: typeof body === "string" || body instanceof ReadableStream
+					? body
+					: JSON.stringify(body),
 	});
 	Object.defineProperty(request, "cf", { value: country === null ? undefined : { country } });
 	const env = { USAGE: { writeDataPoint: (point) => points.push(point) } };
@@ -57,6 +64,32 @@ test("字段不合法时返回 400 且不写入", async () => {
 		assert.equal(status, 400);
 		assert.equal(points.length, 0);
 	}
+});
+
+test("按实际字节限制多字节请求，包括缺失或虚报长度头的分块请求", async () => {
+	const bytes = new TextEncoder().encode(JSON.stringify({ ...valid, extra: "兔".repeat(400) }));
+	for (const length of [undefined, 5, bytes.length]) {
+		let canceled = false;
+		const body = new ReadableStream({
+			start(controller) {
+				controller.enqueue(bytes.subarray(0, 512));
+				controller.enqueue(bytes.subarray(512));
+				// 模拟尚未结束的请求：超过限制后不应再等 EOF。
+			},
+			cancel() {
+				canceled = true;
+			},
+		});
+		assert.deepEqual(await call(body, { length }), { status: 413, points: [] });
+		assert.equal(canceled, true);
+	}
+});
+
+test("限制边界允许完整心跳，JSON 编码损坏不写入", async () => {
+	const body = JSON.stringify(valid).padEnd(1024, " ");
+	assert.equal((await call(body)).status, 204);
+	assert.deepEqual(await call(`${body} `), { status: 413, points: [] });
+	assert.deepEqual(await call(body.slice(0, 12)), { status: 400, points: [] });
 });
 
 test("其他路径或方法返回 404 且不写入", async () => {

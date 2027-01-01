@@ -7,6 +7,7 @@
 /* 语义 token → Tailwind 工具类（bg-canvas / bg-surface / text-ink / border-border ...）。
    inline 让工具类直接引用运行时变量，[data-theme] 改写变量值即完成主题切换 */
 @theme inline {
+	--radius-composer: 20px;
 	--color-canvas: var(--color-canvas);
 	--color-surface: var(--color-surface);
 	--color-overlay: var(--color-overlay);
@@ -30,6 +31,7 @@
 	--color-err: var(--color-err);
 	--color-warn: var(--color-warn);
 	--color-info: var(--color-info);
+	--color-link: var(--color-link);
 	--color-ok: var(--color-ok);
 	--color-remote-loading: var(--color-remote-loading);
 	--color-switch-off: var(--color-switch-off);
@@ -72,11 +74,12 @@
 	--color-err: #d6352c;
 	--color-warn: #c2740a;
 	--color-info: #a1a1aa;
+	--color-link: #176ac4;
 	/* 正常运转状态色（UI 插件状态点等）：与 severity 同类的 graphics 专用 token */
 	--color-ok: #059669;
 	--color-remote-loading: #708ca5;
 	/* 子代理头像随主题反转；身份差异只体现在眼睛动画，不再使用彩色。 */
-	--color-subagent-avatar: #18181b;
+	--color-subagent-avatar: #4b4b53;
 	--color-subagent-eyes: #ffffff;
 	/* 子代理状态圆点：只给子代理用，不改通用 ok/severity 和 UI 插件状态点。 */
 	--color-subagent-ok: #34c759;
@@ -140,9 +143,10 @@
 	--color-err: #f87171;
 	--color-warn: #f0b84a;
 	--color-info: #6e6e77;
+	--color-link: #8bc4ff;
 	--color-ok: #34d399;
 	--color-remote-loading: #9abbd2;
-	--color-subagent-avatar: #ffffff;
+	--color-subagent-avatar: #d4d4d8;
 	--color-subagent-eyes: #18181b;
 	--color-subagent-ok: #30d158;
 	--color-subagent-err: #ff453a;
@@ -787,9 +791,17 @@ body {
 	background: transparent;
 }
 
-/* 设置了自定义背景图时 body 透明，让 #root 内的背景层透出 */
-[data-has-bg="true"] body {
-	background: transparent;
+/* 有壁纸时，工作台的大底透出同一张图；不改弹窗、菜单等独立表面。 */
+[data-has-bg="true"] {
+	--wallpaper-selection: color-mix(in srgb, var(--color-bubble) 72%, transparent);
+	--wallpaper-hover: color-mix(in srgb, var(--color-hover) 68%, transparent);
+}
+[data-has-bg="true"] :is(body, .session-tab-bar, .sidebar, [data-composer-surface]) {
+	background-color: transparent;
+}
+[data-has-bg="true"] :is(.session-tab-bar .tab-pill, .sidebar [data-session-active]) {
+	--color-bubble: var(--wallpaper-selection);
+	--color-hover: var(--wallpaper-hover);
 }
 
 /* 应用背景层：图片 cover + 主题感知遮罩（透明度 = 设置的 dim 值，inline style 控制） */
@@ -1133,9 +1145,19 @@ code {
 	margin: 0.55rem 0;
 }
 /* 普通词间空格无需 pre-wrap；在数 MB 的纯文本上，它会显著增加 Chromium
-   序列化无障碍树的时间。不拆文本节点，保留整段原生查找、选择和朗读。 */
+   序列化无障碍树的时间。 */
 .markdown-body[data-single-spaced-prose] .text-node {
 	white-space: normal;
+	text-rendering: optimizeSpeed;
+	font-kerning: none;
+	font-variant-ligatures: none;
+}
+/* 超长纯文本按句分组，保留组尾空格，以免整段复制时单词粘连。 */
+.markdown-body[data-single-spaced-prose] .text-node:not(:only-child) {
+	display: inline-block;
+	width: 100%;
+	vertical-align: top;
+	white-space: break-spaces;
 }
 .markdown-body ul,
 .markdown-body ol {
@@ -2050,6 +2072,19 @@ code {
 	list-style: none;
 	transition: background 0.15s ease;
 }
+.error-note-wrapper {
+	position: relative;
+}
+.error-note-with-action summary {
+	padding-right: 44px;
+	line-height: max(14px, calc(20px * var(--fs-ui-scale, 1)));
+}
+.error-note-retry {
+	position: absolute;
+	top: calc(9px + max(14px, 20px * var(--fs-ui-scale, 1)) / 2);
+	right: 6px;
+	transform: translateY(-50%);
+}
 .error-note summary::-webkit-details-marker {
 	display: none;
 }
@@ -2092,6 +2127,9 @@ code {
 	align-self: center;
 	transition: transform 0.18s ease;
 	opacity: 0.7;
+}
+:where(.error-note-with-action) .error-note-chev {
+	margin-left: 0;
 }
 .error-note[open] .error-note-chev {
 	transform: rotate(90deg);
@@ -2157,6 +2195,9 @@ code {
 .error-note-act:hover:not(:disabled) {
 	color: var(--color-ink-2);
 	background: var(--color-hover);
+}
+.error-note-retry:hover:not(:disabled) {
+	background: transparent;
 }
 .error-note-act.strong {
 	color: var(--color-ink);
@@ -2402,6 +2443,7 @@ code {
    同全站浮层语言：无边框 surface 面 + shadow-pop；`html body` 前缀保证压过库里的 :where() 规则
    ============================================================ */
 html body .markstream-react.mermaid-modal-overlay {
+	justify-content: safe center;
 	/* 遮罩跟全屏看图一致用纯黑（ImagePreview 的 bg-black/80 同语言）；不是主题色，不参与 token 切换 */
 	background: rgb(0 0 0 / 0.62);
 	backdrop-filter: blur(2px);
@@ -2457,17 +2499,43 @@ html body .markstream-react .mermaid-modal-body {
 	padding: 4px 0 8px;
 	background: transparent;
 }
-.mermaid-modal-content [data-mermaid-wrapper] {
+/* 两处预览都靠 SVG 撑高度。弹层规则须压过后加载的 .markstream-react .absolute。 */
+.markstream-react .mermaid-modal-content [data-mermaid-wrapper],
+.markdown-body .md-mermaid [data-mermaid-wrapper] {
 	position: static;
 	cursor: default;
-	pointer-events: none; /* 弹层只做看图，拖拽平移是僵尸交互（无缩放也无重置） */
+	pointer-events: none; /* 已禁用缩放控件，不让拖拽把图移出可视区 */
+}
+
+/* 经典流程图的默认节点和分组采用应用主题色；有前置配置的图保留原配色。 */
+:is(.md-mermaid:not([data-mermaid-authored-config]), .mermaid-modal-content)
+svg.flowchart:not([data-mermaid-authored-config]) {
+	.node[data-look="classic"] > .label-container {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖生成的 SVG ID 规则，行内 classDef / style 仍优先 */
+		fill: var(--color-hover) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 同上 */
+		stroke: var(--color-ink-dim) !important;
+	}
+	.cluster[data-look="classic"] > rect {
+		/* biome-ignore lint/complexity/noImportantStyles: 覆盖生成的 SVG ID 规则 */
+		fill: var(--color-surface) !important;
+		/* biome-ignore lint/complexity/noImportantStyles: 同上 */
+		stroke: var(--color-border-strong) !important;
+	}
+}
+
+/* 只圆化原本没有圆角的矩形，不改 Mermaid 显式选用的节点形状。 */
+:is(.md-mermaid, .mermaid-modal-content)
+	svg.flowchart
+	.node[data-look="classic"]
+	> rect.label-container:not([rx], [ry]),
+:is(.md-mermaid, .mermaid-modal-content) svg.flowchart .cluster[data-look="classic"] > rect:not([rx], [ry]) {
+	rx: 8px;
+	ry: 8px;
 }
 
 /* ============================================================
-   mermaid 图表卡（components/chat/MermaidBlock.tsx）
-   语言与代码块一致：无边框浮层卡 + hover 才浮现的工具栏。
-   header DOM 必须保留（按钮在里面），只做视觉悬浮化；库的选择器都是
-   :where(.markstream-react) 零/低优先级，这里用 .markdown-body .md-mermaid 压过去。
+   Mermaid 行内预览：平铺在对话正文里，只保留悬浮工具栏。
    ============================================================ */
 .markdown-body .md-mermaid {
 	margin: 1rem 0; /* 与库的 my-4 对齐 */
@@ -2475,12 +2543,11 @@ html body .markstream-react .mermaid-modal-body {
 .markdown-body .md-mermaid .mermaid-block {
 	position: relative; /* 悬浮 header 的定位参照 */
 	border: none;
-	border-radius: 12px;
-	background: var(--color-surface);
+	border-radius: 0;
+	background: transparent;
 	color: var(--color-ink);
 	margin: 0;
-	margin-inline: 8px; /* 同代码块：给 shadow-soft 留外扩空间，阴影四周完整 */
-	box-shadow: var(--shadow-soft);
+	box-shadow: none;
 }
 /* 工具栏：header 悬浮 —— 常态隐身（图就是图），hover / 键盘聚焦时浮现 */
 .markdown-body .md-mermaid .mermaid-block-header {
@@ -2565,13 +2632,8 @@ body > div.markstream-react.ms-tooltip[role="tooltip"]:not(.tooltip-element) {
 	/* biome-ignore lint/complexity/noImportantStyles: 同上 */
 	max-height: min(620px, 70vh) !important;
 	overflow: auto;
-	padding: 20px 16px;
+	padding: 20px 0;
 	background: transparent;
-}
-.markdown-body .md-mermaid [data-mermaid-wrapper] {
-	position: static;
-	cursor: default;
-	pointer-events: none; /* 缩放/拖拽已关（showZoomControls:false），避免"把图拖出可视区"的僵尸交互 */
 }
 /* 渲染中行：库的文案是硬编码英文，隐藏它、用组件传进来的 i18n 变量顶上 */
 .markdown-body .md-mermaid .mermaid-loading {

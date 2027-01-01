@@ -100,24 +100,33 @@ test("a large input makes previously uncompacted short history eligible before d
 			? withUsage(textReply("ready"), 103000)
 			: textReply("done");
 	});
+	const compactions: string[] = [];
+	const off = app.backend.onEvent((_id, event) => {
+		if (event.type === "compaction_start" || event.type === "compaction_end") compactions.push(event.type);
+	});
 	try {
-		await configure(app, { compaction: { enabled: true, keepRecentTokens: 1000, reserveTokens: 1000 } });
+		// Keep the seeded conversation (including the system prompt and declarations),
+		// but not the 105k estimated tokens added by the next input.
+		await configure(app, { compaction: { enabled: true, keepRecentTokens: 32_000, reserveTokens: 1_000 } });
 		const { sessionId } = await app.create();
 		await seed(app, sessionId);
 		await app.run(sessionId, "ARM_SHORT_HISTORY");
 		expect(app.requests.filter(isSummary)).toHaveLength(0);
+		expect(compactions).toEqual([]);
 		app.requests.length = 0;
-		const input = `NEW_INPUT_${"x".repeat(420000)}`;
+		const input = `NEW_INPUT_${"x".repeat(420_000)}`;
 		const baseline = await app.run(sessionId, input);
 		const order = app.requests.map(isSummary);
 		expect(order.indexOf(true)).toBeGreaterThanOrEqual(0);
-		expect(order.indexOf(true)).toBeLessThan(order.indexOf(false));
+		expect(order.lastIndexOf(true)).toBeLessThan(order.indexOf(false));
 		expect(order.filter((summary) => !summary)).toHaveLength(1);
+		expect(compactions).toEqual(["compaction_start", "compaction_end"]);
 		expect(
 			JSON.stringify(app.requests.find((context) => !isSummary(context))?.messages).split(input),
 		).toHaveLength(2);
 		expect(baseline.transcript.pendingMessages).toEqual([]);
 	} finally {
+		off();
 		await app.close();
 	}
 }, 30000);

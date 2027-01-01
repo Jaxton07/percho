@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
@@ -51,6 +52,7 @@ beforeAll(async () => {
 	vi.stubEnv("XDG_CACHE_HOME", join(root, "xdg"));
 	vi.stubEnv("TMPDIR", join(root, "tmp"));
 	sdk = await import("@earendil-works/pi-coding-agent");
+	expect(realpathSync(sdk.getAgentDir())).toBe(realpathSync(join(root, "agent")));
 	ai = await import("@earendil-works/pi-ai");
 });
 
@@ -110,6 +112,9 @@ async function fixture(
 		apiKey: "isolated-test-key",
 		models: [model],
 	});
+	const sessionDir = join(realpathSync(cwd), "sessions");
+	const sessionManager = sdk.SessionManager.create(cwd, sessionDir);
+	expect(sessionManager.getSessionDir()).toBe(sessionDir);
 	const { session } = await sdk.createAgentSession({
 		cwd,
 		agentDir: join(root, "agent"),
@@ -117,7 +122,7 @@ async function fixture(
 		settingsManager,
 		resourceLoader,
 		noTools: "all",
-		sessionManager: sdk.SessionManager.create(cwd, join(cwd, "sessions")),
+		sessionManager,
 		modelRuntime,
 	});
 	sessions.push(session);
@@ -316,6 +321,90 @@ describe("SDK exclusive idle maintenance", () => {
 		expect(f.session.sessionManager.getEntries()).toEqual(before);
 		expect(f.requests()).toBe(1);
 		lease.release();
+	});
+
+	it("blocks extension history writes and pending namespace registration under a lease", async () => {
+		const { api, session } = await fixture();
+		await session.prompt("persist initial history");
+		const path = session.sessionManager.getSessionFile();
+		assert(path);
+		const before = readFileSync(path, "utf8");
+		const entries = session.sessionManager.getEntries();
+		const usage = {
+			kind: "extension_probe",
+			provider: "test",
+			model: "auxiliary",
+			note: "isolated extension usage",
+			usage: {
+				input: 10,
+				output: 2,
+				cacheRead: 1,
+				cacheWrite: 0,
+				totalTokens: 13,
+				cost: { input: 0.2, output: 0.1, cacheRead: 0, cacheWrite: 0, total: 0.3 },
+			},
+		};
+		const pending = barrier();
+		const namespace = { name: "lease_probe" };
+		const lease = acquire(session);
+		try {
+			expect(() => api.appendEntry("extension-probe", { value: 42 })).toThrow(/idle lease/);
+			expect(() => api.appendUsage(usage)).toThrow(/idle lease/);
+			expect(() => api.registerPendingNamespace(namespace, pending.promise)).toThrow(/idle lease/);
+			expect(api.getPendingNamespaces()).toEqual([]);
+			expect(session.sessionManager.getEntries()).toEqual(entries);
+			expect(readFileSync(path, "utf8")).toBe(before);
+		} finally {
+			lease.release();
+		}
+		api.appendEntry("extension-probe", { value: 42 });
+		api.appendUsage(usage);
+		api.registerPendingNamespace(namespace, pending.promise);
+		const [registered] = api.getPendingNamespaces();
+		expect(registered.namespace).toEqual(namespace);
+		pending.resolve();
+		await registered.ready;
+		expect(api.getPendingNamespaces()).toEqual([]);
+		expect(sdk.SessionManager.open(path).getEntries().slice(entries.length)).toEqual([
+			expect.objectContaining({ type: "custom", customType: "extension-probe", data: { value: 42 } }),
+			expect.objectContaining({ type: "usage", ...usage }),
+		]);
+	});
+
+	it("keeps asynchronous custom extension listeners busy and rejects dispatch while held", async () => {
+		const entered = barrier();
+		const finish = barrier();
+		let handling: Promise<void> | undefined;
+		const { api, session, errors } = await fixture((pi) => {
+			pi.events.on("maintenance-probe", () => {
+				handling = finish.promise.then(() => {
+					pi.appendEntry("extension-event-probe", {});
+				});
+				entered.resolve();
+				return handling;
+			});
+		});
+		try {
+			const lease = acquire(session);
+			try {
+				expect(() => api.events.emit("maintenance-probe", null)).toThrow(/idle lease/);
+			} finally {
+				lease.release();
+			}
+			api.events.emit("maintenance-probe", null);
+			await vi.waitFor(() => entered.promise);
+			const unexpectedLease = session.tryAcquireIdleLease();
+			unexpectedLease?.release();
+			expect(unexpectedLease).toBeUndefined();
+		} finally {
+			finish.resolve();
+			if (handling) await vi.waitFor(() => Promise.allSettled([handling]));
+			await vi.waitFor(() => acquire(session).release());
+		}
+		expect(errors).toEqual([]);
+		expect(session.sessionManager.getEntries().filter((entry) => entry.type === "custom")).toEqual([
+			expect.objectContaining({ customType: "extension-event-probe" }),
+		]);
 	});
 
 	it("reports rejected delayed extension messages through the real runner", async () => {
@@ -845,5 +934,29 @@ describe("SDK exclusive idle maintenance", () => {
 		} finally {
 			lease.release();
 		}
+	});
+});
+
+describe("SDK request context projection", () => {
+	const history = () => [{ role: "user" as const, content: "original", timestamp: 1 }];
+
+	it("skips cloning history when no context transforms are registered", async () => {
+		const { session } = await fixture();
+		const messages = history();
+		expect(await session.agent.transformContext?.(messages)).toBe(messages);
+	});
+
+	it.each(["context", "context_with_system"] as const)("isolates edits by %s handlers", async (type) => {
+		const { session } = await fixture((pi) => {
+			const edit = (event: { messages: unknown[] }) => {
+				const user = event.messages[0] as { content: string };
+				user.content = "changed";
+			};
+			if (type === "context") pi.on("context", edit);
+			else pi.on("context_with_system", edit);
+		});
+		const messages = history();
+		expect(await session.agent.transformContext?.(messages)).toMatchObject([{ content: "changed" }]);
+		expect(messages).toEqual(history());
 	});
 });

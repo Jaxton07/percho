@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Model, ThinkingLevel } from "@earendil-works/pi-ai";
@@ -13,10 +13,12 @@ import {
 	type ExtensionError,
 	getAgentDir,
 	hasTrustRequiringProjectResources,
+	type InlineExtension,
+	loadSkillsFromDir,
 	ModelRuntime,
 	ProjectTrustStore,
+	resizeImage,
 	type SessionEntry,
-	type SessionInfo,
 	SessionManager,
 	SettingsManager,
 	type SettingsManager as SettingsManagerType,
@@ -42,6 +44,8 @@ import type {
 	ExtensionEditorTextEvent,
 	ExtensionNotifyEvent,
 	ImageInput,
+	LanGoalBody,
+	LanPromptDisposition,
 	LoadedResources,
 	LoginEventPayload,
 	McpConfigListResult,
@@ -57,8 +61,14 @@ import type {
 	PermissionRequest,
 	PermissionResolved,
 	QuotaInfo,
+	ReferenceImage,
+	ScheduleCommand,
+	ScheduledPlan,
+	ScheduleRun,
+	ScheduleSnapshot,
 	SessionCloseIntent,
 	SessionEvent,
+	SessionGoalInput,
 	SessionMediaJob,
 	SessionMessage,
 	SessionMeta,
@@ -76,8 +86,12 @@ import {
 	composerDocumentFromText,
 	composerDocumentText,
 	formatSkillCommand,
+	isComposerCommand,
 	isMcpReconnectable,
 	isModelVisible,
+	MEMORY_PLAN_ID,
+	type MemoryCommand,
+	type MemoryTask,
 	parseComposerDocument,
 	parseExpandedSkillInvocation,
 	projectMcpRuntime,
@@ -86,17 +100,33 @@ import {
 	REMOTE_DAILY_UNAVAILABLE,
 	readComposerDocument,
 	reduceTaskRun,
+	type SkillRefreshEvent,
 	SUBAGENT_REPORT_BLOCKED_NOTICE,
+	scheduleIssue,
 	type TaskRunState,
 	type TodoItem,
 	todosFromBranch,
 } from "@percho/shared";
+import { SCHEDULE_SKILL } from "./agent-docs";
 import { ChannelSubscriptionRegistry } from "./channel-subscriptions";
 import { Emitter } from "./emitter";
 import { isGitUnavailableError } from "./git";
+import { isLocalNavigationSession } from "./lan/navigation";
+import type { LanGoalSourceChange } from "./lan/server";
+import { LanSubagentSource } from "./lan/subagent-source";
+import { LanWriteDenied } from "./lan/submissions";
 import { createLogger } from "./log";
-import { importMcpServers, listMcpServers, removeMcpServer, upsertMcpServer } from "./mcp/config-store";
+import {
+	importMcpServers,
+	listMcpServers,
+	type McpConfigMutationContext,
+	removeMcpServer,
+	upsertMcpServer,
+} from "./mcp/config-store";
+import { McpConnectionHost } from "./mcp/connection-host";
 import { McpRuntimeStore } from "./mcp/runtime-store";
+import { core, memoryExtension, memoryTools } from "./memory/chat";
+import { MemoryService } from "./memory/service";
 import { PackageAdmin } from "./packages/admin";
 import { loadPermissionConfig } from "./permissions";
 import {
@@ -107,13 +137,21 @@ import {
 import { PermissionGate } from "./permissions/gate";
 import { validateProjectDirectory, validateProjectReference } from "./project/directory";
 import { walkProjectFiles } from "./project/files";
+import { projectFoldersContext } from "./project/folders-context";
 import { resolveProjectTrust, TrustGate } from "./project/trust";
 import { ProjectResourceLoader } from "./project/trust-loader";
 import { addAllowedPattern, addWorkspaceRoot } from "./project/workspace-store";
 import { RUNTIME_MESSAGE_BYTES } from "./runtime/frames";
+import { cancelScheduled, scheduledRunId } from "./schedule/admission";
+import type { CaptureScheduleDelivery } from "./schedule/engine";
+import { scanScheduledSession } from "./schedule/replay";
+import { type ScheduledCreation, ScheduledSessions } from "./schedule/sessions";
+import { scheduleTools } from "./schedule/tools";
 import { ArchiveSourceUnavailableError, readSessionHeaderId, SessionArchiveService } from "./session/archive";
+import { audioReadTool } from "./session/audio-read";
 import { AutomaticDelivery, type DeliveryContext, type DeliveryResult } from "./session/automatic-delivery";
 import { SessionCatalog } from "./session/catalog";
+import { catalogFingerprint } from "./session/catalog-summary";
 import {
 	composerInputBridge,
 	composerQueueDocument,
@@ -121,14 +159,19 @@ import {
 	projectComposerMessage,
 } from "./session/composer-input";
 import { SessionControlStore } from "./session/control-store";
+import { SessionDeletionCleanup, sourceExists } from "./session/delete-cleanup";
 import { slimBulkyEvent, slimMessageUpdate } from "./session/event-slim";
 import { ExtensionDialogHost } from "./session/extension-dialog-host";
 import { SessionFileOperations } from "./session/file-operations";
+import { goalExtension, SessionGoals } from "./session/goal";
+import { goalSubmission, readGoalRecord, restoredGoalRecord } from "./session/goal-record";
 import { type SelectedHistory, SessionHistoryPager } from "./session/history-pager";
 import { SessionHydrationGate } from "./session/hydration-gate";
 import { LiveTranscript } from "./session/live-transcript";
 import { maintenancePaths } from "./session/maintenance-paths";
+import { liveMarkdownImages, markdownImages } from "./session/markdown-images";
 import { displayImageEntryIds, inlineSessionAssets } from "./session/media-entries";
+import { readMediaFile } from "./session/media-file";
 import { prepareMediaFork } from "./session/media-fork";
 import { SessionMediaMaintenanceJobs } from "./session/media-maintenance-jobs";
 import { SessionMediaTransactions } from "./session/media-maintenance-transactions";
@@ -137,12 +180,15 @@ import {
 	blockImages,
 	blockText,
 	type RawMessage,
+	readSessionBranchFromContent,
 	readSessionMessagesFromContent,
 	resolveForkEntryId,
 	resolveRecallEntryId,
 	toBranchSessionMessages,
 } from "./session/messages";
-import { autoNameSession } from "./session/naming";
+import { autoNameSession, nameSessionFromText } from "./session/naming";
+import { messageAudio, NativeAudio, readAudio, supportsAudio } from "./session/native-audio";
+import { openSessionFile } from "./session/open-session-file";
 import { SessionProjectDeletion } from "./session/project-deletion";
 import { EventRateTracker } from "./session/rates";
 import { exportReadOnlyHtml } from "./session/read-only-html";
@@ -152,9 +198,10 @@ import {
 	type RegisteredSession,
 	releaseEntryResources,
 	SessionRegistry,
+	type WritableRegisteredSession,
 } from "./session/registry";
 import { renameSessionFile } from "./session/rename";
-import { readSessionHeader } from "./session/session-header";
+import { readAppendableSessionHeader, readSessionHeader } from "./session/session-header";
 import { emitSessionShutdown } from "./session/shutdown";
 import { KeyedSingleFlight } from "./session/single-flight";
 import { SessionSourceSnapshots } from "./session/source-snapshot";
@@ -175,6 +222,7 @@ import { ModelPrefsService } from "./settings/model-prefs";
 import { makeQuotaService } from "./settings/quota";
 import { SettingsService } from "./settings/settings";
 import { slashCommandsForLoader, slashCommandsForSession } from "./slash-commands";
+import { canonicalSubagentFile, inside } from "./storage/path-policy";
 import { privateDirectory } from "./storage/private-directory";
 import type { LocalSessionPaths } from "./storage/session-paths";
 import { makeAskUserTool } from "./tools/ask-user";
@@ -190,8 +238,12 @@ import { ChannelWakeCoordinator } from "./tools/channels/wake-coordinator";
 import { makeCompactionGuardExtension } from "./tools/compaction-guard";
 import { createCompactionRequestPolicy } from "./tools/compaction-guard/request-policy";
 import { makeShowChartTool } from "./tools/show-chart";
-import { makeShowImageTool } from "./tools/show-image";
-import { discoverAgents, isSubagentSessionPath, makeSubagentTool } from "./tools/subagent";
+import {
+	discoverAgents,
+	isSubagentSessionPath,
+	makeSubagentTool,
+	subagentSessionsRoot,
+} from "./tools/subagent";
 import { SubagentGroup } from "./tools/subagent/group";
 import { applySubagentMutex, resolveSubagentPreferBuiltin } from "./tools/subagent/mutex";
 import { makeSubagentReportsExtension } from "./tools/subagent/reports";
@@ -203,35 +255,10 @@ import { makeUiResultsExtension } from "./tools/ui-results";
 import { makeWebFetchTool } from "./tools/webfetch";
 import { makeWebSearchTool, readWebSearchOverride } from "./tools/websearch";
 
+export type { InlineExtension, LoadSkillsResult } from "@earendil-works/pi-coding-agent";
+export type { ResizeMediaImage } from "./session/media-file";
+
 const log = createLogger("backend");
-
-async function sourceExists(path: string): Promise<boolean> {
-	try {
-		await lstat(path);
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
-}
-
-/** SessionManager 磁盘枚举项 → SessionMeta（listSessions/listAllSessions 共用） */
-function sessionInfoToMeta(
-	info: SessionInfo,
-	opts: { cwdFallback: string; active: boolean; readOnly?: boolean },
-): SessionMeta {
-	return {
-		sessionId: info.id,
-		sessionFile: info.path,
-		cwd: info.cwd || opts.cwdFallback,
-		name: info.name,
-		active: opts.active,
-		readOnly: opts.readOnly || undefined,
-		messageCount: info.messageCount,
-		createdAt: info.created.getTime(),
-		modifiedAt: info.modified.getTime(),
-	};
-}
 
 export interface PiBackendOptions {
 	/** 可注入隔离媒体仓库，不改变SDK agentDir或正式用户配置。 */
@@ -244,10 +271,16 @@ export interface PiBackendOptions {
 	defaultCwd?: string;
 	/** Independent remote host validates literal directories before new execution. */
 	validateWorkspace?: boolean;
+	/** Native audio is opt-in for the local workbench only. */
+	nativeAudio?: boolean;
 	/** Remote hosts prohibit writable sessions in this private agent's daily directory. */
 	disabledDailyAgentDir?: string;
 	/** SDK 工具选择；缺省继承配置，普通名称为允许清单，纯 +name/-name 在默认集合上增删。 */
 	tools?: string[];
+	/** 当前宿主随版本分发的 Percho 手册绝对目录。 */
+	agentDocsDir?: string;
+	/** 当前执行环境的随包技能目录，仅供主会话发现。 */
+	builtinSkillsDir?: string;
 	/** 额外自定义工具 */
 	customTools?: ToolDefinition[];
 	/** 是否启用权限确认门控（false 时 confirm 直接通过） */
@@ -268,6 +301,7 @@ export interface PiBackendOptions {
 	desktopIntegration?: {
 		appendSystemPrompt: string[];
 		additionalSkillPaths: string[];
+		loadProjectFolders?: (cwd: string) => Promise<readonly string[]>;
 	};
 	/**
 	 * 打开外部链接（官方内置扩展用；桌面端传 `shell.openExternal`）：
@@ -290,6 +324,7 @@ export interface PiBackendOptions {
  * - settings/quota.ts     opencode-go 套餐额度（TTL 缓存 + 官方 API）
  */
 type WakeDirectory = { cwd: string; dev: bigint; ino: bigint };
+type LanCreation = { verify: () => Promise<void>; check: () => void; record: (id: string) => void };
 
 type AutomaticChannelRun = {
 	state?: TaskRunState;
@@ -309,6 +344,237 @@ type SessionReloadReport = {
 export class PiBackend {
 	private mcpRestartRequired = false;
 	private readonly registry = new SessionRegistry();
+	private memory?: MemoryService;
+	private readonly memoryChanged = new Emitter<null>();
+	async startMemory(directory = join(getAgentDir(), "memory")) {
+		this.assertRunning();
+		if (this.options.validateWorkspace || this.options.disabledDailyAgentDir)
+			throw new Error("Memory unavailable on remote hosts");
+		if (this.memory) return;
+		const memory = new MemoryService({
+			directory,
+			agentDir: getAgentDir(),
+			runtime: () => this.getModelRuntime(),
+			changed: () => this.memoryChanged.emit(null),
+			list: () => this.listAllSessions(),
+			accessible: async (file, id) => {
+				await (await this.archives()).assertOpen(file, id);
+			},
+			finished: (task) => {
+				if (task.runId)
+					void this.schedules?.engine
+						.patchRun(task.runId, this.memoryResult(task))
+						.catch((error) => log.warn("Memory schedule result failed", error));
+			},
+		});
+		await memory.start();
+		this.memory = memory;
+		if (this.schedules) memory.schedulerReady();
+	}
+	private localMemory() {
+		this.assertRunning();
+		if (!this.memory) throw new Error("Memory service unavailable");
+		return this.memory;
+	}
+	async getMemoryModel() {
+		return this.localMemory().currentModel();
+	}
+	async previewMemory(range: import("@percho/shared").MemoryRange) {
+		return this.localMemory().preview(range);
+	}
+	async memoryLog(id: string) {
+		return this.localMemory().log(id);
+	}
+	async memorySource(id: string) {
+		return this.localMemory().source(id);
+	}
+	async getMemory() {
+		return this.localMemory().snapshot();
+	}
+	private memoryResult(task: MemoryTask): Partial<ScheduleRun> {
+		return {
+			status: task.status === "done" ? "done" : task.status === "paused" ? "stopped" : "failed",
+			summary: [`${task.completed}/${task.total}`, task.error || task.summary].filter(Boolean).join(" · "),
+		};
+	}
+	async memoryCommand(command: MemoryCommand) {
+		const memory = this.localMemory();
+		if (command.action === "time") {
+			if (!memory.enabled || !this.schedules) throw new Error("Schedule unavailable");
+			await this.schedules.engine.syncMemory(memory.host.directory, true, command.time);
+			return memory.snapshot();
+		}
+		const result = await memory.command(command);
+		if (command.action === "enable" || command.action === "disable")
+			await this.schedules?.engine.syncMemory(memory.host.directory, memory.enabled);
+		return result;
+	}
+	onMemoryChanged(handler: (payload: null) => void) {
+		return this.memoryChanged.subscribe(handler);
+	}
+	private schedules?: ScheduledSessions;
+	private readonly scheduleChanged = new Emitter<null>();
+	private readonly scheduledResult = new Emitter<{ plan: ScheduledPlan; run: ScheduleRun }>();
+
+	/** Only installed by the local desktop, after notification and interaction handlers are listening. */
+	async startSchedules(captureDelivery?: CaptureScheduleDelivery): Promise<void> {
+		this.assertRunning();
+		if (this.schedules) return;
+		if (this.options.validateWorkspace || this.options.disabledDailyAgentDir)
+			throw new Error("Scheduling is unavailable on remote hosts");
+		// The engine recovers runs serially. Reuse each unchanged transcript during
+		// startup only; do not keep the recovery graph for the life of the backend.
+		const recovery = new Map<
+			string,
+			{ fingerprint: string; scan: ReturnType<typeof scanScheduledSession> }
+		>();
+		const readReplay = async (file: string, sessionId: string, recover: boolean) => {
+			const key = `${file}\0${sessionId}`;
+			const cached = recovery.get(key);
+			if (!cached && !recover) return scanScheduledSession(file, sessionId, false);
+			const fingerprint = catalogFingerprint(await stat(file));
+			if (cached?.fingerprint === fingerprint) return cached.scan;
+			const scan = scanScheduledSession(file, sessionId, recover, fingerprint);
+			if (recover) recovery.set(key, { fingerprint, scan });
+			return scan;
+		};
+		const schedules = new ScheduledSessions({
+			memoryEnabled: () => !!this.memory?.enabled,
+			memoryRun: async (id) => {
+				await this.localMemory().submit({ kind: "consolidate", runId: id });
+			},
+			dir: getAgentDir(),
+			registry: this.registry,
+			writable: (id) => {
+				const entry = this.requireWritable(id);
+				if (
+					this.archiveFrozen.has(entry) ||
+					this.sessionDisposals.has(entry) ||
+					this.deletingSessions.has(id)
+				)
+					throw new Error(scheduleIssue("unavailable"));
+				return entry;
+			},
+			checkProject: (cwd) => {
+				this.assertRunning();
+				this.options.localSessionPaths?.assertCwd(cwd);
+				if (
+					this.trustStore.get(cwd) === false ||
+					(this.options.projectTrust !== false && !this.isProjectTrusted(cwd))
+				)
+					throw new Error(scheduleIssue("trustRequired"));
+			},
+			checkTarget: async (target) => {
+				const file = this.options.localSessionPaths?.resolveFile(target.sessionFile) ?? target.sessionFile;
+				if (!existsSync(file)) throw new Error(scheduleIssue("missing"));
+				const archives = await this.archives();
+				try {
+					await archives.assertOpen(file, target.sessionId);
+				} catch (cause) {
+					throw new Error(
+						scheduleIssue(archives.peek(target.sessionId, file)?.archived ? "archived" : "unavailable"),
+						{ cause },
+					);
+				}
+			},
+			readSettings: async ({ sessionId, sessionFile }) => {
+				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
+				await (await this.archives()).assertOpen(file, sessionId);
+				const { model, thinkingLevel } = (await readReplay(file, sessionId, false)).settings;
+				if (!model) return;
+				const permission = await this.sessionControls.permission(sessionId, file);
+				return { ...model, thinkingLevel, permission };
+			},
+			stopped: (id) => this.wakePauses.get(id)?.reason === "stopped",
+			revokePermissions: (files) => this.sessionControls.revokePermissions(files),
+			setPermission: async (entry, mode, current) => {
+				const file = entry.session.sessionFile;
+				if (!file) throw new Error("Session identity is unavailable");
+				const saved = await this.sessionControls.permission(entry.session.sessionId, file);
+				if (!current()) return;
+				if (saved !== mode || entry.modeRef.current !== mode || this.permissionWrites.has(entry))
+					await this.writeSessionPermission(entry, mode, current);
+			},
+			model: async (settings) => {
+				if (!settings) throw new Error(scheduleIssue("modelUnavailable"));
+				const runtime = await this.getModelRuntime();
+				const model = runtime.getModel(settings.provider, settings.modelId);
+				if (!model || !(await runtime.checkAuth(settings.provider))) {
+					throw new Error(scheduleIssue("modelUnavailable"));
+				}
+				if (
+					settings.thinkingLevel &&
+					!getSupportedThinkingLevels(model).includes(settings.thinkingLevel as ThinkingLevel)
+				)
+					throw new Error(scheduleIssue("unsupportedLevel"));
+				return model;
+			},
+			recover: async (run) => {
+				if (run.planId === MEMORY_PLAN_ID) {
+					const task = this.memory?.snapshot().tasks.find((t) => t.runId === run.id);
+					if (!task) return;
+					return task.status === "queued" || task.status === "running"
+						? { status: "running" }
+						: this.memoryResult(task);
+				}
+				if (!run.session) return;
+				const { sessionFile, sessionId } = run.session;
+				const file = this.options.localSessionPaths?.resolveFile(sessionFile) ?? sessionFile;
+				return (await readReplay(file, sessionId, true)).recover(run);
+			},
+			create: (options, creation) => this.createSession(options, creation),
+			open: (target, cwd) => this.openSession(target.sessionFile, true, this.checkWakeDirectory(cwd)),
+			release: (entry) => this.scheduleBackgroundCleanup(entry),
+			changed: () => this.scheduleChanged.emit(null),
+			finished: (plan, run) => this.scheduledResult.emit({ plan, run }),
+			captureDelivery,
+		});
+		this.schedules = schedules;
+		try {
+			await schedules.start();
+			if (this.memory) await schedules.engine.syncMemory(this.memory.host.directory, this.memory.enabled);
+			this.memory?.schedulerReady();
+		} catch (error) {
+			this.schedules = undefined;
+			await schedules.engine.stop();
+			throw error;
+		} finally {
+			recovery.clear();
+		}
+		const waiting = (req: { sessionId: string; id: string }) =>
+			schedules.turns.interaction(req.sessionId, req.id, true);
+		const resolved = (req: { sessionId: string; requestId: string }) =>
+			schedules.turns.interaction(req.sessionId, req.requestId, false);
+		this.onPermissionRequest(waiting);
+		this.onPermissionResolved(resolved);
+		this.onExtensionDialogRequest(waiting);
+		this.onExtensionDialogResolved(resolved);
+	}
+
+	suspendSchedules(): void {
+		this.schedules?.engine.suspend();
+	}
+	async resumeSchedules(): Promise<void> {
+		await this.schedules?.engine.resume();
+	}
+	async getSchedule(): Promise<ScheduleSnapshot> {
+		if (!this.schedules) throw new Error("Scheduling is unavailable");
+		return this.schedules.snapshot();
+	}
+	async scheduleCommand(command: ScheduleCommand): Promise<ScheduleSnapshot> {
+		this.assertRunning();
+		if (!this.schedules) throw new Error("Scheduling is unavailable");
+		return this.schedules.command(command);
+	}
+	onScheduleChanged(handler: (payload: null) => void) {
+		return this.scheduleChanged.subscribe(handler);
+	}
+	onScheduledRunFinished(handler: (result: { plan: ScheduledPlan; run: ScheduleRun }) => void) {
+		return this.scheduledResult.subscribe(handler);
+	}
+	isScheduledSessionRunning(sessionId: string) {
+		return this.schedules?.turns.owns(sessionId) ?? false;
+	}
 	private readonly cacheWarming = new CacheWarmingSettings(getAgentDir, () =>
 		this.registry
 			.list()
@@ -327,6 +593,7 @@ export class PiBackend {
 	private shutdownAborts: Promise<PromiseSettledResult<void>[]> = Promise.resolve([]);
 	private shutdownChannels?: Promise<PromiseSettledResult<void>[]>;
 	private stopChannels(): Promise<PromiseSettledResult<void>[]> {
+		this.deletionCleanup.stop();
 		if (!this.shutdownChannels) {
 			const closing = [...this.channelServices.values()].map((service) => {
 				try {
@@ -361,6 +628,7 @@ export class PiBackend {
 	beginShutdown(): void {
 		if (this.stopping) return;
 		this.stopping = true;
+		this.suspendSchedules();
 		this.automaticDelivery.dispose();
 		this.channelWake.dispose();
 		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
@@ -404,6 +672,9 @@ export class PiBackend {
 			const disposed = await Promise.allSettled(entries.map((entry) => this.disposeSession(entry)));
 			for (const result of [...aborted, ...disposed])
 				if (result.status === "rejected") this.shutdownFailures.push(result.reason);
+			await this.memory?.stop();
+			await this.schedules?.engine.stop();
+			this.schedules = undefined;
 			const channels = await this.stopChannels();
 			// Callers may remove private storage after shutdown; worker exit must precede that.
 			const workers = await Promise.allSettled([
@@ -433,6 +704,7 @@ export class PiBackend {
 			snapshotId: string;
 		}
 	>();
+	private readonly modelSettingWrites = new WeakMap<WritableRegisteredSession, Promise<unknown>>();
 	private readonly permissionWrites = new WeakMap<RegisteredSession, Promise<void>>();
 	private readonly permissionRevisions = new WeakMap<RegisteredSession, symbol>();
 	private readonly foregroundSessions = new WeakSet<RegisteredSession>();
@@ -517,19 +789,15 @@ export class PiBackend {
 		}
 		return service;
 	}
-	private async recoverChannelDeletes(): Promise<void> {
-		for (const { service, fence } of await this.getChannelHost().fences()) {
-			if (fence.state !== "delete" || (await sourceExists(fence.source))) continue;
-			await this.fileOperations.run([fence.source], "delete", async () => {
-				if ((await sourceExists(fence.source)) || this.registry.has(fence.sessionId)) return;
-				await this.media.deleteOwner(fence.sessionId);
-				await this.sessionControls.remove(fence.sessionId, fence.source);
-				await service.completeMaintenance(fence.sessionId, fence.opId, "deleted");
-				this.channelSubs.delete(fence.sessionId);
-				this.channelWake.clear(fence.sessionId);
-				this.wakePauses.delete(fence.sessionId);
-			});
-		}
+	private recoverChannelDeletes(): Promise<void> {
+		return this.deletionCleanup.recover();
+	}
+	private ensureChannelDeleteRecovery(): Promise<void> {
+		this.channelRecovery ??= this.recoverChannelDeletes().catch((error) => {
+			this.channelRecovery = undefined;
+			throw error;
+		});
+		return this.channelRecovery;
 	}
 	private async channelService(
 		cwd: string,
@@ -538,11 +806,7 @@ export class PiBackend {
 	): Promise<ChannelService> {
 		const root = rootOverride ?? (await resolveChannelProject(cwd));
 		if (!readOnly) {
-			this.channelRecovery ??= this.recoverChannelDeletes().catch((error) => {
-				this.channelRecovery = undefined;
-				throw error;
-			});
-			await this.channelRecovery;
+			await this.ensureChannelDeleteRecovery();
 			await this.getChannelHost().register(root);
 		}
 		return this.channelServiceAtRoot(root);
@@ -584,14 +848,19 @@ export class PiBackend {
 		return write;
 	}
 
-	/** Observe the final output of every context handler, without another clone or SDK event layer. */
-	private installChannelContextObserver(session: AgentSession): void {
+	/** Add request-only scheduling instructions and observe channel receipts after all context handlers. */
+	private installRequestContext(session: AgentSession, goals?: SessionGoals): void {
 		const transform = session.agent.transformContext;
 		session.agent.transformContext = async (messages, signal) => {
 			this.channelContexts.delete(session);
 			try {
-				const result = transform ? await transform(messages, signal) : messages;
-				if (signal?.aborted || this.stopping) return result;
+				const pending = goals?.pendingTrigger;
+				const trigger = pending && messages.includes(pending) ? pending : undefined;
+				const history = trigger ? messages.filter((message) => message !== trigger) : messages;
+				const transformed = transform ? await transform(history, signal) : history;
+				if (signal?.aborted || this.stopping) return transformed;
+				const scheduled = this.schedules?.turns.requestContext(session.sessionId, transformed) ?? transformed;
+				const result = goals?.active ? await goals.context(scheduled, trigger) : scheduled;
 				const candidate = this.channelContexts.get(session);
 				const run = this.automaticRuns.get(session);
 				if (!candidate && (!run || run.human || (run.notified && !run.humanCandidates.size))) return result;
@@ -902,7 +1171,7 @@ export class PiBackend {
 				if (this.projectLeases.has(id)) return false;
 				const entry = this.registry.get(id);
 				if (!entry || entry.readOnly) return false;
-				if (this.hasActiveSubagents(entry)) return true;
+				if (this.hasActiveWork(entry)) return true;
 				const lease = entry.session.tryAcquireIdleLease();
 				if (!lease) return true;
 				lease.release();
@@ -958,7 +1227,7 @@ export class PiBackend {
 				const pending = this.getPendingInteractions();
 				const entry = this.registry.get(id);
 				return (
-					!!(entry && (this.sessionDisposals.has(entry) || this.hasActiveSubagents(entry))) ||
+					!!(entry && (this.sessionDisposals.has(entry) || this.hasActiveWork(entry))) ||
 					this.constructionGates.size > 0 ||
 					pending.permissions.some((p) => p.sessionId === id) ||
 					pending.dialogs.some((p) => p.sessionId === id)
@@ -971,8 +1240,7 @@ export class PiBackend {
 			confirmDeleted: async ({ sessionId, sessionFile, operationId }) => {
 				const host = this.getChannelHost();
 				const match = await host.find(sessionId, sessionFile);
-				if (!match || match.fence.kind !== "delete" || !["delete", "deleted"].includes(match.fence.state))
-					return false;
+				if (match?.fence.kind !== "delete") return false;
 				const fingerprint = await host.deleteFingerprint(match.service.projectRoot, match.fence.opId);
 				if (
 					!fingerprint ||
@@ -981,12 +1249,13 @@ export class PiBackend {
 					this.registry.has(sessionId)
 				)
 					return false;
-				if (await sourceExists(sessionFile)) return false;
-				await this.media.deleteOwner(sessionId);
-				if (await sourceExists(sessionFile)) return false;
-				await match.service.completeMaintenance(sessionId, match.fence.opId, "deleted");
-				this.channelSubs.delete(sessionId);
-				return true;
+				return this.deletionCleanup.finish(
+					match.service,
+					sessionId,
+					sessionFile,
+					match.fence.opId,
+					match.fence.state === "deleted-traces-pending",
+				);
 			},
 			prepareChannelMaintenance: async ({ sessionId, sessionFile, operationId }) => {
 				if (!(await sourceExists(sessionFile))) {
@@ -1073,6 +1342,7 @@ export class PiBackend {
 					? (this.options.localSessionPaths?.resolveFile(r.sessionFile, true) ?? r.sessionFile)
 					: undefined,
 			})),
+			{ includeSubagents: true },
 		);
 	}
 	onSessionCatalogChanged(
@@ -1086,7 +1356,12 @@ export class PiBackend {
 		this.assertRunning();
 		try {
 			const service = this.archiveService ?? (await this.archives());
-			return await service.archive(input);
+			const result = await service.archive(input);
+			if (result.archived)
+				await this.schedules?.engine
+					.pauseForSession(result.sessionId, scheduleIssue("archived"))
+					.catch((error) => log.warn("Archived chat schedule update failed", error));
+			return result;
 		} catch (error) {
 			this.archiveInitialization = undefined;
 			throw error;
@@ -1104,6 +1379,7 @@ export class PiBackend {
 	/** 社区包管理；项目相关操作由门面绑定会话上下文。 */
 	readonly packages: PackageAdmin;
 	private readonly eventEmitter = new Emitter<{ sessionId: string; event: SessionEvent; sequence: number }>();
+	private readonly lanGoalSourceChanged = new Emitter<LanGoalSourceChange>();
 	private readonly permissionEmitter = new Emitter<PermissionRequest>();
 	private readonly permissionResolvedEmitter = new Emitter<PermissionResolved>();
 	private readonly trustEmitter = new Emitter<TrustRequest>();
@@ -1163,6 +1439,23 @@ export class PiBackend {
 			return;
 		for (const file of files)
 			await this.transactionService().assertOpenAllowed(this.fileOperations.key(file));
+	});
+	private readonly deletionCleanup = new SessionDeletionCleanup({
+		host: () => this.getChannelHost(),
+		recoverArchives: () => this.archives(),
+		files: this.fileOperations,
+		traces: this.traces,
+		hasOwner: (id) => this.registry.has(id) || this.runningSubagents.has(id),
+		deleteMedia: (id) => {
+			this.sourceSnapshots.invalidateOwner(id);
+			return this.media.deleteOwner(id);
+		},
+		deleteControls: (id, file) => this.sessionControls.remove(id, file),
+		clearChannelState: (id) => {
+			this.channelSubs.delete(id);
+			this.channelWake.clear(id);
+			this.wakePauses.delete(id);
+		},
 	});
 	private mediaTransactions?: SessionMediaTransactions;
 	private maintenancePolicy() {
@@ -1331,18 +1624,33 @@ export class PiBackend {
 	private modelRuntime: ModelRuntime | undefined;
 	private modelPromise: Promise<ModelRuntime> | undefined;
 	/** 设置页（provider/模型/凭证配置）服务 */
-	readonly settings = new SettingsService(() => this.getModelRuntime());
+	readonly settings = new SettingsService(() => this.getModelRuntime(), this.modelPrefs);
 	/** opencode-go 套餐额度（TTL 缓存；无 key 返回 null） */
 	private readonly quota = makeQuotaService(() => this.getModelRuntime());
 	/** provider 交互登录服务（OAuth + api_key 交互，如 Google Vertex），事件经 onLoginEvent 分发 */
 	readonly login = new LoginService({
 		getRuntime: () => this.getModelRuntime(),
 		send: (payload) => this.loginEmitter.emit(payload),
+		modelPrefs: this.modelPrefs,
 	});
 	/** 项目资源两阶段加载 + 信任决策 */
 	private readonly projectLoader: ProjectResourceLoader;
+	private readonly skillRefreshEmitter = new Emitter<SkillRefreshEvent>();
+	private readonly pendingSkillRefresh = new WeakSet<AgentSession>();
+	private readonly failedSkillRefresh = new WeakSet<AgentSession>();
 
 	constructor(private readonly options: PiBackendOptions = {}) {
+		const syncGoalWait = ({ sessionId }: { sessionId: string }) => {
+			const entry = this.registry.get(sessionId);
+			if (entry)
+				this.goals
+					.get(entry.modeRef)
+					?.interaction(entry.gate.listPending().length > 0, entry.dialogs.listPending().length > 0);
+		};
+		this.onPermissionRequest(syncGoalWait);
+		this.onPermissionResolved(syncGoalWait);
+		this.onExtensionDialogRequest(syncGoalWait);
+		this.onExtensionDialogResolved(syncGoalWait);
 		this.media = options.sessionMediaStore ?? new SessionMediaStore(join(getAgentDir(), "media"));
 		this.packages = new PackageAdmin({
 			reloadIdleSessions: (cwd) => this.reloadIdleSessions(cwd),
@@ -1354,8 +1662,15 @@ export class PiBackend {
 			canAsk: () => this.trustEmitter.size > 0,
 			buildExtensions: (cwd, confirm, modeRef) => this.buildExtensionFactories(cwd, confirm, modeRef),
 			projectTrust: options.projectTrust,
+			agentDocsDir: options.agentDocsDir,
+			builtinSkillsDir: options.builtinSkillsDir,
+			loadScheduleSkill: () =>
+				this.schedules && options.builtinSkillsDir
+					? loadSkillsFromDir({ dir: join(options.builtinSkillsDir, SCHEDULE_SKILL), source: "percho" })
+					: undefined,
 			desktopIntegration: options.desktopIntegration,
 			openUrl: options.openExternal,
+			mcpConnectionHost: new McpConnectionHost(),
 		});
 	}
 
@@ -1378,14 +1693,37 @@ export class PiBackend {
 		};
 	}
 
-	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_image + show_chart + todo + ask_user + subagent + web_search（有 DeepSeek key 才注册） */
+	/** 自定义工具 = 调用方传入的 + 内置 webfetch（webFetch:false 关闭）+ show_chart + todo + ask_user + subagent + web_search（有 DeepSeek key 才注册） */
 	private buildCustomTools(
 		gate: PermissionGate,
 		preferBuiltin: boolean,
 		getPermissionMode: () => PermissionMode,
 		modeRef: PermissionModeRef,
+		includeSchedules: boolean,
+		local: { cwd: string; settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader },
 	): ToolDefinition[] {
 		const tools = [...(this.options.customTools ?? [])];
+		if (this.options.nativeAudio && !tools.some((t) => t.name === "read")) {
+			const bridge = composerInputBridge(local.resourceLoader);
+			if (bridge && !local.resourceLoader.getExtensions().extensions.some((e) => e.tools.has("read")))
+				tools.push(audioReadTool(local.cwd, local.settingsManager.getImageAutoResize(), bridge));
+		}
+		if (this.memory) tools.push(...memoryTools(this.memory));
+		if (this.schedules && includeSchedules) {
+			const schedules = this.schedules;
+			tools.push(
+				...scheduleTools(schedules, (id) => {
+					const entry = this.requireWritable(id);
+					if (
+						entry.modeRef !== modeRef ||
+						!entry.session.settingsManager.isProjectTrusted() ||
+						this.trustStore.get(entry.cwd) === false
+					)
+						throw new Error("Scheduled tasks require the original trusted local chat");
+					return entry;
+				}),
+			);
+		}
 		const webFetch = this.options.webFetch;
 		if (webFetch !== false) {
 			tools.push(makeWebFetchTool(typeof webFetch === "object" ? webFetch : undefined));
@@ -1394,23 +1732,6 @@ export class PiBackend {
 		if (readWebSearchOverride(getAgentDir()).apiKey) {
 			tools.push(makeWebSearchTool({ agentDir: getAgentDir() }));
 		}
-		tools.push(
-			makeShowImageTool((owner, file) => {
-				const entry = this.registry.get(owner);
-				const child = this.runningSubagents.get(owner);
-				const parent = child?.parentSessionId ? this.registry.get(child.parentSessionId) : undefined;
-				let alive: () => boolean;
-				if (child && parent?.modeRef === modeRef && child.getSource?.().sessionFile === file) {
-					alive = () => this.runningSubagents.get(owner) === child && !this.deletingSessions.has(owner);
-				} else {
-					if (!entry || entry.readOnly || entry.modeRef !== modeRef || entry.session.sessionFile !== file)
-						throw new Error("Image owner is not the current writable SDK session");
-					alive = () => this.registry.get(owner) === entry && !this.sessionDisposals.has(entry);
-				}
-				const lease = this.media.lease(owner, () => !this.stopping && alive());
-				return { assert: lease.assert, publish: (bytes, mimeType) => this.media.put(lease, bytes, mimeType) };
-			}),
-		);
 		tools.push(
 			makeShowChartTool(),
 			makeTodoTool(),
@@ -1435,6 +1756,8 @@ export class PiBackend {
 					return "Subagent project trust was revoked; explicit authorization is required";
 			};
 			const deps = {
+				memoryContext: () => (this.memory ? core(this.memory, true) : Promise.resolve("")),
+				agentDocsDir: this.options.agentDocsDir,
 				getModelRuntime: () => this.getModelRuntime(),
 				checkParent: (parent: AgentSession) => {
 					const problem = parentProblem(parent);
@@ -1447,6 +1770,18 @@ export class PiBackend {
 				createExtensions: (sessionId, cwd, names) => {
 					let cleanup: (() => void) | undefined;
 					const extensions = [
+						markdownImages(
+							this.media,
+							() => {
+								if (this.trustStore.get(cwd) === false || !this.isProjectTrusted(cwd)) throw Error("Denied");
+								return cwd;
+							},
+							(id) =>
+								!this.stopping &&
+								id === sessionId &&
+								this.runningSubagents.has(id) &&
+								!this.deletingSessions.has(id),
+						),
 						makeUiResultsExtension({
 							isAlive: (id) => id === sessionId && this.runningSubagents.has(id),
 							onError: (source, error) => log.warn("subagent UI result append failed", source, error),
@@ -1490,13 +1825,15 @@ export class PiBackend {
 			const group = new SubagentGroup({
 				...deps,
 				delivery: this.automaticDelivery,
-				onReturnBlocked: (sessionId) =>
+				onReturnBlocked: (sessionId) => {
+					this.goals.get(modeRef)?.pause("error", "report");
 					this.extensionNotifyEmitter.emit({
 						sessionId,
 						extensionPath: "<inline:subagent-reports>",
 						message: SUBAGENT_REPORT_BLOCKED_NOTICE,
 						level: "warning",
-					}),
+					});
+				},
 				availability: (session) => {
 					if (parentProblem(session) || this.wakePauses.has(session.sessionId)) return "paused";
 					if (
@@ -1515,10 +1852,19 @@ export class PiBackend {
 					return entry.session;
 				},
 				onSnapshot: (id, runs) => this.emitEvent(id, { type: "subagent_update", runs }),
+				onReportPending: (id, pending) => this.emitEvent(id, { type: "subagent_report_pending", pending }),
 				onError: (error) => log.warn("subagent facts could not be saved", error),
 			});
 			this.subagentGroups.set(modeRef, group);
-			tools.push(makeSubagentTool({ group }), ...makeSubagentControlTools(group));
+			tools.push(
+				makeSubagentTool({ group }),
+				...makeSubagentControlTools(group, (id) => {
+					const child = this.runningSubagents.get(id);
+					if (child?.gate?.listPending().length) return "permission";
+					if (child?.dialogs?.listPending().length) return "interaction";
+					return "unknown";
+				}),
+			);
 		}
 		return tools;
 	}
@@ -1539,16 +1885,11 @@ export class PiBackend {
 		cwd: string,
 		confirm: PermissionConfirm | undefined,
 		modeRef?: PermissionModeRef,
-	): Array<
-		| ReturnType<typeof makeTodoReminderExtension>
-		| ReturnType<typeof makeChannelsExtension>
-		| ReturnType<typeof makeCompactionGuardExtension>
-	> {
-		const factories: Array<
-			| ReturnType<typeof makeTodoReminderExtension>
-			| ReturnType<typeof makeChannelsExtension>
-			| ReturnType<typeof makeCompactionGuardExtension>
-		> = [];
+	): InlineExtension[] {
+		const factories: InlineExtension[] = [];
+		const loadProjectFolders = this.options.desktopIntegration?.loadProjectFolders;
+		if (loadProjectFolders) factories.push(projectFoldersContext(() => loadProjectFolders(cwd)));
+		if (this.memory) factories.push(memoryExtension(this.memory));
 		factories.push((pi) => {
 			pi.on("input", () => (this.stopping ? { action: "handled" } : { action: "continue" }));
 		});
@@ -1600,6 +1941,22 @@ export class PiBackend {
 			}),
 		);
 		factories.push(
+			markdownImages(
+				this.media,
+				(id) => this.mediaDirectory(id),
+				(id) => {
+					const entry = this.registry.get(id);
+					return (
+						!!entry &&
+						!!modeRef &&
+						entry.modeRef === modeRef &&
+						!entry.readOnly &&
+						!this.stopping &&
+						!this.sessionDisposals.has(entry) &&
+						!this.deletingSessions.has(id)
+					);
+				},
+			),
 			makeUiResultsExtension({
 				onHost: (append) => {
 					if (modeRef) this.subagentGroups.get(modeRef)?.bindHost(append);
@@ -1635,6 +1992,7 @@ export class PiBackend {
 		factories.push(
 			makeSubagentReportsExtension(() => (modeRef ? this.subagentGroups.get(modeRef) : undefined)),
 		);
+		if (modeRef) factories.push(goalExtension(() => this.goals.get(modeRef)));
 		factories.push(makeTodoReminderExtension());
 		return factories;
 	}
@@ -1712,10 +2070,44 @@ export class PiBackend {
 	}
 
 	private readonly runningSubagents = new Map<string, SubagentRunHandle>();
+	private readonly goals = new WeakMap<PermissionModeRef, SessionGoals>();
 	private readonly subagentGroups = new WeakMap<PermissionModeRef, SubagentGroup>();
-	private hasActiveSubagents(entry: RegisteredSession): boolean {
-		return this.subagentGroups.get(entry.modeRef)?.hasActive() ?? false;
+	private hasActiveWork(entry: RegisteredSession): boolean {
+		return !!this.goals.get(entry.modeRef)?.active || !!this.subagentGroups.get(entry.modeRef)?.hasActive();
 	}
+	/** LAN inspection borrows the running child without registering a desktop view or subscribing to IPC. */
+	readonly lanSubagentSource = new LanSubagentSource({
+		root: () => subagentSessionsRoot(),
+		liveParent: (meta) => {
+			const entry = this.registry.get(meta.sessionId);
+			if (!entry) return undefined;
+			if (
+				entry.readOnly ||
+				!entry.session.sessionFile ||
+				!meta.sessionFile ||
+				this.fileOperations.key(entry.session.sessionFile) !== this.fileOperations.key(meta.sessionFile)
+			)
+				return [];
+			return this.subagentGroups.get(entry.modeRef)?.snapshot(entry.session) ?? [];
+		},
+		liveChild: (id) => {
+			const handle = this.runningSubagents.get(id);
+			const source = handle?.getSource?.();
+			if (!source) return undefined;
+			const live = this.liveTranscripts.get(id) ?? new LiveTranscript();
+			return {
+				parentSessionId: handle?.parentSessionId,
+				source,
+				sequence: live.sequence,
+				snapshot: () =>
+					live.snapshot(source.sessionManager.getBranch(), {
+						streaming: source.isStreaming,
+						compacting: source.isCompacting,
+						ownerSessionId: id,
+					}),
+			};
+		},
+	});
 	private viewedSubagentId: string | undefined;
 
 	setViewedSubagent(sessionId?: string): void {
@@ -1780,6 +2172,8 @@ export class PiBackend {
 				);
 			});
 		}
+		// The initial composer record and its bubble become observable together via goal_update.
+		if (event.type === "entry_appended" && goalSubmission(readGoalRecord(event.entry))) return;
 		let live = this.liveTranscripts.get(sessionId);
 		if (!live) {
 			live = new LiveTranscript();
@@ -1802,6 +2196,7 @@ export class PiBackend {
 				void this.sessionCatalog.invalidate(file).catch((error) => log.warn("catalog update failed", error));
 		}
 		if (forward) this.eventEmitter.emit({ sessionId, event, sequence: live.sequence });
+		this.schedules?.turns.record(sessionId, event);
 	}
 	getSessionEventSequence(sessionId: string): number {
 		return this.liveTranscripts.get(sessionId)?.sequence ?? 0;
@@ -1815,7 +2210,7 @@ export class PiBackend {
 			permissionMode: entry.modeRef.current,
 			streaming: entry.session.isStreaming,
 			compacting: entry.session.isCompacting,
-			compactionPause: entry.session.compactionPause,
+			goal: this.goals.get(entry.modeRef)?.current ?? null,
 			channelWakePause: this.wakePauses.get(entry.session.sessionId) ?? null,
 		}));
 	}
@@ -1875,11 +2270,11 @@ export class PiBackend {
 			sequence: live.sequence,
 			transcript: {
 				...transcript,
-				compactionPause: entry.session.compactionPause ?? null,
 				pendingMessages: this.projectPendingMessages(entry),
 				todos: this.readTodos(entry),
 			},
 			permissionMode: entry.modeRef.current,
+			goal: this.goals.get(entry.modeRef)?.current ?? null,
 			channelWakePause: this.wakePauses.get(sessionId) ?? null,
 		};
 		if (window && Buffer.byteLength(JSON.stringify(baseline)) > RUNTIME_MESSAGE_BYTES - 4096)
@@ -1938,6 +2333,10 @@ export class PiBackend {
 				followUp: event.followUp.map(composerQueueText),
 			};
 		this.eventRates.tick(sessionId);
+		if (event.type === "turn_end" && event.message.role === "assistant") {
+			const snapshots = liveMarkdownImages(event.message);
+			if (snapshots) event = { ...event, markdownImages: snapshots };
+		}
 		if (
 			event.type === "turn_end" &&
 			event.message.role === "assistant" &&
@@ -1981,6 +2380,7 @@ export class PiBackend {
 			event.type !== "subagent_mutex" &&
 			event.type !== "stream_guard_tripped" &&
 			event.type !== "subagent_update" &&
+			event.type !== "subagent_report_pending" &&
 			event.type !== "pending_messages" &&
 			event.type !== "channel_wake_pause"
 		)
@@ -2002,6 +2402,7 @@ export class PiBackend {
 
 	async init(): Promise<void> {
 		this.traces.initialize();
+		void this.ensureChannelDeleteRecovery().catch((error) => this.deletionCleanup.defer(error));
 		await this.getModelRuntime();
 	}
 
@@ -2036,19 +2437,23 @@ export class PiBackend {
 		}
 	}
 
-	private async assertSessionDailyAllowed(file: string): Promise<void> {
+	private async assertSessionDailyAllowed(file: string, subagent = false): Promise<void> {
 		if (!this.options.disabledDailyAgentDir) return;
-		const header = await readSessionHeader(file);
+		const header = await (subagent ? readAppendableSessionHeader(file) : readSessionHeader(file));
 		if (header.status !== "valid") throw new Error(`Session header unavailable: ${header.reason}`);
 		await this.assertDailyAllowed(header.meta.cwd);
 	}
 
-	createSession(options: CreateSessionOptions): Promise<SessionMeta> {
+	createSession(options: CreateSessionOptions, creation?: ScheduledCreation): Promise<SessionMeta> {
 		if (this.projectDeletion?.isDeleting(options.cwd || this.options.defaultCwd || process.cwd()))
 			throw new Error("Project deletion is in progress");
-		return this.trackCreation(() => this.createSessionOnce(options));
+		return this.trackCreation(() => this.createSessionOnce(options, creation));
 	}
-	private async createSessionOnce(options: CreateSessionOptions): Promise<SessionMeta> {
+	private async createSessionOnce(
+		options: CreateSessionOptions,
+		creation?: ScheduledCreation,
+		lanCreation?: LanCreation,
+	): Promise<SessionMeta> {
 		const requested = options.cwd || this.options.defaultCwd || process.cwd();
 		await this.assertDailyAllowed(requested);
 		const runtime = await this.getModelRuntime();
@@ -2092,6 +2497,7 @@ export class PiBackend {
 			undefined,
 			async (deps) => {
 				const { settingsManager, resourceLoader } = await deps.load();
+				await lanCreation?.verify();
 				return createAgentSession({
 					cwd,
 					modelRuntime: runtime,
@@ -2103,6 +2509,8 @@ export class PiBackend {
 						deps.preferBuiltin,
 						deps.getPermissionMode,
 						deps.modeRef,
+						settingsManager.isProjectTrusted(),
+						{ cwd, settingsManager, resourceLoader },
 					),
 					sessionManager: SessionManager.create(cwd),
 					settingsManager,
@@ -2111,6 +2519,9 @@ export class PiBackend {
 				});
 			},
 			channelRoot,
+			undefined,
+			creation,
+			lanCreation,
 		);
 		if (channelRoot) {
 			try {
@@ -2132,14 +2543,28 @@ export class PiBackend {
 	 *   （短路在资源加载/扩展构造之前，重复 open 不再重复 subscribe/trace）；
 	 * - 失败（含构造失败）必清 in-flight key → 可重试。
 	 */
-	async openSession(filePath: string, background = false, directory?: WakeDirectory): Promise<SessionMeta> {
-		const key = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
+	async openSession(
+		filePath: string,
+		background = false,
+		directory?: WakeDirectory,
+		checkAdmission?: () => void,
+	): Promise<SessionMeta> {
+		const target = this.options.localSessionPaths?.resolveFile(filePath) ?? resolve(filePath);
+		const source = this.fileOperations.key(target);
+		// Child ownership follows the source, but a spelled child path must never escape its root.
+		const agentDir = getAgentDir();
+		const childRoot = subagentSessionsRoot(agentDir);
+		const subagent =
+			inside(childRoot, target) || inside(subagentSessionsRoot(this.fileOperations.key(agentDir)), source);
+		const key = subagent ? await canonicalSubagentFile(childRoot, target) : target;
+		if (subagent && key !== source) throw new Error("Subagent session source changed during open");
 		const meta = await this.trackCreation(() =>
-			this.openFlights.run(this.fileOperations.key(key), () =>
+			this.openFlights.run(source, () =>
 				this.fileOperations.run([key], "open", async () => {
-					await this.assertSessionDailyAllowed(key);
+					await this.assertSessionDailyAllowed(key, subagent);
 					await (await this.archives()).assertOpen(key);
-					return this.openSessionOnce(key, background, directory);
+					checkAdmission?.();
+					return this.openSessionOnce(key, source, background, directory, subagent, checkAdmission);
 				}),
 			),
 		).catch(async (error: unknown) => {
@@ -2153,6 +2578,10 @@ export class PiBackend {
 		const entry = this.registry.get(meta.sessionId);
 		if (!background && entry) {
 			this.foregroundSessions.add(entry);
+			if (!entry.readOnly && this.schedules) {
+				await this.schedules.syncOpened(entry);
+				Object.assign(meta, this.catalogMeta(this.registry.toMeta(entry)));
+			}
 			const cleanup = this.backgroundCleanup.get(meta.sessionId);
 			if (cleanup) clearTimeout(cleanup.timer);
 			this.backgroundCleanup.delete(meta.sessionId);
@@ -2162,20 +2591,24 @@ export class PiBackend {
 
 	private async openSessionOnce(
 		filePath: string,
-		background = false,
-		directory?: WakeDirectory,
+		source: string,
+		background: boolean,
+		directory: WakeDirectory | undefined,
+		subagent: boolean,
+		checkAdmission?: () => void,
 	): Promise<SessionMeta> {
 		// 先按规范路径复用在册实例，不能为了查header再次完整解析图片文件。
-		const targetFile = this.fileOperations.key(filePath);
+		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
 		const registered = this.registry.list().find((entry) => {
 			if (!entry.session.sessionFile) return false;
 			try {
-				return this.fileOperations.key(entry.session.sessionFile) === targetFile;
+				return this.fileOperations.key(entry.session.sessionFile) === source;
 			} catch {
 				return false;
 			} // 无关的损坏来源不能阻止本次打开。
 		});
 		if (registered) {
+			if (subagent && !registered.readOnly) throw new Error("Subagent session is loaded as writable");
 			await this.assertDailyAllowed(registered.cwd);
 			if (this.projectDeletion?.isDeleting(registered.cwd))
 				throw new Error("Project deletion is in progress");
@@ -2184,15 +2617,17 @@ export class PiBackend {
 			const disposing = this.sessionDisposals.get(registered);
 			if (disposing) {
 				await disposing;
-				return this.openSessionOnce(filePath, background, directory);
+				checkAdmission?.();
+				return this.openSessionOnce(filePath, source, background, directory, subagent, checkAdmission);
 			}
 			return this.catalogMeta(this.registry.toMeta(registered));
 		}
-		if (isSubagentSessionPath(filePath)) return this.openReadOnlySession(filePath);
+		if (subagent) return this.openReadOnlySession(filePath);
 		await this.assertSessionDailyAllowed(filePath);
+		if (this.fileOperations.key(filePath) !== source) throw new Error("Session source changed during open");
 		const sourceVersion = this.sourceSnapshots.fileVersion(filePath);
 		const endParse = measureSessionSwitch("sdkParse");
-		const sessionManager = SessionManager.open(filePath);
+		const sessionManager = await openSessionFile(filePath, sourceVersion);
 		await this.assertDailyAllowed(sessionManager.getCwd() || process.cwd());
 		if (this.deletingSessions.has(sessionManager.getSessionId()))
 			throw new Error("Session deletion is in progress");
@@ -2246,11 +2681,13 @@ export class PiBackend {
 						deps.preferBuiltin,
 						deps.getPermissionMode,
 						deps.modeRef,
+						!readOnly && settingsManager.isProjectTrusted(),
+						{ cwd, settingsManager, resourceLoader },
 					),
 				});
 			},
 			channelRoot,
-			{ id: sessionManager.getSessionId(), file: filePath, background, directory },
+			{ id: sessionManager.getSessionId(), file: filePath, background, directory, checkAdmission },
 		);
 		if (channelRoot) {
 			try {
@@ -2364,18 +2801,32 @@ export class PiBackend {
 			load: () => Promise<{ settingsManager: SettingsManagerType; resourceLoader: DefaultResourceLoader }>;
 		}) => Promise<CreateAgentSessionResult>,
 		channelRoot?: string,
-		identity?: { id: string; file: string; background?: boolean; directory?: WakeDirectory },
+		identity?: {
+			id: string;
+			file: string;
+			background?: boolean;
+			directory?: WakeDirectory;
+			checkAdmission?: () => void;
+		},
+		creation?: ScheduledCreation,
+		lanCreation?: LanCreation,
 	): Promise<AgentSession> {
 		this.assertRunning();
 		const directory = identity?.background ? this.checkWakeDirectory(cwd, identity.directory) : undefined;
 		const checkBackgroundProject = () => {
+			creation?.checkProject();
+			lanCreation?.check();
+			identity?.checkAdmission?.();
 			if (!directory) return;
 			this.checkWakeDirectory(cwd, directory);
 			if (this.trustStore.get(cwd) === false || this.trustStore.get(channelRoot ?? cwd) === false)
 				throw new Error("Channel project trust was revoked");
 		};
 		const control = identity ? await this.sessionControls.read(identity.id, identity.file) : undefined;
-		const initialPermission = control?.permissionMode ?? "default";
+		const initialPermission =
+			identity && this.schedules?.blockStoredGrant(identity.id)
+				? "default"
+				: (control?.permissionMode ?? "default");
 		if (identity) {
 			if (control?.pause) this.wakePauses.set(identity.id, control.pause);
 			else this.wakePauses.delete(identity.id);
@@ -2401,7 +2852,7 @@ export class PiBackend {
 				const endResources = measureSessionSwitch("resourceLoad");
 				checkBackgroundProject();
 				loaded ??= await this.projectLoader.load(cwd, {
-					askTrust: identity?.background ? false : undefined,
+					askTrust: identity?.background || creation || lanCreation ? false : undefined,
 					confirm: confirmBridge,
 					modeRef,
 					mcpObserver: mcpOwner.observer,
@@ -2424,7 +2875,33 @@ export class PiBackend {
 			endCreate();
 			candidate = session;
 			checkBackgroundProject();
-			this.installChannelContextObserver(session);
+			if (!readOnly)
+				this.goals.set(
+					modeRef,
+					new SessionGoals(
+						session,
+						(goal, submission) => {
+							if (this.registry.get(session.sessionId)?.modeRef === modeRef)
+								this.emitEvent(session.sessionId, {
+									type: "goal_update",
+									goal,
+									...(submission && { submission }),
+								});
+						},
+						() => this.subagentGroups.get(modeRef)?.awaitingReports() ?? false,
+					),
+				);
+			const goals = this.goals.get(modeRef);
+			this.installRequestContext(session, goals);
+			const bridge = session.resourceLoader && composerInputBridge(session.resourceLoader);
+			if (bridge && !readOnly && this.options.nativeAudio) {
+				bridge.audio = new NativeAudio(
+					session,
+					this.media,
+					() => this.registry.get(session.sessionId)?.session === session,
+				);
+				bridge.audio.install(bridge.audioReadDescription);
+			}
 			if (!readOnly) await this.subagentGroups.get(modeRef)?.bindSession(session);
 			mcpOwner.bind(session.sessionId);
 			if (!readOnly) session.setCompactionPolicy(createCompactionRequestPolicy(getAgentDir()));
@@ -2444,11 +2921,14 @@ export class PiBackend {
 			gate.bindSession(session.sessionId);
 			const endBind = measureSessionSwitch("bindExtensions");
 			checkBackgroundProject();
+			if (creation && session.sessionFile)
+				creation.beforeBind({ sessionId: session.sessionId, sessionFile: session.sessionFile });
 			const dialogs = await this.bindSessionExtensions(session, session.sessionId, cwd);
 			endBind();
 			candidateDialogs = dialogs;
 			this.assertRunning();
-			const unsubscribe = session.subscribe((event) => {
+			const unsubscribeEvents = session.subscribe((event) => {
+				goals?.observe(event);
 				autoNameSession(
 					session,
 					event.type === "message_start" || event.type === "message_end"
@@ -2458,21 +2938,40 @@ export class PiBackend {
 				const run = this.automaticRuns.get(session);
 				if (run) {
 					// Publication may precede consumption. Confirm candidates only in the final request context.
-					if (event.type === "message_start" && event.message.role === "user")
+					if (
+						event.type === "message_start" &&
+						event.message.role === "user" &&
+						!scheduledRunId(event.message)
+					)
 						run.humanCandidates.add(event.message.timestamp);
 					const reduced = reduceTaskRun(run.state, event);
 					run.state = reduced.state;
 					if (reduced.outcome) run.outcome = reduced.outcome;
 				}
+				if (event.type === "agent_settled") this.subagentGroups.get(modeRef)?.reconcileReportPending();
 				this.emitEvent(session.sessionId, event, { traceOwner: session });
 				if (event.type === "agent_settled") this.automaticDelivery.check(session.sessionId);
 			});
+			const manager = session.sessionManager;
+			const unsubscribeSettings = manager.observeModelSettingsAppend((file) => {
+				const entry = this.registry.get(session.sessionId);
+				if (entry?.session === session)
+					return this.sourceSnapshots.prepareModelSettingsAppend(entry, manager, file);
+			});
+			const unsubscribe = () => {
+				unsubscribeSettings();
+				unsubscribeEvents();
+			};
 			this.constructionGates.delete(gate);
 			try {
 				if (this.registry.has(session.sessionId))
 					throw new Error(`Session already registered: ${session.sessionId}`);
 				const register = () => {
 					this.assertRunning();
+					checkBackgroundProject();
+					// A toggle may have committed while the session was binding extensions.
+					if (!readOnly && this.projectLoader.sessionSkills(session.resourceLoader)?.needsSkillRefresh())
+						this.applySkillRefresh(session);
 					this.registry.add({
 						session,
 						modelFallbackMessage,
@@ -2484,12 +2983,14 @@ export class PiBackend {
 						readOnly: readOnly || undefined,
 					});
 					registered = true;
+					lanCreation?.record(session.sessionId);
 					this.media.openOwner(session.sessionId, modeRef);
 				};
 				if (readOnly) register();
 				else await this.cacheWarming.register(session, register);
 				// 这一代开始了：领取新代次（早报过的会话也在这里拿到最终代次；dispose 后重开会是新的一代）
 				this.channelSubs.noteSessionOpened(session.sessionId);
+				if (goals?.current) this.lanGoalSourceChanged.emit({ kind: "loaded", sessionId: session.sessionId });
 			} catch (error) {
 				this.historyGate.cancel(session.sessionId, this.historyToken(modeRef));
 				try {
@@ -2765,7 +3266,7 @@ export class PiBackend {
 		if (intent === "gc" && entry.session.pendingMessageCount > 0) {
 			return { closed: false };
 		}
-		if (entry.session.isStreaming || this.hasActiveSubagents(entry)) {
+		if (entry.session.isStreaming || this.hasActiveWork(entry)) {
 			// 等审批也在此列（实测 isStreaming 两态都为 true）：用户切走/自动卸载都不能把这一轮掐掉
 			log.warn("closeSession ignored: streaming", sessionId);
 			return { closed: false };
@@ -2786,6 +3287,7 @@ export class PiBackend {
 
 	/** Registered-session-only auxiliary groups; conflict cleanup must not touch holder ids. */
 	private beforeSessionShutdown(entry: RegisteredSession, strict = false): void {
+		this.goals.get(entry.modeRef)?.pause("restart");
 		this.subagentGroups.get(entry.modeRef)?.dispose();
 		this.mcpOwners.get(entry.modeRef)?.close();
 		this.sourceSnapshots.release(this.sourceOwner(entry));
@@ -2852,6 +3354,7 @@ export class PiBackend {
 			this.afterSessionDispose(entry);
 			if (!entry.readOnly) await this.traces.stop(entry.session.sessionId, entry.session);
 			this.registry.deleteStrict(entry.session.sessionId);
+			this.notifyLanGoalUnloaded(entry, false);
 		})();
 		this.sessionDisposals.set(entry, disposal);
 		try {
@@ -2914,6 +3417,7 @@ export class PiBackend {
 		// 广播 resolved 让 renderer 撤卡；扩展 Promise 落取消值）
 		try {
 			this.registry.delete(sessionId);
+			this.notifyLanGoalUnloaded(entry, true);
 		} catch (error) {
 			failures.push(error);
 		}
@@ -2970,6 +3474,9 @@ export class PiBackend {
 			);
 			// Archive records acquire their own file lease; never re-enter it while holding delete's lease.
 			await (await this.archives()).removeRecord(sessionId, removedFile);
+			await this.schedules?.engine
+				.pauseForSession(sessionId, scheduleIssue("missing"))
+				.catch((error) => log.warn("Deleted chat schedule update failed", error));
 			this.channelWake.clear(sessionId);
 			this.wakePauses.delete(sessionId);
 			await this.sessionCatalog
@@ -3111,7 +3618,7 @@ export class PiBackend {
 			const original = await host.deleteFingerprint(channelService.projectRoot, operationId);
 			if (
 				currentFingerprint &&
-				(existing.fence.state === "deleted" ||
+				(existing.fence.state !== "delete" ||
 					!original ||
 					JSON.stringify(original) !== JSON.stringify(currentFingerprint))
 			)
@@ -3141,11 +3648,16 @@ export class PiBackend {
 		await unlink(file).catch((error: NodeJS.ErrnoException) => {
 			if (error.code !== "ENOENT") throw error;
 		});
-		this.sourceSnapshots.invalidateOwner(sessionId);
-		await this.media.deleteOwner(sessionId);
-		await this.traces.remove(sessionId, file);
-		await channelService.completeMaintenance(sessionId, operationId, "deleted");
-		this.channelSubs.delete(sessionId);
+		if (existing?.fence.state !== "deleted") {
+			const finished = await this.deletionCleanup.finish(
+				channelService,
+				sessionId,
+				file,
+				operationId,
+				existing?.fence.state === "deleted-traces-pending",
+			);
+			if (!finished) throw new Error("Session source changed during deletion cleanup");
+		}
 		log.info("session deleted", sessionId);
 		return file;
 	}
@@ -3155,7 +3667,136 @@ export class PiBackend {
 		text: string,
 		images?: ImageInput[],
 		document?: ComposerDocument,
+		audio?: import("@percho/shared").AudioInput[],
 	): Promise<void> {
+		if (document?.audio !== undefined) throw Error("Cannot submit stored audio references");
+		if (!audio?.length) {
+			await this.dispatchPrompt(sessionId, text, images, document);
+			return;
+		}
+		const entry = this.requireWritable(sessionId);
+		const native = composerInputBridge(entry.session.resourceLoader)?.audio;
+		if (!native || isComposerCommand(text)) throw Error("audio_unsupported");
+		const doc = { ...(document ?? composerDocumentFromText(text)), audio: await native.stage(audio) };
+		try {
+			if (this.requireWritable(sessionId) !== entry) throw Error("Session changed");
+			const disposition = await this.dispatchPrompt(sessionId, text, images, doc);
+			if (disposition === "handled") native.take(doc);
+		} catch (error) {
+			native.take(doc);
+			throw error;
+		}
+	}
+
+	submitLanPrompt(sessionId: string, text: string, assertAllowed: () => void): Promise<LanPromptDisposition> {
+		return this.dispatchPrompt(sessionId, text, undefined, undefined, { check: assertAllowed });
+	}
+
+	private async assertLanProjectTrust(cwd: string): Promise<void> {
+		const decision = this.trustStore.get(cwd);
+		if (
+			decision === false ||
+			(decision !== true &&
+				this.options.projectTrust !== false &&
+				!(await resolveProjectTrust({
+					cwd,
+					trustStore: this.trustStore,
+					defaultProjectTrust: SettingsManager.create(cwd, getAgentDir(), {
+						projectTrusted: false,
+					}).getDefaultProjectTrust(),
+				})))
+		)
+			throw new LanWriteDenied(403, "project trust required");
+	}
+
+	async firstLanPrompt(
+		options: CreateSessionOptions,
+		text: string,
+		allocated: string | undefined,
+		record: (id: string) => void,
+		checkTarget: () => Promise<void>,
+		assertAllowed: () => void,
+		seed: (id: string) => Promise<void>,
+	): Promise<{ sessionId: string; disposition: LanPromptDisposition }> {
+		const cwd = await validateProjectDirectory(options.cwd);
+		if (cwd !== options.cwd) throw new LanWriteDenied(403, "project directory changed");
+		const dir = this.checkWakeDirectory(cwd);
+		const check = () => {
+			assertAllowed();
+			this.checkWakeDirectory(cwd, dir);
+			if (this.projectDeletion?.isDeleting(cwd)) throw new LanWriteDenied(404, "project not found");
+			if (this.trustStore.get(cwd) === false) throw new LanWriteDenied(403, "project trust required");
+		};
+		const verify = async () => {
+			await this.assertLanProjectTrust(cwd);
+			await checkTarget();
+			check();
+		};
+		await verify();
+		const sessionId =
+			allocated ??
+			(await this.trackCreation(() => this.createSessionOnce(options, undefined, { verify, check, record })))
+				.sessionId;
+		const entry = this.requireWritable(sessionId);
+		if (entry.cwd !== cwd) throw new LanWriteDenied(409, "project directory changed");
+		const file = entry.session.sessionFile;
+		if (file) await (await this.archives()).assertOpen(file, sessionId);
+		await seed(sessionId);
+		const disposition = await this.dispatchPrompt(sessionId, text, undefined, undefined, { check, verify });
+		return { sessionId, disposition };
+	}
+
+	/** Background history continuation binds admission to the same catalog record and physical directory. */
+	async resumeLanPrompt(
+		meta: SessionMeta,
+		text: string,
+		assertAllowed: () => void,
+		seed: (id: string) => Promise<void>,
+	): Promise<LanPromptDisposition> {
+		if (!meta.sessionFile || meta.readOnly || meta.archivedAt)
+			throw new LanWriteDenied(404, "session not found");
+		const cwd = await validateProjectDirectory(meta.cwd);
+		if (cwd !== meta.cwd) throw new LanWriteDenied(403, "project directory changed");
+		const dir = this.checkWakeDirectory(cwd);
+		const file = this.options.localSessionPaths?.resolveFile(meta.sessionFile) ?? meta.sessionFile;
+		const source = this.fileOperations.key(file);
+		const initial = statSync(source, { bigint: true });
+		const checkAdmission = () => {
+			assertAllowed();
+			this.checkWakeDirectory(cwd, dir);
+			if (this.trustStore.get(cwd) === false) throw new LanWriteDenied(403, "project trust required");
+			if (this.fileOperations.key(file) !== source) throw new LanWriteDenied(409, "session source changed");
+			const current = statSync(source, { bigint: true });
+			if (!current.isFile() || current.dev !== initial.dev || current.ino !== initial.ino)
+				throw new LanWriteDenied(409, "session source changed");
+		};
+		const confirmSource = async () => {
+			const [verified] = await this.getSessionCatalog().verify([
+				{ sessionId: meta.sessionId, sessionFile: file },
+			]);
+			if (verified?.status !== "present" || verified.meta?.cwd !== cwd || verified.meta.readOnly)
+				throw new LanWriteDenied(404, "session not found");
+			await (await this.archives()).assertOpen(file);
+			await this.assertLanProjectTrust(cwd);
+			checkAdmission();
+		};
+		await confirmSource();
+		const opened = await this.openSession(file, true, dir, checkAdmission);
+		if (opened.sessionId !== meta.sessionId) throw new LanWriteDenied(409, "session source changed");
+		await seed(meta.sessionId);
+		return this.dispatchPrompt(meta.sessionId, text, undefined, undefined, {
+			check: checkAdmission,
+			verify: confirmSource,
+		});
+	}
+
+	private async dispatchPrompt(
+		sessionId: string,
+		text: string,
+		images?: ImageInput[],
+		document?: ComposerDocument,
+		guard?: { check: () => void; verify?: () => Promise<void> },
+	): Promise<LanPromptDisposition> {
 		const entry = this.requireWritable(sessionId);
 		this.options.localSessionPaths?.assertCwd(entry.cwd);
 		if (this.options.validateWorkspace) {
@@ -3174,10 +3815,20 @@ export class PiBackend {
 		// ack 之后 run 期错误不再回传（走事件流呈现），then 的 reject 在已 resolve 后为 no-op。
 		// 1.0.4 契约：disposition ∈ "handled" | "queued" | "started"，三者都是「已受理」→ 全部 resolve；
 		// **被拒时 SDK 不再回调**（0.84.3 的 preflightResult(false) 已删），真实错误只经下面的 reject 回传。
-		// 三种 disposition 不往 IPC 传：渲染端的「已排队」区分靠 queue_update 事件，传个无人消费的值只是死契约。
-		const dispatch = (acceptedText = text) =>
-			new Promise<void>((resolve, reject) => {
-				this.assertRunning();
+		const loader = entry.session.resourceLoader;
+		const checkSkill = this.projectLoader.sessionSkills(loader)?.invocationGuard(text, document);
+		checkSkill?.();
+		const checkAdmission = () => {
+			checkSkill?.();
+			guard?.check();
+			if (this.requireWritable(sessionId) !== entry) throw new Error("Session changed before sending");
+			if (guard && this.trustStore.get(entry.cwd) === false)
+				throw new LanWriteDenied(403, "project trust required");
+		};
+		const dispatch = async (acceptedText = text) => {
+			if (guard?.verify) await guard.verify();
+			checkAdmission();
+			return new Promise<LanPromptDisposition>((resolve, reject) => {
 				let accepted = false;
 				entry.session
 					.prompt(acceptedText, {
@@ -3186,6 +3837,7 @@ export class PiBackend {
 						// 运行中发送走 followUp 排队（agent 完成后自动投递；steer 打断暂不支持）
 						// SDK 要求 streaming 时必传 streamingBehavior，否则抛错
 						streamingBehavior: "followUp",
+						assertHostAdmission: guard || checkSkill ? checkAdmission : undefined,
 						images: images?.map((image) => ({
 							type: "image" as const,
 							data: image.data,
@@ -3195,28 +3847,32 @@ export class PiBackend {
 							switch (disposition) {
 								case "handled": // 命令完成，不是恢复自动协作的新任务
 									accepted = true;
-									resolve();
+									resolve(disposition);
 									break;
 								case "queued": // steer/followUp 已入队
 								case "started": // 正常开跑
+									bridge?.audio?.admitPrompt(disposition, !guard);
 									accepted = true;
-									void this.resumeAutomaticDelivery(entry).then(resolve, reject);
+									void this.resumeAutomaticDelivery(entry).then(() => resolve(disposition), reject);
 							}
 						},
 					})
 					.then(
 						() => {
-							if (!accepted) resolve();
+							if (!accepted) {
+								if (guard) reject(new LanWriteDenied(409, "prompt not admitted"));
+								else resolve("handled");
+							}
 						},
 						(err) => {
 							if (!accepted) reject(err);
 						},
 					);
 			});
+		};
 		const bridge = entry.session.resourceLoader && composerInputBridge(entry.session.resourceLoader);
 		if (document && !bridge) throw new Error("Composer input adapter unavailable");
-		if (bridge) await bridge.accept(entry.session.resourceLoader, document, dispatch);
-		else await dispatch();
+		return bridge ? bridge.accept(entry.session.resourceLoader, document, dispatch) : dispatch();
 	}
 
 	/** SDK 补丁公开入口：目标核验/同步占位/持久化排除失败响应均由会话层完成。 */
@@ -3235,6 +3891,12 @@ export class PiBackend {
 			entry.session
 				.retryLastFailedTurn(ref, {
 					preflightResult: () => {
+						let live = this.liveTranscripts.get(sessionId);
+						if (!live) {
+							live = new LiveTranscript();
+							this.liveTranscripts.set(sessionId, live);
+						}
+						live.startManualRecovery();
 						accepted = true;
 						void this.resumeAutomaticDelivery(entry).then(resolve, reject);
 					},
@@ -3250,6 +3912,108 @@ export class PiBackend {
 		});
 	}
 
+	onLanGoalSourceChanged(handler: (change: LanGoalSourceChange) => void): () => void {
+		return this.lanGoalSourceChanged.subscribe(handler);
+	}
+
+	private notifyLanGoalUnloaded(entry: RegisteredSession, keepGoal: boolean): void {
+		const { sessionId, sessionFile } = entry.session;
+		const goals = this.goals.get(entry.modeRef);
+		if (!goals?.current || this.schedules?.ownsSession(sessionId)) return;
+		const goal = keepGoal && sessionFile && goals.writable ? goals.current : null;
+		this.lanGoalSourceChanged.emit({ kind: "unloaded", sessionId, cwd: entry.cwd, sessionFile, goal });
+	}
+
+	private loadedLanGoal(meta: SessionMeta) {
+		if (!isLocalNavigationSession(meta) || this.schedules?.ownsSession(meta.sessionId)) return;
+		const entry = this.registry.get(meta.sessionId);
+		if (!entry || entry.readOnly || entry.cwd !== meta.cwd || entry.session.sessionFile !== meta.sessionFile)
+			return;
+		const goals = this.goals.get(entry.modeRef);
+		if (!goals) return;
+		return { entry, goals };
+	}
+
+	readLanSessionGoal(meta: SessionMeta) {
+		const target = this.loadedLanGoal(meta);
+		if (!target) return;
+		const { entry, goals } = target;
+		const archive = meta.sessionFile
+			? this.archiveService?.peek(meta.sessionId, meta.sessionFile)
+			: undefined;
+		if (this.archiveFrozen.has(entry) || archive?.archived) return;
+		return {
+			goal: goals.current,
+			canControl:
+				goals.writable &&
+				!this.stopping &&
+				!this.sessionDisposals.has(entry) &&
+				!this.projectDeletion?.isDeleting(entry.cwd) &&
+				!archive?.blocked &&
+				this.trustStore.get(entry.cwd) !== false,
+		};
+	}
+
+	async setLanSessionGoal(meta: SessionMeta, body: LanGoalBody, assertAdmission: () => void): Promise<void> {
+		assertAdmission();
+		const target = this.loadedLanGoal(meta);
+		if (!target) throw new LanWriteDenied(404, "session not found");
+		const file = meta.sessionFile;
+		const identity = () => (file ? statSync(file, { bigint: true, throwIfNoEntry: false }) : undefined);
+		const initial = identity();
+		const check = () => {
+			assertAdmission();
+			if (this.loadedLanGoal(meta)?.entry !== target.entry) throw new LanWriteDenied(409, "session changed");
+			if (file && this.fileOperations.has(file)) throw new LanWriteDenied(409, "session busy");
+			const current = identity();
+			if (initial && (!current?.isFile() || current.dev !== initial.dev || current.ino !== initial.ino))
+				throw new LanWriteDenied(409, "session source changed");
+		};
+		if (file && (!initial?.isFile() || (await readSessionHeaderId(file)) !== meta.sessionId))
+			throw new LanWriteDenied(409, "session source changed");
+		check();
+		try {
+			await this.applySessionGoal({ sessionId: meta.sessionId, ...body }, check);
+		} catch (error) {
+			if (error instanceof LanWriteDenied) throw error;
+			// A persisted pause or resume can precede a failure while settling SDK work.
+			throw new LanWriteDenied(503, "goal state could not be confirmed");
+		}
+		if (!target.goals.writable) throw new LanWriteDenied(503, "goal state could not be confirmed");
+	}
+
+	setSessionGoal(input: SessionGoalInput): Promise<void> {
+		return this.applySessionGoal(input);
+	}
+
+	private async applySessionGoal(input: SessionGoalInput, assertAdmission?: () => void): Promise<void> {
+		const { sessionId, action } = input;
+		const entry = this.requireWritable(sessionId);
+		const goals = this.goals.get(entry.modeRef);
+		if (!goals || this.schedules?.ownsSession(sessionId))
+			throw new Error("Goals require a regular main session");
+		const starting = action !== "pause" && action !== "clear";
+		if (starting) {
+			this.options.localSessionPaths?.assertCwd(entry.cwd);
+			if (this.options.validateWorkspace) await validateProjectDirectory(entry.cwd);
+		}
+		const check = () => {
+			assertAdmission?.();
+			if (this.requireWritable(sessionId) !== entry || this.sessionDisposals.has(entry))
+				throw new Error("Session changed before goal submission");
+		};
+		check();
+		await goals.apply(input, check, () => this.abort(sessionId));
+		if (input.action === "start") {
+			try {
+				nameSessionFromText(entry.session, input.text);
+			} catch (error) {
+				log.warn("Could not name goal session", sessionId, error);
+			}
+		}
+		if (starting) await this.resumeAutomaticDelivery(entry);
+	}
+
 	async abort(sessionId: string): Promise<void> {
 		const child = this.runningSubagents.get(sessionId);
 		if (child) {
@@ -3259,6 +4023,7 @@ export class PiBackend {
 		const entry = this.registry.get(sessionId);
 		if (!entry) return;
 		log.info("abort", sessionId);
+		this.goals.get(entry.modeRef)?.pause("user");
 		const saved = this.saveAutomaticPause(sessionId, entry.session.sessionFile, {
 			reason: "stopped",
 			timestamp: Date.now(),
@@ -3303,17 +4068,18 @@ export class PiBackend {
 				images: [],
 			}));
 		const agent = entry.session.agent;
-		const project = (kind: PendingMessage["kind"], raws: readonly unknown[]) =>
+		const project = (kind: PendingMessage["kind"], raws: readonly unknown[]): PendingMessage[] =>
 			raws
 				.filter((message): message is RawMessage => (message as RawMessage)?.role === "user")
 				.map((raw) => {
-					const text = composerQueueText(blockText(raw.content));
-					const document = composerQueueDocument(blockText(raw.content));
+					const id = this.pendingId(raw);
+					const text = blockText(raw.content);
+					if (scheduledRunId(raw)) return { id, kind, source: "scheduled", text, images: [] };
 					return {
-						id: this.pendingId(raw),
+						id,
 						kind,
-						text,
-						document,
+						text: composerQueueText(text),
+						document: composerQueueDocument(text),
 						images: blockImages(raw.content),
 					};
 				});
@@ -3347,17 +4113,25 @@ export class PiBackend {
 		].filter((raw) => raw.role === "user");
 		const target = queued.find((raw) => this.pendingId(raw) === input.itemId);
 		if (!target) throw new Error("Pending message not found");
-		const text = blockText(target.content);
-		const restored: QueuedInput | undefined =
-			input.action === "restore"
-				? {
-						document: composerQueueDocument(text) ?? composerDocumentFromText(composerQueueText(text)),
-						images: blockImages(target.content),
-					}
-				: undefined;
+		const scheduled = scheduledRunId(target);
+		if (scheduled && input.action !== "delete") throw new Error(scheduleIssue("queueDeleteOnly"));
+		let restored: QueuedInput | undefined;
+		const adapter = composerInputBridge(entry.session.resourceLoader)?.audio;
+		if (input.action === "delete") adapter?.take(composerQueueDocument(blockText(target.content)));
+		if (input.action === "restore") {
+			const text = blockText(target.content);
+			const document = composerQueueDocument(text);
+			restored = {
+				document: document ?? composerDocumentFromText(text),
+				images: blockImages(target.content),
+				audio: adapter?.take(document),
+			};
+		}
 		// SDK 队列里的对象本来就是 AgentMessage；RawMessage 只是更松的读写视图。
 		const message = target as unknown as Parameters<typeof agent.steer>[0];
-		agent.commitPendingMessages([message]);
+		if (scheduled) {
+			if (!cancelScheduled(entry.session, scheduled)) throw new Error(scheduleIssue("alreadyStarted"));
+		} else agent.commitPendingMessages([message]);
 		// 引导 / 撤回要回到“入队时的相对顺序”：SDK 按数组顺序投递，
 		// 而 followUp()/steer() 只会追加到队尾，所以按 orderPendingMessages 重排一次。
 		if (input.action === "steer") this.requeueByPendingOrder(agent, "steer", message);
@@ -3413,12 +4187,14 @@ export class PiBackend {
 		}
 		const inputs = (messages: readonly unknown[]) =>
 			messages
-				.filter((m) => (m as RawMessage).role === "user")
+				.filter((m) => (m as RawMessage).role === "user" && !scheduledRunId(m))
 				.map((m) => {
 					const raw = m as RawMessage;
 					const text = blockText(raw.content);
+					const document = composerQueueDocument(text);
 					return {
-						document: composerQueueDocument(text) ?? composerDocumentFromText(text),
+						document: document ?? composerDocumentFromText(text),
+						audio: composerInputBridge(entry.session.resourceLoader)?.audio?.take(document),
 						images: blockImages(raw.content),
 					};
 				});
@@ -3440,19 +4216,58 @@ export class PiBackend {
 		return entry.session.getFollowUpMessages().map(composerQueueText);
 	}
 
-	async setModel(sessionId: string, provider: string, modelId: string): Promise<void> {
+	/** 鉴权可能异步等待，调档必须用先前模型切换完成后的能力。 */
+	private async writeModelSetting(
+		sessionId: string,
+		apply: (entry: WritableRegisteredSession) => Promise<void>,
+	): Promise<{ thinkingLevel: string }> {
 		const entry = this.requireWritable(sessionId);
-		const runtime = await this.getModelRuntime();
-		this.assertRunning();
-		const model = runtime.getModel(provider, modelId);
-		if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
-		await entry.session.setModel(model);
-		entry.modelFallbackMessage = undefined;
+		const pending = this.modelSettingWrites.get(entry);
+		const write = (pending ? pending.catch(() => {}) : Promise.resolve()).then(async () => {
+			if (this.requireWritable(sessionId) !== entry) throw new Error("Session changed");
+			await apply(entry);
+			return { thinkingLevel: entry.session.thinkingLevel };
+		});
+		this.modelSettingWrites.set(entry, write);
+		try {
+			return await write;
+		} finally {
+			if (this.modelSettingWrites.get(entry) === write) this.modelSettingWrites.delete(entry);
+		}
 	}
 
-	async setThinkingLevel(sessionId: string, level: string): Promise<void> {
-		const entry = this.requireWritable(sessionId);
-		entry.session.setThinkingLevel(level as ThinkingLevel);
+	async setModel(
+		sessionId: string,
+		provider: string,
+		modelId: string,
+		confirmAudio = false,
+	): Promise<{ thinkingLevel: string }> {
+		return this.writeModelSetting(sessionId, async (entry) => {
+			const runtime = await this.getModelRuntime();
+			this.assertRunning();
+			const model = runtime.getModel(provider, modelId);
+			if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+			const audio = composerInputBridge(entry.session.resourceLoader)?.audio;
+			if (audio?.hasAudio) {
+				if (!supportsAudio(model)) throw Error("audio_unsupported");
+				if (audio.requiresConsent(provider) && !confirmAudio) throw Error("audio_confirmation_required");
+			}
+			await entry.session.setModel(model, { preserveThinkingLevel: true });
+			if (confirmAudio) audio?.approve(provider);
+			entry.modelFallbackMessage = undefined;
+			await this.schedules?.settingsChanged(entry, {
+				provider,
+				modelId,
+				thinkingLevel: entry.session.thinkingLevel,
+			});
+		});
+	}
+
+	async setThinkingLevel(sessionId: string, level: string): Promise<{ thinkingLevel: string }> {
+		return this.writeModelSetting(sessionId, async (entry) => {
+			entry.session.setThinkingLevel(level as ThinkingLevel);
+			await this.schedules?.settingsChanged(entry, { thinkingLevel: entry.session.thinkingLevel });
+		});
 	}
 
 	async compact(sessionId: string, customInstructions?: string): Promise<void> {
@@ -3467,6 +4282,8 @@ export class PiBackend {
 		return {
 			inputTokens: stats.tokens.input,
 			outputTokens: stats.tokens.output,
+			cacheReadTokens: stats.tokens.cacheRead,
+			cacheWriteTokens: stats.tokens.cacheWrite,
 			cost: stats.cost,
 		};
 	}
@@ -3521,7 +4338,12 @@ export class PiBackend {
 	/** 列出斜杠命令：内置（标记 supported）+ prompt 模板 + skill + 扩展命令 */
 	async listSlashCommands(sessionId: string): Promise<SlashCommandInfo[]> {
 		const entry = this.requireSession(sessionId);
-		return entry.readOnly ? [] : slashCommandsForSession(entry.session);
+		return entry.readOnly
+			? []
+			: slashCommandsForSession(
+					entry.session,
+					this.projectLoader.sessionSkills(entry.session.resourceLoader)?.availableSkills(),
+				);
 	}
 
 	/**
@@ -3616,6 +4438,85 @@ export class PiBackend {
 		}
 	}
 
+	onSkillRefresh(handler: (event: SkillRefreshEvent) => void) {
+		return this.skillRefreshEmitter.subscribe(handler);
+	}
+
+	private applySkillRefresh(session: AgentSession): void {
+		const changed = this.projectLoader.sessionSkills(session.resourceLoader)?.refreshSkills();
+		if (!changed && !this.failedSkillRefresh.has(session)) return;
+		// Reapplying the same tools still runs extension loadout hooks. Update only the Skill section.
+		session.refreshSkillPrompt();
+		this.failedSkillRefresh.delete(session);
+	}
+
+	private refreshSessionSkills(entry: WritableRegisteredSession): "applied" | "pending" | "failed" {
+		const { session } = entry;
+		try {
+			if (
+				!this.projectLoader.sessionSkills(session.resourceLoader)?.needsSkillRefresh() &&
+				!this.failedSkillRefresh.has(session)
+			)
+				return "applied";
+			if (session.isIdle) {
+				this.applySkillRefresh(session);
+				return "applied";
+			}
+			if (!this.pendingSkillRefresh.has(session)) {
+				this.pendingSkillRefresh.add(session);
+				void session.waitForIdle().then(() => {
+					this.pendingSkillRefresh.delete(session);
+					if (
+						this.stopping ||
+						this.registry.get(session.sessionId) !== entry ||
+						this.sessionDisposals.has(entry)
+					)
+						return;
+					const result = this.refreshSessionSkills(entry);
+					if (result !== "pending")
+						this.skillRefreshEmitter.emit({ sessionId: session.sessionId, failed: result === "failed" });
+				});
+			}
+			return "pending";
+		} catch (error) {
+			this.failedSkillRefresh.add(session);
+			log.warn("Skill settings saved but session refresh failed", session.sessionId, error);
+			return "failed";
+		}
+	}
+
+	async setSkillEnabled({
+		sessionId,
+		skillId,
+		enabled,
+	}: {
+		sessionId: string;
+		skillId: string;
+		enabled: boolean;
+	}) {
+		const target = this.requireWritable(sessionId);
+		const selection = this.projectLoader.sessionSkills(target.session.resourceLoader);
+		if (!selection) throw new Error("Skills cannot be managed for this session.");
+		await selection.setSkillEnabled(skillId, enabled, (skill) => {
+			if (this.requireWritable(sessionId) !== target) throw new Error("Session changed before saving");
+			if (
+				skill.sourceInfo.scope === "project" &&
+				this.options.projectTrust !== false &&
+				(this.trustStore.get(target.cwd) === false || !this.isProjectTrusted(target.cwd))
+			)
+				throw new Error("Project trust required to manage this Skill");
+		});
+		const pending: string[] = [];
+		const failed: string[] = [];
+		for (const entry of this.registry.list()) {
+			if (entry.readOnly || this.sessionDisposals.has(entry)) continue;
+			const result = this.refreshSessionSkills(entry);
+			if (result === "pending") pending.push(entry.session.sessionId);
+			if (result === "failed") failed.push(entry.session.sessionId);
+		}
+		return { skills: selection.managedSkills(), pending, failed };
+	}
+
 	/** 读取会话已加载的资源（skills/扩展；设置页展示用） */
 	async getLoadedResources(sessionId: string): Promise<LoadedResources> {
 		const entry = this.requireSession(sessionId);
@@ -3624,14 +4525,7 @@ export class PiBackend {
 		const skillResult = session.resourceLoader.getSkills();
 		const extResult = session.resourceLoader.getExtensions();
 		return {
-			skills: skillResult.skills.map((skill) => ({
-				name: skill.name,
-				description: skill.description,
-				scope: skill.sourceInfo.scope,
-				source: skill.sourceInfo.source,
-				path: skill.filePath,
-				disableModelInvocation: skill.disableModelInvocation,
-			})),
+			skills: this.projectLoader.sessionSkills(session.resourceLoader)?.managedSkills() ?? [],
 			skillDiagnostics: skillResult.diagnostics.map((d) => ({
 				type: d.type,
 				message: d.message,
@@ -3746,9 +4640,8 @@ export class PiBackend {
 				`${[manager.getHeader(), ...branch].map((node) => JSON.stringify(node)).join("\n")}\n`,
 			);
 		}
-		const directory = await mkdtemp(
-			join(entry.readOnly ? dirname(entry.session.sessionFile) : manager.getSessionDir(), ".percho-export-"),
-		);
+		// A reopened fork may have no SDK project directory. Keep export scratch files inside this agent.
+		const directory = await mkdtemp(join(getAgentDir(), ".percho-export-"));
 		try {
 			await privateDirectory(directory, true);
 			const path = await entry.session.exportToHtml(join(directory, "session.html"));
@@ -3815,6 +4708,43 @@ export class PiBackend {
 		return this.sourceSnapshots.stats();
 	}
 
+	mediaDirectory(sessionId: string, selected = false) {
+		const entry = this.requireSession(sessionId);
+		if (
+			this.sessionDisposals.has(entry) ||
+			!entry.cwd ||
+			(!selected && (this.trustStore.get(entry.cwd) === false || !this.isProjectTrusted(entry.cwd)))
+		)
+			throw Error("Denied");
+		return entry.cwd;
+	}
+	async readSessionMedia(sessionId: string, request: import("@percho/shared").MediaRequest) {
+		const cwd = this.mediaDirectory(sessionId);
+		const entry = this.requireSession(sessionId);
+		return readMediaFile(
+			cwd,
+			request,
+			async (digest) => {
+				const original = await this.media.readForDisplay(sessionId, digest);
+				if (
+					original.mimeType.startsWith("audio/") &&
+					(!this.options.nativeAudio ||
+						entry.readOnly ||
+						this.registry.get(sessionId) !== entry ||
+						!entry.session.sessionManager
+							.getBranch()
+							.some(
+								(e) =>
+									e.type === "message" &&
+									messageAudio(e.message).some((r) => r.digest === digest && r.name === request.target),
+							))
+				)
+					throw Error("Denied");
+				return original;
+			},
+			resizeImage,
+		);
+	}
 	async getSessionImage(
 		sessionId: string,
 		imageId: string,
@@ -3849,6 +4779,61 @@ export class PiBackend {
 	private sessionBranch(entry: RegisteredSession): Readonly<ReturnType<SessionManager["getBranch"]>> {
 		if (!entry.readOnly || !entry.session.sessionFile) return entry.session.sessionManager.getBranch();
 		return this.sourceSnapshot(entry).branch;
+	}
+
+	/** The HTTP layer selects the reference from this exact source's projected branch before calling. */
+	async readLanImageAsset(meta: SessionMeta, image: ReferenceImage) {
+		if (!meta.sessionFile || image.ownerSessionId !== meta.sessionId || !this.canReadLanHistory(meta)) return;
+		const [verified] = await this.verifySessionCatalog([
+			{ sessionId: meta.sessionId, sessionFile: meta.sessionFile },
+		]);
+		const current = verified?.meta;
+		if (
+			verified?.status !== "present" ||
+			!current ||
+			current.sessionId !== meta.sessionId ||
+			current.cwd !== meta.cwd ||
+			current.sessionFile !== meta.sessionFile ||
+			!this.canReadLanHistory(current)
+		)
+			return;
+		return this.media.readLanAsset(meta.sessionId, image);
+	}
+
+	private canReadLanHistory(meta: SessionMeta): boolean {
+		return (
+			isLocalNavigationSession(meta) &&
+			!this.deletingSessions.has(meta.sessionId) &&
+			(!meta.sessionFile || !isSubagentSessionPath(meta.sessionFile))
+		);
+	}
+
+	/** The HTTP layer verifies this exact source before and after reading; never open or restore a session here. */
+	async peekLanSessionHistory(meta: SessionMeta) {
+		if (!this.canReadLanHistory(meta)) return null;
+		const entry = this.registry.get(meta.sessionId);
+		if (entry) {
+			if (
+				entry.readOnly ||
+				this.sessionDisposals.has(entry) ||
+				entry.cwd !== meta.cwd ||
+				entry.session.sessionFile !== meta.sessionFile
+			)
+				return null;
+			return { messages: await this.getSessionMessages(meta.sessionId) };
+		}
+		if (!meta.sessionFile) return null;
+		try {
+			const file = this.options.localSessionPaths?.resolveFile(meta.sessionFile) ?? meta.sessionFile;
+			const content = await readFile(file, "utf8");
+			const branch = readSessionBranchFromContent(content, meta.sessionId);
+			const goal = this.schedules?.ownsSession(meta.sessionId)
+				? null
+				: restoredGoalRecord(branch, meta.sessionId)?.goal;
+			return { messages: toBranchSessionMessages(branch, meta.sessionId), goal };
+		} catch {
+			return null;
+		}
 	}
 
 	/**
@@ -3891,7 +4876,7 @@ export class PiBackend {
 	async forkSession(sessionId: string, ref: { entryId?: string; text?: string }): Promise<SessionMeta> {
 		const entry = this.requireWritable(sessionId);
 		await this.assertDailyAllowed(entry.cwd);
-		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveWork(entry)) {
 			throw new Error("Cannot fork while the agent is running or context is compacting");
 		}
 		const sourceManager = entry.session.sessionManager;
@@ -3939,9 +4924,14 @@ export class PiBackend {
 	async recallMessage(
 		sessionId: string,
 		ref: { entryId?: string; text?: string; timestamp?: number },
-	): Promise<{ text: string; images: ImageInput[]; document?: ComposerDocument }> {
+	): Promise<{
+		text: string;
+		images: ImageInput[];
+		document?: ComposerDocument;
+		audio?: import("@percho/shared").AudioInput[];
+	}> {
 		const entry = this.requireWritable(sessionId);
-		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveSubagents(entry)) {
+		if (entry.session.isStreaming || entry.session.isCompacting || this.hasActiveWork(entry)) {
 			throw new Error("Cannot recall while the agent is running or context is compacting");
 		}
 		const sm = entry.session.sessionManager;
@@ -3958,6 +4948,20 @@ export class PiBackend {
 				? formatSkillCommand(invocation)
 				: sourceText;
 		const images = blockImages(message.content);
+		const leaf = sm.getLeafId();
+		if (document?.audio?.length && !this.options.nativeAudio) throw Error("Denied");
+		const audio = document?.audio
+			? await Promise.all(document.audio.map((ref) => readAudio(this.media, sessionId, ref)))
+			: undefined;
+		if (
+			audio &&
+			(this.requireWritable(sessionId) !== entry ||
+				leaf !== sm.getLeafId() ||
+				entry.session.isStreaming ||
+				entry.session.isCompacting ||
+				this.hasActiveWork(entry))
+		)
+			throw Error("Session changed during recall");
 		if (sm.getLeafId() === targetId) {
 			// 悬挂的用户消息（发出后无任何回复，entry 即当前 leaf）：navigateTree 视为 no-op，
 			// 手动回退 leaf。
@@ -3977,8 +4981,14 @@ export class PiBackend {
 		// 持久化回退点：custom entry 不参与 LLM 上下文，只把 leaf 移动写进文件
 		// （否则撤回只存在内存，重启后旧分支回来）
 		sm.appendCustomEntry(PiBackend.RECALLED_MARKER_TYPE, { recalledEntryId: targetId });
+		const goals = this.goals.get(entry.modeRef);
+		if (goals) {
+			const previous = goals.current;
+			goals.restore();
+			if (previous !== goals.current) this.lanGoalSourceChanged.emit({ kind: "restored", sessionId });
+		}
 		log.info("recall message", sessionId, { targetId });
-		return { text, images, ...(document ? { document } : {}) };
+		return { text, images, ...(audio ? { audio } : {}), ...(document ? { document } : {}) };
 	}
 
 	async listModels(): Promise<AvailableModel[]> {
@@ -3995,12 +5005,14 @@ export class PiBackend {
 							// 该模型实际支持的思考深度（SDK 按 reasoning/thinkingLevelMap 判定；不推理的模型只有 off）
 							// + 图片输入能力（input 含 image；查不到则缺省，UI fail-open）
 							let thinkingLevels: string[] | undefined;
+							let audioInput = false;
 							let imageInput: boolean | undefined;
 							try {
 								const m = runtime.getModel(provider.id, model.id);
 								if (m) {
 									thinkingLevels = getSupportedThinkingLevels(m);
 									imageInput = m.input.includes("image");
+									audioInput = !!this.options.nativeAudio && supportsAudio(m);
 								}
 							} catch {
 								thinkingLevels = undefined;
@@ -4013,6 +5025,7 @@ export class PiBackend {
 								label: model.name,
 								authed: true,
 								thinkingLevels,
+								audioInput,
 								imageInput,
 							};
 						})
@@ -4074,28 +5087,50 @@ export class PiBackend {
 	): Promise<McpConfigListResult> {
 		const cwd = options.cwd;
 		const config = await listMcpServers({ cwd, projectTrusted: this.isProjectTrusted(cwd) });
+		return this.projectMcpConfig(config, cwd, options.instanceId);
+	}
+
+	private projectMcpConfig(config: McpConfigListResult, cwd?: string, instanceId?: string | null) {
 		return projectMcpRuntime(
 			{ ...config, contextCwd: cwd, restartRequired: this.mcpRestartRequired },
 			this.mcpRuntime.snapshot(),
-			options.instanceId,
+			instanceId,
 		);
 	}
 
-	async importMcpServers(input: { json: string; cwd?: string }): Promise<McpMutationResult> {
-		const cwd = input.cwd;
-		await importMcpServers({ ...input, cwd }, { projectTrusted: this.isProjectTrusted(cwd) });
+	private mcpMutationContext(cwd?: string, scope?: "user" | "project"): McpConfigMutationContext {
+		const canReadProject = () => this.isProjectTrusted(cwd);
+		if (scope !== "project") return { projectTrusted: canReadProject(), canReadProject };
+		if (!cwd) throw new Error("项目级 MCP 配置需要项目目录");
+		const requireTrust = () => {
+			if (this.trustStore.get(cwd) === false || !canReadProject()) throw new Error("Project trust required");
+		};
+		requireTrust();
+		const directory = this.checkWakeDirectory(cwd);
+		return {
+			projectTrusted: true,
+			canReadProject,
+			checkProject: () => {
+				this.checkWakeDirectory(cwd, directory);
+				requireTrust();
+			},
+		};
+	}
+
+	private mcpMutationResult(config: McpConfigListResult, cwd?: string): McpMutationResult {
 		this.mcpRestartRequired = true;
-		return { config: await this.getMcpConfig({ cwd }) };
+		return { config: this.projectMcpConfig(config, cwd) };
+	}
+
+	async importMcpServers(input: { json: string; cwd?: string }): Promise<McpMutationResult> {
+		const config = await importMcpServers(input, this.mcpMutationContext(input.cwd));
+		return this.mcpMutationResult(config, input.cwd);
 	}
 
 	/** 新增或编辑配置，只在重启后生效。 */
 	async upsertMcpServer(input: McpUpsertInput): Promise<McpMutationResult> {
-		const cwd = input.cwd;
-		if (input.scope === "project" && !cwd) throw new Error("项目级 MCP 配置需要项目目录");
-		const projectTrusted = this.isProjectTrusted(cwd);
-		await upsertMcpServer({ ...input, cwd }, { projectTrusted });
-		this.mcpRestartRequired = true;
-		return { config: await this.getMcpConfig({ cwd }) };
+		const config = await upsertMcpServer(input, this.mcpMutationContext(input.cwd, input.scope));
+		return this.mcpMutationResult(config, input.cwd);
 	}
 
 	/** 删除配置，不改变现有连接。 */
@@ -4104,14 +5139,8 @@ export class PiBackend {
 		cwd?: string;
 		name: string;
 	}): Promise<McpMutationResult> {
-		const cwd = input.cwd;
-		if (input.scope === "project") {
-			if (!cwd) throw new Error("项目级 MCP 配置需要项目目录");
-			if (!this.isProjectTrusted(cwd)) throw new Error("项目未受信，不能修改 MCP 配置");
-		}
-		await removeMcpServer({ ...input, cwd, projectTrusted: this.isProjectTrusted(cwd) });
-		this.mcpRestartRequired = true;
-		return { config: await this.getMcpConfig({ cwd }) };
+		const config = await removeMcpServer(input, this.mcpMutationContext(input.cwd, input.scope));
+		return this.mcpMutationResult(config, input.cwd);
 	}
 
 	/** Reconnect exactly the observed server using the official extension command. */
@@ -4303,6 +5332,20 @@ export class PiBackend {
 		if (mode !== "default" && mode !== "fullAccess") throw new Error("Invalid permission mode");
 		const entry = this.registry.get(sessionId);
 		if (!entry || entry.readOnly) throw new Error(`Session not found: ${sessionId}`);
+		if (this.schedules?.ownsSettings(sessionId)) {
+			await this.schedules.settingsChanged(entry, { permission: mode });
+			return;
+		}
+		await this.writeSessionPermission(entry, mode);
+		await this.schedules?.settingsChanged(entry, { permission: entry.modeRef.current });
+	}
+
+	private async writeSessionPermission(
+		entry: WritableRegisteredSession,
+		mode: PermissionMode,
+		current: () => boolean = () => true,
+	) {
+		const sessionId = entry.session.sessionId;
 		const file = entry.session.sessionManager.getSessionFile();
 		if (!file) throw new Error("Session identity is unavailable");
 		const revision = Symbol();
@@ -4316,8 +5359,13 @@ export class PiBackend {
 				this.fileOperations.run([file], "permission", async () => {
 					if (this.registry.get(sessionId) !== entry || this.deletingSessions.has(sessionId))
 						throw new Error("Session changed while saving permissions");
+					if (!current()) return;
 					await this.sessionControls.setPermission(sessionId, file, mode);
-					if (this.registry.get(sessionId) === entry && this.permissionRevisions.get(entry) === revision)
+					if (
+						current() &&
+						this.registry.get(sessionId) === entry &&
+						this.permissionRevisions.get(entry) === revision
+					)
 						entry.modeRef.current = mode;
 				}),
 			);
@@ -4373,6 +5421,11 @@ export class PiBackend {
 
 	dispose(): void {
 		this.stopping = true;
+		void this.schedules?.engine.stop().catch((error) => log.warn("Schedule cleanup failed", error));
+		void this.memory?.stop();
+		this.memoryChanged.clear();
+		this.scheduleChanged.clear();
+		this.scheduledResult.clear();
 		this.automaticDelivery.dispose();
 		this.channelWake.dispose();
 		for (const { timer } of this.backgroundCleanup.values()) clearTimeout(timer);
@@ -4404,6 +5457,7 @@ export class PiBackend {
 		this.historyGate.dispose();
 		this.sourceSnapshots.dispose();
 		this.eventEmitter.clear();
+		this.lanGoalSourceChanged.clear();
 		this.permissionEmitter.clear();
 		this.permissionResolvedEmitter.clear();
 		this.trustEmitter.clear();
@@ -4455,4 +5509,5 @@ export class PiBackend {
 	}
 }
 
-export type { EventForwarder, Model };
+export type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
+export type { AgentSession, EventForwarder, Model, SessionEntry, ToolDefinition };

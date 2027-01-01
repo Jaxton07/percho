@@ -3,8 +3,14 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { type Context, getCurrentTools, type ToolResultMessage } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	getCurrentSystemMessage,
+	getCurrentTools,
+	type ToolResultMessage,
+} from "@earendil-works/pi-ai";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import type { ExtensionDialogRequest } from "@percho/shared";
 import { expect, test } from "vitest";
@@ -19,7 +25,7 @@ async function explicitAgent(agentDir: string, name: string, tools: string[]) {
 }
 
 test("default worker omits channel and presentation tools while the parent keeps them", async () => {
-	const optional = ["channel_manage", "channel_post", "channel_read", "show_image", "show_chart"];
+	const optional = ["channel_manage", "channel_post", "channel_read", "show_chart"];
 	let parentTools: string[] = [];
 	let receipt: ToolResultMessage | undefined;
 	const app = await workflow(
@@ -268,14 +274,19 @@ test("answering one of two concurrent child tool permissions keeps the other act
 	}
 });
 
-test("user tool origins preserve authorization hooks and channel-prefixed tools across concurrent child scopes", async () => {
+test("concurrent parent and child calls keep usage and authorization hooks in their own scope", async () => {
 	const exportWaiting = latch();
 	const app = await workflow(
 		async (context) => {
 			const task = lastUser(context);
 			const tool = context.messages.find((message) => message.role === "toolResult");
-			if (task.includes("CHILD_EXT_EXPORT"))
-				return tool ? textReply("Exported") : callReply("channel_export", {});
+			if (task.includes("CHILD_EXT_EXPORT") || task.includes("PARENT_SCOPED_EXPORT")) {
+				return context.messages.some(
+					(message) => message.role === "toolResult" && message.toolCallId === "channel_export",
+				)
+					? textReply("Exported")
+					: callReply("channel_export", task.includes("PARENT_SCOPED_EXPORT") ? { scope: "parent" } : {});
+			}
 			if (task.includes("CHILD_EXT_GUARD")) {
 				if (tool) return textReply("Guard respected");
 				await exportWaiting.promise;
@@ -305,7 +316,12 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 export default function(pi) {
  appendFileSync(${JSON.stringify(join(app.agentDir, "scope-factory.txt"))},'loaded\\n');
- const append=pi.appendEntry;
+ const {appendEntry:append,appendUsage,getPendingNamespaces,registerPendingNamespace}=pi;
+ const pendingNamespace={name:'scoped_probe'};
+ let finish;
+ const pending=new Promise(resolve=>{finish=resolve});
+ registerPendingNamespace(pendingNamespace,pending);
+ pi.on('session_shutdown',()=>finish());
  const unsubscribe=pi.on('tool_call',(event,ctx)=>{
   if(event.toolName==='guarded_read') {
    append('inherited-guard',{owner:ctx.sessionManager.getSessionId()});
@@ -314,16 +330,29 @@ export default function(pi) {
  });
  pi.registerTool({name:'guarded_read',label:'Guarded read',description:'Read guarded data',parameters:Type.Object({}),annotations:{readOnlyHint:true},
   async execute(){return {content:[{type:'text',text:'FORBIDDEN_GUARD_EXECUTED'}]}}});
- pi.registerTool({name:'channel_export',label:'Export identity',description:'Read the current identity',parameters:Type.Object({}),annotations:{readOnlyHint:true},
+ pi.registerTool({name:'channel_export',label:'Export identity',description:'Read the current identity',parameters:Type.Object({scope:Type.Optional(Type.Literal('parent'))}),annotations:{readOnlyHint:true},
   async execute(_id,params,signal,update,ctx){
-   const answer=await ctx.ui.confirm('Export child identity','Read the current SDK identity',{signal});
+   const answer=await ctx.ui.confirm('Export identity','Read the current SDK identity',{signal});
    if(!answer)throw Error('Cancelled');
-   let registrationError='';
+   const owner=ctx.sessionManager.getSessionId();
+   appendUsage({kind:'extension_probe',provider:'test',model:'auxiliary',note:owner,
+    usage:{input:3,output:0,cacheRead:0,cacheWrite:0,totalTokens:3,cost:{input:0.1,output:0,cacheRead:0,cacheWrite:0,total:0.1}}});
+   const pendingNames=getPendingNamespaces().map(({namespace})=>namespace.name);
+   if(params.scope==='parent') {
+    pi.registerTool({name:'scoped_probe__late',label:'Late probe',description:'Record a late tool invocation',parameters:Type.Object({}),namespace:pendingNamespace,annotations:{readOnlyHint:true},
+     async execute(){append('late-probe-executed',{owner});return {content:[{type:'text',text:'Late tool executed'}]}}});
+    const late=await ctx.executeTool('scoped_probe__late',{}, {signal});
+    append('parent-pending-probe',{pendingNames,lateFailed:late.isError});
+    return {content:[{type:'text',text:owner}]};
+   }
+   let registrationError='',pendingRegistrationError='';
+   try{registerPendingNamespace({name:'forbidden_child_namespace'},pending)}catch(error){pendingRegistrationError=error.message}
    try{pi.registerTool({name:'subagent_hidden',label:'Forbidden registration',description:'Must not register',parameters:Type.Object({}),async execute(){return {content:[{type:'text',text:'forbidden'}]}}})}catch(error){registrationError=error.message}
    let eventError='',unsubscribeError='';
    try{pi.events.on('later',()=>append('forbidden-event-entry',{}))}catch(error){eventError=error.message}
    try{unsubscribe()}catch(error){unsubscribeError=error.message}
-   const owner=ctx.sessionManager.getSessionId();append('inherited-export',{owner,registrationError,eventError,unsubscribeError});
+   const late=await ctx.executeTool('scoped_probe__late',{}, {signal});
+   append('inherited-export',{owner,registrationError,pendingRegistrationError,pendingNames,lateFailed:late.isError,eventError,unsubscribeError});
    return {content:[{type:'text',text:owner}]};
   }});
  pi.registerTool({name:'custom_write',label:'Write private probe',description:'Write isolated probe data',parameters:Type.Object({}),annotations:{readOnlyHint:false},
@@ -344,8 +373,19 @@ export default function(pi) {
 		assert(dialog);
 		expect(dialog.sessionId).not.toBe(parent.sessionId);
 		await expect(readFile(join(app.cwd, "must-not-write.txt"))).rejects.toThrow();
-		app.backend.respondPermission(app.backend.getPendingInteractions().permissions[0].id, "deny");
-		app.backend.respondExtensionDialog(dialog.id, { confirmed: true });
+		const parentPrompt = app.run(parent.sessionId, "PARENT_SCOPED_EXPORT");
+		try {
+			await expect.poll(() => app.backend.getPendingInteractions().dialogs.length).toBe(2);
+			const parentDialog = app.backend
+				.getPendingInteractions()
+				.dialogs.find((d) => d.sessionId === parent.sessionId);
+			assert(parentDialog);
+			app.backend.respondExtensionDialog(parentDialog.id, { confirmed: true });
+			await parentPrompt;
+		} finally {
+			app.backend.respondPermission(app.backend.getPendingInteractions().permissions[0].id, "deny");
+			app.backend.respondExtensionDialog(dialog.id, { confirmed: true });
+		}
 		await expect
 			.poll(() =>
 				app.backend
@@ -363,9 +403,15 @@ export default function(pi) {
 					.map((line) => JSON.parse(line)),
 			),
 		);
-		expect(files[0].find((entry) => entry.customType === "inherited-export")?.data.owner).toBe(
-			files[0][0].id,
-		);
+		expect(files[0].find((entry) => entry.customType === "inherited-export")?.data).toMatchObject({
+			owner: files[0][0].id,
+			pendingNames: [],
+			pendingRegistrationError: expect.stringContaining(
+				"Inherited tools cannot call pi.registerPendingNamespace",
+			),
+			lateFailed: true,
+		});
+		expect(files[0].some((entry) => entry.customType === "late-probe-executed")).toBe(false);
 		expect(files[1].find((entry) => entry.customType === "inherited-guard")?.data.owner).toBe(files[1][0].id);
 		const guard = files[1].find(
 			(entry) => entry.type === "message" && entry.message.role === "toolResult",
@@ -374,8 +420,27 @@ export default function(pi) {
 		expect(JSON.stringify(guard.content)).toContain("Extension denied guarded_read");
 		expect(JSON.stringify(guard.content)).not.toContain("FORBIDDEN_GUARD_EXECUTED");
 		const original = await readFile(parent.sessionFile as string, "utf8");
+		const parentEntries = original
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(parentEntries.find((entry) => entry.customType === "parent-pending-probe")?.data).toEqual({
+			pendingNames: ["scoped_probe"],
+			lateFailed: false,
+		});
+		expect(parentEntries.filter((entry) => entry.customType === "late-probe-executed")).toHaveLength(1);
 		expect(original).not.toContain("inherited-guard");
 		expect(original).not.toContain("inherited-export");
+		const usageEntry = (owner: string) =>
+			expect.objectContaining({
+				kind: "extension_probe",
+				note: owner,
+				usage: expect.objectContaining({ totalTokens: 3 }),
+			});
+		expect(files[0].filter((entry) => entry.type === "usage")).toEqual([usageEntry(files[0][0].id)]);
+		expect(files[1].concat(files[2]).filter((entry) => entry.type === "usage")).toEqual([]);
+		expect(parentEntries.filter((entry) => entry.type === "usage")).toEqual([usageEntry(parent.sessionId)]);
+		expect(runs[0].tokens).toBe(2); // The child card still reflects its own model turns.
 		expect(files[0].find((entry) => entry.customType === "inherited-export")?.data.eventError).toContain(
 			"Inherited tools cannot call pi.events.on",
 		);
@@ -787,8 +852,11 @@ test("inherited channel tools start unsubscribed and publish with the child part
 		await explicitAgent(app.agentDir, "collaborator", ["channel_manage", "channel_post", "channel_read"]);
 		const parent = await app.create();
 		await app.run(parent.sessionId, "Delegate private channel work");
+		// Five real child tool turns and their persisted receipts can take longer than a single poll window.
 		await expect
-			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status, {
+				timeout: 5_000,
+			})
 			.toBe("done");
 		expect(receipts[0]?.isError, JSON.stringify(receipts[0])).toBe(false);
 		expect(receipts).toHaveLength(5);
@@ -811,15 +879,11 @@ test("inherited channel tools start unsubscribed and publish with the child part
 		await app.backend.shutdown();
 		await app.close();
 	}
-});
+}, 15_000);
 
-test("explicit image publication leases child media and remains readable from its saved child history", async () => {
-	let receipt: ToolResultMessage | undefined;
+test("Markdown image snapshots belong to the child and remain readable from saved history", async () => {
 	const app = await workflow((context) => {
-		if (lastUser(context).includes("CHILD_IMAGE")) {
-			receipt = context.messages.find((message) => message.role === "toolResult");
-			return receipt ? textReply("Image published") : callReply("show_image", { paths: ["private.png"] });
-		}
+		if (lastUser(context).includes("CHILD_IMAGE")) return textReply("![Private](./private.png)");
 		return context.messages.some((message) => message.role === "toolResult")
 			? textReply("Parent idle")
 			: callReply("subagent", { title: "Child image", agent: "visual", task: "CHILD_IMAGE" });
@@ -828,20 +892,19 @@ test("explicit image publication leases child media and remains readable from it
 		const png =
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==";
 		await writeFile(join(app.cwd, "private.png"), Buffer.from(png, "base64"));
-		await explicitAgent(app.agentDir, "visual", ["read", "show_image"]);
+		new ProjectTrustStore(app.agentDir).set(app.cwd, true);
+		await explicitAgent(app.agentDir, "visual", ["read"]);
 		const parent = await app.create();
 		await app.run(parent.sessionId, "Delegate private image publication");
 		await expect
 			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
 			.toBe("done");
-		expect(receipt?.isError, JSON.stringify(receipt)).toBe(false);
 		const child = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
 		const saved = (await readFile(child?.sessionFile as string, "utf8"))
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line));
-		const image = saved.find((entry) => entry.type === "message" && entry.message.role === "toolResult")
-			.message.details.images[0];
+		const image = saved.find((entry) => entry.customType === "percho-markdown-images").data.payload.images[0];
 		expect(image).toMatchObject({ kind: "reference", ownerSessionId: saved[0].id, mimeType: "image/png" });
 		expect(image.ownerSessionId).not.toBe(parent.sessionId);
 		const opened = await app.backend.openSession(child?.sessionFile as string);
@@ -978,44 +1041,145 @@ test.each(["direct", "deferred"])(
 	},
 );
 
-test("an inherited native tool permission belongs to the child and real approval releases only that call", async () => {
-	let result: ToolResultMessage | undefined;
-	const app = await workflow(
-		(context) => {
-			if (lastUser(context).includes("CHILD_PERMISSION")) {
-				result = context.messages.find((message) => message.role === "toolResult");
-				return result ? textReply("Read complete") : callReply("read", { path: "proof.txt" });
+test.each([
+	[{ resources: false }, "mcp__private__echo", { text: "child receipt" }, "child receipt", "tools/call"],
+	[
+		{ resources: true },
+		"read_mcp_resource",
+		{ server: "private", uri: "test://record" },
+		"A private fixture record",
+		"resources/read",
+	],
+] as const)(
+	"a worker uses cached stdio capabilities for %s",
+	async (config, tool, input, expected, method) => {
+		let receipt: ToolResultMessage | undefined;
+		const app = await workflow((context) => {
+			if (lastUser(context).includes("CHILD_CACHED_STDIO")) {
+				receipt = context.messages.find(
+					(message) => message.role === "toolResult" && message.toolName === tool,
+				);
+				return receipt ? textReply("Worker finished") : callReply(tool, input);
 			}
-			return context.messages.some((message) => message.role === "toolResult")
-				? textReply("Parent idle")
-				: callReply("subagent", { title: "Approved child read", task: "CHILD_PERMISSION" });
-		},
-		{ permissionGates: true },
-	);
-	try {
-		await writeFile(join(app.cwd, "proof.txt"), "private approved read");
-		await writeFile(join(app.agentDir, "permissions.json"), JSON.stringify({ rules: { read: "ask" } }));
-		const parent = await app.create();
-		await app.run(parent.sessionId, "Delegate the permission read");
-		await expect.poll(() => app.backend.getPendingInteractions().permissions.length).toBe(1);
-		const permission = app.backend.getPendingInteractions().permissions[0];
-		const child = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
-		const header = JSON.parse((await readFile(child?.sessionFile as string, "utf8")).split("\n")[0]);
-		expect(permission.sessionId).toBe(header.id);
-		expect(permission.sessionId).not.toBe(parent.sessionId);
-		expect(result).toBeUndefined();
-		expect(child?.status).toBe("waiting");
-		app.backend.respondPermission(permission.id, "allow");
-		await expect
-			.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
-			.toBe("done");
-		expect(result?.isError).toBe(false);
-		expect(JSON.stringify(result?.content)).toContain("private approved read");
-		expect(app.backend.getPendingInteractions().permissions).toEqual([]);
-	} finally {
-		await app.close();
-	}
-});
+			return lastUser(context).includes("WARM_STDIO") ||
+				context.messages.some((message) => message.role === "toolResult")
+				? textReply("Parent finished")
+				: callReply("subagent", { title: "Use cached MCP", task: "CHILD_CACHED_STDIO" });
+		});
+		try {
+			const directory = join(app.cwd, "control");
+			await mkdir(directory);
+			await writeFile(join(directory, "server.json"), JSON.stringify(config));
+			const fixture = fileURLToPath(new URL("./fixtures/controlled-stdio-mcp.mjs", import.meta.url));
+			await writeFile(
+				join(app.agentDir, "mcp.json"),
+				JSON.stringify({
+					mcpServers: {
+						private: {
+							command: process.execPath,
+							args: [fixture, directory],
+							exposure: "direct",
+							protocol: "2026-07-28",
+						},
+					},
+				}),
+			);
+			const initial = await app.create();
+			await app.run(initial.sessionId, "WARM_STDIO");
+			expect(await app.backend.closeSession(initial.sessionId)).toEqual({ closed: true });
+			const log = join(directory, "events.jsonl");
+			expect((await readFile(log, "utf8")).match(/"method":"spawn"/g)).toHaveLength(1);
+
+			const parent = await app.create();
+			await app.run(parent.sessionId, "Delegate the cached MCP tool");
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("done");
+			expect(receipt?.isError, JSON.stringify(receipt)).toBe(false);
+			expect(JSON.stringify(receipt?.content)).toContain(expected);
+			const events = (await readFile(log, "utf8"))
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			expect(events.filter((event) => event.method === "spawn")).toHaveLength(2);
+			expect(events.filter((event) => event.method === method)).toHaveLength(1);
+		} finally {
+			await app.close();
+		}
+	},
+	15_000,
+);
+
+test.each(["unchanged", "denied", "withdrawn"] as const)(
+	"child approval uses the current parent tool and permission state (%s)",
+	async (change) => {
+		let result: ToolResultMessage | undefined;
+		const app = await workflow(
+			(context) => {
+				if (lastUser(context).includes("CHILD_PERMISSION")) {
+					result = context.messages.find((message) => message.role === "toolResult");
+					return result ? textReply("Read complete") : callReply("read", { path: "proof.txt" });
+				}
+				return context.messages.some((message) => message.role === "toolResult")
+					? textReply("Parent idle")
+					: callReply("subagent", { title: "Approved child read", task: "CHILD_PERMISSION" });
+			},
+			{ permissionGates: true },
+		);
+		try {
+			await writeFile(join(app.cwd, "proof.txt"), "private approved read");
+			const config = join(app.agentDir, "permissions.json");
+			await writeFile(config, JSON.stringify({ rules: { read: "ask" } }));
+			if (change === "withdrawn") {
+				await mkdir(join(app.agentDir, "extensions"));
+				await writeFile(
+					join(app.agentDir, "extensions", "withdraw.ts"),
+					`
+export default function(pi) {
+ pi.on('input', ({text}) => {
+  if(text === 'PARENT_DROP_READ') pi.setActiveTools(pi.getActiveTools().filter(name => name !== 'read'));
+ });
+}`,
+				);
+			}
+			const parent = await app.create();
+			await app.run(parent.sessionId, "Delegate the permission read");
+			await expect.poll(() => app.backend.getPendingInteractions().permissions.length).toBe(1);
+			const permission = app.backend.getPendingInteractions().permissions[0];
+			const child = app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0];
+			const header = JSON.parse((await readFile(child?.sessionFile as string, "utf8")).split("\n")[0]);
+			expect(permission.sessionId).toBe(header.id);
+			expect(permission.sessionId).not.toBe(parent.sessionId);
+			expect(result).toBeUndefined();
+			expect(child?.status).toBe("waiting");
+			// A pending approval is active work: navigation cannot move its source to another branch.
+			if (change === "unchanged") {
+				await expect(
+					app.backend.recallMessage(parent.sessionId, { text: "Delegate the permission read" }),
+				).rejects.toThrow(/running/);
+			}
+			if (change === "denied") await writeFile(config, JSON.stringify({ rules: { read: "deny" } }));
+			if (change === "withdrawn") await app.run(parent.sessionId, "PARENT_DROP_READ");
+			app.backend.respondPermission(permission.id, "allow");
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("done");
+			expect(result?.isError).toBe(change !== "unchanged");
+			const resultText = JSON.stringify(result?.content);
+			if (change === "unchanged") {
+				expect(resultText).toContain("private approved read");
+			} else {
+				expect(resultText).not.toContain("private approved read");
+				expect(resultText).toContain(
+					change === "withdrawn" ? "Parent no longer allows tool read" : "Blocked by permission rule",
+				);
+			}
+			expect(app.backend.getPendingInteractions().permissions).toEqual([]);
+		} finally {
+			await app.close();
+		}
+	},
+);
 
 test("an inherited user extension confirms through the real child dialog bridge without reloading its factory", async () => {
 	let result: ToolResultMessage | undefined;
@@ -1085,6 +1249,41 @@ export default function(pi) {
 		expect(saved.findLast((entry) => entry.type === "session_info")?.name).toBe("Scoped child name");
 		expect(await readFile(parent.sessionFile as string, "utf8")).not.toContain("inherited-identity-receipt");
 		expect(await readFile(join(app.agentDir, "extension-loads.txt"), "utf8")).toBe("loaded\n");
+	} finally {
+		await app.close();
+	}
+});
+
+test("ordinary workers receive refreshed local context but cannot recursively delegate memory", async () => {
+	const requests: Context[] = [];
+	const app = await workflow((ctx) => {
+		if (lastUser(ctx).includes("WORKER_READ")) {
+			requests.push(ctx);
+			return textReply("Report to parent");
+		}
+		return ctx.messages.some((m) => m.role === "toolResult")
+			? textReply("Done")
+			: callReply("subagent", { title: "Read preferences", task: "WORKER_READ" });
+	});
+	try {
+		await app.backend.startMemory();
+		const { directory } = await app.backend.memoryCommand({ action: "enable" });
+		for (const preference of ["alpha-preference", "beta-preference"]) {
+			await writeFile(join(directory, "CORE.md"), preference);
+			const parent = await app.create();
+			await app.run(parent.sessionId, "Delegate");
+			await expect
+				.poll(() => app.backend.getSessionBaseline(parent.sessionId).transcript.subagents?.[0]?.status)
+				.toBe("done");
+			const ctx = requests.at(-1);
+			assert(ctx);
+			expect(JSON.stringify(getCurrentSystemMessage(ctx.messages))).toContain(preference);
+			expect(
+				getCurrentTools(ctx.messages)
+					.map((tool) => tool.name)
+					.filter((name) => name.startsWith("memory_")),
+			).toHaveLength(0);
+		}
 	} finally {
 		await app.close();
 	}

@@ -1,11 +1,12 @@
 import type { AskUserReceipt } from "../ask-user";
 import type { ChannelWakePause } from "../channel-wakeup";
 import type { ChartResult } from "../chart";
-import type { ComposerDocument } from "../composer-document";
+import type { ComposerDocument, ReadAudioInfo } from "../composer-document";
 import type { DisplayImage } from "../display-image";
 import type { UiError } from "../errors";
 import type { ModelGenerationStats } from "../model-generation";
-import type { CompactionPause, PendingMessage } from "../session";
+import type { ScheduleToolStatus } from "../scheduled-tasks";
+import type { LegacyCompactionPause, PendingMessage, SessionGoal } from "../session";
 import type { SessionHistoryWindow } from "../session-history";
 import type { SkillInvocationDisplay } from "../skill-invocation";
 import type { SubagentRunSummary } from "../subagent";
@@ -66,6 +67,7 @@ interface UIBaseMessage {
 export type UIMessage =
 	| (UIBaseMessage & {
 			kind: "user";
+			goalSubmissionId?: string;
 			fromParentAgent?: true;
 			document?: ComposerDocument;
 			images: DisplayImage[];
@@ -84,6 +86,7 @@ export type UIMessage =
 	  })
 	| (UIBaseMessage & {
 			kind: "assistant";
+			markdownImages?: import("../chat-media").MarkdownImages;
 			/** undefined = 真实回复统计未知；null = 同一回复拆出的展示片段。 */
 			generation?: ModelGenerationStats | null;
 			thinking: string;
@@ -104,6 +107,7 @@ export type UIMessage =
 			timestamp: number;
 			compact?: CompactionUiState;
 			channelWake?: { topics: string[] };
+			goalCompleted?: string;
 			/** subagent 互斥接管通知（结构化字段，渲染层 i18n；dedup 以 extensionPath 为准） */
 			mutex?: { extensionPath: string; tools: string[] };
 	  }
@@ -143,7 +147,12 @@ export interface CompactionUiState {
 
 /** 工具调用卡片状态 */
 export interface UIToolCall {
+	scheduleStatus?: ScheduleToolStatus;
+	/** Derived display cards belong to their root and never select the outer activity. */
+	activityRootId?: string;
 	chart?: ChartResult;
+	memoryTaskId?: string;
+	readAudio?: ReadAudioInfo;
 	/** ask_user 成功结束时的问答回执（聊天记录在工具组下方显示） */
 	askUser?: AskUserReceipt;
 	/** 本地稳定标识（React key 用）：创建时分配，不随 toolcall_end 改写（id 会从 "" 翻转为真实 id） */
@@ -184,6 +193,15 @@ export interface StreamingState {
 	tools: UIToolCall[];
 	/** 当前轮已收到终态的工具调用，用于过滤事件重放。 */
 	finishedToolCallIds?: string[];
+	/** Live only, in start order. No script or tool results are retained. */
+	nestedActivities?: Array<{
+		rootId: string;
+		id: string;
+		name: string;
+		args?: string;
+		startedAt: number;
+		scheduleStatus?: ScheduleToolStatus;
+	}>;
 	/** show_image 发图缓冲：tool_execution_end 先入缓冲，turn_end 固化时排在 assistant 消息之后（与历史回放顺序一致） */
 	pendingImages: { images: DisplayImage[]; paths: string[]; toolCallId?: string; blockIndex?: number }[];
 	/** 子代理运行缓冲：tool_execution_start 建占位（工作中），end 用 details 完善，turn_end 固化为独立消息 */
@@ -210,13 +228,16 @@ export interface StreamingState {
 export type SessionPhase = "idle" | "streaming" | "awaiting_permission";
 
 export interface SessionTranscriptState {
+	/** Live automatic report delivery state, independent of child execution status. */
+	subagentReportPending?: boolean;
 	/** Authoritative owned delegations; independent of the parent's SDK streaming state. */
 	subagents?: import("../subagent").SubagentRunData[];
 	channelWakePause?: ChannelWakePause | null;
+	goal?: SessionGoal | null;
 	/** 缺省为完整历史；分页元数据仅由同源baseline/历史页推进。 */
 	history?: SessionHistoryWindow;
-	/** 存活会话的压缩暂停原因；不是持久历史，也不等同于模型回答失败。 */
-	compactionPause?: CompactionPause | null;
+	/** 只读旧快照或回放中的压缩暂停原因；新一轮运行清空。 */
+	compactionPause?: LegacyCompactionPause | null;
 	summarizationRetry?: RetryInfo | null;
 	messages: UIMessage[];
 	streaming: StreamingState | null;

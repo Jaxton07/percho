@@ -34,22 +34,35 @@ export function ErrorNote({
 			hint={error.hintKey ? t(error.hintKey as MessageKey) : undefined}
 			meta={`${t(`error.meta.${error.source}`)} · ${formatTime(error.timestamp)}`}
 			copy={error.actions.includes("copyDetail")}
+			headerAction={
+				error.actions.includes("retry") ? (
+					<button
+						type="button"
+						className="error-note-act error-note-retry"
+						aria-label={t("error.action.retry")}
+						title={t("error.action.retry")}
+						disabled={!retryAvailable || readOnly}
+						onClick={() => {
+							if (sessionId) void retryFailedTurn(sessionId, cardId);
+						}}
+					>
+						<RefreshIcon />
+					</button>
+				) : undefined
+			}
 			actions={error.actions
-				.filter((action) => action !== "copyDetail")
+				.filter((action) => action !== "copyDetail" && action !== "retry")
 				.map((action) => (
 					<button
 						key={action}
 						type="button"
-						className={`error-note-act${action === "retry" ? " strong" : ""}`}
-						disabled={action === "retry" && (!retryAvailable || readOnly)}
+						className="error-note-act"
 						onClick={() => {
-							if (action === "retry" && sessionId) void retryFailedTurn(sessionId, cardId);
-							else if (action === "compact" && sessionId)
-								void getExecutionApi(sessionId).compact({ sessionId });
+							if (action === "compact" && sessionId) void getExecutionApi(sessionId).compact({ sessionId });
 							else if (action === "openSettings") useSettingsStore.getState().openWith();
 						}}
 					>
-						{action === "retry" ? <RefreshIcon /> : action === "openSettings" ? <GearIcon /> : null}
+						{action === "openSettings" ? <GearIcon /> : null}
 						{t(`error.action.${action}`)}
 					</button>
 				))}

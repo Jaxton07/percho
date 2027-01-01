@@ -5,6 +5,7 @@ import {
 	type RemoteConnectionStatus,
 	type SessionCatalogChange,
 	type SessionCatalogPage,
+	type SessionCatalogProject,
 	type SessionCatalogProjects,
 	type SessionCatalogQuery,
 	type SessionCatalogVerification,
@@ -19,11 +20,17 @@ export interface CatalogPageState extends SessionCatalogPage {
 	loading: boolean;
 	loadingStartedAt?: number;
 	error?: string;
+	/** A read or finished scan confirmed incompleteness, rather than just reporting work in progress. */
+	confirmedIncomplete?: boolean;
 	invalidated?: boolean;
 	connection?: string;
+	readToken?: number;
 }
 export interface CatalogEnvironmentState {
 	projects: SessionCatalogProjects | undefined;
+	/** Unmerged project identities from a settled discovery, not the retained display cache. */
+	projectBaseline?: SessionCatalogProject[];
+	projectRead?: { token: number; revision: string; connection?: string; previousRevision?: string };
 	loading: boolean;
 	error?: string;
 	pages: Record<string, CatalogPageState>;
@@ -122,6 +129,21 @@ export function catalogConnection(
 	};
 }
 
+function pageBehindProjects(
+	catalog: CatalogEnvironmentState | undefined,
+	page: { revision: string; connection?: string; readToken?: number },
+): boolean {
+	const read = catalog?.projectRead;
+	// Revisions are opaque. A known superseded version or a conflicting newer read in
+	// this environment/connection is evidence of staleness, not mere inequality.
+	return (
+		!!read &&
+		read.connection === page.connection &&
+		read.revision !== page.revision &&
+		(read.previousRevision === page.revision || (page.readToken !== undefined && read.token > page.readToken))
+	);
+}
+
 /** A complete index can still have unread pages; an offline snapshot is never negative evidence. */
 export function catalogQueryFacts(
 	catalog: CatalogEnvironmentState | undefined,
@@ -136,7 +158,10 @@ export function catalogQueryFacts(
 	const errors =
 		(diagnostics?.errors ?? page?.errors ?? 0) + (catalog?.projects?.environmentDiagnostics?.errors ?? 0);
 	const loading = online && (!page || !current || page.loading);
-	const partial = !online || !!(page && (!page.complete || page.error || errors || scan || page.invalidated));
+	const incomplete = !!(page && (page.confirmedIncomplete || errors));
+	const stale = !!page && (!!page.invalidated || pageBehindProjects(catalog, page));
+	// Search must not use stale or in-progress results as evidence that no match exists.
+	const partial = !online || !!(page && (!page.complete || page.error || errors || scan || stale));
 	const hasMore = !!page?.nextCursor;
 	return {
 		page,
@@ -144,10 +169,33 @@ export function catalogQueryFacts(
 		scan,
 		diagnostics,
 		loading,
+		incomplete,
+		stale,
 		partial,
 		hasMore,
 		exhausted: current && !loading && !partial && !hasMore,
 	};
+}
+
+function sameCatalogVersion(a: SessionCatalogChange, b: SessionCatalogChange): boolean {
+	return (
+		a.revision === b.revision &&
+		a.complete === b.complete &&
+		a.diagnostics?.revision === b.diagnostics?.revision
+	);
+}
+
+function hasProjectBaseline(projects: SessionCatalogProjects): boolean {
+	if (projects.scan) return false;
+	// Individual unreadable/invalid files may omit projects, but do not invalidate directory traversal.
+	// Unknown errors (including missing diagnostics from older runtimes) still prevent migration.
+	const { unreadable = 0, invalid = 0 } = projects.diagnostics?.reasons ?? {};
+	const errors = Math.max(
+		projects.errors,
+		projects.diagnostics?.errors ?? 0,
+		projects.environmentDiagnostics?.errors ?? 0,
+	);
+	return errors === 0 ? projects.complete : errors === unreadable + invalid;
 }
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -232,6 +280,8 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 			...state,
 			loading: false,
 			observedScan: undefined,
+			projectRead: undefined,
+			projectBaseline: undefined,
 			pages: Object.fromEntries(
 				Object.entries(state.pages).map(([pageKey, page]) => [
 					pageKey,
@@ -267,13 +317,35 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				}
 				const result = await api.querySessionProjects();
 				const projects = { ...result, scan: localScan(key, result.scan) };
+				const observation = observationsByEnvironment.get(key);
+				const newer = observation && observation.sequence !== observations ? observation : undefined;
+				const superseded = !!newer && !sameCatalogVersion(newer, projects);
 				if (active())
 					update(key, (state) => ({
 						...state,
+						projectRead:
+							superseded ||
+							(state.projectRead?.connection === source?.key &&
+								state.projectRead?.revision === projects.revision)
+								? state.projectRead
+								: {
+										token,
+										revision: projects.revision,
+										connection: source?.key,
+										previousRevision:
+											state.projectRead?.connection === source?.key ? state.projectRead?.revision : undefined,
+									},
+						projectBaseline:
+							environment.kind === "local" && !superseded && !newer?.scan && hasProjectBaseline(projects)
+								? projects.projects
+								: undefined,
 						projects: {
 							...projects,
 							...(state.projects &&
-							(!projects.complete || (projects.diagnostics?.errors ?? projects.errors) > 0 || !!projects.scan)
+							(superseded ||
+								!projects.complete ||
+								(projects.diagnostics?.errors ?? projects.errors) > 0 ||
+								!!projects.scan)
 								? {
 										projects: [
 											...state.projects.projects.filter(
@@ -283,7 +355,7 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 										],
 									}
 								: {}),
-							...(projects.scan &&
+							...((superseded || projects.scan) &&
 							projects.errors === 0 &&
 							(projects.diagnostics?.errors ?? 0) === 0 &&
 							(projects.environmentDiagnostics?.errors ?? 0) === 0 &&
@@ -295,15 +367,19 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 										environmentDiagnostics: state.projects.environmentDiagnostics,
 									}
 								: {}),
-							...((observationsByEnvironment.get(key)?.sequence ?? 0) !== observations
-								? { scan: observationsByEnvironment.get(key)?.scan }
-								: {}),
+							...(newer ? { scan: newer.scan } : {}),
 						},
 						loading: false,
-						error: !projects.complete || projects.scan ? state.error : undefined,
+						error: superseded || !projects.complete || projects.scan ? state.error : undefined,
 					}));
 			} catch (error) {
-				if (active()) update(key, (state) => ({ ...state, loading: false, error: errorMessage(error) }));
+				if (active())
+					update(key, (state) => ({
+						...state,
+						projectBaseline: undefined,
+						loading: false,
+						error: errorMessage(error),
+					}));
 			}
 		},
 		loadPage: async (environment, query, append = false, preserve = false, callerSource) => {
@@ -408,11 +484,15 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 				);
 				const observation = observationsByEnvironment.get(key);
 				const newer = observation && observation.sequence !== observations ? observation : undefined;
+				const knownObservation =
+					newer ?? (initial.invalidated && initial.revision === result.revision ? observation : undefined);
 				const invalidated =
-					!!newer &&
-					(newer.revision !== result.revision ||
-						newer.complete !== result.complete ||
-						newer.diagnostics?.revision !== result.diagnostics?.revision);
+					(!!knownObservation && !sameCatalogVersion(knownObservation, result)) ||
+					pageBehindProjects(get().byEnvironment[key], {
+						revision: result.revision,
+						connection,
+						readToken: token,
+					});
 				const positive = !invalidated && query.archived !== true ? indexed : [];
 				const read = referenceReads.get(key);
 				if (read && token > read.token) {
@@ -420,6 +500,8 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 						if (read.wanted.has(meta.sessionId)) read.seenOnNewerPage.add(meta.sessionId);
 				}
 				update(key, (state) => {
+					const retained = state.pages[pageKey];
+					if (!retained) return state;
 					let references = state.references;
 					for (const meta of positive) {
 						const reference = references?.[meta.sessionId];
@@ -428,7 +510,17 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 							delete references[meta.sessionId];
 						}
 					}
-					const sessions = shouldAppend ? [...initial.sessions, ...result.sessions] : result.sessions;
+					// Superseded pages are not evidence of absence. Retain displayed rows and any
+					// newly returned rows, but do not let these snapshots confirm references.
+					const sessions = invalidated
+						? [
+								...new Map(
+									[...result.sessions, ...retained.sessions].map((meta) => [meta.sessionId, meta]),
+								).values(),
+							]
+						: shouldAppend
+							? [...initial.sessions, ...result.sessions]
+							: result.sessions;
 					return {
 						...state,
 						references,
@@ -436,13 +528,20 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 							...state.pages,
 							[pageKey]: {
 								...result,
-								scan: localScan(key, result.scan),
-								...(newer
+								confirmedIncomplete: invalidated
+									? retained.confirmedIncomplete
+									: !result.complete && (!result.scan || result.errors > 0 || initial.confirmedIncomplete),
+								...(invalidated
 									? {
-											...(environment.kind === "local" ? { scan: newer.scan } : {}),
-											invalidated,
+											error: retained.error,
+											...((retained.diagnostics?.errors ?? retained.errors) >
+											(result.diagnostics?.errors ?? result.errors)
+												? { diagnostics: retained.diagnostics, errors: retained.errors }
+												: {}),
 										}
 									: {}),
+								scan: newer && environment.kind === "local" ? newer.scan : localScan(key, result.scan),
+								invalidated,
 								sessions:
 									query.archived === false && references
 										? sessions.filter(
@@ -451,6 +550,7 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 										: sessions,
 								query: normalized,
 								connection,
+								readToken: token,
 								loading: false,
 							},
 						},
@@ -650,9 +750,13 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 							change.diagnostics?.revision,
 						]);
 						const changed = entry.lastData !== dataSignature;
+						const scanFinished =
+							!scan &&
+							!!(observationsByEnvironment.get(key)?.scan || get().byEnvironment[key]?.projects?.scan);
 						observationsByEnvironment.set(key, { ...change, sequence: ++sequence, scan });
 						update(key, (state) => ({
 							...state,
+							projectBaseline: changed ? undefined : state.projectBaseline,
 							referenceRevision: changed ? sequence : state.referenceRevision,
 							observedScan: scan,
 							projects: state.projects
@@ -670,12 +774,24 @@ export const useSessionCatalogStore = create<CatalogStore>((set, get) => {
 									{
 										...page,
 										...(environment.kind === "local" ? { scan } : {}),
+										confirmedIncomplete:
+											page.confirmedIncomplete ||
+											(!scan && !change.complete && !page.complete && page.revision === change.revision),
 										invalidated: page.invalidated || changed,
 									},
 								]),
 							),
 						}));
-						if (!changed) return;
+						if (!changed) {
+							if (
+								environment.kind === "local" &&
+								scanFinished &&
+								!entry.timer &&
+								!get().byEnvironment[key]?.projectBaseline
+							)
+								void get().loadProjects(environment);
+							return;
+						}
 						entry.lastData = dataSignature;
 						if (entry.timer) return;
 						entry.timer = setTimeout(() => {

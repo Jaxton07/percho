@@ -2,27 +2,36 @@ import { existsSync } from "node:fs";
 import {
 	type EnvironmentRef,
 	IpcChannels,
+	type ScheduleRun,
 	type SessionEventEnvelope,
 	type SessionMeta,
 	type TaskNotificationClick,
-	type TaskNotificationTarget,
 } from "@percho/shared";
-import { app, BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { app, type IpcMainInvokeEvent } from "electron";
+import { sendToWindow } from "./ipc/send";
 import { nativeNotifications } from "./native-notifications";
+import { PendingInteractionNotifications } from "./pending-interaction-notifications";
 import { TaskNotificationObserver } from "./task-notification-observer";
+import { publishTaskVoiceOutcome } from "./task-voice-outcomes";
 import { windowLifecycle } from "./window-lifecycle";
+import { getWorkbenchWindow, isWorkbenchMainFrame } from "./workbench-window";
 
-const getWindow = () => BrowserWindow.getAllWindows().find((window) => !window.isDestroyed());
+const isBackground = () => {
+	if (windowLifecycle.isQuitting) return false;
+	const window = getWorkbenchWindow();
+	return !!window && (!window.isFocused() || !window.isVisible() || window.isMinimized());
+};
+type NavigationTarget = NonNullable<TaskNotificationClick["target"]>;
 
 /** Queues only a user click awaiting renderer navigation readiness, never task results. */
 export class TaskNotificationNavigation {
 	private ready = false;
-	private pending?: { target: TaskNotificationTarget; valid: () => boolean };
+	private pending?: { target: NavigationTarget; valid: () => boolean };
 	constructor(
 		private readonly restore: () => void,
 		private readonly deliver: (click: TaskNotificationClick) => void,
 	) {}
-	click(target: TaskNotificationTarget, valid: () => boolean) {
+	click(target: NavigationTarget, valid: () => boolean) {
 		this.restore();
 		if (!this.ready) {
 			this.pending = { target, valid };
@@ -44,23 +53,27 @@ export class TaskNotificationNavigation {
 }
 export const taskNotificationNavigation = new TaskNotificationNavigation(
 	() => {
-		if (windowLifecycle.isQuitting) return;
-		const window = getWindow();
-		if (!window) return;
-		if (window.isMinimized()) window.restore();
-		window.show();
-		window.focus();
+		windowLifecycle.showMainWindow();
 	},
 	(click) => {
-		if (!windowLifecycle.isQuitting) getWindow()?.webContents.send(IpcChannels.TaskNotificationClick, click);
+		const window = getWorkbenchWindow();
+		if (window && !windowLifecycle.isQuitting) sendToWindow(window, IpcChannels.TaskNotificationClick, click);
 	},
 );
-export const taskNotificationObserver = new TaskNotificationObserver({
+export const pendingInteractionNotifications = new PendingInteractionNotifications({
 	enabled: () => nativeNotifications.enabled,
-	background: () => {
-		const window = getWindow();
-		return !!window && (!window.isFocused() || !window.isVisible() || window.isMinimized());
+	background: isBackground,
+	ready: () => nativeNotifications.ready,
+	send: (target, valid) => {
+		void nativeNotifications.send(target.interaction.kind === "permission" ? "approval" : "question", () =>
+			taskNotificationNavigation.click(target, valid),
+		);
 	},
+});
+export const taskNotificationObserver = new TaskNotificationObserver({
+	outcome: publishTaskVoiceOutcome,
+	enabled: () => nativeNotifications.enabled,
+	background: isBackground,
 	ready: () => nativeNotifications.ready,
 	send: (kind, target, valid) =>
 		nativeNotifications.send(kind, () =>
@@ -77,30 +90,51 @@ export function observeTaskNotification(
 	environment: EnvironmentRef,
 	payload: SessionEventEnvelope,
 	getMeta: () => SessionMeta | undefined | Promise<SessionMeta | undefined>,
+	scheduled = false,
 ) {
 	try {
-		taskNotificationObserver.observe(environment, payload, getMeta);
+		taskNotificationObserver.observe(environment, payload, getMeta, scheduled);
 	} catch {
 		console.warn("Task notification observation unavailable");
 	}
+}
+/** Live settlement only. Replaying a schedule snapshot never enters this path. */
+export function captureScheduledRunNotification({
+	planId,
+	runId,
+	status,
+	taskEnabled,
+}: {
+	planId: string;
+	runId: string;
+	status: ScheduleRun["status"];
+	taskEnabled: () => boolean;
+}): (() => Promise<void>) | undefined {
+	const kind = status === "done" ? "completed" : status;
+	if (kind !== "completed" && kind !== "failed" && kind !== "unreported" && kind !== "unknown") return;
+	const eligible = () => taskEnabled() && nativeNotifications.enabled && isBackground();
+	if (!eligible()) return;
+	return async () => {
+		if (!eligible()) return;
+		await nativeNotifications.ready;
+		if (!eligible()) return;
+		await nativeNotifications.send(kind, () =>
+			// Use history's access checks and fallback even if the result no longer has a session.
+			taskNotificationNavigation.click({ planId, runId }, () => true),
+		);
+	};
 }
 export function setTaskNotificationNavigationReady(
 	{ ready }: { ready: boolean },
 	event?: IpcMainInvokeEvent,
 ) {
-	const window = getWindow();
-	if (
-		!window ||
-		!event ||
-		event.sender !== window.webContents ||
-		event.senderFrame !== event.sender.mainFrame ||
-		typeof ready !== "boolean"
-	)
+	if (!isWorkbenchMainFrame(event) || typeof ready !== "boolean")
 		throw new Error("Invalid notification navigation source");
 	taskNotificationNavigation.setReady(ready);
 }
 export function initializeTaskNotifications() {
 	app.once("before-quit", () => {
+		pendingInteractionNotifications.clear();
 		taskNotificationObserver.stop();
 		taskNotificationNavigation.clear();
 	});

@@ -1,14 +1,12 @@
 import { appendFileSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AUDIT_ROTATE_BYTES, jsonlAuditTail } from "../jsonl-tail";
 
 /**
  * 权限模式审计日志（spec permission-mode D3）：fullAccess 档下「default 档本会被 ask/deny」
  * 的调用留痕，append-only JSONL。超 1MB 截断头部保留尾部 512KB（tmp+rename 原子替换）。
  * 高危命中频率 = 人工可审计量级，同步 IO 即可；写失败 catch 不阻塞工具调用（仿 lan/audit.ts）。
  */
-const MAX_BYTES = 1024 * 1024;
-const KEEP_TAIL_BYTES = 512 * 1024;
-
 export interface PermissionAuditEntry {
 	/** ISO 时间 */
 	t: string;
@@ -36,25 +34,12 @@ export class PermissionAuditLog {
 	record(entry: PermissionAuditEntry): void {
 		try {
 			appendFileSync(this.path, `${JSON.stringify(entry)}\n`, "utf8");
-			this.truncateIfNeeded();
-		} catch {
-			// 审计失败不阻塞工具调用（宁缺审计不断会话）
-		}
-	}
-
-	private truncateIfNeeded(): void {
-		try {
-			const size = statSync(this.path).size;
-			if (size <= MAX_BYTES) return;
-			const content = readFileSync(this.path, "utf8");
-			const tail = content.slice(-KEEP_TAIL_BYTES);
-			// 切到下一个换行符，避免半行
-			const clean = tail.slice(tail.indexOf("\n") + 1);
+			if (statSync(this.path).size <= AUDIT_ROTATE_BYTES) return;
 			const tmp = `${this.path}.tmp`;
-			writeFileSync(tmp, clean, "utf8");
+			writeFileSync(tmp, jsonlAuditTail(readFileSync(this.path)));
 			renameSync(tmp, this.path);
 		} catch {
-			// 截断失败下一轮再试
+			// 审计失败不阻塞工具调用（宁缺审计不断会话）
 		}
 	}
 }

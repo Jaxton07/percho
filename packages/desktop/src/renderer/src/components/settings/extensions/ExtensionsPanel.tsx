@@ -13,22 +13,24 @@ import {
 	updatableNpmPackageName,
 } from "@percho/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getExecutionApi } from "../../../environment-api";
 import { useEnvironment } from "../../../environment-context";
-import { useT } from "../../../i18n";
+import { useI18nStore, useT } from "../../../i18n";
 import {
 	isPackageUpdatePending,
 	PACKAGE_CONNECTION_UNAVAILABLE,
 	packageUpdateKey,
 } from "../../../lib/package-updates";
 import { useEdgeFade } from "../../../lib/use-edge-fade";
-import { getCatalogStore, useCatalogStore } from "../../../stores/catalog";
+import { useCatalogStore } from "../../../stores/catalog";
 import { useProjectVisibilityStore } from "../../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../../stores/projects";
-import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../../stores/session-catalog";
+import { RefreshIcon } from "../../icons";
 import { Select } from "../../ui/Select";
+import { Tooltip } from "../../ui/Tooltip";
+import { card, grid, primaryAction as installAction, pill } from "../plugin-card-styles";
 import { DetailDialog } from "./DetailDialog";
+import { usePackageBrowser } from "./use-package-browser";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 
 type Detail =
@@ -36,16 +38,18 @@ type Detail =
 	| { kind: "builtin"; pkg: BuiltinCapabilityInfo }
 	| { kind: "catalog"; pkg: CatalogPackage };
 const EMPTY_PROJECTS: readonly SessionCatalogProject[] = [];
-const grid = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))] gap-3";
-const card = "flex min-h-[164px] min-w-0 flex-col overflow-hidden rounded-xl bg-surface p-3 shadow-soft";
+
 const action = "rounded-lg px-2 py-1 text-ui-12 font-medium text-ink-dim hover:bg-hover disabled:opacity-40";
-const pill = "shrink-0 rounded-full border-0 px-2.5 py-1 text-ui-11 font-medium";
 const updateAction = `${pill} bg-package-update text-on-package-update transition-colors hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-package-update disabled:cursor-not-allowed disabled:opacity-40`;
-const installAction = `${pill} bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint disabled:cursor-not-allowed disabled:opacity-40`;
 const installedPill = `${pill} bg-hover text-ink-dim`;
 
 export function ExtensionsPanel() {
+	const browser = usePackageBrowser();
+	return <EnvironmentExtensions key={environmentKey(useEnvironment())} browser={browser} />;
+}
+function EnvironmentExtensions({ browser }: { browser: ReturnType<typeof usePackageBrowser> }) {
 	const t = useT();
+	const language = useI18nStore((s) => s.language);
 	const scrollRef = useRef<HTMLElement>(null);
 	useEdgeFade(scrollRef);
 	const errorMessage = (error: string | undefined) => {
@@ -76,17 +80,26 @@ export function ExtensionsPanel() {
 	const reconcileRemoval = useCatalogStore((s) => s.reconcileRemoval);
 	const checkUpdates = useCatalogStore((s) => s.checkUpdates);
 	const batch = useCatalogStore((s) => s.updatingBatch);
-	const catalog = useCatalogStore((s) => s.catalogPackages);
-	const catalogQuery = useCatalogStore((s) => s.catalogQuery);
-	const catalogType = useCatalogStore((s) => s.catalogType);
-	const setCatalogQuery = useCatalogStore((s) => s.setCatalogQuery);
-	const setCatalogType = useCatalogStore((s) => s.setCatalogType);
-	const catalogLoading = useCatalogStore((s) => s.catalogLoading);
-	const catalogLoadingMore = useCatalogStore((s) => s.catalogLoadingMore);
-	const catalogError = useCatalogStore((s) => s.catalogError);
-	const total = useCatalogStore((s) => s.catalogTotal);
-	const page = useCatalogStore((s) => s.catalogPage);
-	const searchCatalog = useCatalogStore((s) => s.searchCatalog);
+	const {
+		catalogSnapshot,
+		catalogStatus,
+		loadCatalog,
+		catalogRefreshing,
+		catalogQuery,
+		catalogType,
+		catalogMatches,
+		catalogLimit,
+		setCatalogQuery,
+		setCatalogType,
+		loadMore,
+	} = browser;
+	const catalogRefreshLabel = t(
+		catalogRefreshing
+			? "settings.extensions.catalogRefreshing"
+			: catalogStatus === "failed" || !catalogSnapshot
+				? "settings.extensions.retry"
+				: "settings.extensions.catalogRefresh",
+	);
 	const installing = useCatalogStore((s) => s.installingNames);
 	const installErrors = useCatalogStore((s) => s.installErrors);
 	const installUnknown = useCatalogStore((s) => s.installUnknown);
@@ -113,60 +126,28 @@ export function ExtensionsPanel() {
 	const [confirm, setConfirm] = useState(false);
 	const [warning, setWarning] = useState(false);
 	const [retained, setRetained] = useState<string[]>([]);
-	const trustAttempt = useRef(0);
-	const currentEnvironment = useRef(environmentKey(environment));
-	currentEnvironment.current = environmentKey(environment);
-	useEffect(
-		() => () => {
-			trustAttempt.current++;
-		},
-		[],
-	);
-	const checkProjectTrust = async (path: string) => {
-		const attempt = ++trustAttempt.current;
-		const original = useRemoteConnectionStore.getState().status;
-		try {
-			const trusted = await getExecutionApi(environment).ensureProjectTrust({ cwd: path });
-			const current = useRemoteConnectionStore.getState().status;
-			const connected =
-				environment.kind === "local" ||
-				(original.state === "connected" &&
-					!!original.environment &&
-					sameEnvironment(original.environment, environment) &&
-					current.state === "connected" &&
-					original.generation === current.generation &&
-					original.instanceId === current.instanceId &&
-					original.epoch === current.epoch &&
-					!!current.environment &&
-					sameEnvironment(current.environment, environment));
-			if (
-				trusted &&
-				connected &&
-				attempt === trustAttempt.current &&
-				currentEnvironment.current === environmentKey(environment) &&
-				getCatalogStore(environment).getState().selectedProjectPath === path
-			)
-				void refreshInventory();
-		} catch {
-			// The inventory's existing read error remains visible; a trust check does not repair it.
-		}
+	const requestTrust = useCatalogStore((s) => s.checkProjectTrust);
+	const trustAttempt = useRef<AbortController | null>(null);
+	useEffect(() => () => trustAttempt.current?.abort(), []);
+	const checkProjectTrust = (path: string) => {
+		trustAttempt.current?.abort();
+		trustAttempt.current = new AbortController();
+		return requestTrust(path, trustAttempt.current.signal);
 	};
 	const previousFocus = useRef<HTMLElement | null>(null);
-	const catalogStarted = useRef(false);
 	useEffect(() => {
+		let current = true;
 		void refreshInventory().then(() => {
-			if (tab === "loaded") void checkUpdates();
+			if (current && tab === "loaded") void checkUpdates();
 		});
+		return () => {
+			current = false;
+		};
 	}, [refreshInventory, checkUpdates, tab]);
 	useEffect(() => {
 		if (tab === "builtin") void refreshBuiltins();
 	}, [tab, refreshBuiltins]);
-	useEffect(() => {
-		if (tab === "browse" && page === 0 && !catalogLoading && !catalogStarted.current) {
-			catalogStarted.current = true;
-			void searchCatalog(false);
-		}
-	}, [tab, page, catalogLoading, searchCatalog]);
+
 	// Project changes invalidate the detail target and its pending confirmation.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset when the project identity changes
 	useEffect(() => {
@@ -333,8 +314,9 @@ export function ExtensionsPanel() {
 					placeholder={t("settings.extensions.searchPlaceholder")}
 					value={tab === "browse" ? catalogQuery : query}
 					onChange={(e) => {
-						if (tab === "browse") setCatalogQuery(e.target.value);
-						else {
+						if (tab === "browse") {
+							setCatalogQuery(e.target.value);
+						} else {
 							setQuery(e.target.value);
 							setRetained([]);
 						}
@@ -345,9 +327,7 @@ export function ExtensionsPanel() {
 						ariaLabel={t("settings.extensions.card.type")}
 						className="max-w-[80px]"
 						value={catalogType}
-						onChange={(value) => {
-							if (value !== catalogType) setCatalogType(value as typeof catalogType);
-						}}
+						onChange={setCatalogType}
 						options={(["", "extension", "skill", "prompt", "theme"] as const).map((id) => ({
 							value: id,
 							label: t(`settings.extensions.type.${id || "all"}`),
@@ -374,7 +354,7 @@ export function ExtensionsPanel() {
 							onChange={(value) => {
 								const path = value || null;
 								if (path === project) return;
-								trustAttempt.current++;
+								trustAttempt.current?.abort();
 								setProject(path);
 								if (path) void checkProjectTrust(path);
 								setRetained([]);
@@ -597,17 +577,47 @@ export function ExtensionsPanel() {
 				)}
 				{tab === "browse" && (
 					<>
-						{catalogLoading && <p>{t("settings.extensions.loading")}</p>}
-						{catalogError && (
-							<div role="alert">
-								{errorMessage(catalogError)}{" "}
-								<button type="button" className={action} onClick={() => void searchCatalog(false)}>
-									{t("settings.extensions.retry")}
-								</button>
-							</div>
+						<div className="mb-3 flex flex-wrap items-center gap-x-2 text-ui-12 text-ink-dim">
+							{catalogSnapshot && (
+								<time dateTime={catalogSnapshot.generatedAt}>
+									{t("settings.extensions.catalogDate", {
+										date: new Date(catalogSnapshot.generatedAt).toLocaleDateString(language, {
+											timeZone: "UTC",
+										}),
+									})}
+								</time>
+							)}
+							{!catalogSnapshot && (catalogStatus === "idle" || catalogStatus === "refreshing") && (
+								<span role="status">{t("settings.extensions.loading")}</span>
+							)}
+							{catalogStatus === "failed" && catalogSnapshot && (
+								<span role="status">{t("settings.extensions.catalogStale")}</span>
+							)}
+							{!catalogSnapshot && (catalogStatus === "ready" || catalogStatus === "failed") && (
+								<span role="alert">{t("settings.extensions.catalogUnavailable")}</span>
+							)}
+							{(catalogSnapshot || catalogStatus === "failed" || catalogStatus === "ready") && (
+								<Tooltip label={catalogRefreshLabel} align="end">
+									<button
+										type="button"
+										className="flex size-6 items-center justify-center rounded-md text-ink-dim transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-faint disabled:opacity-40"
+										aria-label={catalogRefreshLabel}
+										disabled={catalogRefreshing}
+										onClick={() => void loadCatalog()}
+									>
+										<RefreshIcon
+											size={14}
+											className={catalogRefreshing ? "motion-safe:animate-spin" : undefined}
+										/>
+									</button>
+								</Tooltip>
+							)}
+						</div>
+						{catalogMatches?.length === 0 && (
+							<p className="py-8 text-ui-13 text-ink-faint">{t("settings.extensions.noResults")}</p>
 						)}
 						<ul className={grid}>
-							{catalog.map((p) => {
+							{catalogMatches?.slice(0, catalogLimit).map((p) => {
 								const matches = packages.filter((x) => npmSourceToPackageName(x.source) === p.name);
 								const unknown =
 									!inventory ||
@@ -625,7 +635,7 @@ export function ExtensionsPanel() {
 										>
 											<span className="block truncate text-ui-13 font-medium">{p.name}</span>
 											<span className="mt-1 block truncate text-ui-11 text-ink-faint">
-												{typeLabels(p.types)}
+												{typeLabels(p.types) || t("settings.extensions.type.unclassified")}
 											</span>
 											<span className="mt-2 line-clamp-2 text-ui-12 text-ink-dim">{p.description}</span>
 										</button>
@@ -678,14 +688,9 @@ export function ExtensionsPanel() {
 								);
 							})}
 						</ul>
-						{total > catalog.length && (
-							<button
-								type="button"
-								className={`${action} mt-3`}
-								disabled={catalogLoadingMore}
-								onClick={() => void searchCatalog(true)}
-							>
-								{t("settings.extensions.loadMore", { count: total - catalog.length })}
+						{catalogMatches && catalogMatches.length > catalogLimit && (
+							<button type="button" className={`${action} mt-3`} onClick={loadMore}>
+								{t("settings.extensions.loadMore", { count: catalogMatches.length - catalogLimit })}
 							</button>
 						)}
 					</>
@@ -716,7 +721,8 @@ export function ExtensionsPanel() {
 					{detail.kind === "catalog" && (
 						<>
 							<p className="mt-4 text-ui-12 text-ink-dim">
-								{detail.pkg.author} · {typeLabels(detail.pkg.types)}
+								{detail.pkg.author} ·{" "}
+								{typeLabels(detail.pkg.types) || t("settings.extensions.type.unclassified")}
 							</p>
 							{installErrors[detail.pkg.name] && (
 								<p role="alert">{errorMessage(installErrors[detail.pkg.name])}</p>

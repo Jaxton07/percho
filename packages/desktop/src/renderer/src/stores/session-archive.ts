@@ -1,6 +1,7 @@
 import { environmentEntityRef, environmentKey, type SessionMeta } from "@percho/shared";
 import { getExecutionApi } from "../environment-api";
 import { errText } from "../lib/error-text";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useChannelSubscriptionsStore } from "./channel-subscriptions";
 import { useLocalSessionsStore } from "./local-sessions";
 import { useProjectsStore } from "./projects";
@@ -28,7 +29,7 @@ export function archiveDisabledReason(meta: SessionMeta): "history" | "busy" | "
 	if (!meta.sessionFile || !hasHistory) return "history";
 	const environment = environmentEntityRef(meta.sessionId).environment;
 	if (environment.kind === "ssh") {
-		const status = useRemoteConnectionStore.getState().status;
+		const status = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 		if (
 			status.state !== "connected" ||
 			!status.environment ||

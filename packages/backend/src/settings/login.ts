@@ -25,6 +25,8 @@ export interface LoginServiceDeps {
 	getRuntime: () => Promise<ModelRuntime>;
 	/** 登录事件转发（main 侧接到 settings:loginEvent 通道推给 renderer） */
 	send: (payload: LoginEventPayload) => void;
+	/** 新配置好 provider 后默认关闭全部模型（同 SettingsService 的注入） */
+	modelPrefs?: { setProviderModelsHidden(providerId: string, hidden: boolean): Promise<unknown> };
 }
 
 /**
@@ -109,6 +111,12 @@ export class LoginService {
 
 	private async runLogin(login: ActiveLogin, runtime: ModelRuntime, method: "oauth" | "api_key") {
 		let result: LoginResult;
+		let wasConfigured = true;
+		try {
+			wasConfigured = runtime.getProviderAuthStatus(login.providerId)?.configured === true;
+		} catch {
+			// 测试替身或缺方法时按已配置处理，不改变登录结果
+		}
 		try {
 			// SDK 按 provider 串行执行凭据操作，等待其持久化与运行时同步后才发终态。
 			await runtime.login(
@@ -134,6 +142,13 @@ export class LoginService {
 			const message = error instanceof Error ? error.message : String(error);
 			const cancelled = login.abort.signal.aborted || message === "Login cancelled";
 			result = { ok: false, cancelled, error: message };
+		}
+		if (result.ok && !wasConfigured) {
+			try {
+				await this.deps.modelPrefs?.setProviderModelsHidden(login.providerId, true);
+			} catch {
+				// 登录凭证已保存；默认隐藏失败不应把成功登录改判为失败
+			}
 		}
 		this.finish(login, result);
 	}

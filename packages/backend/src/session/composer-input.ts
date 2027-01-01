@@ -1,6 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import type { InlineExtension, ResourceLoader } from "@earendil-works/pi-coding-agent";
 import {
 	type ComposerDocument,
@@ -8,15 +7,13 @@ import {
 	composerDocumentText,
 	parseComposerDocument,
 	readComposerDocument,
+	SKILL_UNAVAILABLE,
 } from "@percho/shared";
+import { skillResourceId } from "../project/skill-identity";
 
 const secret = randomBytes(32);
 const marker = `\n<!--percho-input-${randomBytes(16).toString("hex")}:`;
 const bridges = new WeakMap<ResourceLoader, ComposerInputBridge>();
-
-export function skillResourceId(path: string): string {
-	return createHash("sha256").update(resolve(path)).digest("hex");
-}
 
 interface Submission {
 	document: ComposerDocument;
@@ -109,19 +106,25 @@ export function composerInputBridge(loader: ResourceLoader): ComposerInputBridge
 }
 
 export class ComposerInputBridge {
+	audioReadDescription?: string;
+	audio?: import("./native-audio").NativeAudio;
 	private busy = false;
 	private current: Submission | undefined;
 	readonly extension: InlineExtension = {
 		name: "percho-composer-input",
 		factory: (pi) => {
+			pi.on("tool_result", (event) => this.audio?.toolResult(event));
 			pi.on("input", (event) => {
 				if (event.source !== "rpc" || !this.current) return { action: "continue" };
 				return { action: "transform", text: encode(event.text, this.current), images: event.images };
 			});
-			pi.on("message_end", (event, ctx) => {
+			pi.on("message_end", async (event, ctx) => {
 				if (event.message.role !== "user") return;
+				this.audio?.deliverPrompt(event.message);
 				try {
 					const message = normalizeComposerMessage(event.message);
+					const doc = readComposerDocument(message);
+					if (doc?.audio?.length) await this.audio?.publish(doc);
 					return message === event.message ? undefined : { message };
 				} catch (error) {
 					// Handler exceptions alone are swallowed by the SDK. Abort and replace the damaged payload.
@@ -154,7 +157,7 @@ export class ComposerInputBridge {
 				for (const part of document.parts) {
 					if (part.type !== "skill" || unique.has(part.id)) continue;
 					const skill = skills.find((s) => skillResourceId(s.filePath) === part.id);
-					if (!skill) throw new Error(`Skill is unavailable: ${part.label}`);
+					if (!skill) throw new Error(`${SKILL_UNAVAILABLE}${part.label}`);
 					const source = await readFile(skill.filePath, "utf8");
 					const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "").trim();
 					const attributes = Object.entries({

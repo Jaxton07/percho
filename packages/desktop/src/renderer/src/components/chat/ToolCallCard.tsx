@@ -1,11 +1,14 @@
 import { ASK_USER_TOOL_NAME } from "@percho/shared";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { UIToolCall } from "../../stores/transcript";
-import { ExpandArrowIcon } from "../icons";
-import { DeferredDetails } from "../ui/DeferredDetails";
+import { AudioWaveIcon, ExpandArrowIcon } from "../icons";
+import { DeferredDetails, SessionViewContext } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
-import { displayName } from "./tool-label";
+import { MemoryReceipt } from "./MemoryReceipt";
+import { AudioLabel } from "./media/AudioLabel";
+import { Player } from "./media/Player";
+import { audioSummary, toolCardLabel } from "./tool-label";
 
 export { displayName } from "./tool-label";
 
@@ -122,10 +125,17 @@ export function summarizeAskUserArgs(args: string, t: ReturnType<typeof useT>): 
 /** 工具调用行：无边框、默认折叠；折叠态 = 工具名 + 执行对象（单行渐变截断），展开显示完整参数与结果 */
 export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolCall }) {
 	const t = useT();
-	const name = displayName(tool.name, t);
+	const memory = tool.name === "memory_save" || tool.name === "memory_query";
+	const sessionId = useContext(SessionViewContext);
+	const name = toolCardLabel(tool, t);
 	const summary = useMemo(
-		() => (tool.name === ASK_USER_TOOL_NAME ? summarizeAskUserArgs(tool.args, t) : summarizeArgs(tool.args)),
-		[tool.args, tool.name, t],
+		() =>
+			tool.readAudio
+				? audioSummary(tool.readAudio)
+				: tool.name === ASK_USER_TOOL_NAME
+					? summarizeAskUserArgs(tool.args, t)
+					: summarizeArgs(tool.args),
+		[tool.args, tool.name, tool.readAudio, t],
 	);
 	/** 内容是否超过一行（决定渐变 + 箭头是否贴行尾） */
 	const [overflowing, setOverflowing] = useState(false);
@@ -166,7 +176,11 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 			summaryClassName="group/row flex cursor-pointer items-center gap-2 py-0.5 select-none [&::-webkit-details-marker]:hidden"
 			summary={
 				<>
-					<span className={nameClass}>{name}</span>
+					<span className={nameClass}>
+						{tool.readAudio && <AudioWaveIcon className="mr-1 inline-block align-[-0.18em]" />}
+						{name}
+					</span>
+					{memory && <MemoryReceipt tool={tool} />}
 					{tool.name === "show_chart" && (
 						<span className="text-ui-12 text-ink-faint">{t(`tool.chart.${tool.state}`)}</span>
 					)}
@@ -175,7 +189,15 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 							ref={textRef}
 							className={overflowing ? `${summaryClass} min-w-0 flex-1` : `${summaryClass} shrink-0`}
 						>
-							{summary}
+							{tool.readAudio ? (
+								<AudioLabel
+									label={`${summarizeArgs(tool.args) || tool.readAudio.name}\n${tool.readAudio.mimeType} · ${tool.readAudio.duration.toFixed(2)} s`}
+								>
+									{summary}
+								</AudioLabel>
+							) : (
+								summary
+							)}
 							{overflowing && (
 								<span className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-canvas to-transparent" />
 							)}
@@ -191,20 +213,30 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 			}
 			bodyClassName="flex flex-col gap-1.5 py-1 pl-4"
 		>
-			{() => (
-				<>
-					{tool.args && (
-						<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-dim select-text">
-							<SelectableText text={tool.args} />
-						</pre>
-					)}
-					{tool.output && (
-						<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-2 select-text">
-							<SelectableText text={tool.output} />
-						</pre>
-					)}
-				</>
-			)}
+			{() =>
+				tool.readAudio && sessionId ? (
+					<Player
+						asset={tool.readAudio.digest}
+						target={tool.readAudio.name}
+						sessionId={sessionId}
+						cwd={null}
+					/>
+				) : (
+					<>
+						{tool.args && (
+							<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-dim select-text">
+								<SelectableText text={tool.args} />
+							</pre>
+						)}
+						{memory && <MemoryReceipt tool={tool} details />}
+						{tool.output && (!memory || (tool.name === "memory_save" && tool.state === "error")) && (
+							<pre className="max-h-56 overflow-y-auto font-mono text-ui-12 leading-relaxed break-all whitespace-pre-wrap text-ink-2 select-text">
+								<SelectableText text={tool.output} />
+							</pre>
+						)}
+					</>
+				)
+			}
 		</DeferredDetails>
 	);
 });

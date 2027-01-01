@@ -1,10 +1,10 @@
 import { isActiveSubagent } from "@percho/shared";
 import { memo } from "react";
+import { SubagentAvatar } from "../../../../chat-presentation/subagent-avatar/SubagentAvatar";
 import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useSessionsStore } from "../../stores/sessions";
 import type { SubagentRunUi } from "../../stores/transcript";
-import { SubagentAvatar } from "./subagent-avatar/SubagentAvatar";
 import { SUBAGENT_STATUS_KEYS, sameSubagentRow } from "./subagent-status";
 
 /** 子代理头像 + 标题；活动态使用波浪点，终态使用状态点。 */

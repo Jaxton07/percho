@@ -13,6 +13,7 @@ import {
 	reduceChannelPill,
 } from "./channel-pill-presence";
 import { cornerStackLead } from "./corner-stack-layout";
+import { GoalPanel } from "./GoalPanel";
 import { SubagentPanel } from "./SubagentPanel";
 import { TodoPanel } from "./TodoPanel";
 import { useActiveSubagents } from "./use-active-subagents";
@@ -22,17 +23,22 @@ import { useTodoAnchor } from "./use-todo-anchor";
 export function CornerStack() {
 	const scroll = useRef<HTMLDivElement>(null);
 	const slotHost = useRef<HTMLDivElement>(null);
+	const activeSessionId = useSessionsStore((state) => state.activeSessionId);
 	useEdgeFade(scroll, "top");
 	return (
 		<div
 			ref={scroll}
 			data-corner-scroll=""
-			className="pointer-events-none absolute inset-0 z-20 overflow-x-hidden overflow-y-auto edge-fade todo-thin-scroll"
+			className="goal-corner-scroll pointer-events-none absolute inset-0 z-20 overflow-x-hidden overflow-y-auto edge-fade todo-thin-scroll"
 		>
-			<div ref={slotHost} style={{ display: "contents" }} className="pointer-events-auto">
-				<Slot name={UI_SLOTS.TodoPanel} props={{}} fallback={TodoPanel} />
+			<GoalPanel sessionId={activeSessionId ?? undefined} />
+			{/* The existing slot and its measured stack keep their own positioning origin. */}
+			<div data-corner-entries="" className="relative">
+				<div ref={slotHost} style={{ display: "contents" }} className="pointer-events-auto">
+					<Slot name={UI_SLOTS.TodoPanel} props={{}} fallback={TodoPanel} />
+				</div>
+				<Stack slotHostRef={slotHost} />
 			</div>
-			<Stack slotHostRef={slotHost} />
 		</div>
 	);
 }

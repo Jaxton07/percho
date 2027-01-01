@@ -10,6 +10,7 @@ export default defineConfig({
 			rollupOptions: {
 				input: {
 					index: resolve(__dirname, "src/main/index.ts"),
+					"session-open-worker": resolve(__dirname, "../backend/src/session/session-open-worker.ts"),
 					"session-media-worker": resolve(__dirname, "../backend/src/session/media-maintenance-worker.ts"),
 					"session-catalog-worker": resolve(__dirname, "../backend/src/session/catalog-worker.ts"),
 					"channels-worker": resolve(__dirname, "../backend/src/tools/channels/worker.ts"),
@@ -22,7 +23,6 @@ export default defineConfig({
 		},
 		resolve: {
 			alias: {
-				"@percho/backend": resolve(__dirname, "../backend/src/index.ts"),
 				"@percho/shared": resolve(__dirname, "../shared/src/index.ts"),
 			},
 		},

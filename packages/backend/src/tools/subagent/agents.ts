@@ -47,7 +47,9 @@ export async function confirmProjectAgents(
 			`This project provides subagent definitions: ${projectNames.join(", ")}. Their instructions will be executed in isolated sessions.`,
 		))
 	)
-		throw new Error("Project subagent definitions were not approved");
+		throw new Error(
+			"Project subagent definitions were not approved. No task accepted. Do not bypass approval or retry automatically.",
+		);
 }
 
 const BUILTIN_WORKER: SubagentDefinition = {

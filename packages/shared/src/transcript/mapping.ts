@@ -1,9 +1,15 @@
 import type { UiError } from "../errors";
-import type { SessionMessage } from "../session";
+import { scheduleToolOutputStatus } from "../scheduled-tasks";
+import type { GoalSubmission, SessionMessage } from "../session";
 import { subagentUiStatus } from "../subagent";
 import { newSubagentKey, newToolKey } from "./helpers";
 import { buildRoundErrorCard, isLlmErrorRound } from "./llm-errors";
 import type { UIMessage, UIToolCall } from "./types";
+
+/** A goal submission has the same display identity live and from any history source, without an SDK entry ID. */
+export function goalSubmissionMessage({ id, text, timestamp }: GoalSubmission): UIMessage {
+	return { kind: "user", id: `goal-submission:${id}`, goalSubmissionId: id, text, timestamp, images: [] };
+}
 
 /** 历史消息 → UI 消息（打开历史会话时回放；backend 已按 entryId 配对、正文/工具拆分） */
 export function messagesToUIMessages(
@@ -47,6 +53,11 @@ export function messagesToUIMessages(
 		if (m.role === "channel-wakeup") {
 			flushError();
 			ui.push({ kind: "system", id, text: "", timestamp: m.timestamp, channelWake: { topics: m.topics } });
+			continue;
+		}
+		if (m.role === "goal-completed") {
+			flushError();
+			ui.push({ kind: "system", id, text: "", timestamp: m.timestamp, goalCompleted: m.text });
 			continue;
 		}
 		if (m.role === "compaction") {
@@ -95,9 +106,13 @@ export function messagesToUIMessages(
 		}
 		if (m.role === "user") {
 			flushError();
+			if (m.goalSubmissionId) {
+				ui.push(goalSubmissionMessage({ id: m.goalSubmissionId, text: m.text, timestamp: m.timestamp }));
+				continue;
+			}
 			const text = m.text;
 			const sourceText = m.sourceText;
-			if (m.skill || text || m.images.length > 0) {
+			if (m.skill || text || m.document?.audio?.length || m.images.length > 0) {
 				ui.push({
 					kind: "user",
 					...(m.fromParentAgent ? { fromParentAgent: true } : {}),
@@ -121,14 +136,20 @@ export function messagesToUIMessages(
 			name: tool.name,
 			args: tool.args,
 			output: tool.output,
+			...(tool.name === "schedule"
+				? { scheduleStatus: tool.isError ? "error" : scheduleToolOutputStatus(tool.output) }
+				: {}),
 			...(tool.diff ? { diff: tool.diff } : {}),
 			...(tool.chart ? { chart: tool.chart } : {}),
+			...(tool.readAudio ? { readAudio: tool.readAudio } : {}),
+			...(tool.memoryTaskId ? { memoryTaskId: tool.memoryTaskId } : {}),
 			...(tool.askUser ? { askUser: tool.askUser } : {}),
 			...(tool.endedAt !== undefined ? { endedAt: tool.endedAt } : {}),
 			state: tool.isError ? "error" : "done",
 		}));
 		const assistant: UIMessage = {
 			kind: "assistant",
+			...(m.markdownImages ? { markdownImages: m.markdownImages } : {}),
 			...(m.generation !== undefined ? { generation: m.generation } : {}),
 			id,
 			text,

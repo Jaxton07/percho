@@ -14,6 +14,10 @@ export function thinkingViewKey(
 	return `thinking:${sourceId ?? `${group}:${index}`}`;
 }
 
+export function turnFilesViewKey(turn: TurnChanges): string {
+	return `turn-files:${turn.turnId ?? `legacy:${turn.turnIndex}`}`;
+}
+
 export function diffFileViewKey(
 	turn: Pick<TurnChanges, "turnId" | "turnIndex">,
 	file: Pick<TurnFileChange, "path">,
@@ -34,10 +38,12 @@ export function sessionDetailKeys(state: SessionTranscriptState, sessionId: stri
 			}
 		});
 	}
-	for (const turn of deriveTurnChanges(state.messages))
+	for (const turn of deriveTurnChanges(state.messages)) {
+		if (turn.turnId) keys.add(turnFilesViewKey(turn));
 		for (const file of turn.files) {
 			keys.add(diffFileViewKey(turn, file));
 			for (const section of file.sections) keys.add(`full:${section.toolCallKey}`);
 		}
+	}
 	return keys;
 }

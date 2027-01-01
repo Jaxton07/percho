@@ -1,4 +1,5 @@
 import type {
+	AudioFeature,
 	CustomProviderInput,
 	CustomProviderUpdateInput,
 	LanStatus,
@@ -27,13 +28,16 @@ import { create, useStore } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { useEnvironment } from "../environment-context";
-import { sessionBaselineToken } from "./session-event-boundary";
+import { isRemoteWriteUncertain } from "../lib/remote-operation-feedback";
+import { environmentPauseReason, sessionBaselineToken } from "./session-event-boundary";
 import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 
 export type SettingsCategory =
 	| "general"
+	| "audio"
 	| "appearance"
+	| "memory"
 	| "archived"
 	| "models"
 	| "skills"
@@ -50,14 +54,25 @@ interface RemoteManagementIntent {
 	readonly target: EnvironmentRef | null;
 }
 
+type SkillMutation = { sessionId: string; name: string } & (
+	| { state: "saving" | "unknown" | "verified" }
+	| { state: "saved"; pending: string[]; failed: number }
+	| { state: "rejected"; detail: string }
+);
+
 interface SettingsStore {
 	open: boolean;
+	audioOrigin: AudioFeature | null;
 	remoteManagement: RemoteManagementIntent | null;
 	openRemoteManagement: (target?: EnvironmentRef) => void;
 	/** 当前设置分类（/settings 命令可定位到指定面板） */
 	category: SettingsCategory;
 	providers: ProviderInfo[];
 	modelDiagnostic: string | null;
+	/** 目录写入后的刷新世代，供只读提醒丢弃写入前的结果。 */
+	catalogMutationVersion: number;
+	invalidateConnection: () => void;
+	checkModelCatalog: () => Promise<{ providers: ProviderInfo[]; diagnostic: string | null } | null>;
 	/** 用户级模型可见性与子代理模型覆盖（null = 未加载） */
 	modelPrefs: ModelPrefs | null;
 	subagents: SubagentInfo[];
@@ -74,9 +89,17 @@ interface SettingsStore {
 	/** 局域网观察服务运行状态（null = 未加载）。 */
 	lanStatus: LanStatus | null;
 	lanSaving: boolean;
-	/** 当前活跃会话已加载的 skills（null = 未加载/无会话） */
+	/** 当前目标会话的 Skills 管理清单，包含已停用条目。 */
 	skills: LoadedSkill[] | null;
+	skillSessionId: string | null;
 	skillDiagnostics: ResourceDiagnosticInfo[];
+	skillLoading: boolean;
+	skillReadError: string | null;
+	skillMutations: ReadonlyMap<string, SkillMutation>;
+	skillCommandVersion: number;
+	finishSkillRefresh: (sessionId: string, failed: boolean) => void;
+	loadSkills: (sessionId: string) => Promise<void>;
+	setSkillEnabled: (sessionId: string, skillId: string, enabled: boolean) => Promise<void>;
 	/** 当前活跃会话已加载的扩展（null = 未加载/无会话） */
 	extensions: LoadedExtension[] | null;
 	extensionErrors: { path: string; error: string; level: "error" | "info" }[];
@@ -85,7 +108,7 @@ interface SettingsStore {
 	error: string | null;
 	setOpen: (open: boolean) => void;
 	/** 打开并（可选）定位到指定分类 */
-	openWith: (category?: SettingsCategory) => void;
+	openWith: (category?: SettingsCategory, audioOrigin?: AudioFeature) => void;
 	setCategory: (category: SettingsCategory) => void;
 	refresh: () => Promise<void>;
 	loadPermissionGate: () => Promise<void>;
@@ -101,6 +124,8 @@ interface SettingsStore {
 	/** 内置 provider 的可选 baseUrl 覆写（留空 = 清除覆写回官方） */
 	setProviderBaseUrl: (providerId: string, baseUrl: string, apiKey?: string) => Promise<void>;
 	test: (providerId: string) => Promise<void>;
+	loadModelPrefs: () => Promise<void>;
+	setModelDisplayOrder: (provider: string, modelIds: string[]) => Promise<void>;
 	setModelHidden: (provider: string, modelId: string, hidden: boolean) => Promise<void>;
 	setModelsHidden: (provider: string, modelIds: string[], hidden: boolean) => Promise<void>;
 	setProviderModelsHidden: (provider: string, hidden: boolean) => Promise<void>;
@@ -156,13 +181,14 @@ function createCatalogCoordinator(deps: {
 }) {
 	type Kind = "local" | "network";
 	/** `token` = 该次请求的全局号：多个入口 await 同一个在途请求时，调用方靠它去重「每个有效发布只做一次副作用」 */
-	type Result = { published: boolean; token: number };
+	type Result = { published: boolean; token: number; connection: number };
 	let seq = 0;
 	let publishedSeq = 0;
 	const kindSeq: Record<Kind, number> = { local: 0, network: 0 };
 	let mutationEpoch = 0;
 	let localInFlight: { epoch: number; promise: Promise<Result> } | null = null;
 	let networkInFlight: Promise<Result> | null = null;
+	let connectionEpoch = 0;
 
 	const setSpinner = (kind: Kind, on: boolean) =>
 		deps.setFlags(kind === "network" ? { refreshing: on } : { loading: on });
@@ -171,21 +197,22 @@ function createCatalogCoordinator(deps: {
 		const token = ++seq;
 		const kindToken = ++kindSeq[kind];
 		const epochAtStart = mutationEpoch;
+		const connectionAtStart = connectionEpoch;
 		setSpinner(kind, true);
 		deps.setFlags({ error: null }); // 新请求开始即清旧错误（结论由最新请求负责）
 		try {
 			const payload = await deps.load(kind);
-			if (token > publishedSeq && epochAtStart === mutationEpoch) {
+			if (token > publishedSeq && epochAtStart === mutationEpoch && connectionAtStart === connectionEpoch) {
 				publishedSeq = token;
 				deps.publish({ ...payload, source });
-				return { published: true, token };
+				return { published: true, token, connection: connectionAtStart };
 			}
 			// 否则丢弃：要么已有更晚发出的结果落地，要么本快照可能早于某次写盘（不能复活旧数据）
-			return { published: false, token };
+			return { published: false, token, connection: connectionAtStart };
 		} catch (error) {
 			// 失败不发布：保留最后一次成功发布的快照（可能已过期），由 error 提示用户重试
 			if (token === seq) deps.setFlags({ error: errorMessage(error) });
-			return { published: false, token };
+			return { published: false, token, connection: connectionAtStart };
 		} finally {
 			if (kindToken === kindSeq[kind]) setSpinner(kind, false);
 		}
@@ -200,6 +227,17 @@ function createCatalogCoordinator(deps: {
 	};
 
 	return {
+		connectionVersion: () => connectionEpoch,
+		/** 连接变化使所有旧读取及其错误、加载状态和后续副作用失效。 */
+		invalidateConnection(): void {
+			connectionEpoch++;
+			seq++;
+			kindSeq.local++;
+			kindSeq.network++;
+			localInFlight = null;
+			networkInFlight = null;
+			deps.setFlags({ loading: false, refreshing: false });
+		},
 		/** 面板加载 / 分类切换：同一写盘世代下的在途读取可复用（single-flight） */
 		refreshLocal(): Promise<Result> {
 			const current = localInFlight;
@@ -336,32 +374,144 @@ function createSettingsStore(environment: EnvironmentRef) {
 			}
 		};
 
-		/** 已加载资源（skills/extensions）：顺序上排在目录之后（沿用改造前后顺序），失败走 toast —— 既不污染目录 error 仲裁，也不静默 */
-		const loadLoadedResources = async (expectedSessionId?: string | null): Promise<void> => {
-			const activeSessionId = useSessionsStore.getState().activeSessionId;
-			if (expectedSessionId !== undefined && expectedSessionId !== activeSessionId) return;
-			if (
-				!activeSessionId ||
-				!sameEnvironment(environmentEntityRef(activeSessionId).environment, environment)
-			) {
-				set({ skills: null, skillDiagnostics: [], extensions: null, extensionErrors: [] });
+		let skillReadSeq = 0;
+		let skillConnectionVersion = 0;
+		const isActive = (sessionId: string) => useSessionsStore.getState().activeSessionId === sessionId;
+		let resourceRead: { sessionId: string; token: number; work: Promise<void>; toast: boolean } | undefined;
+		const loadLoadedResources = async (expectedSessionId?: string | null, toast = true): Promise<void> => {
+			const sessionId = useSessionsStore.getState().activeSessionId;
+			if (expectedSessionId !== undefined && expectedSessionId !== sessionId) return;
+			if (!sessionId || !sameEnvironment(environmentEntityRef(sessionId).environment, environment)) {
+				++skillReadSeq;
+				set({
+					skills: null,
+					skillSessionId: null,
+					skillDiagnostics: [],
+					skillReadError: null,
+					skillLoading: false,
+					extensions: null,
+					extensionErrors: [],
+				});
 				return;
 			}
-			try {
-				const resources = await getExecutionApi(environment).getLoadedResources({
-					sessionId: activeSessionId,
-				});
-				// 竞态守卫：await 期间活跃会话已切换则丢弃（防把 A 项目的资源写到 B 会话的面板）
-				if (useSessionsStore.getState().activeSessionId === activeSessionId) {
-					set({
-						skills: resources.skills,
-						skillDiagnostics: resources.skillDiagnostics,
-						extensions: resources.extensions,
-						extensionErrors: resources.extensionErrors,
+			if (resourceRead?.sessionId === sessionId && resourceRead.token === skillReadSeq) {
+				resourceRead.toast ||= toast;
+				return resourceRead.work;
+			}
+			const token = ++skillReadSeq;
+			const current = () => token === skillReadSeq && isActive(sessionId);
+			const work = Promise.resolve().then(async () => {
+				try {
+					const resources = await getExecutionApi(environment).getLoadedResources({ sessionId });
+					if (!current()) return;
+					set((state) => {
+						const skillMutations = new Map(state.skillMutations);
+						let verified = false;
+						for (const { id } of resources.skills) {
+							if (!id) continue;
+							const mutation = skillMutations.get(id);
+							if (mutation?.state !== "unknown") continue;
+							verified = true;
+							skillMutations.set(id, { ...mutation, sessionId, state: "verified" });
+						}
+						return {
+							skills: resources.skills,
+							skillDiagnostics: resources.skillDiagnostics,
+							extensions: resources.extensions,
+							extensionErrors: resources.extensionErrors,
+							skillMutations,
+							skillLoading: false,
+							skillCommandVersion: state.skillCommandVersion + Number(verified),
+						};
 					});
+				} catch (error) {
+					if (!current()) return;
+					const detail = errorMessage(error);
+					set({ skillLoading: false, skillReadError: detail });
+					if (resourceRead?.toast) pushToast("warning", "toast.loadedResourcesFailed", detail);
+				} finally {
+					if (resourceRead?.token === token) resourceRead = undefined;
+				}
+			});
+			resourceRead = { sessionId, token, work, toast };
+			set((state) => ({
+				skillSessionId: sessionId,
+				skillLoading: true,
+				skillReadError: null,
+				...(state.skillSessionId === sessionId ? {} : { skills: null, skillDiagnostics: [] }),
+			}));
+			return work;
+		};
+		const loadSkills = (sessionId: string) => loadLoadedResources(sessionId, false);
+		const setSkillEnabled: SettingsStore["setSkillEnabled"] = async (sessionId, skillId, enabled) => {
+			const current = get();
+			const skill = current.skills?.find((item) => item.id === skillId);
+			const previous = current.skillMutations.get(skillId);
+			if (
+				!isActive(sessionId) ||
+				current.skillSessionId !== sessionId ||
+				!skill ||
+				current.skillLoading ||
+				current.skillReadError ||
+				previous?.state === "saving" ||
+				previous?.state === "unknown"
+			)
+				return;
+			const connection = skillConnectionVersion;
+			const identity = { sessionId, name: skill.name };
+			const publish = (mutation: SkillMutation) =>
+				set((state) => ({
+					skillMutations: new Map(state.skillMutations).set(skillId, mutation),
+				}));
+			publish({ ...identity, state: "saving" });
+			try {
+				const result = await getExecutionApi(environment).setSkillEnabled({ sessionId, skillId, enabled });
+				const committed = result.skills.find((item) => item.id === skillId);
+				const restartRead = get().skillLoading;
+				++skillReadSeq; // No read issued before this acknowledgement may restore the old value.
+				set((state) => ({
+					skillMutations: new Map(state.skillMutations).set(skillId, {
+						...identity,
+						state: "saved",
+						pending: result.pending,
+						failed: result.failed.length,
+					}),
+					skillLoading: false,
+					skillCommandVersion: state.skillCommandVersion + 1,
+					...(isActive(sessionId) &&
+					state.skillSessionId === sessionId &&
+					connection === skillConnectionVersion &&
+					committed
+						? { skills: state.skills?.map((item) => (item.id === skillId ? committed : item)) ?? null }
+						: {}),
+				}));
+				const active = useSessionsStore.getState().activeSessionId;
+				if (
+					active &&
+					get().skillSessionId === active &&
+					!environmentPauseReason(environment) &&
+					(restartRead || active !== sessionId || connection !== skillConnectionVersion || !committed)
+				) {
+					void loadSkills(active);
 				}
 			} catch (error) {
-				pushToast("warning", "toast.loadedResourcesFailed", errorMessage(error));
+				const detail = errorMessage(error);
+				const unknown = environment.kind === "ssh" && isRemoteWriteUncertain(error);
+				publish(unknown ? { ...identity, state: "unknown" } : { ...identity, state: "rejected", detail });
+				if (unknown) {
+					const restartRead = get().skillLoading;
+					++skillReadSeq; // A read started before the lost response is not verification.
+					set((state) => ({ skillLoading: false, skillCommandVersion: state.skillCommandVersion + 1 }));
+					const active = useSessionsStore.getState().activeSessionId;
+					if (
+						active &&
+						get().skillSessionId === active &&
+						(restartRead || connection !== skillConnectionVersion) &&
+						!environmentPauseReason(environment)
+					) {
+						void loadSkills(active);
+					}
+				}
 			}
 		};
 
@@ -371,6 +521,17 @@ function createSettingsStore(environment: EnvironmentRef) {
 		 */
 		let permissionFlight: Promise<void> | null = null;
 		let codemodeRevision = 0;
+		let lanRevision = 0;
+		const saveLan = async (write: () => Promise<LanStatus>): Promise<void> => {
+			const revision = ++lanRevision;
+			set({ lanSaving: true });
+			try {
+				const lanStatus = await write();
+				if (revision === lanRevision) set({ lanStatus, lanSaving: false });
+			} catch (error) {
+				if (revision === lanRevision) set({ lanSaving: false, error: errorMessage(error) });
+			}
+		};
 		const loadPermissionGate = (): Promise<void> => {
 			if (permissionFlight) return permissionFlight;
 			const work = getExecutionApi(environment)
@@ -402,10 +563,8 @@ function createSettingsStore(environment: EnvironmentRef) {
 				.catch(() => {});
 		};
 		const loadModelsData = async (mode: "local" | "mutation"): Promise<void> => {
-			void readPrefs().catch((error) =>
-				pushToast("warning", "toast.modelPrefsLoadFailed", errorMessage(error)),
-			);
 			await Promise.all([
+				readPrefs().catch((error) => pushToast("warning", "toast.modelPrefsLoadFailed", errorMessage(error))),
 				mode === "mutation" ? coordinator.refreshAfterMutation() : coordinator.refreshLocal(),
 				loadSubagents(),
 			]);
@@ -419,6 +578,8 @@ function createSettingsStore(environment: EnvironmentRef) {
 					void loadModelsData("local");
 					break;
 				case "skills":
+					if (!environmentPauseReason(environment)) void loadLoadedResources(undefined, false);
+					break;
 				case "extensions":
 					void loadLoadedResources();
 					break;
@@ -426,6 +587,8 @@ function createSettingsStore(environment: EnvironmentRef) {
 					void get().refreshLanStatus();
 					break;
 				case "remote":
+				case "memory":
+				case "audio":
 				case "appearance":
 				case "mcp":
 				case "about":
@@ -451,11 +614,16 @@ function createSettingsStore(environment: EnvironmentRef) {
 
 		let remoteVisit = 0;
 		const remoteIntent = (target: EnvironmentRef | null) => ({ target, visit: ++remoteVisit });
-		const showPanel = (category: SettingsCategory, target: EnvironmentRef | null = null) => {
+		const showPanel = (
+			category: SettingsCategory,
+			target: EnvironmentRef | null = null,
+			audioOrigin?: AudioFeature,
+		) => {
 			const previous = get();
 			set({
 				category,
 				open: true,
+				audioOrigin: category === "audio" ? (audioOrigin ?? null) : null,
 				remoteManagement: category === "remote" ? remoteIntent(target) : null,
 				testResults: {},
 				error: null,
@@ -467,11 +635,25 @@ function createSettingsStore(environment: EnvironmentRef) {
 		return {
 			open: false,
 			category: "general",
+			audioOrigin: null,
 			remoteManagement: null,
 			openRemoteManagement: (target) => showPanel("remote", target),
 			providers: [],
 			modelPrefs: null,
 			modelDiagnostic: null,
+			catalogMutationVersion: 0,
+			invalidateConnection: () => {
+				coordinator.invalidateConnection();
+				++skillConnectionVersion;
+				++skillReadSeq;
+				set((state) => ({ skillLoading: false, skillCommandVersion: state.skillCommandVersion + 1 }));
+			},
+			checkModelCatalog: async () => {
+				const result = await coordinator.refreshLocal();
+				if (!result.published) return null;
+				const { providers, modelDiagnostic } = get();
+				return { providers, diagnostic: modelDiagnostic };
+			},
 			subagents: [],
 			loading: false,
 			refreshing: false,
@@ -483,7 +665,27 @@ function createSettingsStore(environment: EnvironmentRef) {
 			lanStatus: null,
 			lanSaving: false,
 			skills: null,
+			skillSessionId: null,
 			skillDiagnostics: [],
+			skillLoading: false,
+			skillReadError: null,
+			skillMutations: new Map(),
+			skillCommandVersion: 0,
+			finishSkillRefresh: (sessionId, failed) =>
+				set((state) => {
+					const skillMutations = new Map(state.skillMutations);
+					for (const [id, mutation] of skillMutations) {
+						if (mutation.state !== "saved" || !mutation.pending.includes(sessionId)) continue;
+						skillMutations.set(id, {
+							...mutation,
+							pending: mutation.pending.filter((value) => value !== sessionId),
+							failed: mutation.failed + Number(failed),
+						});
+					}
+					return { skillMutations, skillCommandVersion: state.skillCommandVersion + 1 };
+				}),
+			loadSkills,
+			setSkillEnabled,
 			extensions: null,
 			extensionErrors: [],
 			testResults: {},
@@ -494,20 +696,41 @@ function createSettingsStore(environment: EnvironmentRef) {
 					get().openWith();
 					return;
 				}
-				set({ open, remoteManagement: open ? get().remoteManagement : null, testResults: {}, error: null });
+				set({
+					open,
+					audioOrigin: open ? get().audioOrigin : null,
+					remoteManagement: open ? get().remoteManagement : null,
+					testResults: {},
+					error: null,
+				});
 			},
 
-			openWith: (category = "general") => showPanel(category),
+			openWith: (category = "general", audioOrigin) => showPanel(category, null, audioOrigin),
 
 			setCategory: (category) => {
 				if (get().category === category) return;
-				set({ category, remoteManagement: category === "remote" ? remoteIntent(null) : null });
+				set({
+					category,
+					audioOrigin: null,
+					remoteManagement: category === "remote" ? remoteIntent(null) : null,
+				});
 				if (get().open) loadPanel(category);
 			},
 			loadPermissionGate,
 			refreshAfterMutation: async (domain, sessionId) => {
-				await loadModelsData("mutation");
-				if (domain === "packages") await loadLoadedResources(sessionId);
+				const connection = coordinator.connectionVersion();
+				const work = loadModelsData("mutation");
+				set((state) => ({ catalogMutationVersion: state.catalogMutationVersion + 1 }));
+				await work;
+				if (connection !== coordinator.connectionVersion()) return;
+				if (
+					domain === "packages" &&
+					(sessionId === undefined || sessionId === useSessionsStore.getState().activeSessionId)
+				) {
+					++skillReadSeq;
+					await loadLoadedResources(sessionId);
+				}
+				if (connection !== coordinator.connectionVersion()) return;
 				await useSessionsStore.getState().loadModels(environment);
 			},
 
@@ -517,11 +740,12 @@ function createSettingsStore(environment: EnvironmentRef) {
 			},
 
 			refreshProvidersFromNetwork: async () => {
-				const { published, token } = await coordinator.refreshNetwork();
+				const { published, token, connection } = await coordinator.refreshNetwork();
 				// runtime 已持有最新目录，本地刷新模型选择器数据即可；
 				// 只有**真的发布了新目录**才刷新 Composer 的模型选择器（被拒的旧结果不触发副作用，见 spec D3）；
 				// 同一在途请求被多个入口 await（进入分类自动 + 手动点击）时按请求号去重，只刷一次。
-				if (!published || token === selectorRefreshToken) return;
+				if (!published || token === selectorRefreshToken || connection !== coordinator.connectionVersion())
+					return;
 				selectorRefreshToken = token;
 				await useSessionsStore.getState().loadModels(environment);
 			},
@@ -570,32 +794,19 @@ function createSettingsStore(environment: EnvironmentRef) {
 			},
 
 			refreshLanStatus: async () => {
+				if (get().lanSaving) return;
+				const revision = ++lanRevision;
 				try {
-					set({ lanStatus: await getPi().lanGetStatus() });
+					const lanStatus = await getPi().lanGetStatus();
+					if (revision === lanRevision) set({ lanStatus });
 				} catch (error) {
-					set({ error: errorMessage(error) });
+					if (revision === lanRevision) set({ error: errorMessage(error) });
 				}
 			},
 
-			setLanEnabled: async (enabled) => {
-				set({ lanSaving: true });
-				try {
-					const lanStatus = await getPi().lanSetEnabled({ enabled });
-					set({ lanStatus, lanSaving: false });
-				} catch (error) {
-					set({ lanSaving: false, error: error instanceof Error ? error.message : String(error) });
-				}
-			},
+			setLanEnabled: (enabled) => saveLan(() => getPi().lanSetEnabled({ enabled })),
 
-			setLanRemoteControl: async (enabled) => {
-				set({ lanSaving: true });
-				try {
-					const lanStatus = await getPi().lanSetRemoteControl({ enabled });
-					set({ lanStatus, lanSaving: false });
-				} catch (error) {
-					set({ lanSaving: false, error: error instanceof Error ? error.message : String(error) });
-				}
-			},
+			setLanRemoteControl: (enabled) => saveLan(() => getPi().lanSetRemoteControl({ enabled })),
 
 			saveKey: async (providerId, key) => {
 				try {
@@ -653,6 +864,18 @@ function createSettingsStore(environment: EnvironmentRef) {
 					set({ error: errorMessage(error) });
 					throw error;
 				}
+			},
+
+			loadModelPrefs: readPrefs,
+			setModelDisplayOrder: (provider, modelIds) => {
+				const ids = [...modelIds];
+				return enqueuePrefs(async () => {
+					confirmedPrefs = await getExecutionApi(environment).setModelDisplayOrder({
+						provider,
+						modelIds: ids,
+					});
+					publishPrefs();
+				});
 			},
 
 			setModelHidden: async (provider, modelId, hidden) =>
@@ -727,6 +950,12 @@ function createSettingsStore(environment: EnvironmentRef) {
 }
 
 const stores = new Map<string, ReturnType<typeof createSettingsStore>>();
+
+/** Connection changes only invalidate existing settings, without creating a store. */
+export function invalidateRemoteSettings(environment: EnvironmentRef): void {
+	if (environment.kind === "ssh") stores.get(environmentKey(environment))?.getState().invalidateConnection();
+}
+
 export function getSettingsStore(reference: EnvironmentRef = LOCAL_ENVIRONMENT) {
 	const environment = environmentRef(reference);
 	const key = environmentKey(environment);

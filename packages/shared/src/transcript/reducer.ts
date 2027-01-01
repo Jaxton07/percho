@@ -1,10 +1,12 @@
 import { ASK_USER_TOOL_NAME, type AskUserReceipt, readAskUserReceipt } from "../ask-user";
 import { channelWakeDetails } from "../channel-wakeup";
 import { readChartDetails } from "../chart";
-import { readComposerDocument } from "../composer-document";
+import { readAudioInfo, readComposerDocument } from "../composer-document";
 import { buildStreamGuardUiError, type UiError } from "../errors";
+import { readMemoryTaskId } from "../memory";
 import { modelGenerationStats } from "../model-generation";
-import type { ImageInput, SessionEvent } from "../session";
+import { scheduleToolStatus } from "../scheduled-tasks";
+import { type ImageInput, readLegacyCompactionPause, type SessionEvent } from "../session";
 import { parseExpandedSkillInvocation } from "../skill-invocation";
 import { extractSubagentRuns, subagentUiStatus } from "../subagent";
 import { sameSubagentData, sameSubagentUi } from "../subagent-equality";
@@ -25,6 +27,7 @@ import {
 	updateToolActivity,
 } from "./helpers";
 import { buildRoundErrorCard, isLlmErrorRound } from "./llm-errors";
+import { goalSubmissionMessage } from "./mapping";
 import { syncSteeringUserMessages } from "./pending-user";
 import type {
 	CompactionUiState,
@@ -82,7 +85,7 @@ function reuseAskUser(tool: UIToolCall, receipt: AskUserReceipt | null): AskUser
 	return tool.askUser && JSON.stringify(tool.askUser) === JSON.stringify(receipt) ? tool.askUser : receipt;
 }
 
-/** 结构化展示结果（图表 / 问答回执）随 toolResult 写回流式工具：断线重放与 turn_end 结果补齐同一入口 */
+/** 结构化展示结果随 toolResult 写回流式工具：断线重放与 turn_end 结果补齐同一入口 */
 function applyDisplayToolResult(state: SessionTranscriptState, result: unknown): SessionTranscriptState {
 	if (!result || typeof result !== "object") return state;
 	const raw = result as { toolCallId?: unknown; isError?: unknown; details?: unknown };
@@ -93,6 +96,12 @@ function applyDisplayToolResult(state: SessionTranscriptState, result: unknown):
 		let changed = false;
 		const tools = patchStreamingTool(streaming.tools, raw.toolCallId as string, (tool) => {
 			if (raw.isError !== true && raw.isError !== false) return tool;
+			if (tool.name === "read") {
+				const audio = raw.isError ? undefined : readAudioInfo(raw.details);
+				if (!audio || tool.readAudio?.digest === audio.digest) return tool;
+				changed = true;
+				return { ...tool, state: "done", readAudio: audio };
+			}
 			if (tool.name === ASK_USER_TOOL_NAME) {
 				const askUser = reuseAskUser(tool, receipt);
 				const nextState = raw.isError ? "error" : "done";
@@ -100,6 +109,15 @@ function applyDisplayToolResult(state: SessionTranscriptState, result: unknown):
 				changed = true;
 				const { askUser: _previous, ...rest } = tool;
 				return { ...rest, state: nextState, ...(askUser ? { askUser } : {}) };
+			}
+			if (tool.name === "schedule") {
+				const scheduleStatus = raw.isError
+					? "error"
+					: (scheduleToolStatus(raw.details) ?? tool.scheduleStatus);
+				const nextState = raw.isError ? "error" : "done";
+				if (tool.scheduleStatus === scheduleStatus && tool.state === nextState) return tool;
+				changed = true;
+				return { ...tool, state: nextState, scheduleStatus };
 			}
 			if (tool.name !== "show_chart") return tool;
 			const nextChart = reuseChart(tool, chart ?? undefined);
@@ -203,7 +221,11 @@ function applyAssistantMessageUpdate(streaming: StreamingState, e: AssistantStre
 	}
 }
 
-function finalizeStreaming(state: SessionTranscriptState, response?: unknown): SessionTranscriptState {
+function finalizeStreaming(
+	state: SessionTranscriptState,
+	response?: unknown,
+	markdownImages?: import("../chat-media").MarkdownImages,
+): SessionTranscriptState {
 	const { streaming } = state;
 	if (!streaming) return state;
 	const hasResponse = (response as { role?: unknown } | undefined)?.role === "assistant";
@@ -247,6 +269,7 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 				kind: "assistant",
 				id: streaming.id,
 				text: streaming.text,
+				...(markdownImages ? { markdownImages } : {}),
 				thinking: "",
 				tools: [],
 				...(hasMeta ? { generation: null } : generation ? { generation } : {}),
@@ -257,6 +280,7 @@ function finalizeStreaming(state: SessionTranscriptState, response?: unknown): S
 				kind: "assistant",
 				id: streaming.id,
 				text: streaming.text,
+				...(markdownImages ? { markdownImages } : {}),
 				thinking: streaming.thinking,
 				tools: preTools,
 				...(generation ? { generation } : {}),
@@ -313,11 +337,13 @@ export const REDUCED_EVENT_TYPES = [
 	"compaction_end",
 	"compaction_pause",
 	"channel_wake_pause",
+	"goal_update",
 	"summarization_retry_scheduled",
 	"summarization_retry_attempt_start",
 	"summarization_retry_finished",
 	"subagent_mutex",
 	"subagent_update",
+	"subagent_report_pending",
 	"auto_retry_start",
 	"auto_retry_end",
 	"stream_guard_tripped",
@@ -376,6 +402,10 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 	switch (event.type) {
 		case "subagent_update":
 			return applySubagentSnapshot(state, event.runs);
+		case "subagent_report_pending":
+			return state.subagentReportPending === event.pending
+				? state
+				: { ...state, subagentReportPending: event.pending };
 		case "stream_guard_tripped": {
 			// 熔断显形：warning 卡（含 verdict detail）；同轮 pending 的 LLM 错误卡不再落（熔断卡是唯一解释）
 			// 先 finalize 再落卡——熔断发生在流式中途（message_update 触发），partial 正文必须先固化在卡前
@@ -419,6 +449,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				}),
 				phase: "streaming",
 				agentActive: true,
+				compactionPause: null,
 				streaming: emptyStreaming(),
 				// 新 run 开工：上一 run 的定格戳作废（防旧戳被 max 到新轮）
 				runEndedAt: undefined,
@@ -571,6 +602,35 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "tool_execution_start":
 			return withStreaming(state, (streaming) => {
 				if (streaming.finishedToolCallIds?.includes(event.toolCallId)) return streaming;
+				if (event.parentToolCallId) {
+					const active = streaming.nestedActivities ?? [];
+					if (active.some((a) => a.id === event.toolCallId)) return streaming;
+					const rootId =
+						active.find((a) => a.id === event.parentToolCallId)?.rootId ?? event.parentToolCallId;
+					if (
+						streaming.tools.some(
+							(t) =>
+								t.id === rootId &&
+								t.name === "codemode" &&
+								t.state === "running" &&
+								t.startedAt !== undefined,
+						)
+					) {
+						const activity = {
+							rootId,
+							id: event.toolCallId,
+							name: event.toolName,
+							startedAt: Date.now(),
+							args:
+								event.toolName === "bash"
+									? parseArgs({ command: event.args?.command })
+									: event.toolName === "schedule"
+										? parseArgs({ action: event.args?.action })
+										: undefined,
+						};
+						streaming = { ...streaming, nestedActivities: [...active, activity] };
+					}
+				}
 				// subagent：单代理或 parallel tasks 都从折叠区移出建独立工作中行；
 				// management（action）/workflowScript（可能后台）/subagent_wait 不走独立行。
 				const startArgs = (event.args ?? {}) as {
@@ -639,6 +699,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 								output: "",
 								state: "running" as const,
 								blockIndex: root.blockIndex,
+								activityRootId: root.id,
 							},
 						].sort(
 							(a, b) => (a.blockIndex ?? Number.MAX_SAFE_INTEGER) - (b.blockIndex ?? Number.MAX_SAFE_INTEGER),
@@ -656,6 +717,20 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 		case "tool_execution_update":
 			if (state.streaming?.finishedToolCallIds?.includes(event.toolCallId)) return state;
 			return withStreaming(state, (streaming) => {
+				if (event.toolName === "memory_query") {
+					const memoryTaskId = readMemoryTaskId(
+						event.toolName,
+						(event.partialResult as { details?: unknown } | null)?.details,
+					);
+					if (memoryTaskId)
+						return {
+							...streaming,
+							tools: patchStreamingTool(streaming.tools, event.toolCallId, (tool) => ({
+								...tool,
+								memoryTaskId,
+							})),
+						};
+				}
 				const delta = extractExecutionDelta(event.partialResult);
 				const placement = streaming.subagentByToolCallId[event.toolCallId];
 				const progress = placement
@@ -717,6 +792,16 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 					...state,
 					streaming: {
 						...state.streaming,
+						nestedActivities: state.streaming.nestedActivities?.flatMap((activity) => {
+							if (activity.rootId === event.toolCallId) return [];
+							if (activity.id !== event.toolCallId) return [activity];
+							const outcome =
+								activity.name === "schedule" &&
+								(event.isError
+									? "error"
+									: scheduleToolStatus((event.result as { details?: unknown } | undefined)?.details));
+							return outcome ? [{ ...activity, scheduleStatus: outcome }] : [];
+						}),
 						finishedToolCallIds: [...(state.streaming.finishedToolCallIds ?? []), event.toolCallId],
 					},
 				};
@@ -795,6 +880,8 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			// edit 工具成功 → 存 unified patch（turn-diff chip / diff 侧栏数据源）
 			const editPatch = event.toolName === "edit" && !event.isError ? extractEditPatch(event.result) : null;
 			const details = (event.result as { details?: unknown } | undefined)?.details;
+			const readAudio = event.toolName === "read" && !event.isError ? readAudioInfo(details) : undefined;
+			const memoryTaskId = readMemoryTaskId(event.toolName, details);
 			const chart = event.toolName === "show_chart" && !event.isError ? readChartDetails(details) : null;
 			const receipt =
 				event.toolName === ASK_USER_TOOL_NAME && !event.isError ? readAskUserReceipt(details) : null;
@@ -804,7 +891,12 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 				// 执行结束时刻（轮次计时 deriveTurnTimings 的结束分量）
 				endedAt: Date.now(),
 				...(editPatch ? { diff: editPatch } : {}),
+				...(readAudio ? { readAudio } : {}),
+				...(event.toolName === "schedule"
+					? { scheduleStatus: event.isError ? "error" : (scheduleToolStatus(details) ?? t.scheduleStatus) }
+					: {}),
 				...(event.toolName === "show_chart" ? { chart: reuseChart(t, chart ?? undefined) } : {}),
+				...(memoryTaskId ? { memoryTaskId } : {}),
 				...(receipt ? { askUser: reuseAskUser(t, receipt) } : {}),
 			}));
 			// show_image：图片先入 pendingImages 缓冲，turn_end 固化时排在 assistant 消息之后
@@ -842,7 +934,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			return { ...state, retrying: null };
 		case "turn_end": {
 			const withResults = event.toolResults?.reduce(applyDisplayToolResult, state) ?? state;
-			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message);
+			const final = finalizeStreaming({ ...withResults, phase: "idle" }, event.message, event.markdownImages);
 			// LLM 错误轮：不当场落卡，挂 pending 等 agent_end 的 willRetry 判定（决策 D1：
 			// SDK 每个 retry 轮都发 turn_end(error)，只有最终失败才落卡；判定与 replay 路径
 			// 共用 isLlmErrorRound——live/replay 唯一事实源，llm-errors.ts）
@@ -897,11 +989,30 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 			return state;
 		case "channel_wake_pause":
 			return { ...state, channelWakePause: event.pause };
-		case "compaction_pause":
-			return event.pause
+		case "goal_update": {
+			const { goal, submission } = event;
+			let next: SessionTranscriptState = { ...state, goal };
+			if (
+				submission &&
+				!state.messages.some((m) => m.kind === "user" && m.goalSubmissionId === submission.id)
+			)
+				next = appendMessage(next, goalSubmissionMessage(submission));
+			if (goal?.status !== "completed" || (state.goal?.id === goal.id && state.goal.status === "completed"))
+				return next;
+			return appendMessage(next, {
+				kind: "system",
+				id: newMessageId(),
+				text: "",
+				timestamp: Date.now(),
+				goalCompleted: goal.text,
+			});
+		}
+		case "compaction_pause": {
+			const pause = readLegacyCompactionPause(event.pause);
+			return pause
 				? {
 						...state,
-						compactionPause: event.pause,
+						compactionPause: pause,
 						compacting: false,
 						phase: "idle",
 						agentActive: false,
@@ -909,6 +1020,7 @@ export function reduceEvent(state: SessionTranscriptState, event: SessionEvent):
 						summarizationRetry: null,
 					}
 				: { ...state, compactionPause: null };
+		}
 		case "summarization_retry_scheduled":
 			return {
 				...state,

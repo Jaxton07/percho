@@ -1,0 +1,151 @@
+.goal-corner-scroll:has(> .goal-space) {
+	container-type: size;
+	--goal-timing: cubic-bezier(0.4, 0, 0.2, 1);
+	--goal-small: min(10rem, calc(100cqw - 2rem));
+	--goal-expanded: min(20rem, calc(100cqw - 2rem));
+	--goal-editor-max: clamp(2.5rem, calc(48cqh - 5.5rem), 10.5rem);
+}
+
+.goal-space {
+	display: grid;
+	justify-items: end;
+	padding: 0.5rem 1rem 0 0;
+}
+
+.goal-panel {
+	width: var(--goal-small);
+	transition: width 300ms var(--goal-timing);
+	--goal-active: color-mix(in oklch, var(--color-link) 35%, var(--color-sky-400));
+}
+.goal-panel[data-open="true"] {
+	width: var(--goal-expanded);
+}
+.goal-target {
+	color: var(--goal-active);
+	transition: color 180ms;
+}
+.goal-panel:is([data-status="paused"], [data-status="blocked"]) :is(.goal-target, .goal-time) {
+	color: var(--color-ink-faint);
+}
+.goal-panel[data-open="false"][data-dirty="true"] .goal-target::after {
+	content: "";
+	position: absolute;
+	right: -0.125rem;
+	bottom: 0;
+	width: 0.375rem;
+	height: 0.375rem;
+	border-radius: 50%;
+	background: var(--goal-active);
+	outline: 2px solid var(--color-surface);
+}
+.goal-trigger {
+	outline-offset: -3px;
+}
+.goal-trigger:hover .goal-time {
+	color: var(--color-ink);
+}
+.goal-label,
+.goal-remove {
+	display: grid;
+	grid-template-columns: 0fr;
+	opacity: 0;
+	transform: translateX(4px);
+	transition:
+		grid-template-columns 280ms var(--goal-timing),
+		opacity 110ms,
+		transform 180ms;
+}
+.goal-panel[data-open="true"] :is(.goal-label, .goal-remove) {
+	grid-template-columns: 1fr;
+	opacity: 1;
+	transform: none;
+	transition:
+		grid-template-columns 280ms var(--goal-timing),
+		opacity 150ms 95ms,
+		transform 180ms 80ms;
+}
+.goal-action {
+	display: grid;
+	place-items: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	border-radius: 0.5rem;
+	cursor: pointer;
+	outline-offset: -2px;
+}
+.goal-reveal {
+	width: var(--goal-expanded);
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 300ms var(--goal-timing),
+		opacity 110ms;
+}
+.goal-panel[data-open="true"] .goal-reveal {
+	grid-template-rows: 1fr;
+	opacity: 1;
+	transition:
+		grid-template-rows 300ms var(--goal-timing),
+		opacity 180ms 75ms;
+}
+.goal-editor {
+	field-sizing: content;
+	min-height: calc(1lh + 0.5rem);
+	max-height: var(--goal-editor-max);
+	scrollbar-gutter: stable;
+	overflow-wrap: anywhere;
+	cursor: text;
+	background: transparent;
+	outline: none;
+	padding: 0.25rem 0.375rem;
+	caret-color: var(--color-ink);
+}
+.goal-editor:hover {
+	background: color-mix(in srgb, var(--color-hover) 48%, transparent);
+}
+.goal-editor:focus {
+	background: color-mix(in srgb, var(--color-hover) 66%, transparent);
+}
+.goal-note {
+	max-height: var(--goal-editor-max);
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+.goal-foot {
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 185ms var(--goal-timing),
+		opacity 120ms;
+}
+.goal-panel[data-dirty="true"] .goal-foot {
+	grid-template-rows: 1fr;
+	opacity: 1;
+	transition:
+		grid-template-rows 185ms var(--goal-timing),
+		opacity 150ms 40ms;
+}
+.goal-space + [data-corner-entries] .todo-panel-card {
+	max-width: var(--goal-expanded);
+}
+.goal-space + [data-corner-entries] .todo-panel-list {
+	width: min(16rem, var(--goal-expanded));
+}
+.goal-space + [data-corner-entries] .todo-panel-items {
+	max-height: clamp(2rem, calc(52cqh - 4.5rem), 18rem);
+	overscroll-behavior: contain;
+}
+@container (max-width: 215px) {
+	.goal-trigger {
+		padding-left: 0.5rem;
+	}
+	.goal-target {
+		margin-right: 0.25rem;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.goal-panel[data-open] :is(.goal-label, .goal-remove, .goal-reveal, .goal-foot, .goal-target, .goal-time),
+	.goal-panel[data-open] {
+		transition: none;
+	}
+}

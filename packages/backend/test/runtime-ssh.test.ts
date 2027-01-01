@@ -52,7 +52,7 @@ beforeEach(() => {
 				child.stdout.write("hostname server\nuser developer\nport 22\n");
 				child.emit("close", 0);
 			});
-		else if (args.at(-1)?.includes("command -v node"))
+		else if (args.at(-1)?.includes("process.report.getReport()"))
 			queueMicrotask(() => {
 				child.stdout.write(
 					JSON.stringify({
@@ -111,6 +111,12 @@ beforeEach(() => {
 });
 
 describe("SSH runtime boundary", () => {
+	it("advertises legacy catalog search but not the desktop catalog methods", () => {
+		const { methods } = executionContract();
+		expect(methods).toContain("searchCatalog");
+		expect(methods).not.toContain("getPackageCatalog");
+		expect(methods).not.toContain("refreshPackageCatalog");
+	});
 	it("waits for a same-tag controller without requiring the business contract", async () => {
 		fixture.info = { ...(fixture.info as RuntimeInfo), releaseId: "v0.1.0", methods: [] };
 		const service = { ...(fixture.info as RuntimeInfo), controller: { clientTag: "ours" } };
@@ -345,11 +351,32 @@ describe("SSH runtime boundary", () => {
 		).rejects.toThrow("concrete SSH Host alias");
 		expect(fixture.spawn).not.toHaveBeenCalled();
 	});
-	it("accepts a remote runtime that omits optional navigation methods", async () => {
+	it("accepts a legacy SSH runtime but refuses goal writes without losing ordinary chat", async () => {
+		const info = fixture.info as RuntimeInfo;
+		fixture.info = { ...info, methods: info.methods.filter((method) => method !== "setSessionGoal") };
+		const connection = await SshRuntimeConnection.connect("company", {
+			signal: new AbortController().signal,
+			onEvent: () => {},
+			onClose: () => {},
+		});
+		try {
+			await expect(
+				connection.invoke("setSessionGoal", { sessionId: "same", action: "start", text: "Fix CI" }),
+			).rejects.toThrow("[PERCHO_REMOTE_METHOD_UNSUPPORTED]");
+			await expect(
+				connection.invoke("prompt", { sessionId: "same", text: "ordinary chat" }),
+			).resolves.toEqual({ ok: true });
+		} finally {
+			await connection.disconnect();
+		}
+	});
+	it("accepts a remote runtime that omits optional navigation and directory methods", async () => {
 		const info = fixture.info as RuntimeInfo;
 		fixture.info = {
 			...info,
-			methods: info.methods.filter((method) => method !== "getSessionNavigation"),
+			methods: info.methods.filter(
+				(method) => !["getSessionNavigation", "listProjectDirectories"].includes(method),
+			),
 		};
 		const connection = await SshRuntimeConnection.connect("company", {
 			signal: new AbortController().signal,

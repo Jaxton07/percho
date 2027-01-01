@@ -14,8 +14,9 @@ export function ComposerSurface({
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: Clicking empty space focuses the editor without adding an extra focusable element.
 		<div
+			data-composer-surface=""
 			onMouseDown={onMouseDown}
-			className={`rounded-[20px] border-[0.5px] border-border bg-surface shadow-soft ${className}`}
+			className={`rounded-composer border-[0.5px] border-border bg-surface shadow-soft ${className}`}
 		>
 			{children}
 		</div>

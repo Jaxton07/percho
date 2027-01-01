@@ -1,6 +1,6 @@
 import type { SlashCommandInfo } from "@percho/shared";
 import type { Translate } from "../../i18n";
-import { slashPresentation } from "./slash-label";
+import { skillLabel, slashPresentation } from "./slash-label";
 
 // 穷举来源：新增来源时必须显式决定菜单分组顺序。
 export const SOURCE_ORDER = Object.keys({
@@ -9,12 +9,6 @@ export const SOURCE_ORDER = Object.keys({
 	skill: true,
 	extension: true,
 } satisfies Record<SlashCommandInfo["source"], true>) as SlashCommandInfo["source"][];
-
-function inMenuOrder(commands: SlashCommandInfo[]): SlashCommandInfo[] {
-	return SOURCE_ORDER.flatMap((source) => commands.filter((c) => c.source === source));
-}
-
-const SKILL_PREFIX = "skill:";
 
 /** 光标前的 / token：/ 必须在行首或空白后（空格+/ 触发；防 URL/路径误伤），query 不含空白 */
 export interface SlashToken {
@@ -54,7 +48,6 @@ export function filterCommands(
 	query: string,
 	t?: Translate,
 ): SlashCommandInfo[] {
-	if (!query) return inMenuOrder(commands);
 	const rest = commands.filter(
 		(c) =>
 			c.source !== "skill" &&
@@ -65,7 +58,7 @@ export function filterCommands(
 	const substringSkills: SlashCommandInfo[] = [];
 	for (const skill of commands) {
 		if (skill.source !== "skill") continue;
-		const bare = skill.name.startsWith(SKILL_PREFIX) ? skill.name.slice(SKILL_PREFIX.length) : skill.name;
+		const bare = skillLabel(skill.name);
 		if (skill.name.startsWith(query) || bare.startsWith(query)) {
 			prefixSkills.push(skill);
 		} else if (bare.includes(query)) {
@@ -73,6 +66,6 @@ export function filterCommands(
 		}
 	}
 	const matched = [...rest, ...prefixSkills, ...substringSkills];
-	// SlashMenu 按 SOURCE_ORDER 分组渲染，Enter/Tab 按下标取这里的结果：两边顺序必须一致
-	return inMenuOrder(matched);
+	// 菜单与 Enter/Tab 共用同一顺序，空查询也要按来源分组。
+	return SOURCE_ORDER.flatMap((source) => matched.filter((c) => c.source === source));
 }

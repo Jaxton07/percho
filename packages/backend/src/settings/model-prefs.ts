@@ -7,19 +7,48 @@ import {
 	withModelsHidden,
 	withProviderModelsHidden,
 } from "@percho/shared";
+import { parseConfigObject } from "../config-object";
 import { JsonStore } from "../json-store";
+
+const fields = Object.keys({
+	hiddenModels: true,
+	hiddenProviders: true,
+	visibleModels: true,
+	modelDisplayOrder: true,
+	subagentModels: true,
+	subagentThinking: true,
+	subagentPreferBuiltin: true,
+} satisfies Record<keyof ModelPrefs, true>);
 
 function copyPrefs(prefs: ModelPrefs): ModelPrefs {
 	const copy: ModelPrefs = {
 		...normalizeModelVisibility(prefs),
 		subagentModels: { ...prefs.subagentModels },
 	};
+	if (prefs.modelDisplayOrder) copy.modelDisplayOrder = normalizeDisplayOrder(prefs.modelDisplayOrder);
 	// 可缺省字段：无非空内容时不写进 json（向后兼容旧文件；读侧仍视作缺省）
 	if (prefs.subagentThinking && Object.keys(prefs.subagentThinking).length > 0) {
 		copy.subagentThinking = { ...prefs.subagentThinking };
 	}
 	if (prefs.subagentPreferBuiltin !== undefined) copy.subagentPreferBuiltin = prefs.subagentPreferBuiltin;
 	return copy;
+}
+
+function normalizeOrderedIds(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return [
+		...new Set(value.filter((id): id is string => typeof id === "string").map((id) => id.trim())),
+	].filter(Boolean);
+}
+
+function normalizeDisplayOrder(value: unknown): Record<string, string[]> | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const entries = Object.entries(value).flatMap(([provider, ids]) => {
+		const key = provider.trim();
+		const order = normalizeOrderedIds(ids);
+		return key && order.length ? [[key, order] as const] : [];
+	});
+	return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 function normalizeStringMap(value: unknown): Record<string, string> {
@@ -40,6 +69,21 @@ function normalizeThinkingMap(value: unknown): Record<string, string> {
 	);
 }
 
+function normalizePrefs(data: Record<string, unknown>): ModelPrefs {
+	const thinking = normalizeThinkingMap(data.subagentThinking);
+	const prefs: ModelPrefs = {
+		...normalizeModelVisibility(data),
+		subagentModels: normalizeStringMap(data.subagentModels),
+	};
+	const order = normalizeDisplayOrder(data.modelDisplayOrder);
+	if (order) prefs.modelDisplayOrder = order;
+	if (Object.keys(thinking).length > 0) prefs.subagentThinking = thinking;
+	// 非 boolean 脏值按缺省处理（读取方一律 `!== false` → true）。
+	if (typeof data.subagentPreferBuiltin === "boolean")
+		prefs.subagentPreferBuiltin = data.subagentPreferBuiltin;
+	return prefs;
+}
+
 /** 用户级模型偏好：全源默认策略/单模型例外 + 子代理偏好；服务内全部读改写串行。 */
 export class ModelPrefsService {
 	private cache: ModelPrefs | null = null;
@@ -56,44 +100,32 @@ export class ModelPrefsService {
 
 	private mutate(change: (prefs: ModelPrefs) => ModelPrefs): Promise<ModelPrefs> {
 		return this.enqueue(async () => {
-			const prefs = copyPrefs(change(copyPrefs(await this.read())));
-			await this.store().write(prefs);
-			// 写成功才发布；失败时 cache 保留最后一次权威状态，队列仍可继续。
-			this.cache = prefs;
-			return copyPrefs(prefs);
+			const stored = await this.store.update((raw) => {
+				const prefs = copyPrefs(change(normalizePrefs(raw)));
+				for (const field of fields) delete raw[field];
+				return { ...raw, ...prefs };
+			});
+			// 写成功才发布；失败时 cache 保留上一次状态，队列仍可继续。
+			this.cache = normalizePrefs(stored);
+			return copyPrefs(this.cache);
 		});
 	}
 
-	constructor(private readonly configPath: string) {}
+	private readonly store: JsonStore<Record<string, unknown>>;
 
-	private store(): JsonStore<Partial<ModelPrefs>> {
-		return new JsonStore<Partial<ModelPrefs>>({
-			path: this.configPath,
+	constructor(configPath: string) {
+		this.store = new JsonStore({
+			path: configPath,
 			defaultValue: () => ({}),
+			parse: (text) => parseConfigObject(text, fields),
 		});
-	}
-
-	private async read(): Promise<ModelPrefs> {
-		if (this.cache) return this.cache;
-		// 损坏/缺失回退空配置（JsonStore 保证）；字段级规整仍在服务层
-		const raw = await this.store().read();
-		const data = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-		const thinking = normalizeThinkingMap(data.subagentThinking);
-		const prefs: ModelPrefs = {
-			...normalizeModelVisibility(data),
-			subagentModels: normalizeStringMap(data.subagentModels),
-		};
-		if (Object.keys(thinking).length > 0) prefs.subagentThinking = thinking;
-		// 非 boolean 脏值按缺省处理（读取方一律 `!== false` → true）
-		if (typeof data.subagentPreferBuiltin === "boolean") {
-			prefs.subagentPreferBuiltin = data.subagentPreferBuiltin;
-		}
-		this.cache = prefs;
-		return prefs;
 	}
 
 	getPrefs(): Promise<ModelPrefs> {
-		return this.enqueue(async () => copyPrefs(await this.read()));
+		return this.enqueue(async () => {
+			this.cache ??= normalizePrefs(await this.store.read());
+			return copyPrefs(this.cache);
+		});
 	}
 
 	async isModelHidden(provider: string, modelId: string): Promise<boolean> {
@@ -115,6 +147,19 @@ export class ModelPrefsService {
 
 	setProviderModelsHidden(provider: string, hidden: boolean): Promise<ModelPrefs> {
 		return this.mutate((prefs) => withProviderModelsHidden(prefs, provider, hidden));
+	}
+
+	setModelDisplayOrder(provider: string, modelIds: string[]): Promise<ModelPrefs> {
+		const key = provider.trim();
+		if (!key) throw new Error("provider is required");
+		const ids = normalizeOrderedIds(modelIds);
+		return this.mutate((prefs) => {
+			const order = { ...prefs.modelDisplayOrder, [key]: ids };
+			if (!ids.length) delete order[key];
+			if (Object.keys(order).length) prefs.modelDisplayOrder = order;
+			else delete prefs.modelDisplayOrder;
+			return prefs;
+		});
 	}
 
 	async setSubagentModel(agent: string, modelRef: string | null): Promise<ModelPrefs> {

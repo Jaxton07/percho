@@ -1,15 +1,22 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import {
 	type AssistantMessage,
 	type Context,
 	createAssistantMessageEventStream,
 	type JsonObject,
 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import {
+	getAgentDir,
+	ModelRuntime,
+	ProjectTrustStore,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
-import { PiBackend } from "../../src/pi-backend";
+import { PiBackend, type PiBackendOptions } from "../../src/pi-backend";
 
+export type { Context };
 export function latch() {
 	let resolve!: () => void;
 	const promise = new Promise<void>((done) => {
@@ -56,6 +63,10 @@ export function lastUser(context: Context): string {
 export async function workflow(
 	answer: (context: Context, signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>,
 	{
+		builtinSkillsDir,
+		agentDocsDir,
+		desktopIntegration,
+		tools,
 		codemode = false,
 		abortResponse,
 		onAbort,
@@ -64,6 +75,10 @@ export async function workflow(
 		channelWatchEnabled = false,
 		retry = { enabled: false },
 	}: {
+		builtinSkillsDir?: string;
+		agentDocsDir?: string;
+		desktopIntegration?: PiBackendOptions["desktopIntegration"];
+		tools?: string[];
 		codemode?: boolean;
 		abortResponse?: Promise<void>;
 		onAbort?: () => void;
@@ -73,7 +88,7 @@ export async function workflow(
 		retry?: { enabled: boolean; maxRetries?: number; baseDelayMs?: number };
 	} = {},
 ) {
-	const base = resolve("../../.local/tmp/subagent-async");
+	const base = resolve(import.meta.dirname, "../../../../.local/tmp/subagent-async");
 	await mkdir(base, { recursive: true });
 	const root = await mkdtemp(join(base, "case-"));
 	const cwd = join(root, "project"),
@@ -82,6 +97,10 @@ export async function workflow(
 	await mkdir(agentDir);
 	vi.stubEnv("HOME", root);
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	const actualAgentDir = await realpath(getAgentDir());
+	assert.equal(actualAgentDir, await realpath(agentDir));
+	const sessionDir = SessionManager.create(cwd).getSessionDir();
+	assert.ok(sessionDir.startsWith(join(actualAgentDir, "sessions") + sep));
 	await writeFile(
 		join(agentDir, "settings.json"),
 		JSON.stringify({
@@ -125,7 +144,16 @@ export async function workflow(
 			.finally(() => options?.signal?.removeEventListener("abort", abort));
 		return stream;
 	});
-	const backend = new PiBackend({ projectTrust, permissionGates, subagentPreferBuiltin: true });
+	const backend = new PiBackend({
+		nativeAudio: true,
+		builtinSkillsDir,
+		agentDocsDir,
+		desktopIntegration,
+		tools,
+		projectTrust,
+		permissionGates,
+		subagentPreferBuiltin: true,
+	});
 	await backend.settings.addCustomProvider({
 		id: "async-fixture",
 		api: "openai-completions",
@@ -138,6 +166,7 @@ export async function workflow(
 		cwd,
 		agentDir,
 		requests,
+		trustProject: () => new ProjectTrustStore(agentDir).set(cwd, true),
 		create: () => backend.createSession({ cwd, provider: "async-fixture", modelId: "fixture" }),
 		async run(id: string, text: string) {
 			const settled = latch();

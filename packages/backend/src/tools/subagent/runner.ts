@@ -28,6 +28,7 @@ import {
 	subagentInputContent,
 	type ThinkingLevel,
 } from "@percho/shared";
+import { agentDocsPrompt } from "../../agent-docs";
 import { makePermissionGateExtension } from "../../permissions/extension";
 import type { PermissionGate, PermissionRequestMeta } from "../../permissions/gate";
 import type { ExtensionDialogHost } from "../../session/extension-dialog-host";
@@ -115,6 +116,8 @@ function parentMessage(message: SubagentInputMessage) {
 }
 
 export interface RunSubagentDeps {
+	memoryContext?: () => Promise<string>;
+	agentDocsDir?: string;
 	checkParent?: (parent: AgentSession) => void;
 	getModelRuntime: () => Promise<ModelRuntime>;
 	/** 设置页的 per-agent 覆盖；无配置时返回 undefined 并继续走 frontmatter / 父模型。 */
@@ -310,7 +313,11 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const childSettings = SettingsManager.create(input.cwd, agentDir, {
 		projectTrusted: input.projectTrusted,
 	});
-	const { tools: safeTools, toolRestrictions } = subagentLoadout(input.parent, input.agent);
+	const { tools: safeTools, toolRestrictions } = subagentLoadout(
+		input.parent,
+		input.agent,
+		deps.getPermissionMode?.(),
+	);
 	const parent = input.parent;
 	const parentTools = parent?.getAllTools() ?? [];
 	const boundChannels = parentTools
@@ -352,6 +359,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 	const currentBranch = () => sessionManager.getBranch().filter((entry) => !priorEntries.has(entry.id));
 	const additional = deps.createExtensions?.(sessionManager.getSessionId(), input.cwd, boundChannels);
 	const eventBus = createEventBus();
+	const memory = await deps.memoryContext?.();
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: input.cwd,
 		agentDir,
@@ -373,9 +381,11 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		// 保留角色指令，同时让 SDK 按父会话信任态发现 APPEND_SYSTEM.md。
 		appendSystemPromptOverride: (base) => [
 			input.agent.systemPrompt,
+			...(memory ? [memory] : []),
 			SUBAGENT_CORE,
 			describeBoundaries(policy),
 			REPORT_GUIDE,
+			...agentDocsPrompt(deps.agentDocsDir),
 			...base,
 		],
 		extensionFactories: [
@@ -437,6 +447,7 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		usage: structuredClone(EMPTY_USAGE),
 		artifactPaths: { jsonlPath: session.sessionFile },
 	};
+	const runningCommands = new Set<string>();
 	let aborted = false;
 	const activity = result.activity as SubagentActivity;
 	const recordActivity = (
@@ -514,6 +525,10 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 			if (event.type === "message_end") addUsage(result.usage, usageFromMessage(event.message));
 			let observed = false;
 			if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+				if (event.toolName === "bash" && !aborted) {
+					if (event.type === "tool_execution_start") runningCommands.add(event.toolCallId);
+					else runningCommands.delete(event.toolCallId);
+				}
 				recordActivity(event.type, {
 					tool: event.toolName,
 					...(event.type === "tool_execution_end" ? { isError: event.isError } : {}),
@@ -614,7 +629,11 @@ export async function runSubagent(deps: RunSubagentDeps, input: RunSubagentInput
 		try {
 			unsubscribeEvents?.();
 			input.signal?.removeEventListener("abort", abort);
-			result.summary = summarizeSubagentRun({ getBranch: currentBranch }, Date.now() - startedAt);
+			result.summary = summarizeSubagentRun(
+				{ getBranch: currentBranch },
+				Date.now() - startedAt,
+				aborted ? runningCommands : undefined,
+			);
 			deps.traces.recordCustom?.(session.sessionId, "subagent_summary", result.summary, session);
 			await deps.traces.stop(session.sessionId, session);
 		} finally {

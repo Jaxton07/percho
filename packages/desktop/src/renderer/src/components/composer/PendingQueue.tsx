@@ -1,6 +1,7 @@
 import type { PendingMessage } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
+import { audioTime } from "../../lib/audio";
 import { ArrowUpIcon, ChevronRightIcon, TrashIcon, UndoIcon } from "../icons";
 
 /** 卡高 / 收起时每张错开 / 展开时卡间距 / 收起时逐级内缩（设计稿定的四个数） */
@@ -47,6 +48,9 @@ export function PendingQueue({ items, onRestore, onDelete, onSteer }: PendingQue
 				const inset = open ? 0 : index * INSET;
 				// 收起时只有顶层可交互：后面的卡不接收指针、也不进 Tab 顺序
 				const interactive = open || index === 0;
+				const scheduled = item.source === "scheduled";
+				const restore = scheduled ? undefined : onRestore;
+				const steer = scheduled ? undefined : onSteer;
 				const tone = open
 					? "bg-surface shadow-soft"
 					: index === 0
@@ -82,26 +86,30 @@ export function PendingQueue({ items, onRestore, onDelete, onSteer }: PendingQue
 						</span>
 						{/* 收起时后面几张只露出底边：文字不画，否则会把半截字透出来 */}
 						{interactive && (
-							<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">{item.text}</span>
+							<span className="min-w-0 flex-1 truncate text-ui-13 text-ink-2">
+								{scheduled && <span className="mr-2 text-ink-faint">{t("composer.pendingScheduled")}</span>}
+								{item.document?.audio?.map((a) => `${a.name} · ${audioTime(a.duration)}`).join(", ")}{" "}
+								{item.text}
+							</span>
 						)}
-						{interactive && (onRestore || onDelete || onSteer) && (
+						{interactive && (restore || onDelete || steer) && (
 							<div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-0.5 opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100">
 								{/* 渐变遮罩压住文字；不用 backdrop-blur（遮罩边缘会露出直角） */}
 								<span
 									aria-hidden="true"
 									className="absolute inset-0 bg-gradient-to-l from-surface via-surface/90 to-transparent [mask-image:linear-gradient(to_left,black_50%,transparent)]"
 								/>
-								{onRestore && (
+								{restore && (
 									<PendingAction
 										label={t("composer.pendingRestore")}
-										onClick={() => onRestore(item)}
+										onClick={() => restore(item)}
 										icon={<UndoIcon size={14} />}
 									/>
 								)}
-								{onSteer && (
+								{steer && (
 									<PendingAction
 										label={t("composer.pendingSteer")}
-										onClick={() => onSteer(item)}
+										onClick={() => steer(item)}
 										icon={<ArrowUpIcon size={14} />}
 									/>
 								)}

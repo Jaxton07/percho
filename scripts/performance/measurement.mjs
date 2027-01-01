@@ -14,6 +14,7 @@ export async function measurementFingerprint(repo) {
 			"owned-task",
 			"checkpoint",
 			"large-text",
+			"chat-media",
 			"subagent",
 			"subagent-fixture",
 			"subagent-model",

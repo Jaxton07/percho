@@ -28,8 +28,8 @@ vi.mock("../plugins/Slot", () => ({
 	}) => createElement(fallback, props),
 }));
 
+import { summaryLabel } from "../../../chat-presentation/labels";
 import { MetaGroup } from "../components/chat/MetaGroup";
-import { summaryLabel } from "../components/chat/meta-summary-label";
 import { ToolCallCard } from "../components/chat/ToolCallCard";
 import { displayName } from "../components/chat/tool-label";
 import { SlashMenu } from "../components/composer/SlashMenu";
@@ -89,6 +89,9 @@ describe("工具名称中文投影", () => {
 		["show_chart", "显示图表", "Show chart"],
 		["web_search", "搜索网页", "Web search"],
 		["search_pi_packages", "搜索扩展包", "Search packages"],
+		["propose_schedule", "拟定定时任务草案", "Draft a scheduled task"],
+		["end_schedule", "查看或停止定时任务", "Look up or stop a scheduled task"],
+		["report_schedule_failure", "报告本次定时运行失败", "Report a scheduled run failure"],
 	])("%s 在卡片、摘要和插件 API 中均有翻译", (name, chinese, english) => {
 		for (const [language, label] of [
 			["zh", chinese],
@@ -118,7 +121,7 @@ describe("工具名称中文投影", () => {
 	it("插件 API 单参数调用跟随当前语言", () => {
 		expect(displayName("show_image")).toBe("展示图片");
 		useI18nStore.setState({ language: "en" });
-		expect(displayName("show_image")).toBe("Show_image");
+		expect(displayName("show_image")).toBe("Show image");
 	});
 	it("卡片与摘要统一翻译，切到英文恢复英文", () => {
 		expect(renderToStaticMarkup(createElement(ToolCallCard, { tool }))).toContain("展示图片");
@@ -126,7 +129,7 @@ describe("工具名称中文投影", () => {
 			"读取网页 ×2",
 		);
 		useI18nStore.setState({ language: "en" });
-		expect(renderToStaticMarkup(createElement(ToolCallCard, { tool }))).toContain("Show_image");
+		expect(renderToStaticMarkup(createElement(ToolCallCard, { tool }))).toContain("Show image");
 	});
 	it("单独 show_image 也包在外层折叠中，摘要无工具名，关闭时不挂明细", () => {
 		const items: MetaItem[] = [{ thinking: "", tools: [tool] }];
@@ -177,6 +180,15 @@ describe("内置 slash 命令中文投影", () => {
 		expect(filterCommands(commands, "压缩", t)).toEqual([compact]);
 		expect(filterCommands(commands, "comp", t)).toEqual(commands);
 		expect(filterCommands(commands, "压缩", translator("en"))).toEqual([]);
+	});
+	it("目标按中文名和 /goal 匹配，不改写同名扩展", () => {
+		const goal: SlashCommandInfo = { name: "goal", source: "builtin", description: "Goal", supported: true };
+		const commands = [goal, { ...goal, source: "extension" as const }];
+		expect(filterCommands(commands, "目", t)).toEqual([goal]);
+		expect(filterCommands(commands, "目标", t)).toEqual([goal]);
+		expect(filterCommands(commands, "go", t)).toEqual(commands);
+		expect(slashPresentation(goal, t)).toMatchObject({ label: "目标", description: "设置或查看会话目标" });
+		expect(slashPresentation(goal, translator("en")).label).toBe("goal");
 	});
 	it("菜单显示中文和原执行标识，说明与参数不再显示英文", () => {
 		const html = renderToStaticMarkup(

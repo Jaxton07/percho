@@ -19,6 +19,7 @@ export interface MetaItem {
 	tools: UIToolCall[];
 	/** 流式项的活动序列（到达顺序），预览行数据源；仅流式（未提交）项携带 */
 	activity?: ActivityEntry[];
+	nestedActivities?: StreamingState["nestedActivities"];
 }
 
 const EMPTY_ACTIVITY: ActivityEntry[] = [];
@@ -132,6 +133,81 @@ export interface TurnDiffRowsOptions {
 	turnTimings?: TurnTiming[];
 	/** 进场动画目标轮（桌面 MessageList 的 baseline 逻辑算出） */
 	enteringTurn?: string | number | null;
+}
+
+type StreamingBodyRow = Extract<ChatRow, { kind: "message" }> & {
+	message: Extract<UIMessage, { kind: "assistant" }>;
+};
+
+export interface ChatRowsProjection {
+	/** Replaced on structural invalidation; the live body's text here is only the initial snapshot. */
+	layout: readonly ChatRow[];
+	/** Use this row in place of layout[index] when rendering or reading the live content. */
+	body?: { index: number; row: StreamingBodyRow };
+}
+
+/** Cache is scoped to one installed history. Inputs (including nested stream fields) are immutable. */
+export function createChatRowsProjector(sessionId: string) {
+	let previous:
+		| { input: ChatRowsInput; opts?: TurnDiffRowsOptions; projection: ChatRowsProjection }
+		| undefined;
+	return (input: ChatRowsInput, now: number, opts?: TurnDiffRowsOptions): ChatRowsProjection => {
+		const streaming = input.streaming;
+		const before = previous?.input;
+		if (
+			previous &&
+			before &&
+			before.messages === input.messages &&
+			before.agentActive === input.agentActive &&
+			before.compacting === input.compacting &&
+			before.runEndedAt === input.runEndedAt &&
+			previous.opts === opts
+		) {
+			const { layout, body } = previous.projection;
+			if (!body && before.streaming === streaming) return previous.projection;
+			if (
+				streaming &&
+				before.streaming &&
+				Boolean(streaming.text.trim()) === Boolean(body) &&
+				sameStreamApartFromBody(before.streaming, streaming)
+			) {
+				// Whitespace does not show a body or introduce a grouping boundary.
+				if (!body) return previous.projection;
+				const row = body.row;
+				const projection = {
+					layout,
+					body: {
+						index: body.index,
+						row: { ...row, message: { ...row.message, text: streaming.text, timestamp: now } },
+					},
+				};
+				previous = { input, opts, projection };
+				return projection;
+			}
+		}
+
+		const layout = buildChatRows(input, sessionId, now, opts);
+		const index = layout.findLastIndex(isStreamingBody);
+		const row = layout[index];
+		const projection: ChatRowsProjection = isStreamingBody(row)
+			? { layout, body: { index, row } }
+			: { layout };
+		previous = { input, opts, projection };
+		return projection;
+	};
+}
+
+function isStreamingBody(row: ChatRow | undefined): row is StreamingBodyRow {
+	return row?.kind === "message" && row.streaming && row.message.kind === "assistant";
+}
+
+function sameStreamApartFromBody(before: StreamingState, after: StreamingState): boolean {
+	if (before === after) return true;
+	const keys = Object.keys(before) as (keyof StreamingState)[];
+	return (
+		keys.length === Object.keys(after).length &&
+		keys.every((key) => key === "text" || (Object.hasOwn(after, key) && before[key] === after[key]))
+	);
 }
 
 export function buildChatRows(
@@ -340,6 +416,7 @@ export function buildChatRows(
 						: streaming.id,
 				thinking: streaming.thinking,
 				tools: preTools,
+				nestedActivities: textIdx == null ? streaming.nestedActivities : undefined,
 				// 正文已出现时 pre 组被强制结束（endImmediately），不再携带活动序列；未出正文时维持现状
 				activity: textIdx == null ? streaming.activity : undefined,
 			});
@@ -370,6 +447,7 @@ export function buildChatRows(
 				sourceId: streaming.id,
 				thinking: "",
 				tools: postTools,
+				nestedActivities: streaming.nestedActivities,
 				activity: currentActivity,
 			});
 		}

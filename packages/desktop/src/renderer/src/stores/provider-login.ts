@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { getPi } from "../api";
 import { getExecutionApi } from "../environment-api";
 import { translate, useI18nStore } from "../i18n";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "./remote-connection";
 import { getSettingsStore } from "./settings";
 
@@ -147,9 +148,9 @@ export const useProviderLoginStore = create<ProviderLoginStore>((set, get) => ({
 						submitCallback();
 					}),
 				);
-				const baseline = useRemoteConnectionStore.getState().status;
+				const baseline = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 				const checkConnection = () => {
-					const status = useRemoteConnectionStore.getState().status;
+					const status = statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 					if (
 						status.state !== "connected" ||
 						!status.environment ||

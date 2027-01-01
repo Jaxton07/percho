@@ -15,6 +15,7 @@ import type {
 	WebSearchSettings,
 	WebSearchSettingsInput,
 } from "@percho/shared";
+import { duplicateModelIds } from "@percho/shared";
 import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { JsonStore } from "../json-store";
 import { readWebSearchSettings, writeWebSearchOverride } from "../tools/websearch";
@@ -110,8 +111,19 @@ function assertNotLegacyProviderId(id: string): void {
 
 /** percho 表单管理的字段（用户输入决定，可被清空删除）；其余顶层字段（pi 手写的 apiKey/headers/compat 等）更新时保留，防编辑丢配置 */
 const MANAGED_PROVIDER_FIELDS = ["name", "baseUrl", "api", "models"] as const;
+/** 仅继承模型元数据。表单保存后仍以服务商的地址和协议发请求，避免新密钥被发送到模型手写的旧端点。 */
+const PRESERVED_MODEL_METADATA = [
+	"name",
+	"compat",
+	"cost",
+	"inputLimits",
+	"promptCache",
+	"samplingParams",
+	"samplingParamsByThinkingLevel",
+] as const;
 
 type JsonObject = Record<string, unknown>;
+type CustomProviderEntry = JsonObject & { models?: { id: string }[] };
 
 /** 联网刷新模型目录的整体超时（SDK fetchWithRetry 默认无超时，网络不可达时会一直挂） */
 const NETWORK_REFRESH_TIMEOUT_MS = 15_000;
@@ -146,13 +158,27 @@ function builtinApiOf(id: string): string | undefined {
 	return models[0]?.api;
 }
 
+/** 只需要把 provider 的模型默认策略置为全隐藏；由 ModelPrefsService 实现，测试可传入轻量替身。 */
+export type ProviderModelPrefs = Pick<import("./model-prefs").ModelPrefsService, "setProviderModelsHidden">;
+
+function authConfigured(runtime: ModelRuntime, providerId: string): boolean {
+	try {
+		return runtime.getProviderAuthStatus(providerId)?.configured === true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Provider / 模型可视化配置服务。
  * auth.json 与 models.json 由 pi 读取（本服务负责写入），
  * 写完统一经 ModelRuntime.refresh() 让运行中的会话生效。
  */
 export class SettingsService {
-	constructor(private readonly getRuntime: () => Promise<ModelRuntime>) {}
+	constructor(
+		private readonly getRuntime: () => Promise<ModelRuntime>,
+		private readonly modelPrefs?: ProviderModelPrefs,
+	) {}
 
 	private get authPath(): string {
 		return join(getAgentDir(), "auth.json");
@@ -181,16 +207,33 @@ export class SettingsService {
 	}
 
 	/** 从 models.json 原文提取 per-model 元数据（保留「未设置」状态，编辑表单预填用） */
-	private customModelMeta(customEntry: JsonObject | undefined): Map<string, JsonObject> {
+	private customModelMeta(customEntry: unknown): Map<string, JsonObject> {
 		const map = new Map<string, JsonObject>();
-		const rawModels = customEntry?.models;
+		const rawModels = isRecord(customEntry) ? customEntry.models : undefined;
 		if (!Array.isArray(rawModels)) return map;
 		for (const raw of rawModels) {
-			if (raw && typeof raw === "object" && typeof (raw as JsonObject).id === "string") {
-				map.set((raw as JsonObject).id as string, raw as JsonObject);
+			if (isRecord(raw) && typeof raw.id === "string") {
+				map.set(raw.id, raw);
 			}
 		}
 		return map;
+	}
+
+	private preserveModelMetadata(entry: CustomProviderEntry, existing: unknown): CustomProviderEntry {
+		if (!entry.models) return entry;
+		const previousModels = this.customModelMeta(existing);
+		return {
+			...entry,
+			models: entry.models.map((model) => {
+				const previous = previousModels.get(model.id);
+				if (!previous) return model;
+				const metadata: JsonObject = {};
+				for (const field of PRESERVED_MODEL_METADATA) {
+					if (Object.hasOwn(previous, field)) metadata[field] = previous[field];
+				}
+				return { ...metadata, ...model };
+			}),
+		};
 	}
 
 	async listProviders(options?: ListProvidersOptions): Promise<ProviderInfo[]> {
@@ -228,10 +271,10 @@ export class SettingsService {
 					id: provider.id,
 					name: provider.name || provider.id,
 					custom: entryKey !== undefined,
-					// 覆写 = models.json 条目存在、有 baseUrl 且 id 为内置（仅填 key 不算覆写）；全新 id = 真自定义
+					// 内置 ID 的端点或模型定义覆写（仅填 key 不算覆写）。
 					overridesBuiltin:
 						(entryKey !== undefined &&
-							typeof customEntry?.baseUrl === "string" &&
+							(typeof customEntry?.baseUrl === "string" || modelMeta.size > 0) &&
 							BUILTIN_PROVIDER_IDS.has(provider.id)) ||
 						undefined,
 					configured: status.configured,
@@ -299,10 +342,14 @@ export class SettingsService {
 	async saveApiKey(providerId: string, key: string): Promise<void> {
 		const trimmed = key.trim();
 		if (!trimmed) throw new Error("API key 不能为空");
+		const wasConfigured = authConfigured(await this.getRuntime(), providerId);
 		await jsonStoreFor(this.authPath, 0o600).update((auth) => {
 			auth[providerId] = { type: "api_key", key: trimmed };
 		});
 		await this.refreshLocalModels();
+		if (!wasConfigured && authConfigured(await this.getRuntime(), providerId)) {
+			await this.modelPrefs?.setProviderModelsHidden(providerId, true);
+		}
 	}
 
 	/** 移除凭证：走 SDK logout（同步清理运行时内存态与 auth.json；直接删文件会让内存视图残留） */
@@ -355,13 +402,15 @@ export class SettingsService {
 	}
 
 	/** 校验并构建 models.json 条目（add/update 共用）；id 由调用方单独校验。`baseUrl` 传实测可用的地址 */
-	private buildCustomEntry(input: CustomProviderInput, baseUrl = input.baseUrl.trim()): JsonObject {
+	private buildCustomEntry(input: CustomProviderInput, baseUrl = input.baseUrl.trim()): CustomProviderEntry {
 		if (!input.baseUrl.trim()) throw new Error("baseUrl 不能为空");
 		if (!/^https?:\/\//i.test(input.baseUrl.trim())) {
 			throw new Error("baseUrl 必须以 http(s):// 开头");
 		}
 		if (!input.api.trim()) throw new Error("api 协议不能为空");
 		const models = input.models.filter((m) => m.id.trim());
+		const duplicates = duplicateModelIds(models.map((model) => model.id));
+		if (duplicates.length) throw new Error(`模型 ID 重复：${duplicates.join(", ")}`);
 		return {
 			...(input.name?.trim() ? { name: input.name.trim() } : {}),
 			baseUrl,
@@ -438,12 +487,14 @@ export class SettingsService {
 			input.models.filter((m) => m.id.trim()),
 		);
 
+		// 新建的自定义 provider 默认关闭全部模型（由用户按需开启）；覆写已有条目不算新添加
+		const isNew = !(await this.hasCustomProvider(id));
 		// 先校验并构建条目：模型元数据非法要立即报错，不能先发探测请求（也避免给无效配置白跑网络）
 		const entry = this.buildCustomEntry(input);
 		const baseUrl = await this.effectiveBaseUrlForSave(input.baseUrl, input.api, input.apiKey, id);
 		await jsonStoreFor(this.modelsJsonPath).update((draft) => {
 			const providers = (draft.providers as JsonObject | undefined) ?? {};
-			providers[id] = { ...entry, baseUrl };
+			providers[id] = this.preserveModelMetadata({ ...entry, baseUrl }, providers[id]);
 			draft.providers = providers;
 		});
 
@@ -455,6 +506,7 @@ export class SettingsService {
 		}
 
 		await this.refreshLocalModels();
+		if (isNew) await this.modelPrefs?.setProviderModelsHidden(id, true);
 	}
 
 	/**
@@ -480,9 +532,10 @@ export class SettingsService {
 			if (!(id in providers)) throw new Error(`自定义 provider 不存在：${id}`);
 			// 保留 pi TUI 手写的、表单不管理的字段（apiKey/headers/compat/modelOverrides 等）；
 			// 表单管理字段（name/baseUrl/api/models）以表单为准。
-			const preserved = { ...(providers[id] as JsonObject) };
+			const previous = providers[id];
+			const preserved = { ...(previous as JsonObject) };
 			for (const field of MANAGED_PROVIDER_FIELDS) delete preserved[field];
-			providers[id] = { ...preserved, ...entry, baseUrl };
+			providers[id] = this.preserveModelMetadata({ ...preserved, ...entry, baseUrl }, previous);
 			draft.providers = providers;
 		});
 
@@ -513,6 +566,8 @@ export class SettingsService {
 		if (trimmedBase && !/^https?:\/\//i.test(trimmedBase)) {
 			throw new Error("baseUrl 必须以 http(s):// 开头");
 		}
+		const runtime = await this.getRuntime();
+		const wasConfigured = authConfigured(runtime, id);
 		// 内置端点被覆写成中转站站点根时同样需要补版本段（同 addCustomProvider）
 		const api = trimmedBase ? builtinApiOf(id) : undefined;
 		const effectiveBase = api
@@ -540,6 +595,9 @@ export class SettingsService {
 		}
 
 		await this.refreshLocalModels();
+		if (!wasConfigured && authConfigured(runtime, id)) {
+			await this.modelPrefs?.setProviderModelsHidden(id, true);
+		}
 	}
 
 	async removeCustomProvider(providerId: string): Promise<void> {

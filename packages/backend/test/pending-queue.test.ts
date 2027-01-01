@@ -1,11 +1,14 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { afterEach, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { getAgentDir, SessionManager } from "@earendil-works/pi-coding-agent";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { PiBackend } from "../src/pi-backend";
+import { admitScheduled } from "../src/schedule/admission";
 import type { RegisteredSession, SessionRegistry } from "../src/session/registry";
 
-const base = resolve(import.meta.dirname, "../../../.local/tmp/composer-queue/pending-queue");
+const base = process.env.PERCHO_TEST_TMP_DIR
+	? resolve(process.env.PERCHO_TEST_TMP_DIR, "pending-queue")
+	: resolve(import.meta.dirname, "../../../.local/tmp/composer-queue/pending-queue");
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -31,7 +34,12 @@ async function fixture() {
 		TMPDIR: "tmp",
 	}))
 		vi.stubEnv(key, join(root, name));
+	const agentDir = await realpath(join(root, "agent"));
+	const sessionsDir = join(agentDir, "sessions");
+	await mkdir(sessionsDir);
+	if ((await realpath(getAgentDir())) !== agentDir) throw new Error("Unexpected SDK agent root");
 	const manager = SessionManager.create(join(root, "project"));
+	if (dirname(manager.getSessionDir()) !== sessionsDir) throw new Error("Unexpected SDK sessions root");
 	manager.appendMessage({ role: "user", content: [{ type: "text", text: "hello" }], timestamp: Date.now() });
 	const file = manager.getSessionFile();
 	if (!file) throw new Error("missing session file");
@@ -75,6 +83,63 @@ it("列表带身份、附件与稳定的相对顺序", async () => {
 	expect(backend.getSessionBaseline(id).transcript.pendingMessages.map((item) => item.id)).toEqual(
 		list.map((item) => item.id),
 	);
+});
+
+async function queueAlarm(entry: RegisteredSession) {
+	const prepare = vi.fn(async () => {});
+	const rejected = vi.fn();
+	await admitScheduled(entry.session, { runId: "alarm", text: "定时指令", prepare, rejected });
+	return { prepare, rejected };
+}
+
+it("SDK 入队事件和快照都区分定时任务与普通排队消息", async () => {
+	const { backend, entry, id } = await fixture();
+	await entry.session.abort(); // 停止保护使闹钟留在 SDK 队列中等待人工输入。
+	const events: unknown[] = [];
+	const off = backend.onEvent((sessionId, event) => {
+		if (sessionId === id && event.type === "pending_messages") events.push(event.pendingMessages);
+	});
+	await entry.session.followUp("人工消息");
+	await queueAlarm(entry);
+	off();
+	const pending = backend.getSessionBaseline(id).transcript.pendingMessages;
+	expect(pending).toMatchObject([
+		{ kind: "queue", text: "人工消息" },
+		{ kind: "queue", source: "scheduled", text: "定时指令" },
+	]);
+	expect(pending[0]).not.toHaveProperty("source");
+	expect(events).toEqual([pending.slice(0, 1), pending]);
+});
+
+it("定时任务不能逐条取回或引导，仍可明确删除", async () => {
+	const { backend, entry, id } = await fixture();
+	await entry.session.abort();
+	const { prepare, rejected } = await queueAlarm(entry);
+	const before = backend.getSessionBaseline(id).transcript.pendingMessages;
+	const alarm = before[0];
+	assert(alarm);
+	for (const action of ["steer", "unsteer", "restore"] as const) {
+		await expect(backend.queueAction({ sessionId: id, itemId: alarm.id, action })).rejects.toThrow();
+		expect(backend.getSessionBaseline(id).transcript.pendingMessages).toEqual(before);
+	}
+	expect(rejected).not.toHaveBeenCalled();
+	const result = await backend.queueAction({ sessionId: id, itemId: alarm.id, action: "delete" });
+	expect(result.pendingMessages).toEqual([]);
+	expect(result.restored).toBeUndefined();
+	expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "AbortError" }));
+	expect(prepare).not.toHaveBeenCalled();
+});
+
+it("整队清空取消定时任务，只返回人工消息供停止时回填", async () => {
+	const { backend, entry, id } = await fixture();
+	await entry.session.abort();
+	const { rejected } = await queueAlarm(entry);
+	await entry.session.followUp("人工消息");
+	const cleared = await backend.clearQueue(id);
+	expect(cleared.followUp).toEqual(["人工消息"]);
+	expect(cleared.followUpInputs).toHaveLength(1);
+	expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "AbortError" }));
+	expect(backend.getSessionBaseline(id).transcript.pendingMessages).toEqual([]);
 });
 
 it("逐条取回只移走那一条，其余保持顺序，并广播新列表", async () => {

@@ -1,47 +1,34 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { join } from "node:path";
+import { accessSync, constants } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import { app } from "electron";
 import type { Plugin } from "esbuild";
 
-/**
- * 懒加载 esbuild + 打包态二进制路径修正（两件事必须一起做）：
- * - 打包态 esbuild 平台二进制在 app.asar 内无法 exec（spawn ENOTDIR），需指向 asarUnpack 镜像出的真实文件；
- * - esbuild 在**模块求值时**一次性缓存 ESBUILD_BINARY_PATH（main.js 顶层，0.25.x 见 main.js:1599），
- *   而 ESM import 提升会让静态 import 先于任何模块体执行 → 必须 import() 前动态设 env。
- * - env 用完即恢复原值：主进程的环境会被之后 spawn 的所有子进程继承（agent bash / MCP 等），
- *   仓库里其他版本的 esbuild（如 vite 内嵌的 0.28.x）读到指向旧二进制的 ESBUILD_BINARY_PATH 会直接崩
- *   （Host version does not match binary version）。求值在 import() resolve 前已完成，then 里恢复是安全时点。
- *   ⚠ 升级 esbuild 版本前先确认它仍是「求值时缓存 env」（若改为 spawn 时才读，恢复会让打包态回退到 asar 内路径）。
- * 从 esbuild 自身解析平台包，兼容打包后嵌套的 node_modules，避免选中其他版本的二进制。
- * dev/测试态路径不含 app.asar → 不设环境变量，esbuild 默认按包布局解析。
- */
-let esbuildPromise: Promise<typeof import("esbuild")> | null = null;
+async function importEsbuild(): Promise<typeof import("esbuild")> {
+	if (!app.isPackaged) return import("esbuild");
+	const windows = process.platform === "win32";
+	const binary = join(process.resourcesPath, "ui-plugin-compiler", windows ? "esbuild.exe" : "esbuild");
+	// esbuild 会在配置的文件缺失时回退到 npm 平台包；安装包必须使用自己的编译器。
+	accessSync(binary, windows ? constants.R_OK : constants.X_OK);
+
+	// esbuild 0.25.x 在模块求值时缓存 env。升级时重核；恢复 env 避免影响其他版本和子进程。
+	const prev = process.env.ESBUILD_BINARY_PATH;
+	process.env.ESBUILD_BINARY_PATH = binary;
+	try {
+		return await import("esbuild");
+	} finally {
+		if (prev === undefined) delete process.env.ESBUILD_BINARY_PATH;
+		else process.env.ESBUILD_BINARY_PATH = prev;
+	}
+}
+
+const ESBUILD_IDLE_MS = 5_000;
+let activeBuilds = 0;
+let idleTimer: NodeJS.Timeout | undefined;
+let esbuildPromise: Promise<typeof import("esbuild")> | undefined;
 /** internal：导出仅供 build-env.test.ts 验证 env 现场恢复 */
 export function loadEsbuild(): Promise<typeof import("esbuild")> {
-	if (!esbuildPromise) {
-		let unpacked = "";
-		try {
-			const require = createRequire(import.meta.url);
-			const esbuildRequire = createRequire(require.resolve("esbuild"));
-			const bin = process.platform === "win32" ? "esbuild.exe" : "bin/esbuild";
-			const binary = esbuildRequire.resolve(`@esbuild/${process.platform}-${process.arch}/${bin}`);
-			const candidate = binary.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
-			if (candidate !== binary) unpacked = candidate;
-		} catch {
-			// 可选平台包可能被省略；交给 esbuild 使用用户指定或安装时下载的二进制。
-		}
-		const patched = unpacked !== "" && existsSync(unpacked);
-		const prev = process.env.ESBUILD_BINARY_PATH;
-		if (patched) process.env.ESBUILD_BINARY_PATH = unpacked;
-		esbuildPromise = import("esbuild").then((mod) => {
-			if (patched) {
-				// 求值已缓存 env → 恢复现场（用户预设过则还原，否则删除），防泄漏给子进程
-				if (prev === undefined) delete process.env.ESBUILD_BINARY_PATH;
-				else process.env.ESBUILD_BINARY_PATH = prev;
-			}
-			return mod;
-		});
-	}
+	esbuildPromise ??= importEsbuild();
 	return esbuildPromise;
 }
 
@@ -77,8 +64,8 @@ const A = window.PerchoUI;
 export default A;
 export const { version, components, helpers, hooks, stores } = A;
 export const { Button, Dropdown, Tooltip, Markdown, ImagePreview } = A.components;
-export const { summarizeArgs, displayToolName } = A.helpers;
-export const { useT, useContextUsage, useQuota, useLanguage } = A.hooks;
+export const { summarizeArgs, displayToolName, subscribeTaskOutcome } = A.helpers;
+export const { useT, useContextUsage, useQuota, useLanguage, usePluginState, usePluginFeed, useHostData } = A.hooks;
 export const { useTranscriptStore, useSessionsStore, useUiStore, useProjectsStore, useSettingsStore, useUiPreferencesStore } = A.stores;`,
 };
 
@@ -113,11 +100,28 @@ const ASSET_LOADERS: Record<string, "dataurl"> = {
 	".gif": "dataurl",
 	".jpg": "dataurl",
 	".jpeg": "dataurl",
-	".mp3": "dataurl",
-	".m4a": "dataurl",
-	".aac": "dataurl",
-	".ogg": "dataurl",
-	".wav": "dataurl",
+};
+const AUDIO_MIME_TYPES: Record<string, string> = {
+	".mp3": "audio/mpeg",
+	".m4a": "audio/mp4",
+	".aac": "audio/aac",
+	".ogg": "audio/ogg",
+	".wav": "audio/wav",
+};
+
+// esbuild's dataurl loader can emit application/octet-stream for audio;
+// Chromium rejects that MIME type for a data: URL in an audio element.
+const audioAssetsPlugin: Plugin = {
+	name: "percho-audio-assets",
+	setup(build) {
+		const extensions = Object.keys(AUDIO_MIME_TYPES).map((ext) => ext.slice(1));
+		const filter = new RegExp(`\\.(${extensions.join("|")})$`);
+		build.onLoad({ filter, namespace: "file" }, async ({ path }) => {
+			const data = (await readFile(path)).toString("base64");
+			const url = `data:${AUDIO_MIME_TYPES[extname(path)]};base64,${data}`;
+			return { contents: `export default ${JSON.stringify(url)};`, loader: "js" };
+		});
+	},
 };
 
 /**
@@ -127,13 +131,17 @@ const ASSET_LOADERS: Record<string, "dataurl"> = {
 export async function buildPlugin(
 	pluginDir: string,
 	mainEntry: string,
-	options?: { outDir?: string },
-): Promise<{ ok: true } | { ok: false; error: string }> {
-	// 产物目录：默认插件目录内 dist/；内置插件（resources 只读）由 manager 指定 userData 版本化缓存目录
+	options?: { outDir?: string; inMemory?: boolean },
+): Promise<{ ok: true; code?: string } | { ok: false; error: string }> {
+	// 免确认的内置插件只使用当前进程构建的内存产物。
 	const outDir = options?.outDir ?? join(pluginDir, "dist");
+	let compiler: typeof import("esbuild") | undefined;
 	try {
-		const { build } = await loadEsbuild();
-		await build({
+		compiler = await loadEsbuild();
+		clearTimeout(idleTimer);
+		activeBuilds++;
+		const result = await compiler.build({
+			write: !options?.inMemory,
 			entryPoints: [join(pluginDir, mainEntry)],
 			bundle: true,
 			format: "esm",
@@ -145,8 +153,13 @@ export async function buildPlugin(
 			minify: false, // 方便用户/排查
 			logLevel: "silent", // 错误由我们捕获结构化，不打 console
 			loader: ASSET_LOADERS,
-			plugins: [perchoExternalsPlugin],
+			plugins: [perchoExternalsPlugin, audioAssetsPlugin],
 		});
+		if (options?.inMemory) {
+			const output = result.outputFiles?.find((file) => file.path === join(outDir, "index.js"));
+			if (!output) return { ok: false, error: "Missing bundled UI plugin output" };
+			return { ok: true, code: output.text };
+		}
 		return { ok: true };
 	} catch (err) {
 		const esbuildErr = err as {
@@ -158,5 +171,17 @@ export async function buildPlugin(
 			? ` (${first.location.file}:${first.location.line}:${first.location.column})`
 			: "";
 		return { ok: false, error: `${text}${location}`.replace(/\n/g, " ").slice(0, 500) };
+	} finally {
+		if (compiler && --activeBuilds === 0) {
+			// 只停服务，保留首次导入时捕获的随包编译器路径；下次 build 会自动重启。
+			const { stop } = compiler;
+			idleTimer = setTimeout(async () => {
+				try {
+					await stop();
+				} catch {
+					console.warn("Failed to stop idle UI plugin compiler");
+				}
+			}, ESBUILD_IDLE_MS).unref();
+		}
 	}
 }

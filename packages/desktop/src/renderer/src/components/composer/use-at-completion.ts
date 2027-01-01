@@ -96,14 +96,11 @@ export function useAtCompletion(options: UseAtCompletionOptions) {
 	/** @ 菜单键盘导航：↑↓ 移动，Enter/Tab 选中，Esc 折叠（保留文本）；消费事件返回 true */
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): boolean => {
 		if (!atOpen || !atToken) return false;
-		if (e.key === "ArrowDown") {
+		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
-			setAtSelected((s) => s + 1);
-			return true;
-		}
-		if (e.key === "ArrowUp") {
-			e.preventDefault();
-			setAtSelected((s) => s - 1);
+			const count = atFiltered.length;
+			const step = e.key === "ArrowDown" ? 1 : -1;
+			if (count > 0) setAtSelected((s) => (Math.min(s, count - 1) + step + count) % count);
 			return true;
 		}
 		if (e.key === "Escape") {

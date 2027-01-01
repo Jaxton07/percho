@@ -1,0 +1,68 @@
+.memory-activity {
+	container-type: inline-size;
+}
+.memory-calendar {
+	display: grid;
+	grid-template-columns: minmax(16rem, 42%) minmax(0, 1fr);
+	gap: 2rem;
+}
+@container (max-width: 36rem) {
+	.memory-calendar {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
+	}
+}
+.memory-success {
+	background: oklch(from var(--color-ok) 0.76 0.2 145);
+}
+.memory-day:enabled:hover,
+.memory-day[aria-pressed="true"] {
+	background: var(--color-hover);
+}
+.memory-day[aria-pressed="true"] {
+	box-shadow: inset 0 0 0 1px var(--color-ink);
+}
+.memory-day[aria-current="date"],
+.memory-day[aria-current="date"]:hover {
+	background: var(--color-ink);
+	color: var(--color-surface);
+	font-weight: 600;
+}
+.memory-day[aria-current="date"][aria-pressed="true"] {
+	box-shadow:
+		0 0 0 1px var(--color-surface),
+		0 0 0 2px var(--color-ink);
+}
+.memory-rows {
+	max-height: 16.5rem;
+	scrollbar-gutter: stable;
+	padding-inline-end: 0.625rem;
+	--edge-fade-size: 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.memory-rows {
+		animation: memory-appear 0.2s ease-out;
+	}
+	.memory-fill::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		opacity: 0.48;
+		background: linear-gradient(100deg, transparent 35%, var(--color-surface) 50%, transparent 65%);
+		animation: memory-sweep 3s ease-in-out infinite;
+	}
+}
+@keyframes memory-appear {
+	from {
+		opacity: 0.3;
+		transform: translateY(4px);
+	}
+}
+@keyframes memory-sweep {
+	from {
+		transform: translateX(-95%);
+	}
+	to {
+		transform: translateX(95%);
+	}
+}

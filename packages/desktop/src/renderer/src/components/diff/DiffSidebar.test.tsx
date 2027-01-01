@@ -40,7 +40,7 @@ beforeEach(() => {
 		transitionDuration: "0.28s",
 		transitionDelay: "0s",
 	}));
-	useSessionsStore.setState({ activeSessionId: "one", sessions: [], newSessionDraft: null });
+	useSessionsStore.setState({ activeSessionId: "one", sessions: [], cwd: null, newSessionDraft: null });
 	useSessionViewStore.setState({ bySession: {} });
 	useTranscriptStore.setState({ bySession: {} });
 	useTranscriptStore.getState().loadHistory("one", messages("u1"));
@@ -80,6 +80,17 @@ it("空白对话页保留空态和关闭入口，不创建虚构会话状态", a
 	expect(container.querySelector(".diff-sidebar-in")).toBeNull();
 	expect(Object.keys(useSessionViewStore.getState().bySession)).toEqual(["one"]);
 });
+it("读取分支失败时显示统一提示，不展示底层错误", async () => {
+	const listGitBranches = vi.fn().mockRejectedValue(new Error("raw branch failure"));
+	vi.stubGlobal("pi", { forEnvironment: () => ({ listGitBranches }) });
+	useSessionsStore.setState({ cwd: "/work/project" });
+	await render();
+	await open(true);
+	expect(listGitBranches).toHaveBeenCalledWith({ cwd: "/work/project" });
+	expect(container.textContent).toContain("projects.branchReadFailed");
+	expect(container.textContent).not.toContain("raw branch failure");
+});
+
 it("关闭态没有派生重视图；保留退场后释放，重开显示关闭期间的新内容", async () => {
 	await render();
 	expect(container.querySelector(".diff-sidebar-in")).toBeNull();

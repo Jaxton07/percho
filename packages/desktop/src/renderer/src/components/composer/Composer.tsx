@@ -24,16 +24,19 @@ import {
 	useDraftStore,
 	withDraftText,
 } from "../../stores/drafts";
-import { useSessionsStore } from "../../stores/sessions";
+import { selectAudioModel, useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
-import { PencilIcon, PlusIcon, StopIcon } from "../icons";
+import { PencilIcon, PlusIcon, StopIcon, TargetIcon } from "../icons";
 import { AtMenu } from "./AtMenu";
+import { AudioTray } from "./AudioTray";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { ContextRing } from "./ContextRing";
 import "./composer-editor.css";
+import { DictationButton, DictationPreview, DictationToolbar } from "./dictation/Dictation";
+import { useDictation } from "./dictation/use-dictation";
 import { ImageTray } from "./ImageTray";
 import { ModelPicker } from "./ModelPicker";
 import { PendingQueue } from "./PendingQueue";
@@ -60,7 +63,13 @@ const COMPOSER_FOCUS_BLOCKERS =
  * 逻辑域拆在同目录 hooks（use-composer-send / use-slash-menu / use-at-completion），
  * 本组件只做装配与键盘事件的分发组合。
  */
-export function Composer({ centered = false }: { centered?: boolean }) {
+export function Composer({
+	centered = false,
+	aboveInput,
+}: {
+	centered?: boolean;
+	aboveInput?: React.ReactNode;
+}) {
 	const t = useT();
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
 	/** 只读会话（subagent 产物检视）：输入/发送/图片全禁，模型与思考档位选择器置灰 */
@@ -68,11 +77,11 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const cwd = useSessionsStore(selectActiveCwd);
 	/** 信任决策应答后递增：新会话页的斜杠菜单按新决策（信任与否）重拉命令 */
 	const trustVersion = useSessionsStore((s) => s.trustVersion);
-	/** 扩展 setEditorText 预填来源（一次性提示；用户首次键入清除） */
-	const extensionPrefillSource = useTranscriptStore(
-		(s) => selectTranscript(s, activeSessionId).extensionPrefillSource,
-	);
 	const agentActive = useTranscriptStore((s) => selectTranscript(s, activeSessionId).agentActive);
+	// 目标核验或等待期间可能没有正在运行的 Agent 工作轮，仍须允许用户停止目标。
+	const goalActive = useTranscriptStore(
+		(s) => selectTranscript(s, activeSessionId).goal?.status === "active",
+	);
 	const subagentsActive = useTranscriptStore(
 		(s) =>
 			selectTranscript(s, activeSessionId).subagents?.some((run) => isActiveSubagent(run.status)) ?? false,
@@ -90,7 +99,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 
 	const draft = useDraftStore((s) => s.bySession[draftKey] ?? EMPTY_DRAFT);
 	const failedDraft = useDraftStore((s) => s.failedBySession[draftKey]);
-	const { document, images, slashCommand, quotes } = draft;
+	const { document, extensionPrefillSource, images, slashCommand, quotes } = draft;
 	const text = draftText(draft);
 	const updateDraft = useDraftStore((s) => s.updateDraft);
 	const setText = (updater: string | ((prev: string) => string)) => {
@@ -150,8 +159,14 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		queueUpgradeNotified.current = key;
 		pushToast("warning", "toast.queueActionsUnsupported");
 	}, [queueActionsSupported, queuedMessages.length, activeSessionId, draftKey]);
-	/** 输入框有内容：streaming 中按钮从停止切回发送（入队后文本清空自动切回停止） */
-	const hasContent = Boolean(text.trim()) || images.length > 0 || Boolean(slashCommand) || quotes.length > 0;
+	const goalCommand = slashCommand === "goal";
+	/** 目标胶囊本身不是可发送的内容，输入正文后才会从停止切回发送。 */
+	const hasContent =
+		Boolean(draft.audio?.length) ||
+		Boolean(text.trim()) ||
+		images.length > 0 ||
+		(!!slashCommand && !goalCommand) ||
+		quotes.length > 0;
 
 	const send = useComposerSend({
 		draftKey,
@@ -160,8 +175,17 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	const { sending, error, setError, feedback, showFeedback, ensureSession, runSlashCommand, handleSend } =
 		send;
 	const attachmentGeneration = activeSessionId === null ? draftConfig?.generation : null;
+	const voice = useDictation(
+		JSON.stringify([draftKey, attachmentGeneration, cwd]),
+		readOnly || sending,
+		editorRef,
+		text,
+	);
+	const editorClass = slashCommand ? "min-w-[140px] flex-1" : "w-full";
+	const audioModel = useSessionsStore(selectAudioModel);
+	const audioSupported = environment.kind === "local" && !!audioModel && !readOnly;
 	const sendWhenReady = async () => {
-		if (readOnly) return;
+		if (readOnly || voice.busy) return;
 		await sendAfterDraftAttachments(
 			{ key: draftKey, generation: attachmentGeneration },
 			handleSend,
@@ -183,7 +207,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		const target = event.target;
 		if (target instanceof Element && target.closest(COMPOSER_FOCUS_BLOCKERS)) return;
 		event.preventDefault();
-		editorRef.current?.focus();
+		if (!voice.range) editorRef.current?.focus();
 	};
 	const isStreaming = agentActive || sending;
 	const placeholder = readOnly
@@ -195,6 +219,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 				: t("composer.placeholder");
 
 	const slash = useSlashMenu({
+		hasAudio: !!draft.audio?.length,
 		activeSessionId,
 		cwd,
 		trustVersion,
@@ -248,9 +273,8 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 		return () => window.removeEventListener("pointerdown", onPointerDown);
 	}, [slash.slashOpen, at.atOpen, setSlashDismissed, setAtDismissed]);
 
-	/** 文本变化：重置菜单折叠态 + 探测光标前 @ / slash token（驱动两个菜单）；同时清预填来源提示 */
+	/** 文本变化：重置菜单折叠态 + 探测光标前 @ / slash token（驱动两个菜单） */
 	const handleTextChange = (next: ComposerDocument, value: string, cursor: number) => {
-		if (extensionPrefillSource) useTranscriptStore.getState().clearExtensionPrefill(activeSessionId ?? "");
 		slash.setSlashDismissed(false);
 		at.setAtDismissed(false);
 		updateDraft(draftKey, (d) => ({ ...d, document: next }));
@@ -264,6 +288,11 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+		if ((voice.busy || e.repeat) && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+			e.preventDefault();
+			if (!e.repeat) void voice.finish();
+			return;
+		}
 		if (at.handleKeyDown(e)) return;
 		if (slash.handleKeyDown(e)) return;
 		// 胶囊撤销：Esc（任意文本态，菜单未消费时）；空文本 Backspace/Delete 先 @ 胶囊后 slash 胶囊
@@ -380,7 +409,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						{feedback.message}
 					</p>
 				)}
-				{slash.slashOpen && (
+				{!voice.busy && slash.slashOpen && (
 					<SlashMenu
 						commands={slash.slashCommands}
 						query={slash.slashQuery}
@@ -389,7 +418,7 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						onPick={(command) => void slash.handleSlashPick(command)}
 					/>
 				)}
-				{at.atOpen && (
+				{!voice.busy && at.atOpen && (
 					<AtMenu
 						files={at.atFiltered}
 						selectedIndex={at.atSelected}
@@ -410,18 +439,30 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 							: undefined
 					}
 				/>
-				{/* 扩展 setEditorText 预填提示（画板⑩）：一次性来源标注，首次键入即清除 */}
+				{/* 来源标注仅随当前草稿正文显示。 */}
 				{extensionPrefillSource && (
 					<div className="flex items-center gap-1.5 px-1 text-ui-11 text-ink-faint">
 						<PencilIcon size={11} />
 						{t("interaction.prefillNote", { source: extensionPrefillSource })}
 					</div>
 				)}
+				{!!draft.audio?.length && !audioSupported && (
+					<div role="status" className="px-3 text-ui-12 text-ink">
+						{t("composer.audioUnsupported")}
+					</div>
+				)}
+				<AudioTray
+					audio={draft.audio}
+					remove={(i) =>
+						updateDraft(draftKey, (d) => ({ ...d, audio: d.audio?.filter((_, index) => index !== i) }))
+					}
+				/>
 				<ImageTray
 					images={images}
 					onPreview={setPreviewImage}
 					onRemove={(index) => setImages((prev) => prev.filter((_, i) => i !== index))}
 				/>
+				{aboveInput}
 				<ComposerSurface onMouseDown={handleComposerMouseDown}>
 					{/* 引用胶囊区：独占顶部一行贴边（专为选中引用留的位置，不占正文宽度） */}
 					{quotes.length > 0 && (
@@ -442,77 +483,90 @@ export function Composer({ centered = false }: { centered?: boolean }) {
 						<div
 							className={slashCommand ? "relative flex flex-wrap items-start gap-x-1.5 gap-y-1" : "relative"}
 						>
-							{slashCommand && (
+							{goalCommand ? (
+								<span className="mt-0.5 flex shrink-0 select-none items-center gap-1 rounded-full bg-hover px-2 py-0.5 font-mono text-ui-12 leading-5 text-ink-2">
+									<TargetIcon size={13} />
+									/goal
+								</span>
+							) : slashCommand ? (
 								<span className="mt-0.5 flex shrink-0 select-none items-center rounded-md bg-surface px-2 py-0.5 font-mono text-ui-12 leading-5 text-ink-2 shadow-pop">
 									{slashLabel !== slashCommand && <span className="mr-1.5">{slashLabel}</span>}/{slashCommand}
 								</span>
-							)}
+							) : null}
 
 							<ComposerEditor
 								key={draftKey}
 								ref={editorRef}
 								draftKey={draftKey}
 								document={document}
-								className={slashCommand ? "min-w-[140px] flex-1" : "w-full"}
-								placeholder={slashCommand ? t("slash.argPlaceholder") : placeholder}
+								className={voice.range ? "hidden" : editorClass}
+								placeholder={
+									goalCommand ? t("goal.placeholder") : slashCommand ? t("slash.argPlaceholder") : placeholder
+								}
 								readOnly={readOnly}
 								onChange={handleTextChange}
 								onKeyDown={handleKeyDown}
 								onSelectionChange={handleSelect}
 								onPaste={handlePaste}
 							/>
+							{voice.range && <DictationPreview voice={voice} document={document} className={editorClass} />}
 						</div>
 					</div>
-					<div className="flex items-center gap-2 px-3 pb-2">
-						<input
-							ref={fileInputRef}
-							type="file"
-							accept="image/*"
-							multiple
-							className="hidden"
-							onChange={(e) => {
-								handleFiles(e.target.files);
-								e.target.value = "";
-							}}
-						/>
-						<button
-							type="button"
-							className="-ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
-							aria-label={t("composer.addImage")}
-							title={!imagesSupported ? t("composer.imageUnsupported") : undefined}
-							disabled={readOnly || !imagesSupported}
-							onClick={() => fileInputRef.current?.click()}
-						>
-							<PlusIcon size={18} />
-						</button>
-						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
-							<EnvironmentContext.Provider value={environment}>
-								<PermissionPicker />
-							</EnvironmentContext.Provider>
-						</div>
-						<div className="flex-1" />
-						<ContextRing />
-						<RegionHost region={UI_REGIONS.ComposerFooter} />
-						<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
-							<ModelPicker />
-						</div>
-						{(isStreaming || subagentsActive) && !hasContent ? (
+					{voice.range ? (
+						<DictationToolbar voice={voice} />
+					) : (
+						<div className="flex items-center gap-2 px-3 pb-2">
+							<input
+								ref={fileInputRef}
+								type="file"
+								accept="image/*"
+								multiple
+								className="hidden"
+								onChange={(e) => {
+									handleFiles(e.target.files);
+									e.target.value = "";
+								}}
+							/>
 							<button
 								type="button"
-								className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"
-								onClick={() => void send.handleStop()}
-								aria-label={t("composer.stop")}
+								className="-ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-dim transition-colors hover:bg-hover hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+								aria-label={t("composer.addImage")}
+								title={!imagesSupported ? t("composer.imageUnsupported") : undefined}
+								disabled={readOnly || !imagesSupported}
+								onClick={() => fileInputRef.current?.click()}
 							>
-								<StopIcon />
+								<PlusIcon size={18} />
 							</button>
-						) : (
-							<ComposerSendButton
-								disabled={readOnly || !hasContent || sending}
-								onClick={() => void sendWhenReady()}
-								label={t("composer.send")}
-							/>
-						)}
-					</div>
+							<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
+								<EnvironmentContext.Provider value={environment}>
+									<PermissionPicker />
+								</EnvironmentContext.Provider>
+							</div>
+							<div className="flex-1" />
+							<ContextRing />
+							<RegionHost region={UI_REGIONS.ComposerFooter} />
+							<div className={readOnly ? "pointer-events-none opacity-40" : undefined}>
+								<ModelPicker environment={environment} />
+							</div>
+							{!readOnly && !sending && <DictationButton voice={voice} />}
+							{(isStreaming || subagentsActive || goalActive) && !hasContent ? (
+								<button
+									type="button"
+									className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-on-ink transition-colors hover:bg-red-600"
+									onClick={() => void send.handleStop()}
+									aria-label={t("composer.stop")}
+								>
+									<StopIcon />
+								</button>
+							) : (
+								<ComposerSendButton
+									disabled={readOnly || !hasContent || sending || voice.busy}
+									onClick={() => void sendWhenReady()}
+									label={t("composer.send")}
+								/>
+							)}
+						</div>
+					)}
 				</ComposerSurface>
 			</div>
 			{previewImage && <ImagePreviewOverlay image={previewImage} onClose={() => setPreviewImage(null)} />}

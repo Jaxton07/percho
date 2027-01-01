@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
-import type { McpRuntimeInventory } from "@percho/shared";
+import {
+	type EnvironmentRef,
+	LOCAL_ENVIRONMENT,
+	type McpRuntimeInventory,
+	REMOTE_OUTCOME_UNKNOWN,
+} from "@percho/shared";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -14,25 +19,135 @@ const fixture = vi.hoisted(() => ({
 		mcpConfigUpsert: vi.fn(),
 	},
 }));
-vi.mock("../../../environment-api", () => ({ getExecutionApi: () => fixture.api }));
-vi.mock("../../../stores/sessions", () => ({
-	useSessionsStore: (select: (s: object) => unknown) => select({ activeSessionId: "s", cwd: "/a" }),
-}));
-vi.mock("../../../lib/active-cwd", () => ({ selectActiveCwd: () => "/a" }));
-vi.mock("../../../stores/transcript", () => ({
-	useTranscriptStore: (select: (s: object) => unknown) => select({}),
-	selectTranscript: () => ({ phase: "streaming" }),
+const routes = vi.hoisted(() => new Map<string, typeof fixture.api>());
+vi.mock("../../../environment-api", () => ({
+	getExecutionApi: (ref?: EnvironmentRef) =>
+		(ref?.kind === "ssh" ? routes.get(ref.connectionId) : routes.get("local")) ?? fixture.api,
 }));
 vi.mock("../../../i18n", () => ({
 	useT: () => (key: string, args?: { count?: number }) =>
 		`${key}${args?.count === undefined ? "" : ` ${args.count}`}`,
 }));
 
+import { EnvironmentContext } from "../../../environment-context";
 import { useMcpStore } from "../../../stores/mcp";
+import { useRemoteConnectionStore } from "../../../stores/remote-connection";
+import { useSessionsStore } from "../../../stores/sessions";
 import { McpPanel } from "./McpPanel";
 
 beforeEach(() => {
+	useSessionsStore.setState({ activeSessionId: "s", cwd: "/a" });
 	useMcpStore.setState({ selectedInstanceId: undefined });
+});
+
+it.each([true, false])("SSH 回读真实配置，响应丢失前是否已写入：%s", async (written) => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const id = `mcp-unknown-${written}`;
+	const ssh = { kind: "ssh", connectionId: id, environmentId: id } as const;
+	const other = { kind: "ssh", connectionId: `${id}-other`, environmentId: "other" } as const;
+	const host = document.createElement("div");
+	const root = createRoot(host);
+	const render = (environment: EnvironmentRef) =>
+		root.render(
+			<EnvironmentContext.Provider value={environment}>
+				<McpPanel />
+			</EnvironmentContext.Provider>,
+		);
+	const switchButton = () => host.querySelector<HTMLButtonElement>('[role="switch"]');
+	const config = (enabled: boolean, restartRequired = false) => ({
+		global: [
+			{
+				name: "same",
+				source: "user",
+				transport: { kind: "stdio", command: "node" },
+				enabled,
+				exposure: "direct",
+				tools: [],
+			},
+		],
+		project: [],
+		errors: [],
+		projectTrusted: false,
+		globalPath: "/global",
+		restartRequired,
+	});
+	const route = () => ({
+		mcpConfigList: vi.fn().mockResolvedValue(config(true)),
+		mcpConfigUpsert: vi.fn(),
+		onMcpServersChanged: vi.fn(() => () => {}),
+		mcpLogin: vi.fn(),
+		mcpReconnect: vi.fn(),
+	});
+	const remote = route();
+	const local = route();
+	const secondRemote = route();
+	routes.set(id, remote);
+	routes.set(other.connectionId, secondRemote);
+	routes.set("local", local);
+	const setStatus = (state: "connected" | "disconnected", revision: number) => {
+		useRemoteConnectionStore.setState({
+			status: {
+				state,
+				revision,
+				connections: {
+					[id]: { state, revision, environment: ssh },
+					[other.connectionId]: { state: "connected", revision, environment: other },
+				},
+			},
+		});
+	};
+	const oldStatus = useRemoteConnectionStore.getState().status;
+	let persisted = true;
+	let online = true;
+	remote.mcpConfigList.mockImplementation(async () => {
+		if (!online) throw new Error("offline");
+		return config(persisted, !persisted);
+	});
+	const lost = Promise.withResolvers<never>();
+	remote.mcpConfigUpsert.mockReturnValue(lost.promise);
+	try {
+		setStatus("connected", 1);
+		await act(async () => render(ssh));
+		await act(async () => switchButton()?.click());
+		expect(switchButton()?.getAttribute("aria-busy")).toBe("true");
+		await act(async () => switchButton()?.click());
+		expect(remote.mcpConfigUpsert).toHaveBeenCalledTimes(1);
+		expect(remote.mcpConfigUpsert).toHaveBeenCalledWith({
+			scope: "user",
+			cwd: undefined,
+			name: "same",
+			enabled: false,
+		});
+		await act(async () => render(other));
+		await act(async () => {
+			persisted = !written;
+			online = false;
+			setStatus("disconnected", 2);
+			lost.reject(new Error(REMOTE_OUTCOME_UNKNOWN));
+		});
+		expect(switchButton()?.getAttribute("aria-checked")).toBe("true");
+		expect(host.textContent).not.toContain("settings.mcp.toggleUnknown");
+		await act(async () => render(LOCAL_ENVIRONMENT));
+		expect(switchButton()?.getAttribute("aria-checked")).toBe("true");
+		await act(async () => render(ssh));
+		expect(host.textContent).toContain("settings.mcp.toggleUnknown");
+		expect(switchButton()?.getAttribute("aria-disabled")).toBe("true");
+		await act(async () => {
+			online = true;
+			setStatus("connected", 3);
+		});
+		expect(switchButton()?.getAttribute("aria-checked")).toBe(String(!written));
+		expect(host.textContent).not.toContain("settings.mcp.toggleUnknown");
+		if (written) expect(host.textContent).toContain("settings.mcp.restartRequiredRemote");
+		expect(remote.mcpConfigUpsert).toHaveBeenCalledTimes(1);
+		expect(local.mcpConfigUpsert).not.toHaveBeenCalled();
+		expect(secondRemote.mcpConfigUpsert).not.toHaveBeenCalled();
+	} finally {
+		await act(() => root.unmount());
+		useRemoteConnectionStore.setState({ status: oldStatus });
+		routes.clear();
+		vi.unstubAllGlobals();
+	}
 });
 
 async function openDetails(host: HTMLElement) {
@@ -257,9 +372,18 @@ it("保存启用后重开仍提示重启，实时停用不能重连或再次启�
 	const root = createRoot(host);
 	try {
 		await act(async () => root.render(<McpPanel />));
-		await act(async () =>
-			[...host.querySelectorAll("button")].find((b) => b.textContent === "settings.mcp.enable")?.click(),
-		);
+		const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]');
+		expect(toggle?.getAttribute("aria-label")).toBe("settings.mcp.toggleGlobal");
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+		await act(async () => toggle?.click());
+		expect(host.querySelector('[role="switch"]')).toBe(toggle);
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		expect(fixture.api.mcpConfigUpsert).toHaveBeenLastCalledWith({
+			scope: "user",
+			cwd: "/a",
+			name: server.name,
+			enabled: true,
+		});
 		expect(host.textContent).toContain("settings.mcp.restartRequired");
 		expect(host.textContent?.match(/settings\.mcp\.waitingForRestart/g)).toHaveLength(1);
 		expect(host.textContent).not.toContain("settings.mcp.enable");
@@ -331,6 +455,62 @@ it("保存停用配置后，当前仍连接的服务器依然可以重连", asyn
 			name: "still-connected",
 		});
 		expect(host.textContent).toContain("settings.mcp.restartRequired");
+		expect(host.textContent).toContain("settings.mcp.waitingForRestart");
+		const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]');
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+		fixture.api.mcpConfigUpsert.mockRejectedValueOnce(new Error("validation rejected"));
+		await act(async () => toggle?.click());
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+		expect(host.textContent).toContain("settings.mcp.toggleFailed");
+		expect(host.textContent).not.toContain("settings.mcp.toggleUnknown");
+	} finally {
+		await act(() => root.unmount());
+		vi.unstubAllGlobals();
+	}
+});
+
+it("既有全局连接仍可用时，也展示新保存的项目覆盖与待生效状态", async () => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	const entry = {
+		name: "shared",
+		transport: { kind: "stdio", command: "fixture" },
+		exposure: "direct",
+		tools: [],
+	};
+	fixture.api.mcpConfigList.mockResolvedValue({
+		global: [{ ...entry, source: "user", enabled: true }],
+		project: [{ ...entry, source: "project", overridesGlobal: true, enabled: false }],
+		errors: [],
+		projectTrusted: true,
+		globalPath: "/global",
+		projectPath: "/a/.pi/mcp.json",
+		contextCwd: "/a",
+		restartRequired: true,
+		runtime: {
+			epoch: "pending-override",
+			revision: 1,
+			instances: [
+				{
+					instanceId: "original",
+					sessionId: "s",
+					cwd: "/a",
+					available: true,
+					errors: [],
+					servers: [{ name: "shared", source: "/global", state: "connected", tools: [] }],
+				},
+			],
+		},
+	});
+	const host = document.createElement("div");
+	const root = createRoot(host);
+	try {
+		await act(async () => root.render(<McpPanel />));
+		const [global, project] = host.querySelectorAll<HTMLElement>('[class~="group/row"]');
+		if (!global || !project) throw new Error("Missing pending override rows");
+		expect(global.textContent).toContain("settings.mcp.state.overridden");
+		expect(global.textContent).toContain("settings.mcp.reconnect");
+		expect(project.textContent).toContain("settings.mcp.waitingForRestart");
+		expect(project.textContent).not.toContain("settings.mcp.reconnect");
 	} finally {
 		await act(() => root.unmount());
 		vi.unstubAllGlobals();

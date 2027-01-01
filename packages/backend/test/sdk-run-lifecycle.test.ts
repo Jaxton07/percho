@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	getCurrentSystemMessage,
+	type Model,
+} from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import {
 	type AgentSession,
@@ -10,6 +15,7 @@ import {
 	createCodemodeExtension,
 	createMcpExtension,
 	DefaultResourceLoader,
+	getAgentDir,
 	type InlineExtension,
 	type ModelRuntime,
 	SessionManager,
@@ -23,13 +29,15 @@ import { sanitizeSessionEvent, sanitizeSessionMessage } from "../src/lan/sanitiz
 import { makePermissionGateExtension } from "../src/permissions/extension";
 import { PiBackend } from "../src/pi-backend";
 import { builtinExtensions } from "../src/project/builtin-extensions";
+import { projectFoldersContext } from "../src/project/folders-context";
+import { skillResourceId } from "../src/project/skill-identity";
 import { RuntimeWriter, readRuntimeFrames } from "../src/runtime/frames";
 import {
 	bindComposerInputBridge,
 	createComposerInputBridge,
 	projectComposerMessage,
-	skillResourceId,
 } from "../src/session/composer-input";
+import { markdownImages } from "../src/session/markdown-images";
 import { prepareMediaFork } from "../src/session/media-fork";
 import { SessionMediaStore } from "../src/session/media-store";
 import { readSessionMessagesFromContent, toBranchSessionMessages } from "../src/session/messages";
@@ -65,6 +73,7 @@ async function fixture(
 	extension: InlineExtension | ((paths: { agentDir: string; cwd: string }) => InlineExtension[]),
 	noTools: "all" | "builtin" = "all",
 	providedManager?: SessionManager,
+	answer = "done",
 ) {
 	const fixtureRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../.local/tmp/sdk-lifecycle");
 	mkdirSync(fixtureRoot, { recursive: true });
@@ -75,6 +84,10 @@ async function fixture(
 	mkdirSync(cwd, { recursive: true });
 	mkdirSync(agentDir);
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	expect(getAgentDir()).toBe(agentDir);
+	const sessionManager = providedManager ?? SessionManager.create(cwd);
+	if (!providedManager)
+		expect(relative(agentDir, sessionManager.getSessionDir()).split(sep)[0]).toBe("sessions");
 	mkdirSync(join(cwd, "fixture-skills"), { recursive: true });
 	const composer = createComposerInputBridge();
 	const settingsManager = SettingsManager.inMemory({
@@ -106,7 +119,7 @@ async function fixture(
 		settingsManager,
 		resourceLoader,
 		noTools,
-		sessionManager: providedManager ?? SessionManager.create(cwd),
+		sessionManager,
 		modelRuntime: {
 			getModel: () => model,
 			hasConfiguredAuth: () => true,
@@ -144,7 +157,7 @@ async function fixture(
 			...(failure ? { errorMessage: failure } : {}),
 			content: tool
 				? [{ type: "toolCall", id: `call-${requests.length}`, ...tool }]
-				: [{ type: "text", text: "done" }],
+				: [{ type: "text", text: answer }],
 			usage: {
 				input: 1,
 				output: 1,
@@ -180,6 +193,68 @@ async function fixture(
 	};
 }
 
+it.each(["input", "before_agent_start"] as const)(
+	"checks host authorization again after a delayed %s hook",
+	async (hook) => {
+		let authorize = true;
+		let entered!: () => void;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const check = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { session, requests } = await fixture({
+			path: "guarded-admission",
+			factory: (pi) => {
+				const wait = async () => {
+					entered();
+					await check;
+				};
+				if (hook === "input") pi.on("input", wait);
+				else pi.on("before_agent_start", wait);
+			},
+		});
+		const preflightResult = vi.fn();
+		const pending = session.prompt("before revoke", {
+			preflightResult,
+			assertHostAdmission: () => {
+				if (!authorize) throw new Error("access revoked");
+			},
+		});
+		await held;
+		authorize = false;
+		release();
+		await expect(pending).rejects.toThrow("access revoked");
+		expect(preflightResult).not.toHaveBeenCalled();
+		expect(requests).toHaveLength(0);
+		expect(session.messages.filter(({ role }) => role === "user")).toHaveLength(0);
+		expect(session.isIdle).toBe(true);
+	},
+);
+
+it("does not defer a guarded prompt with an unobservable receipt while the run settles", async () => {
+	let target!: AgentSession;
+	let rejection: unknown;
+	const { session, requests } = await fixture({
+		path: "guarded-settlement",
+		factory: (pi) => {
+			pi.on("agent_settled", async () => {
+				try {
+					await target.prompt("do not defer", { assertHostAdmission: () => {} });
+				} catch (error) {
+					rejection = error;
+				}
+			});
+		},
+	});
+	target = session;
+	await session.prompt("normal turn");
+	expect(rejection).toEqual(new Error("Session is settling; retry the message"));
+	expect(requests).toHaveLength(1);
+});
+
 function productionChartExtension(): InlineExtension {
 	const backend = new PiBackend({ projectTrust: false, permissionGates: false, webFetch: false });
 	backends.push(backend);
@@ -205,7 +280,55 @@ const historyChartOption = (name: string) => ({
 	series: [{ type: "line", name, data: [1] }],
 });
 
-describe("SDK 1.7.0 real offline run lifecycle", () => {
+describe("SDK real offline run lifecycle", () => {
+	it("uses current project folders in the effective prompt, including after reopening and clearing", async () => {
+		const first = "/fixture/shared docs";
+		let folders = [first];
+		const extension = projectFoldersContext(async () => folders);
+		const f = await fixture(({ cwd }) => {
+			writeFileSync(join(cwd, "AGENTS.md"), "Primary project instructions");
+			return [extension];
+		});
+		const sections = (request: unknown) =>
+			getCurrentSystemMessage(request as Parameters<typeof getCurrentSystemMessage>[0])?.sections;
+		await f.session.prompt("one");
+		expect(sections(f.requests[0])?.project_extra_folders).toContain(first);
+		expect(sections(f.requests[0])?.cwd).toContain(f.cwd);
+		expect(sections(f.requests[0])?.project_context).toContain("Primary project instructions");
+		folders = ["/fixture/replacement"];
+		await f.session.prompt("two");
+		expect(sections(f.requests[1])?.project_extra_folders).toContain("/fixture/replacement");
+		expect(sections(f.requests[1])?.project_extra_folders).not.toContain(first);
+
+		const file = f.session.sessionFile;
+		if (!file) throw new Error("Expected a persisted session");
+		expect(relative(f.agentDir, file).split(sep)[0]).toBe("sessions");
+		const resumed = await fixture(extension, "all", SessionManager.open(file));
+		folders = ["/fixture/<new>\nline"];
+		await resumed.session.prompt("three");
+		expect(sections(resumed.requests[0])?.project_extra_folders).toContain(
+			"/fixture/\\u003cnew\\u003e\\nline",
+		);
+		expect(sections(resumed.requests[0])?.project_extra_folders).not.toContain("/fixture/replacement");
+		folders = [];
+		await resumed.session.prompt("four");
+		expect(sections(resumed.requests[1])?.project_extra_folders).toBeUndefined();
+		expect(sections(resumed.requests[1])?.project_context).toContain("Primary project instructions");
+	});
+
+	it("omits project folders for a failed read and retries when the next run starts", async () => {
+		const read = vi.fn().mockRejectedValueOnce(new Error("Folder config is unavailable"));
+		read.mockResolvedValue(["/fixture/recovered"]);
+		const f = await fixture(projectFoldersContext(read));
+		const section = (request: unknown) =>
+			getCurrentSystemMessage(request as Parameters<typeof getCurrentSystemMessage>[0])?.sections
+				?.project_extra_folders;
+		await f.session.prompt("one");
+		expect(section(f.requests[0])).toBeUndefined();
+		await f.session.prompt("two");
+		expect(section(f.requests[1])).toContain("/fixture/recovered");
+	});
+
 	it("真实权限门控默认放行图表，显式 deny 阻止实际执行", async () => {
 		let confirmations = 0;
 		const f = await fixture(
@@ -376,96 +499,69 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 		expect(enabled.starts).toBe(1);
 		expect(enabled.requests).toHaveLength(1);
 	});
-	it("原字节show_image新写入只持久化私有asset引用；真实provider编码仍只发送轻量文本", async () => {
-		let media!: SessionMediaStore, backend!: PiBackend;
-		const modeRef = { current: "default" as const };
-		const bytes = Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
-			"base64",
-		);
-		const f = await fixture(({ agentDir }) => {
-			media = new SessionMediaStore(join(agentDir, "session-media"));
-			backend = new PiBackend({
-				projectTrust: false,
-				permissionGates: false,
-				webFetch: false,
-				sessionMediaStore: media,
-			});
-			backends.push(backend);
-			const tools = (
-				backend as unknown as {
-					buildCustomTools(
-						gate: unknown,
-						builtin: boolean,
-						getMode: () => string,
-						mode: typeof modeRef,
-					): ToolDefinition[];
-				}
-			).buildCustomTools({}, false, () => "default", modeRef);
-			const tool = tools.find((tool) => tool.name === "show_image");
-			if (!tool) throw new Error("Missing production show_image");
-			return [{ name: "show-assets", factory: (pi) => pi.registerTool(tool) }];
-		}, "builtin");
-		(backend as unknown as { registry: SessionRegistry }).registry.add({
-			session: f.session,
-			cwd: f.cwd,
-			unsubscribe: () => {},
-			gate: { dispose: () => {} } as never,
-			dialogs: { dispose: () => {} } as never,
-			modeRef,
-		});
-		writeFileSync(join(f.cwd, "actual.png"), bytes);
-		const originalStream = f.session.agent.streamFunction,
-			bodies: unknown[] = [];
-		const forbiddenNetwork = vi.fn(async () => {
-			throw new Error("Network is forbidden in this offline test");
-		});
-		f.session.agent.streamFunction = async (requested, context, options) => {
-			if (
-				!context.messages.some(
-					(message) => message.role === "toolResult" && message.toolName === "show_image",
-				)
-			)
-				return originalStream(requested, context, options);
-			return streamSimple(requested, context, {
-				...options,
-				apiKey: "synthetic-test-only",
-				transport: "sse",
-				fetch: forbiddenNetwork,
-				onPayload: (payload) => {
-					bodies.push(structuredClone(payload));
-					throw new Error("CAPTURE_ONLY");
+	it.each(["![Example](./actual.png)", "[Example](./actual.png)"])(
+		"Markdown 图片按会话留存，provider 编码只包含原始 Markdown %s",
+		async (answer) => {
+			let media!: SessionMediaStore;
+			const bytes = Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWP4z8DwHwAFAAH/e+m+7wAAAABJRU5ErkJggg==",
+				"base64",
+			);
+			const f = await fixture(
+				({ agentDir, cwd }) => {
+					media = new SessionMediaStore(join(agentDir, "session-media"));
+					return [
+						markdownImages(
+							media,
+							() => cwd,
+							() => true,
+						),
+					];
 				},
+				"builtin",
+				undefined,
+				answer,
+			);
+			writeFileSync(join(f.cwd, "actual.png"), bytes);
+			await f.session.prompt("Show image");
+			const entry = f.session.sessionManager
+				.getBranch()
+				.find((e) => e.type === "custom" && e.customType === "percho-markdown-images");
+			if (entry?.type !== "custom") throw Error("Missing snapshot");
+			const reference = (
+				entry.data as { payload: { images: { id: string; revision: string; ownerSessionId: string }[] } }
+			).payload.images[0];
+			if (!reference) throw Error("Missing asset");
+			const bodies: unknown[] = [];
+			const forbiddenNetwork = vi.fn(async () => {
+				throw new Error("Network is forbidden in this offline test");
 			});
-		};
-		const result = await f.callTool("show_image", { paths: ["actual.png"] });
-		expect(result?.isError).toBe(false);
-		if (!result) throw new Error("Missing tool result");
-		const reference = (
-			result.details as { images: { id: string; revision: string; ownerSessionId: string }[] }
-		).images[0];
-		if (!reference) throw new Error("Missing asset reference");
-		expect(reference.id).toMatch(/^asset:[a-f0-9]{64}$/);
-		expect(reference.ownerSessionId).toBe(f.session.sessionId);
-		expect((await media.read(f.session.sessionId, reference.id, reference.revision)).data).toBe(
-			bytes.toString("base64"),
-		);
-		expect(readFileSync(f.session.sessionFile as string, "utf8")).not.toContain(bytes.toString("base64"));
-		expect(bodies, JSON.stringify(f.session.messages.at(-1))).toHaveLength(1);
-		expect(JSON.stringify(bodies)).not.toContain("asset:");
-		expect(JSON.stringify(bodies)).not.toContain(bytes.toString("base64"));
-		expect(forbiddenNetwork).not.toHaveBeenCalled();
-		expect(result?.content.every((block) => block.type === "text")).toBe(true);
-		const registeredOwner = (backend as unknown as { registry: SessionRegistry }).registry.get(
-			f.session.sessionId,
-		);
-		if (!registeredOwner) throw new Error("Missing production owner");
-		registeredOwner.modeRef = { current: "default" };
-		f.session.agent.streamFunction = originalStream;
-		const denied = await f.callTool("show_image", { paths: ["actual.png"] });
-		expect(denied?.isError).toBe(true);
-		expect(JSON.stringify(denied?.content)).toContain("current writable SDK session");
-	});
+			f.session.agent.streamFunction = async (requested, context, options) => {
+				return streamSimple(requested, context, {
+					...options,
+					apiKey: "synthetic-test-only",
+					transport: "sse",
+					fetch: forbiddenNetwork,
+					onPayload: (payload) => {
+						bodies.push(structuredClone(payload));
+						throw new Error("CAPTURE_ONLY");
+					},
+				});
+			};
+			await f.session.prompt("Continue");
+			expect(JSON.stringify(bodies)).toContain(answer);
+			expect(reference.id).toMatch(/^asset:[a-f0-9]{64}$/);
+			expect(reference.ownerSessionId).toBe(f.session.sessionId);
+			expect((await media.read(f.session.sessionId, reference.id, reference.revision)).data).toBe(
+				bytes.toString("base64"),
+			);
+			expect(readFileSync(f.session.sessionFile as string, "utf8")).not.toContain(bytes.toString("base64"));
+			expect(bodies, JSON.stringify(f.session.messages.at(-1))).toHaveLength(1);
+			expect(JSON.stringify(bodies)).not.toContain("asset:");
+			expect(JSON.stringify(bodies)).not.toContain(bytes.toString("base64"));
+			expect(forbiddenNetwork).not.toHaveBeenCalled();
+		},
+	);
 	it("媒体分叉不改变源manager；删源后以分叉owner导出自包含JSONL/HTML，超过4MiB的只读传输可往返", async () => {
 		let media!: SessionMediaStore;
 		const original = Buffer.alloc(4 * 1024 * 1024, 17);
@@ -546,7 +642,11 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 			expect(Buffer.byteLength(jsonl)).toBeGreaterThan(4 * 1024 * 1024);
 			expect(jsonl).not.toContain("asset:");
 			expect(jsonl).toContain(original.toString("base64"));
+			// A reopened fork can live outside the SDK's inferred project directory.
+			const missing = join(f.agentDir, "sessions", "missing-project-directory");
+			vi.spyOn(fork, "getSessionDir").mockReturnValue(missing);
 			const html = await backend.exportSession(fork.getSessionId(), "html");
+			expect(existsSync(missing)).toBe(false);
 			const payload = html.match(/<script id="session-data" type="application\/json">([^<]+)<\/script>/)?.[1];
 			if (!payload) throw new Error("Missing HTML data");
 			const decoded = Buffer.from(payload, "base64").toString("utf8");
@@ -1309,6 +1409,142 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 		expect(f.session.isIdle).toBe(true);
 	});
 
+	it.each([false, true])(
+		"rechecks a concurrent auth preflight before starting a second run (host policy: %s)",
+		async (host) => {
+			const bothChecking = Promise.withResolvers<void>();
+			const allowAuth = Promise.withResolvers<void>();
+			const allowStartup = Promise.withResolvers<void>();
+			const starts: string[] = [];
+			const f = await fixture({
+				name: "hold-startup",
+				factory: (pi) => {
+					pi.on("before_agent_start", async (event) => {
+						if (event.messageType !== "user") return;
+						starts.push(event.prompt);
+						if (event.prompt === "first message") await allowStartup.promise;
+					});
+				},
+			});
+			if (host) f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+			let checks = 0;
+			f.session.modelRuntime.hasConfiguredAuth = () => false;
+			f.session.modelRuntime.checkAuth = async () => {
+				if (++checks === 2) bothChecking.resolve();
+				await allowAuth.promise;
+				return { type: "api_key", key: "test-key" };
+			};
+			const first = f.session.prompt("first message");
+			const second = f.session.prompt("second message", { streamingBehavior: "followUp" });
+			const drained = Promise.allSettled([first, second]);
+			try {
+				await vi.waitFor(() => bothChecking.promise);
+				allowAuth.resolve();
+				await vi.waitFor(() => second);
+				expect(starts).toEqual(["first message"]);
+				expect(f.requests).toHaveLength(0);
+			} finally {
+				allowAuth.resolve();
+				allowStartup.resolve();
+				await vi.waitFor(() => drained);
+			}
+			await first;
+			const sessionFile = f.session.sessionManager.getSessionFile();
+			if (!sessionFile) throw new Error("Expected a persisted session");
+			const users = SessionManager.open(sessionFile)
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : [],
+				);
+			expect(users).toEqual([
+				[{ type: "text", text: "first message" }],
+				[{ type: "text", text: "second message" }],
+			]);
+			expect(f.requests).toHaveLength(2);
+		},
+	);
+
+	it("rejects a stopped preflight and holds background reports even with automatic compaction disabled", async () => {
+		const inputEntered = Promise.withResolvers<void>();
+		const releaseInput = Promise.withResolvers<void>();
+		const f = await fixture({
+			name: "hold-input",
+			factory: (pi) => {
+				pi.on("input", async (event) => {
+					if (event.text !== "cancel this input") return { action: "continue" };
+					inputEntered.resolve();
+					await releaseInput.promise;
+					return { action: "continue" };
+				});
+			},
+		});
+		f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+		await f.session.prompt("completed task");
+		const pending = f.session.prompt("cancel this input");
+		await inputEntered.promise;
+		try {
+			await f.session.abort();
+			await f.session.sendCustomMessage(
+				{ customType: "background", content: "late report", display: false },
+				{ triggerTurn: true },
+			);
+			const rejected = expect(pending).rejects.toThrow(/cancelled while preparing/i);
+			releaseInput.resolve();
+			await rejected;
+			expect(f.requests).toHaveLength(1);
+		} finally {
+			releaseInput.resolve();
+			await Promise.allSettled([pending]);
+		}
+		await f.session.prompt("explicit restart");
+		expect(f.requests).toHaveLength(2);
+		const context = JSON.stringify(f.requests[1]);
+		expect(context.match(/completed task/g)).toHaveLength(1);
+		expect(context.match(/late report/g)).toHaveLength(1);
+		expect(context).not.toContain("cancel this input");
+	});
+
+	it("counts newly accepted input and starts only one compaction before dispatch", async () => {
+		const f = await fixture({ name: "request-budget", factory: () => {} });
+		f.session.setCompactionPolicy(createCompactionRequestPolicy(f.agentDir));
+		f.session.settingsManager.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 50 } });
+		await f.session.prompt("history ".repeat(100));
+		await f.session.prompt("another topic ".repeat(100));
+		const order: string[] = [];
+		f.session.subscribe((event) => {
+			if (event.type === "compaction_start" || event.type === "compaction_end") order.push(event.type);
+		});
+		const stream = f.session.agent.streamFunction;
+		f.session.agent.streamFunction = (selected, context, options) => {
+			const summary = JSON.stringify(context.messages[0]).includes("context summarization assistant");
+			if (!summary) order.push("request");
+			return stream(selected, context, options);
+		};
+		const input = `accepted input ${"x".repeat(420_000)}`;
+		await f.session.prompt(input);
+		expect(order).toEqual(["compaction_start", "compaction_end", "request"]);
+		expect(JSON.stringify(f.requests.at(-1)).split(input)).toHaveLength(2);
+	});
+
+	it("exposes the selected model to manual compaction extensions with auto compaction off", async () => {
+		const models: Array<Model<string> | undefined> = [];
+		const f = await fixture({
+			name: "observe-compaction-model",
+			factory: (pi) => {
+				pi.on("session_before_compact", (event) => {
+					models.push(event.model);
+				});
+			},
+		});
+		f.session.settingsManager.applyOverrides({ compaction: { enabled: false, keepRecentTokens: 50 } });
+		await f.session.prompt("first topic ".repeat(100));
+		await f.session.prompt("second topic ".repeat(100));
+		expect(models).toEqual([]);
+		await f.session.compact();
+		expect(models).toEqual([expect.objectContaining({ provider: model.provider, id: model.id })]);
+		expect(f.session.sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
+	});
+
 	it("delivers shutdown while the extension context is still valid", async () => {
 		const shutdown: boolean[] = [];
 		const f = await fixture({
@@ -1325,7 +1561,7 @@ describe("SDK 1.7.0 real offline run lifecycle", () => {
 	});
 });
 
-describe("SDK 1.7.0 real offline tools", () => {
+describe("SDK real offline tools", () => {
 	it.each([false, true])(
 		"MCP read-only calls bypass confirmation; unannotated calls require it: allow=%s",
 		async (allow) => {

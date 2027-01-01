@@ -24,7 +24,7 @@ export function SettingsSwitchRow({
 				<h3 className="truncate text-ui-13 font-medium text-ink">{title}</h3>
 				{hint && <HintIcon label={hint} />}
 			</div>
-			<Switch checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
+			<Switch aria-label={title} checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
 		</div>
 	);
 }

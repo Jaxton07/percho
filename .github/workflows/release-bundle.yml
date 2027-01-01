@@ -1,0 +1,50 @@
+name: Complete release bundle
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+      source_commit:
+        required: true
+        type: string
+      publish:
+        type: boolean
+        default: false
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    env:
+      PERCHO_BUILD_RELEASE_TAG: ${{ inputs.release_tag }}
+      PERCHO_BUILD_SOURCE_COMMIT: ${{ inputs.source_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: remote-runtime-*
+          path: .local/release-bundle
+          merge-multiple: true
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          path: .local/release-bundle
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify complete release bundle without publishing
+        if: ${{ !inputs.publish }}
+        run: node scripts/publish-release.mjs .local/release-bundle
+      - name: Verify, upload draft and publish complete release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/publish-release.mjs .local/release-bundle --publish

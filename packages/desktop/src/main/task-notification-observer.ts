@@ -12,10 +12,12 @@ interface Ports {
 	enabled(): boolean;
 	background(): boolean;
 	ready(): Promise<void>;
+	outcome(kind: "completed" | "failed", environment: EnvironmentRef, sessionId: string): void;
 	send(kind: "completed" | "failed", target: TaskNotificationTarget, valid: () => boolean): Promise<unknown>;
 }
 interface Run {
 	state: TaskRunState;
+	scheduled: boolean;
 	target: Promise<TaskNotificationTarget | undefined>;
 	valid: () => boolean;
 }
@@ -31,6 +33,7 @@ export class TaskNotificationObserver {
 		environment: EnvironmentRef,
 		payload: SessionEventEnvelope,
 		getMeta: () => SessionMeta | undefined | Promise<SessionMeta | undefined>,
+		scheduled = false,
 	) {
 		if (this.stopped) return;
 		const key = JSON.stringify([environmentKey(environment), payload.sessionId]);
@@ -55,18 +58,24 @@ export class TaskNotificationObserver {
 						: undefined,
 				)
 				.catch(() => undefined);
-			run = { state: next.state, target, valid };
+			run = { state: next.state, scheduled, target, valid };
 			this.runs.set(key, run);
 			return;
 		}
 		if (!run) return;
+		// A later, independent manual follow-up can still share this busy interval.
+		// Use the last answer's ownership, not a sticky flag for the entire session.
+		if (payload.event.type === "turn_end") run.scheduled = scheduled;
+		else run.scheduled ||= scheduled;
 		if (next.state) {
 			run.state = next.state;
 			return;
 		}
 		this.runs.delete(key);
-		if (!next.outcome || !this.ports.enabled() || !this.ports.background()) return;
+		if (run.scheduled || !next.outcome) return;
 		const outcome = next.outcome;
+		this.ports.outcome(outcome, environment, payload.sessionId);
+		if (!this.ports.enabled() || !this.ports.background()) return;
 		const finished = run;
 		void Promise.all([finished.target, this.ports.ready()])
 			.then(([target]) => {

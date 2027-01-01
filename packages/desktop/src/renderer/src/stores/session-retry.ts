@@ -19,16 +19,12 @@ export async function retryFailedTurn(sessionId: string, cardId: string): Promis
 		pushToast("warning", "toast.retryFailed", REMOTE_DAILY_UNAVAILABLE);
 		return;
 	}
-	store.markAgentActive(sessionId, true);
+	store.beginErrorRetry(sessionId, card);
 	try {
 		await getExecutionApi(sessionId).retryLastFailedTurn({ sessionId, ref: card.error.retryTarget });
 	} catch (error) {
-		// agent_start 会消费旧卡 target；历史重载/关闭重开会换卡片对象。
-		// 用原卡身份判断，既不覆盖新 run，也不会因无关 queue/通知事件换了 entry 对象而卡住乐观 active。
-		const current = useTranscriptStore.getState().bySession[sessionId];
-		if (current?.messages.includes(card) && current.phase !== "streaming") {
-			useTranscriptStore.getState().markAgentActive(sessionId, false);
-		}
+		// 只有仍属于本次预留且未开始新 run 的失败才可回滚。
+		useTranscriptStore.getState().rollbackErrorRetry(sessionId, card);
 		pushToast("warning", "toast.retryFailed", errText(error));
 	}
 }

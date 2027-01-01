@@ -18,6 +18,9 @@ import { useTranscriptStore } from "../stores/transcript";
 import { useUiStore } from "../stores/ui";
 import { useUiPreferencesStore } from "../stores/ui-preferences";
 import type { PerchoUiApi } from "./env";
+import { subscribeTaskOutcome, useHostData } from "./host-data";
+import { usePluginFeed } from "./plugin-feed";
+import { usePluginState } from "./plugin-state";
 
 /**
  * 宿主 API：把宿主能力挂到 window.PerchoUI（插件运行时的唯一入口，与宿主共享同一 React 实例）。
@@ -41,12 +44,16 @@ window.PerchoUI = {
 	helpers: {
 		summarizeArgs,
 		displayToolName: displayName,
+		subscribeTaskOutcome,
 	},
 	hooks: {
 		useT,
 		useContextUsage,
 		useQuota,
 		useLanguage,
+		usePluginState,
+		usePluginFeed,
+		useHostData,
 	},
 	stores: {
 		useTranscriptStore,

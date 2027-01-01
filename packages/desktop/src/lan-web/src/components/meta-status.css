@@ -1,0 +1,22 @@
+.lan-meta-activity .lan-meta-label {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.lan-meta-activity {
+	min-width: 0;
+}
+
+.lan-meta-activity-words {
+	display: block;
+}
+
+.lan-meta-activity .activity-status-sweep {
+	/* Keep the highlight visible against the working label in both themes. */
+	--activity-status-shine: var(--accent);
+	background-clip: text;
+	-webkit-background-clip: text;
+	-webkit-text-fill-color: transparent;
+}

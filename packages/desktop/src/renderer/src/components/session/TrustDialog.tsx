@@ -1,5 +1,6 @@
 import { environmentEntityRef, type TrustOption, type TrustRequest } from "@percho/shared";
-import { useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { selectActiveCwd } from "../../lib/active-cwd";
@@ -54,7 +55,7 @@ async function respondToVisibleTrustRequest(
 }
 
 /** 项目信任对话框：只展示仍在前台处理的请求，提交时再核对一次。 */
-export function TrustDialog() {
+export function TrustDialog({ aboveModal = false }: { aboveModal?: boolean } = {}) {
 	const trustRequests = useInteractionStore((state) => state.trustRequests);
 	const selectedTrustId = useInteractionStore((state) => state.selectedTrustId);
 	const foregroundTrustTarget = useInteractionStore((state) => state.foregroundTrustTarget);
@@ -85,43 +86,66 @@ export function TrustDialog() {
 		}
 	};
 
+	const panel = (
+		<div className="w-[min(440px,calc(100vw-32px))] rounded-xl bg-surface p-4 shadow-dialog">
+			<h3 className="text-ui-14 leading-[calc(1.25_/_0.875)] font-semibold text-ink">{t("trust.title")}</h3>
+			<p className="mt-1.5 rounded-lg bg-hover px-2.5 py-1.5 font-mono text-ui-12 break-all text-ink-2 select-text">
+				{displayPath(request.cwd)}
+			</p>
+			<p className="mt-2 text-ui-12 leading-relaxed text-ink-2">{t("trust.message")}</p>
+			{!canAnswer && <p className="mt-2 text-ui-12 text-ink-faint">{t("remote.waitingForConnection")}</p>}
+			{error && <p className="mt-2 text-ui-12 text-err">{error}</p>}
+			<div className="mt-4 flex flex-col items-stretch gap-1.5">
+				{request.options.map((option, index) => (
+					<Button
+						key={option.key}
+						variant={option.key === "trust" ? "primary" : "ghost"}
+						tone={option.key.startsWith("deny") ? "danger" : "default"}
+						className="justify-start text-left"
+						disabled={!canAnswer || sending}
+						onClick={() => {
+							setSending(true);
+							setError("");
+							Promise.resolve()
+								.then(() => respondToVisibleTrustRequest(request.id, index, presentation))
+								.catch((error) => setError(error instanceof Error ? error.message : String(error)))
+								.finally(() => setSending(false));
+						}}
+					>
+						{label(option)}
+					</Button>
+				))}
+			</div>
+			{requests.length > 1 && (
+				<p className="mt-2 text-ui-11 text-ink-faint">{t("trust.queued", { count: requests.length - 1 })}</p>
+			)}
+		</div>
+	);
+	if (aboveModal) return <TopLayerTrustDialog>{panel}</TopLayerTrustDialog>;
 	return (
 		<div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/20" role="dialog" aria-modal>
-			<div className="w-[440px] rounded-xl bg-surface p-4 shadow-dialog">
-				<h3 className="text-ui-14 leading-[calc(1.25_/_0.875)] font-semibold text-ink">{t("trust.title")}</h3>
-				<p className="mt-1.5 rounded-lg bg-hover px-2.5 py-1.5 font-mono text-ui-12 break-all text-ink-2 select-text">
-					{displayPath(request.cwd)}
-				</p>
-				<p className="mt-2 text-ui-12 leading-relaxed text-ink-2">{t("trust.message")}</p>
-				{!canAnswer && <p className="mt-2 text-ui-12 text-ink-faint">{t("remote.waitingForConnection")}</p>}
-				{error && <p className="mt-2 text-ui-12 text-err">{error}</p>}
-				<div className="mt-4 flex flex-col items-stretch gap-1.5">
-					{request.options.map((option, index) => (
-						<Button
-							key={option.key}
-							variant={option.key === "trust" ? "primary" : "ghost"}
-							tone={option.key.startsWith("deny") ? "danger" : "default"}
-							className="justify-start text-left"
-							disabled={!canAnswer || sending}
-							onClick={() => {
-								setSending(true);
-								setError("");
-								Promise.resolve()
-									.then(() => respondToVisibleTrustRequest(request.id, index, presentation))
-									.catch((error) => setError(error instanceof Error ? error.message : String(error)))
-									.finally(() => setSending(false));
-							}}
-						>
-							{label(option)}
-						</Button>
-					))}
-				</div>
-				{requests.length > 1 && (
-					<p className="mt-2 text-ui-11 text-ink-faint">
-						{t("trust.queued", { count: requests.length - 1 })}
-					</p>
-				)}
-			</div>
+			{panel}
 		</div>
+	);
+}
+
+/** A scheduled-task editor is a native modal; trust must sit on the same top layer to be interactive. */
+function TopLayerTrustDialog({ children }: { children: ReactNode }) {
+	const ref = useRef<HTMLDialogElement>(null);
+	useLayoutEffect(() => {
+		const dialog = ref.current;
+		dialog?.showModal();
+		return () => dialog?.close();
+	}, []);
+	return createPortal(
+		<dialog
+			ref={ref}
+			aria-modal
+			className="fixed inset-0 m-auto overflow-visible bg-transparent backdrop:bg-ink/20"
+			onCancel={(event) => event.preventDefault()}
+		>
+			{children}
+		</dialog>,
+		document.body,
 	);
 }

@@ -1,12 +1,15 @@
 import { environmentEntityKey, sameEnvironment, type TaskNotificationClick } from "@percho/shared";
 import { getPi } from "../api";
+import { openPendingSession } from "../components/pending-actions/usePendingActions";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "./remote-connection";
+import { refreshScheduledTasks } from "./scheduled-tasks";
 import { currentUserIntentToken } from "./session-navigation";
 import { useSessionsStore } from "./sessions";
 import { pushToast } from "./toasts";
 
 /** Installed after workbench bootstrap, never gated by a particular session's history ACK. */
-export function initTaskNotificationNavigation() {
+export function initTaskNotificationNavigation(openScheduledRun: (planId: string, runId: string) => unknown) {
 	const intentAtReady = currentUserIntentToken();
 	let disposed = false;
 	let attempt = 0;
@@ -18,11 +21,16 @@ export function initTaskNotificationNavigation() {
 			pushToast("warning", "notifications.targetUnavailable");
 			return;
 		}
+		if ("planId" in target) {
+			await openScheduledRun(target.planId, target.runId);
+			return;
+		}
 		const id = environmentEntityKey(target.environment, target.sessionId);
 		let remoteBoundary: { epoch: string; generation: number } | undefined;
 		if (target.environment.kind === "ssh") {
-			const status = await getPi().remoteGetStatus();
+			const snapshot = await getPi().remoteGetStatus();
 			if (disposed || attempt !== ownAttempt) return;
+			const status = statusForEnvironment(snapshot, target.environment);
 			if (
 				status.state !== "connected" ||
 				!status.environment ||
@@ -33,7 +41,7 @@ export function initTaskNotificationNavigation() {
 				pushToast("warning", "notifications.targetUnavailable");
 				return;
 			}
-			useRemoteConnectionStore.getState().accept(status);
+			useRemoteConnectionStore.getState().accept(snapshot);
 			remoteBoundary = { epoch: status.epoch, generation: status.generation };
 		}
 		let started = false;
@@ -43,7 +51,7 @@ export function initTaskNotificationNavigation() {
 			(started || intent === currentUserIntentToken()) &&
 			(!remoteBoundary ||
 				(() => {
-					const status = useRemoteConnectionStore.getState().status;
+					const status = statusForEnvironment(useRemoteConnectionStore.getState().status, target.environment);
 					return (
 						status.state === "connected" &&
 						status.epoch === remoteBoundary.epoch &&
@@ -53,6 +61,12 @@ export function initTaskNotificationNavigation() {
 					);
 				})());
 		if (!current()) return;
+		if ("interaction" in target) {
+			// Preparing scheduled sessions can ask before they are openable as ordinary chats.
+			if (target.environment.kind === "local") await refreshScheduledTasks();
+			if (current()) await openPendingSession(id);
+			return;
+		}
 		if (useSessionsStore.getState().sessions.some((meta) => meta.sessionId === id)) {
 			useSessionsStore.getState().switchSession(id);
 			return;

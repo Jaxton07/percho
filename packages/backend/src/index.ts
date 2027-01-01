@@ -8,6 +8,11 @@ export {
 } from "./json-store";
 export { LanConfigService } from "./lan/config";
 export {
+	isLocalNavigationSession,
+	type LocalLanNavigationSource,
+	type LocalLanNavigationTarget,
+} from "./lan/navigation";
+export {
 	applyEvent as applyLanEvent,
 	applyPermissionRequest as applyLanPermissionRequest,
 	applyPermissionResolved as applyLanPermissionResolved,
@@ -18,6 +23,7 @@ export {
 export { type LanObserverBackend, LanObserverServer, type LanObserverServerOptions } from "./lan/server";
 export { createLogger, initLogging, type Logger } from "./log";
 export { fetchPackageCatalog, parseCatalogHtml } from "./packages/catalog";
+export { PackageCatalog } from "./packages/catalog-snapshot";
 export { cleanPathText, resolveExistingPath, resolvePathTarget } from "./path-target";
 export {
 	createPermissionConfigLoader,
@@ -53,7 +59,7 @@ export {
 } from "./permissions/extension";
 export { PermissionGate, type PermissionRequestMeta, type PermissionResponder } from "./permissions/gate";
 export { PiBackend, type PiBackendOptions } from "./pi-backend";
-export { validateProjectDirectory } from "./project/directory";
+export { listProjectDirectories, validateProjectDirectory } from "./project/directory";
 export {
 	buildTrustOptions,
 	type ResolveTrustOptions,
@@ -88,12 +94,23 @@ export {
 	stopSshRuntime,
 	validateSshAlias,
 } from "./runtime/ssh";
+export { stageSshManagedNode } from "./runtime/ssh-managed-node";
+export {
+	assertSshBootstrapTarget,
+	type ManagedNodeArtifact,
+	probeSshBootstrapHost,
+	resolveSshNode,
+	type SshBootstrapHost,
+	sshBootstrapIdentityGuard,
+	sshManagedNodeVerification,
+} from "./runtime/ssh-node-host";
 export {
 	checkSshRequirements,
 	preflightSsh,
 	resolveSshTarget,
 	sshFailureKind,
 } from "./runtime/ssh-preflight";
+export { mediaBytes } from "./session/media-file";
 export {
 	assignEntryIds,
 	blockImages,
@@ -122,7 +139,6 @@ export {
 } from "./storage/local-storage";
 export { migrateNavigation } from "./storage/preferences";
 export { type LocalSessionPaths, localSessionPaths } from "./storage/session-paths";
-export { makeShowImageTool, resolveShowImagePath, type ShowImageDetails } from "./tools/show-image";
 export { formatTodoList, makeTodoTool, normalizeTodos } from "./tools/todo";
 export { makeTodoReminderExtension } from "./tools/todo-reminder";
 export {

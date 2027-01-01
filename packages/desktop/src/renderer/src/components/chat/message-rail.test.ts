@@ -1,12 +1,19 @@
-import { type ChatRow, previewExcerpt, type SessionNavigationEntry } from "@percho/shared";
+import {
+	type ChatRow,
+	createChatRowsProjector,
+	previewExcerpt,
+	type SessionNavigationEntry,
+} from "@percho/shared";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+	buildRailLayout,
 	NEAR_RANGE,
 	nearDistance,
 	RAIL_EXCERPT_CHARS,
 	type RailNode,
 	railNodes,
+	railWithLiveReply,
 	sameMarkers,
 	turnsInView,
 } from "./message-rail";
@@ -123,20 +130,46 @@ describe("railNodes", () => {
 			assistant(`a${i}`),
 		]).flat();
 		const active = user("active", "latest question");
+		const messages = [...rows, active].flatMap((row) => (row.kind === "message" ? [row.message] : []));
+		const streaming = {
+			id: "stream",
+			text: "first",
+			thinking: "",
+			textBlockIndex: 0,
+			tools: [],
+			pendingImages: [],
+			subagentRuns: [],
+			subagentByToolCallId: {},
+			activeToolIndex: -1,
+			toolByContentIndex: {},
+			activity: [],
+		};
+		const input = { messages, agentActive: true, compacting: false, streaming };
+		const project = createChatRowsProjector("s");
+		const first = project(input, 0);
 		vi.mocked(previewExcerpt).mockClear();
-		railNodes([...rows, active], null);
-		expect(previewExcerpt).toHaveBeenCalledTimes(2001);
+		const rail = buildRailLayout(first.layout, null);
+		expect(previewExcerpt).toHaveBeenCalledTimes(2002);
 		vi.mocked(previewExcerpt).mockClear();
+		let previous = rail.nodes as readonly RailNode[];
 		for (let i = 0; i < 150; i++) {
-			const nodes = railNodes([...rows, active, assistant("stream", `**reply ${i}**`)], null);
+			const delta = project({ ...input, streaming: { ...streaming, text: `**reply ${i}**` } }, i);
+			const nodes = railWithLiveReply(rail, delta.body);
 			expect(nodes.at(-1)?.reply).toBe(`reply ${i}`);
+			expect(nodes[0]).toBe(rail.nodes[0]);
+			expect(sameMarkers(previous, nodes)).toBe(true);
+			previous = nodes;
 		}
 		expect(previewExcerpt).toHaveBeenCalledTimes(150);
-		const withFirstReply = railNodes(
-			[...rows, active, assistant("done", "first"), assistant("stream", "later")],
-			null,
+		const firstReply = first.body?.row.message;
+		if (!firstReply) throw new Error("Expected a streaming body");
+		const furtherReply = project(
+			{ ...input, messages: [...messages, { ...firstReply, id: "committed" }] },
+			151,
 		);
-		expect(withFirstReply.at(-1)?.reply).toBe("first");
+		const withFirstReply = buildRailLayout(furtherReply.layout, null);
+		expect(railWithLiveReply(withFirstReply, furtherReply.body)).toBe(withFirstReply.nodes);
+		expect(withFirstReply.nodes.at(-1)?.reply).toBe("first");
 	});
 
 	it("索引里找不到已加载首条（过期/错位）时不补未加载节点", () => {
@@ -177,6 +210,23 @@ describe("turnsInView", () => {
 		expect(turnsInView(nodes, 1, 4)).toEqual({ from: 1, to: 2 });
 		expect(turnsInView(nodes, 2, 7)).toEqual({ from: 1, to: 3 });
 		expect(turnsInView(nodes, 6, 7)).toEqual({ from: 3, to: 3 });
+	});
+	it("does not linearly scan unloaded nodes while locating viewport turns", () => {
+		let accessed = 0;
+		const combined = new Proxy(
+			[
+				...Array.from({ length: 5000 }, (_, index) => ({ key: `old-${index}`, index: -1, excerpt: "old" })),
+				{ key: "first", index: 5, excerpt: "present" },
+			],
+			{
+				get(target, key, receiver) {
+					if (typeof key === "string" && /^\d+$/.test(key)) accessed++;
+					return Reflect.get(target, key, receiver);
+				},
+			},
+		);
+		expect(turnsInView(combined, 0, 20)).toEqual({ from: 5000, to: 5000 });
+		expect(accessed).toBeLessThan(50);
 	});
 	it("视口在首条已加载用户消息之前时归到第一个已加载节点；没有已加载节点时为 null", () => {
 		expect(turnsInView(nodes, -1, -1)).toEqual({ from: 1, to: 1 });

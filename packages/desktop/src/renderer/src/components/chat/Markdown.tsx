@@ -1,19 +1,33 @@
 import { environmentEntityRef } from "@percho/shared";
 import MarkdownRender, { type SmoothMarkdownStreamOptions } from "markstream-react";
+import { MediaMessage } from "./media/MediaMessage";
+import { mediaParseOptions, mediaParseOptionsWithWindowsDrive } from "./media/media-lines";
 import "markstream-react/index.css";
 // KaTeX 只在公式出现时才会被 markstream 动态 import（mermaid 的依赖里也有 katex）；
 // 它的 CSS 必须显式引入：缺了它 katex-mathml 层不会被隐藏，公式会重影地多一份 MathML 文本。
 import "katex/dist/katex.min.css";
-import { type ComponentProps, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type ComponentProps,
+	type KeyboardEvent,
+	type MouseEvent,
+	type SyntheticEvent,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { getPi } from "../../api";
+import { useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
 import { monacoFontSizeFor, monacoLineHeightFor } from "../../lib/typography";
 import { useThemeStore } from "../../stores/theme";
 import { pushToast } from "../../stores/toasts";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
-import { classifyMarkdownLink } from "./markdown-link";
+import { classifyMarkdownLink, hasNetworkPathPrefix, type MarkdownLink } from "./markdown-link";
+import { preserveMarkdownNetworkShares } from "./markdown-network-share";
 import { markdownParseOptions } from "./markdown-parse-options";
 import { plainParagraphNodes } from "./plain-paragraph";
 // 副作用 import：MermaidBlock 在模块加载时向 markstream 注册 mermaid 节点的自定义组件（见该文件末尾）
@@ -115,31 +129,98 @@ export function Markdown({
 	text,
 	streaming,
 	cwd = null,
+	sessionId = null,
 	isolated = false,
 }: {
 	text: string;
 	streaming?: boolean;
 	cwd?: string | null;
+	sessionId?: string | null;
 	isolated?: boolean;
 }) {
+	const t = useT();
 	const isDark = useThemeStore((s) => s.resolved === "dark");
-	const [menu, setMenu] = useState<{ target: string; cwd: string; anchor: MenuAnchor } | null>(null);
-	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
+	const [menu, setMenu] = useState<{
+		target: string;
+		cwd: string;
+		sessionId: string | null;
+		anchor: MenuAnchor;
+	} | null>(null);
+	if (menu && (isolated || menu.cwd !== cwd || menu.sessionId !== sessionId)) setMenu(null);
+	const [networkShare, setNetworkShare] = useState<
+		(Extract<MarkdownLink, { kind: "network-share" }> & { cwd: string; sessionId: string | null }) | null
+	>(null);
+	const platform = getPi().platform;
+	const remote = cwd !== null && environmentEntityRef(cwd).environment.kind === "ssh";
+	const allowWindowsDrive = Boolean(cwd) && !remote && platform === "win32";
+	const shareToConfirm =
+		!isolated && allowWindowsDrive && networkShare?.cwd === cwd && networkShare.sessionId === sessionId
+			? networkShare
+			: null;
+	const linkAt = (event: SyntheticEvent<HTMLDivElement>) => {
 		const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
 		if (!anchor || !event.currentTarget.contains(anchor)) return;
 		const href = anchor.getAttribute("href");
 		if (!href) return;
+		return { anchor, link: classifyMarkdownLink(href, { allowWindowsDrive }) };
+	};
+	const openLocalFileMenu = (event: SyntheticEvent<HTMLDivElement>, pointerAnchor?: MenuAnchor) => {
+		if (isolated || remote || !cwd || event.defaultPrevented) return;
+		const hit = linkAt(event);
+		if (hit?.link.kind !== "file") return;
+		const { target } = hit.link;
+		if (/^file:/i.test(target)) {
+			const url = URL.parse(target);
+			if (!url || url.hostname || hasNetworkPathPrefix(url.pathname)) return;
+		}
+		event.preventDefault();
+		setMenu({
+			target,
+			cwd,
+			sessionId,
+			anchor: pointerAnchor ?? anchorOfElement(hit.anchor),
+		});
+	};
+	const onLinkContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+		const pointerAnchor =
+			event.button === 2 ? { left: event.clientX, top: event.clientY, width: 0, height: 0 } : undefined;
+		openLocalFileMenu(event, pointerAnchor);
+	};
+	const onLinkKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// Chromium does not dispatch contextmenu for Shift+F10 on macOS.
+		if (
+			platform === "darwin" &&
+			event.key === "F10" &&
+			event.shiftKey &&
+			!event.altKey &&
+			!event.ctrlKey &&
+			!event.metaKey
+		) {
+			openLocalFileMenu(event);
+		}
+	};
+	const onLinkClick = (event: MouseEvent<HTMLDivElement>) => {
+		const hit = linkAt(event);
+		if (!hit) return;
 		if (isolated) {
 			event.preventDefault();
 			return;
 		}
-		const link = classifyMarkdownLink(href);
+		const { anchor, link } = hit;
 		if (link.kind === "anchor") return;
 		// 包括 Cmd/Ctrl 点击的默认行为都不应把应用页面导航走；主进程另有兜底拦截。
 		event.preventDefault();
-		if (link.kind === "unsupported") return;
-		if (link.kind === "file" && cwd && environmentEntityRef(cwd).environment.kind === "ssh") {
-			setMenu({ target: link.target, cwd, anchor: anchorOfElement(anchor) });
+		if (link.kind === "unsupported") {
+			pushToast("error", "toast.unsupportedLink");
+			return;
+		}
+		if (link.kind === "network-share") {
+			if (cwd && allowWindowsDrive) setNetworkShare({ ...link, cwd, sessionId });
+			else pushToast("error", "toast.unsupportedLink");
+			return;
+		}
+		if (link.kind === "file" && cwd && remote) {
+			setMenu({ target: link.target, cwd, sessionId, anchor: anchorOfElement(anchor) });
 			return;
 		}
 		const operation =
@@ -160,28 +241,29 @@ export function Markdown({
 	// 每次 render 新建对象会让流式期间大量子树重渲染。
 	const codeFontSize = useUiPreferencesStore((s) => s.codeFontSize);
 	const codeBlockProps = useMemo(() => {
-		const fontSize = monacoFontSizeFor(codeFontSize, getPi().platform);
+		const fontSize = monacoFontSizeFor(codeFontSize, platform);
 		return {
 			...CODE_BLOCK_PROPS_BASE,
 			monacoOptions: {
 				...CODE_BLOCK_PROPS_BASE.monacoOptions,
 				fontSize,
-				lineHeight: monacoLineHeightFor(fontSize, getPi().platform),
+				lineHeight: monacoLineHeightFor(fontSize, platform),
 			},
 		};
-	}, [codeFontSize]);
+	}, [codeFontSize, platform]);
 	const { plainNodes, singleSpaced } = useMemo(() => {
 		const plainNodes = plainParagraphNodes(text, { streaming, smoothStreaming: smoothableRef.current });
 		return { plainNodes, singleSpaced: plainNodes !== undefined && !text.includes("  ") };
 	}, [text, streaming]);
 	return (
 		<>
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates native anchor clicks */}
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: native anchors dispatch keyboard clicks */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: delegates events from native anchors */}
 			<div
 				className="markdown-body text-ui-15 leading-[1.75] text-ink select-text"
 				data-single-spaced-prose={singleSpaced ? "" : undefined}
 				onClick={onLinkClick}
+				onContextMenu={onLinkContextMenu}
+				onKeyDown={onLinkKeyDown}
 			>
 				{/* key 里带 codeFontSize：monaco 的字号/行高**只在编辑器创建时**应用（库内没有 updateOptions
 			    调用，`monacoOptions` 换了也不会生效），所以换代码字号时必须让代码块重新挂载。
@@ -190,29 +272,66 @@ export function Markdown({
 				{/* deferNodesUntilVisible=false：markstream 0.0.55 的延迟节点 bug——块数 > initialRenderBatchSize(40)
 			    的节点先渲染为 node-placeholder 占位条，等 IntersectionObserver 标记可见后只写 ref 不触发
 			    re-render（非虚拟化路径）；流式期间靠内容更新顺带刷新，流一停占位条就永久残留。 */}
-				<MarkdownContent
-					key={`code-font-${codeFontSize}`}
-					content={text}
-					nodes={plainNodes}
-					final={!streaming}
-					customId={isolated ? "channel-observation" : undefined}
-					htmlPolicy={isolated ? "escape" : undefined}
-					parseOptions={isolated ? isolatedParseOptions : markdownParseOptions}
-					fade={false}
-					smoothStreaming={smoothableRef.current}
-					smoothStreamingOptions={SMOOTH_OPTIONS}
-					isDark={isDark}
-					codeBlockLightTheme="vitesse-light"
-					codeBlockDarkTheme="vitesse-dark"
-					codeBlockProps={codeBlockProps}
-					deferNodesUntilVisible={false}
-				/>
+				<MediaMessage
+					key={isolated ? "isolated" : sessionId}
+					cwd={cwd}
+					sessionId={isolated ? null : sessionId}
+					allowWindowsDrive={allowWindowsDrive}
+					text={streaming ? "" : text}
+				>
+					<MarkdownContent
+						key={`code-font-${codeFontSize}`}
+						content={text}
+						nodes={plainNodes}
+						final={!streaming}
+						customId={isolated ? "channel-observation" : sessionId ? "percho-chat" : undefined}
+						htmlPolicy={isolated ? "escape" : undefined}
+						customMarkdownIt={preserveMarkdownNetworkShares}
+						parseOptions={
+							isolated
+								? isolatedParseOptions
+								: sessionId
+									? allowWindowsDrive
+										? mediaParseOptionsWithWindowsDrive
+										: mediaParseOptions
+									: markdownParseOptions
+						}
+						fade={false}
+						smoothStreaming={smoothableRef.current}
+						smoothStreamingOptions={SMOOTH_OPTIONS}
+						isDark={isDark}
+						codeBlockLightTheme="vitesse-light"
+						codeBlockDarkTheme="vitesse-dark"
+						codeBlockProps={codeBlockProps}
+						deferNodesUntilVisible={false}
+					/>
+				</MediaMessage>
 			</div>
+			{shareToConfirm && (
+				<ConfirmDialog
+					title={t("pathMenu.networkShareTitle")}
+					description={t("pathMenu.networkShareDescription")}
+					confirmLabel={t("pathMenu.networkShareOpen")}
+					cancelLabel={t("common.cancel")}
+					onCancel={() => setNetworkShare(null)}
+					onConfirm={() => {
+						setNetworkShare(null);
+						void getPi()
+							.openPath({ target: shareToConfirm.target, cwd: shareToConfirm.cwd })
+							.catch((error: unknown) => pushToast("error", "toast.pathOpenFailed", errText(error)));
+					}}
+				>
+					<p className="mt-2 break-all font-mono text-ui-13 text-ink" dir="ltr">
+						{shareToConfirm.path}
+					</p>
+				</ConfirmDialog>
+			)}
 			{menu && (
 				<FilePathMenu
 					target={menu.target}
 					cwd={menu.cwd}
 					fileUrl
+					keyboard={!remote}
 					anchor={menu.anchor}
 					onClose={() => setMenu(null)}
 				/>

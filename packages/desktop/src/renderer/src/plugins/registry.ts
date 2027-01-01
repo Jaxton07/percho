@@ -1,4 +1,4 @@
-import type { UiPluginAnchor, UiPluginManifest } from "@percho/shared";
+import type { DesktopPetSpec, UiPluginAnchor, UiPluginManifest } from "@percho/shared";
 import type { ComponentType } from "react";
 import { create } from "zustand";
 import type { SlotName } from "./slots";
@@ -45,6 +45,7 @@ export interface Contribution {
 	component: ComponentType<Record<string, never>>;
 	/** 仅 app.overlay 有意义（RegionHost 转容器对齐类） */
 	anchor?: UiPluginAnchor;
+	pet?: DesktopPetSpec;
 	/** 展示名（settings.panel 用作设置分类标题） */
 	title?: string;
 }
@@ -59,10 +60,12 @@ interface UiPluginRegistryState {
 	/** 无头插件名 → activate 返回的清理函数（removePlugin 时调用；无清理函数不落 key） */
 	cleanups: Record<string, () => void>;
 	/**
-	 * 插件名 → 加载代数（applyPlugin 对该插件 +1，removePlugin 清除）。
+	 * 插件名 → 单调递增的加载代数（applyPlugin +1，removePlugin 保留）。
 	 * Slot/RegionHost 用它做错误边界的 key：热重载（remove+apply 被 React 批处理）时换新边界实例，errored 归零。
 	 */
 	loadNonces: Record<string, number>;
+	/** Current registered load; removal invalidates it before React unmounts plugin components. */
+	activeLoads: ReadonlyMap<string, number>;
 	/**
 	 * 注册一个插件的全部槽位 override（按 manifest.slots + config.assignments 过滤后的
 	 * assignedSlots）与全部区域贡献（manifest.contributions，一区域 N 个堆叠）。
@@ -87,6 +90,7 @@ export const useUiPluginRegistry = create<UiPluginRegistryState>((set, get) => (
 	crashCounts: {},
 	cleanups: {},
 	loadNonces: {},
+	activeLoads: new Map(),
 	applyPlugin: (manifest, module, assignedSlots) => {
 		const missing: string[] = [];
 		// 无头插件：先调旧清理（防御未 remove 的重复 apply），再 activate；异常不炸宿主
@@ -146,18 +150,20 @@ export const useUiPluginRegistry = create<UiPluginRegistryState>((set, get) => (
 					exportName: c.export,
 					component: exported as ComponentType<Record<string, never>>,
 					anchor: c.anchor,
+					pet: c.pet,
 					title: c.title,
 				},
 			];
 		}
-		const loadNonces = {
-			...get().loadNonces,
-			[manifest.name]: (get().loadNonces[manifest.name] ?? 0) + 1,
-		};
+		const previousNonces = get().loadNonces;
+		const previous = Object.hasOwn(previousNonces, manifest.name) ? previousNonces[manifest.name] : undefined;
+		const nonce = (previous ?? 0) + 1;
+		const loadNonces = { ...previousNonces, [manifest.name]: nonce };
 		const cleanups = { ...get().cleanups };
 		if (cleanup) cleanups[manifest.name] = cleanup;
 		else delete cleanups[manifest.name];
-		set({ overrides, contributions, loadNonces, cleanups });
+		const activeLoads = new Map(get().activeLoads).set(manifest.name, nonce);
+		set({ overrides, contributions, loadNonces, activeLoads, cleanups });
 		return { ok: missing.length === 0, missing };
 	},
 	removePlugin: (pluginName) => {
@@ -189,7 +195,9 @@ export const useUiPluginRegistry = create<UiPluginRegistryState>((set, get) => (
 		// 注意：loadNonces **不清除**——热重载序列 remove+apply 后若 nonce 从 0 重新计，
 		// Slot/RegionHost 的边界 key（pluginName:nonce）不变，崩溃边界实例永不重建（review 修项 B 的漏洞，
 		// Phase 3 崩溃隔离测试暴露）。nonce 单调递增保证每次热重载 key 必变、errored 归零。
-		set({ overrides, contributions, crashCounts, cleanups });
+		const activeLoads = new Map(get().activeLoads);
+		activeLoads.delete(pluginName);
+		set({ overrides, contributions, crashCounts, activeLoads, cleanups });
 	},
 	reportCrash: (pluginName) => {
 		const count = (get().crashCounts[pluginName] ?? 0) + 1;

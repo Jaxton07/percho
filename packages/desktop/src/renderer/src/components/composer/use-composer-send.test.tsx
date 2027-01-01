@@ -1,5 +1,10 @@
 import type { PendingMessage } from "@percho/shared";
-import { composerDocumentFromText, emptyTranscript, environmentEntityKey } from "@percho/shared";
+import {
+	composerDocumentFromText,
+	emptyTranscript,
+	environmentEntityKey,
+	SKILL_UNAVAILABLE,
+} from "@percho/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -68,7 +73,7 @@ describe("退役远端日常会话", () => {
 		rememberDailyDirectory(root);
 		sessions.push({ sessionId: "fixture", cwd: environmentEntityKey(remote, "/agent/daily/sub") });
 		useTranscriptStore.getState().loadHistory("fixture", []);
-		useTranscriptStore.getState().markAgentActive("fixture", active);
+		if (active) useTranscriptStore.getState().applyEvent("fixture", { type: "agent_start" });
 		const draft = {
 			...EMPTY_DRAFT,
 			document: composerDocumentFromText("keep"),
@@ -109,6 +114,67 @@ describe("退役远端日常会话", () => {
 	});
 });
 
+it.each([false, true])("Skill 不可用时保留手输命令或多个引用和图片（引用=%s）", async (references) => {
+	useTranscriptStore.getState().loadHistory("fixture", []);
+	useTranscriptStore.getState().applyEvent("fixture", { type: "agent_start" });
+	const draft = {
+		...EMPTY_DRAFT,
+		document: references
+			? {
+					version: 1 as const,
+					parts: [
+						{ type: "text" as const, text: "Use " },
+						{ type: "skill" as const, id: "s1", label: "review" },
+						{ type: "text" as const, text: " and " },
+						{ type: "skill" as const, id: "s2", label: "test" },
+					],
+				}
+			: composerDocumentFromText("/skill:review my changes"),
+		images: [{ data: "AQID", mimeType: "image/png" }],
+	};
+	useDraftStore.getState().updateDraft("fixture", () => draft);
+	prompt.mockRejectedValueOnce(
+		new Error(`Error invoking remote method 'session:prompt': Error: ${SKILL_UNAVAILABLE}review`),
+	);
+	await composer().handleSend();
+	expect(prompt).toHaveBeenCalledOnce();
+	expect(useDraftStore.getState().bySession.fixture).toEqual(draft);
+	expect(useTranscriptStore.getState().bySession.fixture?.messages).toEqual([]);
+	expect(useTranscriptStore.getState().bySession.fixture?.agentActive).toBe(true);
+	expect(useDraftStore.getState().errorsBySession.fixture).toMatchObject({
+		titleKey: "settings.skills.invocationUnavailable",
+		titleParams: { name: "review" },
+	});
+});
+
+it.each([true, false])("迟到的发送拒绝不回滚后续运行事件（原先活跃=%s）", async (active) => {
+	const store = useTranscriptStore.getState();
+	store.loadHistory("fixture", []);
+	if (active) store.applyEvent("fixture", { type: "agent_start" });
+	const draft = { ...EMPTY_DRAFT, document: composerDocumentFromText("pending") };
+	useDraftStore.getState().updateDraft("fixture", () => draft);
+	let reject!: (error: Error) => void;
+	prompt.mockReturnValueOnce(
+		new Promise((_, fail) => {
+			reject = fail;
+		}),
+	);
+	const sending = composer().handleSend();
+	expect(prompt).toHaveBeenCalledOnce();
+	expect(useTranscriptStore.getState().bySession.fixture?.agentActive).toBe(true);
+	if (active) {
+		store.applyEvent("fixture", { type: "agent_end", willRetry: false, messages: [] });
+		store.applyEvent("fixture", { type: "agent_settled", aborted: false });
+	} else store.applyEvent("fixture", { type: "agent_start" });
+	reject(new Error("rejected"));
+	await sending;
+	expect(useTranscriptStore.getState().bySession.fixture).toMatchObject({
+		agentActive: !active,
+		unseenCompletion: active,
+	});
+	expect(useDraftStore.getState().bySession.fixture).toEqual(draft);
+});
+
 describe("多附件输入不能被历史展示引用替换", () => {
 	const images = [
 		{ data: "AQID", mimeType: "image/png" },
@@ -118,7 +184,7 @@ describe("多附件输入不能被历史展示引用替换", () => {
 		"agentActive=%s的发送/排队保留两张原图，只有空闲发送做乐观回显",
 		async (agentActive) => {
 			useTranscriptStore.getState().loadHistory("fixture", []);
-			useTranscriptStore.getState().markAgentActive("fixture", agentActive);
+			if (agentActive) useTranscriptStore.getState().applyEvent("fixture", { type: "agent_start" });
 			useDraftStore.getState().updateDraft("fixture", () => ({
 				...EMPTY_DRAFT,
 				document: composerDocumentFromText("two images"),
@@ -238,6 +304,14 @@ describe("三条待发送名额", () => {
 		expect(prompt).not.toHaveBeenCalled();
 		expect(pushToast).not.toHaveBeenCalled();
 		expect(useDraftStore.getState().bySession.fixture).toBeUndefined();
+	});
+
+	it("本机排队任务已经开始时使用本地化提示，不暴露 IPC 错误", async () => {
+		queueAction.mockRejectedValueOnce(
+			new Error("Error invoking remote method 'session:queueAction': Error: SCHEDULE:alreadyStarted"),
+		);
+		await composer().handleDeleteItem({ ...pending("alarm"), source: "scheduled" });
+		expect(useDraftStore.getState().errorsBySession.fixture?.detail).toBe("scheduledTasks.alreadyStarted");
 	});
 
 	it("引导只发动作，列表与气泡由后端广播对齐；撤回同理", async () => {

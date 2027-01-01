@@ -25,7 +25,8 @@ describe("LAN 子代理状态", () => {
 		expect(visibleText).not.toContain(language.startsWith("zh") ? "已中止" : "Aborted");
 		expect(visibleText).not.toContain(language.startsWith("zh") ? "排队中" : "Queued");
 		expect(html).not.toContain("agent-state ok");
-		expect(html).toContain("Worker");
+		expect(html).toContain(language.startsWith("zh") ? "子代理 1" : "Worker 1");
+		expect(html).not.toContain("<button");
 		expect(html).toContain("&lt;b&gt;Accepted title&lt;/b&gt;");
 		expect(html).not.toContain("<b>Accepted title</b>");
 	});

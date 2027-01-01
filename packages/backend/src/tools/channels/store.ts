@@ -14,6 +14,7 @@ import type {
 	ChannelCommittedPost,
 	ChannelEntry,
 	ChannelFence,
+	ChannelMaintenanceOutcome,
 	ChannelManageParams,
 	ChannelManageResult,
 	ChannelMessage,
@@ -722,7 +723,7 @@ export class ChannelStore {
 					existing.source === source &&
 					(existing.state === kind ||
 						(kind === "archive" && existing.state === "archived") ||
-						(kind === "delete" && existing.state === "deleted"))
+						(kind === "delete" && ["deleted", "deleted-traces-pending"].includes(String(existing.state))))
 				)
 					return;
 				if (
@@ -745,8 +746,12 @@ export class ChannelStore {
 		});
 	}
 
-	completeMaintenance(sessionId: string, opId: string, outcome: "archived" | "active" | "deleted"): void {
-		if (!sessionId?.trim() || !opId?.trim() || !["archived", "active", "deleted"].includes(outcome))
+	completeMaintenance(sessionId: string, opId: string, outcome: ChannelMaintenanceOutcome): void {
+		if (
+			!sessionId?.trim() ||
+			!opId?.trim() ||
+			!["archived", "active", "deleted", "deleted-traces-pending"].includes(outcome)
+		)
 			throw new Error("Invalid maintenance parameters");
 		this.transaction((db) => {
 			const fence = db
@@ -760,8 +765,7 @@ export class ChannelStore {
 					.get(this.projectRoot, sessionId, opId)
 			)
 				return;
-			if (!fence || fence.op !== opId || (fence.state === "deleted" && outcome !== "deleted"))
-				throw new Error("Conflicting maintenance fence");
+			if (!fence || fence.op !== opId) throw new Error("Conflicting maintenance fence");
 			if (outcome === "active" && (fence.state === "archive" || fence.state === "archived")) {
 				db.prepare("INSERT OR IGNORE INTO maintenance_history(project,session,op) VALUES (?,?,?)").run(
 					this.projectRoot,
@@ -774,14 +778,18 @@ export class ChannelStore {
 					this.projectRoot,
 					sessionId,
 				);
-			else if (outcome === "deleted" && (fence.state === "delete" || fence.state === "deleted")) {
+			else if (
+				(outcome === "deleted" || outcome === "deleted-traces-pending") &&
+				["delete", "deleted", "deleted-traces-pending"].includes(String(fence.state))
+			) {
 				db.prepare("DELETE FROM members WHERE project=? AND session=?").run(this.projectRoot, sessionId);
 				db.prepare("DELETE FROM receipts WHERE project=? AND session=? AND kind<>?").run(
 					this.projectRoot,
 					sessionId,
 					HUMAN_RECEIPT_KIND,
 				);
-				db.prepare("UPDATE fences SET state='deleted' WHERE project=? AND session=?").run(
+				db.prepare("UPDATE fences SET state=? WHERE project=? AND session=?").run(
+					outcome,
 					this.projectRoot,
 					sessionId,
 				);

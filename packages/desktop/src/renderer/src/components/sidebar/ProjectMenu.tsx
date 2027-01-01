@@ -4,14 +4,16 @@ import type { Translate } from "../../i18n";
 import { errText } from "../../lib/error-text";
 import { useToastsStore } from "../../stores/toasts";
 import { FolderOpenIcon, PinIcon, TrashIcon } from "../icons";
+import { SettingsIcon } from "../icons/SettingsIcon";
 import type { ContextMenuItem } from "../ui/ContextMenu";
 
 /** 项目 «⋯» 菜单项；本机项目可在系统文件管理器中打开，远程目录不交给本机 shell。 */
 export function projectMenuItems(
 	t: Translate,
-	ops: { cwd?: string; pinned: boolean; onTogglePin: () => void; onRemove?: () => void },
+	ops: { cwd?: string; pinned: boolean; onTogglePin: () => void; onEdit?: () => void; onRemove?: () => void },
 ): ContextMenuItem[] {
 	const cwd = ops.cwd;
+	const local = cwd && environmentEntityRef(cwd).environment.kind === "local";
 	return [
 		{
 			key: "pin",
@@ -19,7 +21,17 @@ export function projectMenuItems(
 			icon: <PinIcon size={13} />,
 			onSelect: ops.onTogglePin,
 		},
-		...(cwd && environmentEntityRef(cwd).environment.kind === "local"
+		...(local && ops.onEdit
+			? [
+					{
+						key: "edit",
+						label: t("projectFolders.settings"),
+						icon: <SettingsIcon name="gear" size={13} />,
+						onSelect: ops.onEdit,
+					},
+				]
+			: []),
+		...(local
 			? [
 					{
 						key: "open-directory",

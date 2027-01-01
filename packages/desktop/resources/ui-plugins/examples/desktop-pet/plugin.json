@@ -1,0 +1,19 @@
+{
+	"name": "desktop-pet",
+	"perchoUi": 1,
+	"main": "src/index.tsx",
+	"contributions": [
+		{
+			"id": "pet",
+			"region": "desktop.pet",
+			"export": "Pet",
+			"title": "小菱",
+			"pet": {
+				"width": 72,
+				"height": 72,
+				"padding": 16,
+				"hitArea": "50% 0%, 100% 50%, 50% 100%, 0% 50%"
+			}
+		}
+	]
+}

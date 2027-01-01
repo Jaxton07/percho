@@ -1,4 +1,4 @@
-import { APP_CHANNELS, IpcChannels } from "@percho/shared";
+import { IpcChannels } from "@percho/shared";
 import { app, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { sendToWindow } from "./ipc/send";
 import { LoginCallbackReceiver, type LoginCallbackRequest } from "./login-callback";
@@ -74,7 +74,6 @@ export async function startLoginCallback(
 	request: LoginCallbackRequest,
 	event?: IpcMainInvokeEvent,
 ): Promise<{ ready: boolean }> {
-	APP_CHANNELS.startLoginCallback.validate(request);
 	const receiver = receiverFor(event);
 	if (quitting) return { ready: false };
 	return receiver.start(request);
@@ -84,7 +83,6 @@ export async function cancelLoginCallback(
 	request: { loginId: string },
 	event?: IpcMainInvokeEvent,
 ): Promise<void> {
-	APP_CHANNELS.cancelLoginCallback.validate(request);
 	await receiverFor(event).cancel(request.loginId);
 }
 

@@ -34,7 +34,10 @@ export const COMPOSER_FOCUS_EVENT = "pi:composer-focus";
 
 /** 一份会话草稿：文本 + 图片附件 + slash 命令胶囊 + @ 文件引用胶囊 + 选中引用胶囊 */
 export interface DraftEntry {
+	audio?: import("@percho/shared").AudioInput[];
 	document: ComposerDocument;
+	/** 仅标注扩展写入的正文；正文被修改或替换时失效。 */
+	extensionPrefillSource?: string;
 	images: ImageInput[];
 	slashCommand: string | null;
 	/** 选中引用（对话区选中内容弹菜单添加）；发送时逐条转 blockquote 段落置于最前 */
@@ -60,15 +63,25 @@ interface DraftStore {
 	errorsBySession: Record<string, UiError | undefined>;
 	/** 更新某会话草稿（传整个条目的变换函数）；结果全空时删除条目 */
 	updateDraft: (key: string, updater: (entry: DraftEntry) => DraftEntry) => void;
+	prefillFromExtension: (key: string, text: string, source?: string) => void;
 }
 
 function isEmpty(entry: DraftEntry): boolean {
 	return (
 		entry.document.parts.length === 0 &&
 		entry.images.length === 0 &&
+		!entry.audio?.length &&
 		!entry.slashCommand &&
 		entry.quotes.length === 0
 	);
+}
+
+function replaceDraft(state: DraftStore, key: string, next: DraftEntry) {
+	if (!isEmpty(next)) return { bySession: { ...state.bySession, [key]: next } };
+	if (!(key in state.bySession)) return state;
+	const bySession = { ...state.bySession };
+	delete bySession[key];
+	return { bySession };
 }
 
 export const useDraftStore = create<DraftStore>((set) => ({
@@ -78,14 +91,23 @@ export const useDraftStore = create<DraftStore>((set) => ({
 	errorsBySession: {},
 	updateDraft: (key, updater) =>
 		set((state) => {
-			const next = updater(state.bySession[key] ?? EMPTY_DRAFT);
-			if (isEmpty(next)) {
-				if (!(key in state.bySession)) return state;
-				const rest = { ...state.bySession };
-				delete rest[key];
-				return { bySession: rest };
-			}
-			return { bySession: { ...state.bySession, [key]: next } };
+			const current = state.bySession[key] ?? EMPTY_DRAFT;
+			const next = updater(current);
+			return replaceDraft(
+				state,
+				key,
+				current.extensionPrefillSource && next.document !== current.document
+					? { ...next, extensionPrefillSource: undefined }
+					: next,
+			);
+		}),
+	prefillFromExtension: (key, text, source) =>
+		set((state) => {
+			const next = withDraftText(state.bySession[key] ?? EMPTY_DRAFT, text);
+			return replaceDraft(state, key, {
+				...next,
+				extensionPrefillSource: next.document.parts.length ? source || undefined : undefined,
+			});
 		}),
 }));
 
@@ -101,6 +123,7 @@ export function appendDraftInput(entry: DraftEntry, input: QueuedInput): DraftEn
 	return {
 		...entry,
 		document: appendComposerDocument(entry.document, input.document),
+		...(input.audio?.length ? { audio: [...(entry.audio ?? []), ...input.audio] } : {}),
 		images: [...entry.images, ...input.images],
 	};
 }

@@ -1,9 +1,34 @@
+import { readLegacyCompactionPause } from "./session";
 import { isLlmErrorRound } from "./transcript/llm-errors";
 
 /** Fixed native notification copy; never include conversation-derived content. */
-export const TASK_NOTIFICATION_COPY: Record<"zh" | "en", Record<"completed" | "failed" | "test", string>> = {
-	zh: { completed: "任务已完成", failed: "任务失败", test: "这是一条测试通知" },
-	en: { completed: "Task completed", failed: "Task failed", test: "This is a test notification" },
+export type NativeTaskNotificationKind =
+	| "completed"
+	| "failed"
+	| "unreported"
+	| "unknown"
+	| "test"
+	| "approval"
+	| "question";
+export const TASK_NOTIFICATION_COPY: Record<"zh" | "en", Record<NativeTaskNotificationKind, string>> = {
+	zh: {
+		completed: "任务已完成",
+		failed: "任务失败",
+		unreported: "已回复 · 结果未报告",
+		unknown: "定时任务结果未知",
+		test: "这是一条测试通知",
+		approval: "等待权限审批",
+		question: "等待回答问题",
+	},
+	en: {
+		completed: "Task completed",
+		failed: "Task failed",
+		unreported: "Replied · Result not reported",
+		unknown: "Scheduled task outcome unknown",
+		test: "This is a test notification",
+		approval: "Waiting for approval",
+		question: "Waiting for an answer",
+	},
 };
 export type NotificationLanguage = keyof typeof TASK_NOTIFICATION_COPY;
 export type NotificationSendResult = "submitted" | "unsupported" | "failed";
@@ -13,8 +38,21 @@ export interface TaskNotificationTarget {
 	sessionId: string;
 	sessionFile?: string;
 }
+export interface PendingInteractionNotificationTarget {
+	environment: import("./environment").EnvironmentRef;
+	sessionId: string;
+	interaction: { id: string; kind: "permission" | "dialog" };
+}
+export interface ScheduledRunNotificationTarget {
+	planId: string;
+	runId: string;
+}
 export interface TaskNotificationClick {
-	target: TaskNotificationTarget | null;
+	target:
+		| TaskNotificationTarget
+		| ScheduledRunNotificationTarget
+		| PendingInteractionNotificationTarget
+		| null;
 	queued: boolean;
 }
 
@@ -36,7 +74,7 @@ export function reduceTaskRun(
 	if (event.type === "agent_start")
 		return {
 			state: state
-				? { ...state, result: undefined, ended: false }
+				? { ...state, result: undefined, ended: false, paused: false }
 				: { ended: false, paused: false, guardFailed: false },
 		};
 	if (!state) return {};
@@ -53,7 +91,12 @@ export function reduceTaskRun(
 		return {
 			state: { ...state, ended: !event.willRetry, ...(event.willRetry ? { result: undefined } : {}) },
 		};
-	if (event.type === "compaction_pause") return { state: { ...state, paused: !!event.pause } };
+	if (event.type === "goal_update" && event.goal) {
+		if (event.goal.pauseReason === "error") return { state: { ...state, paused: false, result: "failed" } };
+		return { state: { ...state, paused: event.goal.status !== "completed" } };
+	}
+	if (event.type === "compaction_pause")
+		return { state: { ...state, paused: readLegacyCompactionPause(event.pause) !== null } };
 	if (event.type === "stream_guard_tripped") return { state: { ...state, guardFailed: true } };
 	if (event.type === "agent_settled")
 		return {

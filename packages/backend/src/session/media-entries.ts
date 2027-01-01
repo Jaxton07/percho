@@ -1,10 +1,12 @@
 import {
 	isReferenceImage,
+	MARKDOWN_IMAGES,
 	type ReferenceImage,
 	UI_RESULT_CUSTOM_TYPE,
 	UI_RESULT_VERSION,
 } from "@percho/shared";
 import type { SessionMediaStore } from "./media-store";
+import { messageAudio, readAudio } from "./native-audio";
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
@@ -14,7 +16,7 @@ function assertSupportedUiResult(entry: unknown): void {
 	if (
 		record(entry) &&
 		entry.type === "custom" &&
-		entry.customType === UI_RESULT_CUSTOM_TYPE &&
+		(entry.customType === UI_RESULT_CUSTOM_TYPE || entry.customType === MARKDOWN_IMAGES) &&
 		(!record(entry.data) || entry.data.version !== UI_RESULT_VERSION)
 	)
 		throw new Error("Unsupported UI result version");
@@ -25,7 +27,7 @@ export function displayDetails(entry: unknown, byId: ReadonlyMap<string, unknown
 	if (
 		record(entry) &&
 		entry.type === "custom" &&
-		entry.customType === UI_RESULT_CUSTOM_TYPE &&
+		(entry.customType === UI_RESULT_CUSTOM_TYPE || entry.customType === MARKDOWN_IMAGES) &&
 		record(entry.data) &&
 		entry.data.version === UI_RESULT_VERSION &&
 		record(entry.data.payload) &&
@@ -95,12 +97,16 @@ export function displayImageEntryIds(entries: readonly unknown[]): string[] {
 		.map((entry) => entry.id as string);
 }
 
-/** 所有保留记录而不是只看当前branch；未知字段和非show_image内容不动。 */
-export function collectSessionAssets(entries: readonly unknown[]): ReferenceImage[] {
+/** 所有保留记录而不是只看当前branch；未知字段和非展示图片内容不动。 */
+export function collectSessionAssets(entries: readonly unknown[]): Pick<ReferenceImage, "id" | "revision">[] {
 	const byId = index(entries),
-		found = new Map<string, ReferenceImage>();
+		found = new Map<string, Pick<ReferenceImage, "id" | "revision">>();
 	for (const entry of entries) {
 		assertSupportedUiResult(entry);
+		if (record(entry) && entry.type === "message" && record(entry.message)) {
+			for (const { digest } of messageAudio(entry.message))
+				found.set(`asset:${digest}`, { id: `asset:${digest}`, revision: digest });
+		}
 		const details = displayDetails(entry, byId);
 		if (!details) continue;
 		for (const image of Array.isArray(details.images) ? details.images : [details.image]) {
@@ -149,6 +155,21 @@ export async function inlineSessionAssets<T>(
 	const result: T[] = [];
 	for (const entry of entries) {
 		assertSupportedUiResult(entry);
+		if (record(entry) && entry.type === "message" && record(entry.message)) {
+			const refs = messageAudio(entry.message);
+			if (refs.length) {
+				const perchoAudio = [];
+				for (const ref of refs) {
+					const clip = await readAudio(store, owner, ref);
+					encodedBytes += clip.data.length;
+					if (encodedBytes > maxEncodedBytes)
+						throw Error("Self-contained export exceeds the transport size budget");
+					perchoAudio.push(clip);
+				}
+				result.push({ ...entry, message: { ...entry.message, perchoAudio } });
+				continue;
+			}
+		}
 		const details = displayDetails(entry, byId);
 		if (!details || !record(entry)) {
 			result.push(entry);

@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { MARKDOWN_IMAGES } from "@percho/shared";
 import { JsonStore } from "../json-store";
 import { createLogger } from "../log";
 
@@ -27,7 +28,17 @@ export async function prepareMediaFork(
 		undefined,
 		structuredClone([header, ...source.getEntries()]),
 	);
-	fork.createBranchedSession(leafId);
+	// A snapshot follows its assistant entry. Include it even when the fork ends at that reply.
+	const snapshot = source
+		.getBranch()
+		.find(
+			(e) =>
+				e.type === "custom" &&
+				e.customType === MARKDOWN_IMAGES &&
+				e.parentId === leafId &&
+				(e.data as { sourceEntryId?: string } | null)?.sourceEntryId === leafId,
+		);
+	fork.createBranchedSession(snapshot?.id ?? leafId);
 	const id = fork.getSessionId(),
 		newHeader = fork.getHeader();
 	if (!newHeader || id === source.getSessionId()) throw new Error("SDK did not create an independent fork");

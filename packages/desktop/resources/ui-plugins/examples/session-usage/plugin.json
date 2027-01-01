@@ -1,0 +1,16 @@
+{
+	"name": "session-usage",
+	"version": "0.1.0",
+	"displayName": "会话用量（示例）",
+	"description": "显示当前会话的累计 token 和记录的估算费用",
+	"perchoUi": 1,
+	"main": "src/index.tsx",
+	"contributions": [
+		{
+			"id": "usage",
+			"region": "chat.corner.top-right",
+			"export": "SessionUsageMeter",
+			"title": "会话用量"
+		}
+	]
+}

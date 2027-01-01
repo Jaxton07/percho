@@ -189,7 +189,7 @@ await tools.todo({todos:[{content:"one",status:"pending"}]});
 await tools.todo({todos:[]});
 await tools.subagent({title:"Report findings",task:"report"});
 await tools.show_chart({option:{series:[{type:"pie",name:"s",data:[{name:"a",value:1}]}]}});
-await tools.show_image({paths:[${JSON.stringify(join(cwd, "fixture.png"))}]});
+
 await tools.channel_manage({action:"create",topic:"ui-results"});
 await tools.channel_post({topic:"ui-results",message:"own post"});
 await tools.channel_read({topic:"ui-results"});
@@ -197,7 +197,7 @@ await tools.channel_manage({action:"unsubscribe",topic:"ui-results"});
 throw new Error("after");`,
 										},
 									},
-									{ type: "text", text: "same-round body" },
+									{ type: "text", text: "same-round body\n\n![image](./fixture.png)" },
 								]
 							: n === 3
 								? [
@@ -246,14 +246,7 @@ throw new Error("after");`,
 			const file = session.sessionFile;
 			if (!file) throw new Error("Missing session file");
 			const records = uiResultEntries(SessionManager.open(file).getBranch()).map((r) => r.data);
-			expect(records.map((r) => r.payload.kind)).toEqual([
-				"todo",
-				"todo",
-				"todo",
-				"subagent",
-				"chart",
-				"image",
-			]);
+			expect(records.map((r) => r.payload.kind)).toEqual(["todo", "todo", "todo", "subagent", "chart"]);
 			expect(records[2].payload).toEqual({ kind: "todo", todos: [] });
 			expect(records[3].payload).toMatchObject({
 				kind: "subagent",
@@ -261,21 +254,22 @@ throw new Error("after");`,
 			});
 			expect(await backend.getTodos(meta.sessionId)).toEqual([]);
 			expect(live.messages.filter((m) => m.kind === "subagent")).toHaveLength(1);
-			expect(live.messages.filter((m) => m.kind === "image")).toHaveLength(1);
+			expect(live.messages.filter((m) => m.kind === "image")).toHaveLength(0);
 			for (const transcript of [live, lan]) {
 				expect(transcript.messages.filter((m) => m.kind === "subagent")).toMatchObject([
 					{ runs: [{ title: "Report findings" }] },
 				]);
 				const order = transcript.messages.map((m) => (m.kind === "assistant" ? m.text : m.kind));
-				expect(order.indexOf("image")).toBeLessThan(order.indexOf("same-round body"));
-				expect(order.indexOf("subagent")).toBeLessThan(order.indexOf("same-round body"));
+				expect(order.indexOf("subagent")).toBeLessThan(
+					order.indexOf("same-round body\n\n![image](./fixture.png)"),
+				);
 			}
 			expect(
 				live.messages.flatMap((m) => (m.kind === "assistant" ? m.tools : [])).filter((t) => t.chart),
 			).toHaveLength(1);
 			expect(lan.messages.filter((m) => m.kind === "assistant" && m.text === "done")).toHaveLength(1);
 			expect(lan.messages.filter((m) => m.kind === "subagent")).toHaveLength(1);
-			expect(lan.messages.filter((m) => m.kind === "image")).toHaveLength(1);
+			expect(lan.messages.filter((m) => m.kind === "image")).toHaveLength(0);
 			expect(
 				lan.messages.flatMap((m) => (m.kind === "assistant" ? m.tools.filter((t) => t.chart) : [])),
 			).toEqual([]);
@@ -298,10 +292,11 @@ throw new Error("after");`,
 			expect(baseline.transcript.messages.filter((m) => m.kind === "subagent")).toMatchObject([
 				{ runs: [{ title: "Report findings" }] },
 			]);
-			const images = baseline.transcript.messages.filter((m) => m.kind === "image");
+			const images = baseline.transcript.messages.flatMap((m) =>
+				m.kind === "assistant" ? (m.markdownImages ?? []) : [],
+			);
 			expect(images).toHaveLength(1);
-			const image = images[0].images[0];
-			if (!("kind" in image) || image.kind !== "reference") throw new Error("Missing persistent reference");
+			const image = { id: `asset:${images[0].asset}`, revision: images[0].asset };
 			expect(
 				(
 					await connection.client.invoke("getSessionImage", {

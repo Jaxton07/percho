@@ -5,18 +5,23 @@ import {
 	composerDocumentText,
 	displayImagesFromDetails,
 	extractSubagentRuns,
+	type GoalSubmission,
 	type ImageInput,
 	isReferenceImage,
+	MARKDOWN_IMAGES,
 	modelGenerationStats,
 	parseExpandedSkillInvocation,
 	readAskUserReceipt,
+	readAudioInfo,
 	readChartDetails,
 	readComposerDocument,
+	readMemoryTaskId,
 	readSubagentInputText,
 	type SessionMessage,
 	type SessionToolCall,
 	SUBAGENT_INPUT_CUSTOM_TYPE,
 } from "@percho/shared";
+import { goalSubmission, readGoalRecord } from "./goal-record";
 import { hasSavedResultRead } from "./legacy-tool-results";
 import { projectUiResults } from "./ui-result-history";
 
@@ -37,7 +42,10 @@ export interface ContentBlock {
 	mimeType?: string;
 }
 
+const projectedGoalSubmission = Symbol("projected-goal-submission");
+
 export interface RawMessage {
+	[projectedGoalSubmission]?: GoalSubmission;
 	role: string;
 	/** 由 entry 外壳注入，绝不从 message 的同名持久字段采信。 */
 	sourceEntryId?: string;
@@ -193,7 +201,16 @@ export function resolveForkEntryId(
  * 分支语义与 getBranch() 一致：只保留当前分支上的消息。
  */
 export function readSessionMessagesFromContent(content: string): SessionMessage[] {
+	return toBranchSessionMessages(readSessionBranchFromContent(content));
+}
+
+export function readSessionBranchFromContent(content: string, expectedSessionId?: string): SessionEntry[] {
 	const entries = parseSessionEntries(content);
+	if (
+		expectedSessionId !== undefined &&
+		(entries[0]?.type !== "session" || entries[0].id !== expectedSessionId)
+	)
+		throw new Error("Session source identity changed");
 	// 当前分支：从最后一条 entry（leaf）沿 parentId 回溯
 	const byId = new Map<string, (typeof entries)[number]>();
 	for (const entry of entries) {
@@ -202,10 +219,11 @@ export function readSessionMessagesFromContent(content: string): SessionMessage[
 	const branch: SessionEntry[] = [];
 	let cursor = entries.length > 0 ? entries[entries.length - 1] : null;
 	while (cursor && cursor.type !== "session") {
-		branch.unshift(cursor);
+		branch.push(cursor);
+		byId.delete(cursor.id);
 		cursor = cursor.parentId ? (byId.get(cursor.parentId) ?? null) : null;
 	}
-	return toBranchSessionMessages(branch);
+	return branch.reverse();
 }
 
 /**
@@ -239,7 +257,19 @@ export function toBranchSessionMessages(
 				sourceErrorOmitted: omitted.has(entry.id),
 			});
 		else if (entry.type === "compaction") raw.push(compactionMarker(entry));
-		else if (
+		else if (entry.type === "custom") {
+			const record = readGoalRecord(entry);
+			const submission = goalSubmission(record);
+			if (submission) raw.push({ role: "user", [projectedGoalSubmission]: submission });
+			const goal = record?.goal;
+			if (goal?.status === "completed")
+				raw.push({
+					role: "goal-completed",
+					content: goal.text,
+					timestamp: Date.parse(entry.timestamp),
+					sourceEntryId: entry.id,
+				});
+		} else if (
 			entry.type === "custom_message" &&
 			entry.customType === SUBAGENT_INPUT_CUSTOM_TYPE &&
 			entry.display
@@ -255,6 +285,28 @@ export function toBranchSessionMessages(
 	}
 	const messages = projectUiResults(toSessionMessages(raw, ownerSessionId), uiResultSource, ownerSessionId);
 	assignEntryIds(messages, branch);
+	const snapshots = new Map<string, import("@percho/shared").MarkdownImages>();
+	for (const entry of uiResultSource) {
+		if (entry.type !== "custom" || entry.customType !== MARKDOWN_IMAGES) continue;
+		const data = entry.data as { version?: number; sourceEntryId?: string; payload?: unknown } | null;
+		if (data?.version !== 1 || !data.sourceEntryId) continue;
+		const payload = displayImagesFromDetails(data.payload);
+		if (!payload) continue;
+		snapshots.set(
+			data.sourceEntryId,
+			payload.images.flatMap((image, i) => {
+				const path = payload.paths?.[i];
+				return path && isReferenceImage(image) && image.id === `asset:${image.revision}`
+					? [{ path, asset: image.revision }]
+					: [];
+			}),
+		);
+	}
+	if (snapshots.size)
+		for (const m of messages) {
+			if (m.role === "assistant" && m.text && m.entryId && snapshots.has(m.entryId))
+				m.markdownImages = snapshots.get(m.entryId);
+		}
 	return messages;
 }
 
@@ -283,6 +335,23 @@ export function toSessionMessages(
 	for (const raw of rawMessages as RawMessage[]) {
 		const start = out.length;
 		try {
+			const submission = raw[projectedGoalSubmission];
+			if (submission) {
+				out.push({
+					role: "user",
+					goalSubmissionId: submission.id,
+					text: submission.text,
+					timestamp: submission.timestamp,
+					thinking: "",
+					tools: [],
+					images: [],
+				});
+				continue;
+			}
+			if (raw.role === "goal-completed" && typeof raw.content === "string") {
+				out.push({ role: "goal-completed", text: raw.content, timestamp: raw.timestamp ?? Date.now() });
+				continue;
+			}
 			const parentText = readSubagentInputText(raw);
 			if (parentText !== null) {
 				out.push({
@@ -336,7 +405,10 @@ export function toSessionMessages(
 				const content = Array.isArray(raw.content) ? raw.content : [];
 				const toolBlocks = blockToolCalls(content);
 				const tools = toolBlocks.map((b) => b.tool);
-				for (const tool of tools) toolById.set(tool.id, tool);
+				for (const tool of tools) {
+					tool.missingResult = true;
+					toolById.set(tool.id, tool);
+				}
 				const text = blockText(raw.content);
 				const generation = modelGenerationStats(raw);
 				const errorFields = {
@@ -394,9 +466,16 @@ export function toSessionMessages(
 			if (raw.role === "toolResult") {
 				const tool = raw.toolCallId ? toolById.get(raw.toolCallId) : undefined;
 				if (tool) {
+					delete tool.missingResult;
 					tool.output = blockText(raw.content);
 					if (hasSavedResultRead(tool.name, raw.details)) tool.fullSessionOnly = true;
 					tool.isError = raw.isError === true;
+					if (tool.name === "read" && !tool.isError) {
+						const audio = readAudioInfo(raw.details);
+						if (audio) tool.readAudio = audio;
+					}
+					const memoryTaskId = readMemoryTaskId(tool.name, raw.details);
+					if (memoryTaskId) tool.memoryTaskId = memoryTaskId;
 					if (tool.name === "show_chart") {
 						delete tool.chart;
 						const chart = !tool.isError ? readChartDetails(raw.details) : null;
@@ -485,7 +564,7 @@ export function assignEntryIds(messages: SessionMessage[], branch: readonly Sess
 			if (id && !message.entryId) message.entryId = id;
 			continue;
 		}
-		if (message.role === "user") {
+		if (message.role === "user" && !message.goalSubmissionId) {
 			const id = userByTimestamp.get(message.timestamp)?.shift();
 			if (id && !message.entryId) message.entryId = id;
 		}

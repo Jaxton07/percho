@@ -15,11 +15,14 @@ const settings = vi.hoisted(() => ({
 vi.mock("../../stores/settings", () => ({
 	useSettingsStore: (select: (state: typeof settings) => unknown) => select(settings),
 }));
+const saveUiState = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../api", () => ({ getPi: () => ({ saveUiState }) }));
 vi.mock("./TaskNotificationSettings", () => ({ TaskNotificationSettings: () => null }));
 vi.mock("./CacheWarmingSettings", () => ({ CacheWarmingSettings: () => null }));
 vi.mock("./UsageStatsSettings", () => ({ UsageStatsSettings: () => null }));
 
 import { useI18nStore } from "../../i18n";
+import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { GeneralPanel } from "./GeneralPanel";
 
 let host: HTMLDivElement;
@@ -29,6 +32,7 @@ beforeEach(() => {
 	Object.assign(settings, { codemodeEnabled: true, codemodeOnly: false, codemodeSaving: false });
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	useI18nStore.setState({ language: "zh" });
+	useUiPreferencesStore.setState({ preventIdleSleep: false });
 	host = document.createElement("div");
 	document.body.append(host);
 	root = createRoot(host);
@@ -40,10 +44,23 @@ afterEach(async () => {
 });
 async function render() {
 	await act(async () => root.render(<GeneralPanel />));
-	const [main, only] = host.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+	const main = getSwitch("Code Mode");
+	const only = getSwitch("Code Mode 独占模式");
 	if (!main || !only) throw new Error("Missing Code Mode switches");
 	return { main, only };
 }
+function getSwitch(label: string): HTMLButtonElement | null {
+	return host.querySelector(`[role="switch"][aria-label="${label}"]`);
+}
+it("阻止闲置睡眠默认关闭，用户可切换并保存", async () => {
+	await render();
+	const title = "Percho 运行时阻止闲置睡眠";
+	const toggle = getSwitch(title);
+	expect(toggle?.getAttribute("aria-checked")).toBe("false");
+	await act(async () => toggle?.click());
+	expect(saveUiState).toHaveBeenCalledExactlyOnceWith({ state: { preventIdleSleep: true } });
+	expect(getSwitch(title)?.getAttribute("aria-checked")).toBe("true");
+});
 it("独占模式默认关闭，可以保存；中英文名称一致", async () => {
 	const switches = await render();
 	expect(host.textContent).toContain("Code Mode 独占模式");

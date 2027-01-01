@@ -6,13 +6,22 @@ interface Boundary {
 	sequence: number;
 	waiting: boolean;
 	failed: boolean;
+	resumable?: boolean;
 	bytes: number;
 	pending: Array<{ sequence: number; apply: () => void }>;
 }
+export type EnvironmentPauseReason = "offline" | "syncing" | "syncFailed";
+
 export function createEventBoundary() {
-	const pausedEnvironments = new Set<string>();
-	function pauseEnvironmentEvents(environment: EnvironmentRef): void {
-		pausedEnvironments.add(environmentKey(environment));
+	const pausedEnvironments = new Map<string, EnvironmentPauseReason>();
+	function pauseEnvironmentEvents(
+		environment: EnvironmentRef,
+		reason: EnvironmentPauseReason = "syncing",
+	): void {
+		pausedEnvironments.set(environmentKey(environment), reason);
+	}
+	function environmentPauseReason(environment: EnvironmentRef) {
+		return pausedEnvironments.get(environmentKey(environment));
 	}
 	function resumeEnvironmentEvents(environment: EnvironmentRef): void {
 		pausedEnvironments.delete(environmentKey(environment));
@@ -38,25 +47,28 @@ export function createEventBoundary() {
 		resetListeners.add(listener);
 		return () => resetListeners.delete(listener);
 	}
-	function beginSessionBaseline(sessionId: string): number {
+	function beginSessionBaseline(sessionId: string, preserveLive = false): number {
+		const previous = boundaries.get(sessionId);
+		const resumable = preserveLive && !previous?.waiting && !previous?.failed;
 		const next = ++generation;
 		boundaries.set(sessionId, {
 			generation: next,
-			sequence: 0,
+			sequence: resumable ? (previous?.sequence ?? 0) : 0,
 			waiting: true,
 			failed: false,
+			resumable,
 			bytes: 0,
 			pending: [],
 		});
-		for (const reset of resetListeners) reset(sessionId);
+		if (!resumable) for (const reset of resetListeners) reset(sessionId);
 		return next;
 	}
 	function isCurrentSessionBaseline(sessionId: string, token: number): boolean {
 		return boundaries.get(sessionId)?.generation === token;
 	}
-	function isSessionSynchronizing(sessionId: string): boolean {
+	function isSessionSynchronizing(sessionId: string, options: { allowRefresh?: boolean } = {}): boolean {
 		const state = boundaries.get(sessionId);
-		return state?.waiting === true || state?.failed === true;
+		return state?.failed === true || (state?.waiting === true && !(state.resumable && options.allowRefresh));
 	}
 	function failSessionBaseline(sessionId: string, token: number): void {
 		const state = boundaries.get(sessionId);
@@ -64,6 +76,24 @@ export function createEventBoundary() {
 		state.failed = true;
 		state.pending = [];
 		state.bytes = 0;
+	}
+	function replayPending(state: Boundary): void {
+		state.waiting = false;
+		const pending = state.pending;
+		state.pending = [];
+		state.bytes = 0;
+		for (const event of pending)
+			if (event.sequence > state.sequence) {
+				state.sequence = event.sequence;
+				event.apply();
+			}
+	}
+	/** A speculative refresh can leave the installed view live if its buffer is intact. */
+	function resumeSessionBaseline(sessionId: string, token: number): boolean {
+		const state = boundaries.get(sessionId);
+		if (state?.generation !== token || !state.resumable || !state.waiting || state.failed) return false;
+		replayPending(state);
+		return true;
 	}
 	function finishSessionBaseline(
 		sessionId: string,
@@ -77,15 +107,7 @@ export function createEventBoundary() {
 		for (const reset of resetListeners) reset(sessionId);
 		install();
 		state.sequence = sequence;
-		state.waiting = false;
-		const pending = state.pending;
-		state.pending = [];
-		state.bytes = 0;
-		for (const event of pending)
-			if (event.sequence > state.sequence) {
-				state.sequence = event.sequence;
-				event.apply();
-			}
+		replayPending(state);
 		return true;
 	}
 	function acceptSessionEvent(
@@ -135,6 +157,7 @@ export function createEventBoundary() {
 	return {
 		pauseEnvironmentEvents,
 		resumeEnvironmentEvents,
+		environmentPauseReason,
 		isEnvironmentSynchronizing,
 		forgetSessionBoundary,
 		pendingSessionBaselineToken,
@@ -144,6 +167,7 @@ export function createEventBoundary() {
 		isCurrentSessionBaseline,
 		isSessionSynchronizing,
 		failSessionBaseline,
+		resumeSessionBaseline,
 		finishSessionBaseline,
 		acceptSessionEvent,
 	};
@@ -151,6 +175,7 @@ export function createEventBoundary() {
 export const {
 	pauseEnvironmentEvents,
 	resumeEnvironmentEvents,
+	environmentPauseReason,
 	isEnvironmentSynchronizing,
 	forgetSessionBoundary,
 	pendingSessionBaselineToken,
@@ -160,6 +185,7 @@ export const {
 	isCurrentSessionBaseline,
 	isSessionSynchronizing,
 	failSessionBaseline,
+	resumeSessionBaseline,
 	finishSessionBaseline,
 	acceptSessionEvent,
 } = createEventBoundary();

@@ -1,16 +1,21 @@
 import {
 	type CustomProviderInput,
+	duplicateModelIds,
 	KNOWN_APIS,
 	type ProviderInfo,
 	type UpstreamModelInfo,
 } from "@percho/shared";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../../i18n";
+import { errText } from "../../../lib/error-text";
+import { inModelDisplayOrder, providerDisplayOrder } from "../../../lib/model-display-order";
 import { useSettingsStore } from "../../../stores/settings";
 import { Select } from "../../ui/Select";
 import { Tooltip } from "../../ui/Tooltip";
-import { ModelRowsEditor } from "./ModelRowsEditor";
-import { EMPTY_MODEL_ROW, type ModelRow, modelsToRows, rowsToModelInputs, rowsValid } from "./model-rows";
+import { type ModelRowDraft, ModelRowsEditor } from "./ModelRowsEditor";
+import { ModelVisibilityList } from "./ModelVisibilityList";
+import { modelsToRows, rowsToModelInputs, rowsValid } from "./model-rows";
+import { ProviderFormDialog } from "./ProviderFormDialog";
 import { createUpstreamModelsLoader, EMPTY_UPSTREAM_MODELS_STATE } from "./upstream-models-loader";
 
 const EMPTY_UPSTREAM_MODELS: UpstreamModelInfo[] = [];
@@ -21,56 +26,66 @@ interface ProviderFormState {
 	baseUrl: string;
 	api: string;
 	/** 逐模型行（id/上下文/输出/思考/图像），提交时经 rowsToModelInputs 转换 */
-	models: ModelRow[];
+	models: ModelRowDraft[];
 	apiKey: string;
 }
 
-const EMPTY_FORM: ProviderFormState = {
-	id: "",
-	name: "",
-	baseUrl: "",
-	api: "openai-completions",
-	models: [{ ...EMPTY_MODEL_ROW }],
-	apiKey: "",
-};
+function initialForm(provider: ProviderInfo | undefined, order: string[] | undefined): ProviderFormState {
+	const models = modelsToRows(provider?.customModels ?? []).map((row, key) => ({ ...row, key }));
+	return {
+		id: provider?.id ?? "",
+		name: provider && provider.name !== provider.id ? provider.name : "",
+		baseUrl: provider?.baseUrl ?? "",
+		api: provider?.api ?? "openai-completions",
+		models: inModelDisplayOrder(models, order, (row) => row.id),
+		apiKey: "",
+	};
+}
 
-function toInput(form: ProviderFormState): CustomProviderInput {
+function toInput(form: ProviderFormState, preserveDefinitionOrder: boolean): CustomProviderInput {
+	const models = preserveDefinitionOrder ? [...form.models].sort((a, b) => a.key - b.key) : form.models;
 	return {
 		id: form.id,
 		name: form.name || undefined,
 		baseUrl: form.baseUrl,
 		api: form.api,
-		models: rowsToModelInputs(form.models),
+		models: rowsToModelInputs(models),
 		apiKey: form.apiKey || undefined,
 	};
+}
+
+function sameOrder(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 const inputClass =
 	"w-full rounded-lg border border-border px-2.5 py-1.5 text-ui-12 outline-none focus:border-ink-faint disabled:cursor-not-allowed disabled:text-ink-faint";
 
-/** 自定义 provider 配置表单（添加/编辑共用）：id/baseUrl/api/模型列表/Key。根节点无外边距，由调用方控制间距 */
-function ProviderConfigForm({
-	title,
-	initial,
-	lockId,
-	embedded,
-	onSubmit,
-	onCancel,
-}: {
-	title: string;
-	initial: ProviderFormState;
-	/** 编辑模式锁定 ID：它是 models.json/auth.json/会话模型引用的主键，不可改 */
-	lockId?: boolean;
-	/** 嵌在 provider 卡片里展开：只画一条分隔线，不再套第二层边框 */
-	embedded?: boolean;
-	onSubmit: (form: ProviderFormState) => Promise<void>;
-	onCancel: () => void;
-}) {
+/** 自定义 provider 配置表单内容（添加/编辑共用）：id/baseUrl/api/模型列表/Key。外层标题与边框由弹窗提供 */
+function ProviderConfigForm({ provider, onDone }: { provider?: ProviderInfo; onDone: () => void }) {
 	const t = useT();
 	const listUpstreamModels = useSettingsStore((s) => s.listUpstreamModels);
-	const [form, setForm] = useState(initial);
+	const addCustom = useSettingsStore((s) => s.addCustom);
+	const updateCustom = useSettingsStore((s) => s.updateCustom);
+	const setModelDisplayOrder = useSettingsStore((s) => s.setModelDisplayOrder);
+	const displayOrders = useSettingsStore((s) => s.modelPrefs?.modelDisplayOrder);
+	const providers = useSettingsStore((s) => s.providers);
+	const [initialOrder] = useState(() =>
+		provider && !provider.overridesBuiltin ? providerDisplayOrder(displayOrders, provider.id) : undefined,
+	);
+	const [form, setForm] = useState(() => initialForm(provider, initialOrder));
+	const committedDefinition = useRef(
+		provider ? JSON.stringify(toInput(form, !provider.overridesBuiltin)) : undefined,
+	);
+	const [lockId, setLockId] = useState(!!provider);
 	const [submitting, setSubmitting] = useState(false);
+	const [saveError, setSaveError] = useState("");
 	const [upstream, setUpstream] = useState(EMPTY_UPSTREAM_MODELS_STATE);
+	const providerId = form.id.trim();
+	const reorderable = provider
+		? !provider.overridesBuiltin
+		: !providers.some((item) => item.id === providerId && (!item.custom || item.overridesBuiltin));
+	const duplicates = duplicateModelIds(form.models.map((row) => row.id));
 	/** 后端探测补全过的基址（站点根 → .../v1）：非空时取代静态提示 */
 	const [normalizedBaseUrl, setNormalizedBaseUrl] = useState<string | null>(null);
 	const upstreamLoader = useMemo(
@@ -106,10 +121,33 @@ function ProviderConfigForm({
 
 	const submit = async () => {
 		setSubmitting(true);
+		setSaveError("");
+		const input = toInput(form, reorderable || !provider);
+		const definition = JSON.stringify({ ...input, apiKey: undefined });
 		try {
-			await onSubmit(form);
-		} catch {
-			// 错误已写入 store.error，表单保持打开
+			if (definition !== committedDefinition.current || input.apiKey) {
+				await (committedDefinition.current === undefined ? addCustom : updateCustom)(input);
+				// 偏好保存失败时记住已经成功的定义，重试只发送尚未完成的操作。
+				committedDefinition.current = definition;
+				setLockId(true);
+				if (input.apiKey) setForm((current) => ({ ...current, apiKey: "" }));
+			}
+			if (reorderable) {
+				const shown = form.models.map((row) => row.id.trim()).filter(Boolean);
+				const definitionIds = input.models.map((model) => model.id);
+				const initialDisplay = inModelDisplayOrder(definitionIds, initialOrder, (id) => id);
+				const savedDisplay = inModelDisplayOrder(
+					definitionIds,
+					providerDisplayOrder(displayOrders, providerId),
+					(id) => id,
+				);
+				if (!sameOrder(shown, initialDisplay) && !sameOrder(shown, savedDisplay)) {
+					await setModelDisplayOrder(providerId, sameOrder(shown, definitionIds) ? [] : shown);
+				}
+			}
+			onDone();
+		} catch (error) {
+			setSaveError(errText(error) ?? t("settings.providers.saveFailed"));
 		} finally {
 			setSubmitting(false);
 		}
@@ -131,9 +169,8 @@ function ProviderConfigForm({
 	);
 
 	return (
-		<div className={embedded ? "mt-2 border-t border-border pt-2.5" : "rounded-xl border border-border p-3"}>
-			<h3 className="text-ui-13 font-medium text-ink">{title}</h3>
-			<div className="mt-2.5 grid grid-cols-2 gap-2">
+		<fieldset disabled={submitting} className="min-w-0">
+			<div className="grid grid-cols-2 gap-3">
 				{lockId ? (
 					<Tooltip label={t("settings.providers.customIdLocked")} className="w-full">
 						{idInput}
@@ -153,7 +190,7 @@ function ProviderConfigForm({
 					value={form.baseUrl}
 					onChange={set("baseUrl")}
 				/>
-				<p className="col-span-2 -mt-1 text-ui-10 leading-relaxed text-ink-faint">
+				<p className="col-span-2 text-ui-10 leading-relaxed text-ink-faint">
 					{normalizedBaseUrl
 						? t("settings.providers.upstreamBaseUrlFixed", { baseUrl: normalizedBaseUrl })
 						: t("settings.providers.customBaseUrlHint")}
@@ -171,11 +208,12 @@ function ProviderConfigForm({
 					onChange={set("apiKey")}
 				/>
 			</div>
-			<div className="mt-3 border-t border-border pt-2.5">
+			<div className="mt-4 border-t border-border pt-3">
 				<h4 className="text-ui-11 font-medium text-ink-dim">{t("settings.providers.modelsSection")}</h4>
 				<ModelRowsEditor
 					rows={form.models}
 					onChange={(models) => setForm((f) => ({ ...f, models }))}
+					reorderable={reorderable}
 					upstream={upstream.models ?? EMPTY_UPSTREAM_MODELS}
 					fetching={upstream.loading}
 					fetchError={
@@ -183,94 +221,73 @@ function ProviderConfigForm({
 					}
 					onFetch={() => void fetchUpstream()}
 				/>
+				{duplicates.length > 0 && (
+					<p role="alert" className="mt-2 text-ui-11 text-err">
+						{t("settings.providers.duplicateModelIds", { ids: duplicates.join(", ") })}
+					</p>
+				)}
 			</div>
-			<div className="mt-3 flex justify-end gap-2 border-t border-border pt-3">
+			{provider && <ModelVisibilityList provider={provider} />}
+			{saveError && (
+				<p role="alert" className="mt-3 text-ui-11 text-err">
+					{saveError}
+				</p>
+			)}
+			<div className="mt-4 flex justify-end gap-2.5 border-t border-border pt-4">
 				<button
 					type="button"
-					className="rounded-lg px-3 py-1.5 text-ui-12 text-ink-dim transition-colors hover:bg-hover"
-					onClick={onCancel}
+					className="rounded-lg px-3.5 py-2 text-ui-12 text-ink-dim transition-colors hover:bg-hover"
+					onClick={onDone}
 				>
 					{t("common.cancel")}
 				</button>
 				<button
 					type="button"
-					className="rounded-lg bg-ink px-3 py-1.5 text-ui-12 font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
+					className="rounded-lg bg-ink px-3.5 py-2 text-ui-12 font-medium text-on-ink transition-colors hover:bg-ink-2 disabled:opacity-40"
 					onClick={() => void submit()}
-					disabled={submitting || !form.id.trim() || !form.baseUrl.trim() || !rowsValid(form.models)}
+					disabled={
+						submitting ||
+						!providerId ||
+						!form.baseUrl.trim() ||
+						duplicates.length > 0 ||
+						!rowsValid(form.models)
+					}
 				>
 					{submitting ? t("settings.providers.submitting") : t("common.save")}
 				</button>
 			</div>
-		</div>
+		</fieldset>
 	);
 }
 
-/** 添加自定义 provider：折叠按钮 + 展开表单（取消/保存后收起即重置） */
-export function CustomProviderForm() {
+/** 添加自定义 provider 弹窗 */
+export function CustomProviderForm({ onClose }: { onClose: () => void }) {
 	const t = useT();
-	const addCustom = useSettingsStore((s) => s.addCustom);
-	const [show, setShow] = useState(false);
-
-	if (!show) {
-		return (
-			<button
-				type="button"
-				className="mt-3 w-full rounded-lg border border-dashed border-border py-2 text-ui-13 text-ink-dim transition-colors hover:border-border-strong hover:bg-hover"
-				onClick={() => setShow(true)}
-			>
-				{t("settings.providers.addCustom")}
-			</button>
-		);
-	}
 
 	return (
-		<div className="mt-3">
-			<ProviderConfigForm
-				title={t("settings.providers.customTitle")}
-				initial={EMPTY_FORM}
-				onSubmit={async (form) => {
-					await addCustom(toInput(form));
-					setShow(false);
-				}}
-				onCancel={() => setShow(false)}
-			/>
-		</div>
+		<ProviderFormDialog title={t("settings.providers.customTitle")} onClose={onClose}>
+			<ProviderConfigForm onDone={onClose} />
+		</ProviderFormDialog>
 	);
 }
 
-/** 编辑已添加的自定义 provider（ProviderRow 行内展开）：全字段可改，ID 锁定，Key 留空保持不变 */
-export function CustomProviderEditForm({
+/** 编辑已添加的自定义 provider 表单内容：全字段可改，ID 锁定，Key 留空保持不变 */
+export function CustomProviderEditForm({ provider, onDone }: { provider: ProviderInfo; onDone: () => void }) {
+	return <ProviderConfigForm key={provider.id} provider={provider} onDone={onDone} />;
+}
+
+/** 编辑自定义 provider 弹窗 */
+export function CustomProviderEditDialog({
 	provider,
 	onDone,
-	embedded,
 }: {
 	provider: ProviderInfo;
 	onDone: () => void;
-	embedded?: boolean;
 }) {
 	const t = useT();
-	const updateCustom = useSettingsStore((s) => s.updateCustom);
-
 	return (
-		<ProviderConfigForm
-			title={t("settings.providers.editCustomTitle")}
-			initial={{
-				...EMPTY_FORM,
-				id: provider.id,
-				// ProviderInfo.name 缺省回落为 id；无显示名时保持空，让 placeholder 生效
-				name: provider.name !== provider.id ? provider.name : "",
-				baseUrl: provider.baseUrl ?? "",
-				api: provider.api ?? "openai-completions",
-				// 只预填已落盘的自定义模型定义（避免把 runtime 全量内置模型写回 models.json）
-				models: modelsToRows(provider.customModels ?? []),
-			}}
-			lockId
-			embedded={embedded}
-			onSubmit={async (form) => {
-				await updateCustom(toInput(form));
-				onDone();
-			}}
-			onCancel={onDone}
-		/>
+		<ProviderFormDialog title={t("settings.providers.editCustomTitle")} onClose={onDone}>
+			<CustomProviderEditForm provider={provider} onDone={onDone} />
+		</ProviderFormDialog>
 	);
 }

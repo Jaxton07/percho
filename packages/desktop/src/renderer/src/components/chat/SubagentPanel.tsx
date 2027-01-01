@@ -1,11 +1,11 @@
 import { isActiveSubagent, type SubagentRunData, subagentUiStatus } from "@percho/shared";
 import { memo, useId, useRef, useState } from "react";
+import { SubagentAvatar } from "../../../../chat-presentation/subagent-avatar/SubagentAvatar";
 import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { useSessionsStore } from "../../stores/sessions";
 import { Tooltip } from "../ui/Tooltip";
-import { SubagentAvatar } from "./subagent-avatar/SubagentAvatar";
 import { SUBAGENT_STATUS_KEYS, sameSubagentRow } from "./subagent-status";
 
 const SubagentRow = memo(

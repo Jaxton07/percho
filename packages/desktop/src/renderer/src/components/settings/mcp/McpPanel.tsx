@@ -5,7 +5,9 @@ import { getExecutionApi } from "../../../environment-api";
 import { useEnvironment } from "../../../environment-context";
 import { useT } from "../../../i18n";
 import { selectActiveCwd } from "../../../lib/active-cwd";
+import { statusForEnvironment } from "../../../lib/remote-connection-status";
 import { useMcpStore } from "../../../stores/mcp";
+import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { useSessionsStore } from "../../../stores/sessions";
 import { ChevronRightIcon, PlusIcon } from "../../icons";
 import { filterServers, serverState, showSearch, sortServers, toolsSummary } from "./pure";
@@ -93,8 +95,15 @@ export function McpPanel() {
 		applyServersChanged,
 		selectedInstanceId,
 		selectInstance,
+		toggleError,
+		toggleActions,
+		loadError,
 	} = useMcpStore();
 	const cwd = useProjectCwd();
+	const connection = useRemoteConnectionStore((s) => statusForEnvironment(s.status, environment));
+	const { state: connectionState, epoch, generation } = connection;
+	const remoteUnavailable = environment.kind === "ssh" && connectionState !== "connected";
+	const canToggle = !remoteUnavailable && !loadError && !loading;
 	/** 二级页面（不是浮层）：列表 ↔ 添加/编辑/粘贴 JSON —— 返回按钮在左上角 */
 	const [view, setView] = useState<
 		{ mode: "add" } | { mode: "edit"; server: McpServerView } | { mode: "paste" } | null
@@ -103,10 +112,13 @@ export function McpPanel() {
 	const [detailsOpen, setDetailsOpen] = useState(false);
 	const activeId = useSessionsStore((s) => s.activeSessionId);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: Reconnects must read config even when the selected project and session didn't change.
 	useEffect(() => {
 		const ref = activeId ? environmentEntityRef(activeId) : undefined;
-		void load(cwd, ref && sameEnvironment(ref.environment, environment) ? ref.id : undefined);
-	}, [load, cwd, activeId, environment]);
+		void load(cwd, ref && sameEnvironment(ref.environment, environment) ? ref.id : undefined, {
+			reentered: true,
+		});
+	}, [load, cwd, activeId, environment, connectionState, epoch, generation]);
 
 	useEffect(() => {
 		const off = getExecutionApi(environment).onMcpServersChanged((payload) => applyServersChanged(payload));
@@ -120,6 +132,9 @@ export function McpPanel() {
 	const visible = (servers: McpServerView[]) => filterServers(sortServers(servers), query);
 	const candidates =
 		config?.runtime?.instances.filter((instance) => instance.cwd === config.contextCwd) ?? [];
+	const hasRuntime =
+		!remoteUnavailable &&
+		candidates.some((instance) => instance.instanceId === config?.selectedInstanceId && instance.available);
 	const selectedEnded =
 		typeof selectedInstanceId === "string" &&
 		!candidates.some((instance) => instance.instanceId === selectedInstanceId);
@@ -176,7 +191,9 @@ export function McpPanel() {
 					<h3 className="text-ui-13 font-medium text-ink-2">{t("settings.mcp.title")}</h3>
 					{hasServers && (
 						<p className="mt-0.5 text-ui-11 text-ink-faint">
-							{t("settings.mcp.summary", { connected, total: servers.length, tools: toolCount })}
+							{hasRuntime
+								? t("settings.mcp.summary", { connected, total: servers.length, tools: toolCount })
+								: t("settings.mcp.configSummary", { total: servers.length })}
 						</p>
 					)}
 				</div>
@@ -221,6 +238,33 @@ export function McpPanel() {
 				</div>
 			)}
 
+			{(remoteUnavailable || loadError) && (
+				<div className="mt-3" role="alert">
+					<Notice
+						glyph="err"
+						message={
+							loadError
+								? t("settings.mcp.configReadFailed", { message: loadError })
+								: t("settings.mcp.remoteUnavailable")
+						}
+					/>
+				</div>
+			)}
+
+			{Object.entries(toggleActions).map(([key, action]) =>
+				!action.pending && (action.input.scope === "user" || action.input.cwd === cwd) ? (
+					<div key={key} className="mt-3" role="status">
+						<Notice glyph="warn" message={t("settings.mcp.toggleUnknown", { name: action.input.name })} />
+					</div>
+				) : null,
+			)}
+
+			{toggleError && (
+				<div className="mt-3" role="alert">
+					<Notice glyph="err" message={t("settings.mcp.toggleFailed", toggleError)} />
+				</div>
+			)}
+
 			{/* 配置错误（形状不对 / 读写失败） */}
 			{config && config.errors.length > 0 && (
 				<ul className="mt-2.5 space-y-1">
@@ -243,7 +287,7 @@ export function McpPanel() {
 			)}
 
 			{/* 空态 */}
-			{!hasServers && (
+			{!hasServers && !remoteUnavailable && !loadError && (
 				<div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center">
 					<p className="text-ui-13 text-ink-2">{t("settings.mcp.emptyTitle")}</p>
 					<div className="mt-1.5 flex items-center gap-1.5">
@@ -275,6 +319,7 @@ export function McpPanel() {
 									key={`${environmentKey(environment)}:user:${server.name}:${selectedInstanceId ?? ""}`}
 									server={server}
 									cwd={cwd}
+									canToggle={canToggle}
 									onEdit={(s) => setView({ mode: "edit", server: s })}
 								/>
 							))}
@@ -287,6 +332,7 @@ export function McpPanel() {
 									key={`${environmentKey(environment)}:project:${server.name}:${selectedInstanceId ?? ""}`}
 									server={server}
 									cwd={cwd}
+									canToggle={canToggle}
 									onEdit={(s) => setView({ mode: "edit", server: s })}
 								/>
 							))}

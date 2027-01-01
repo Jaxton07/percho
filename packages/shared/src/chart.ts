@@ -56,7 +56,7 @@ export const CHART_LIMITS = {
 	maxNodes: 50000,
 } as const;
 const { maxBytes: MAX_BYTES, maxPoints: MAX_POINTS, maxSeries: MAX_SERIES } = CHART_LIMITS;
-const CHART_FIELDS = {
+export const CHART_FIELDS = {
 	request: ["option", "palette"],
 	result: ["version", "option", "palette"],
 	option: ["title", "xAxis", "yAxis", "legend", "color", "series"],
@@ -80,20 +80,6 @@ const CHART_FIELDS = {
 	pieItem: ["name", "value", "itemStyle"],
 	legend: ["selected"],
 } as const;
-
-// This guide and validation share their field names; nested SDK schemas must not coerce chart values.
-export const CHART_OPTION_GUIDE = [
-	"Only the following pure-JSON fields are accepted; unlisted fields are rejected.",
-	`option fields: ${CHART_FIELDS.option.join(", ")}. series is a nonempty array of one type: line, bar, pie, or scatter.`,
-	`title fields: ${CHART_FIELDS.title.join(", ")}; both are optional text.`,
-	`xAxis/yAxis fields: ${CHART_FIELDS.axis.join(", ")}. type is category (data: text array, no min/max) or value (optional finite min/max, min < max). name is optional text supplying the unit/axis description.`,
-	`series fields: ${CHART_FIELDS.series.join(", ")}. name is nonblank unique text. line/bar data are finite numbers or null gaps, aligned with one category and one value axis; scatter data are finite [x,y] pairs with two value axes; pie data are named nonnegative values, one series and no axes. Numeric strings are not converted.`,
-	`pie item fields: ${CHART_FIELDS.pieItem.join(", ")}. name is nonblank unique text, value is a finite nonnegative number; both the total and the initially visible total must be finite and, when positive, large enough for finite drawing angles; unrenderable totals are rejected without rescaling the original values.`,
-	"Only line supports smooth:boolean and lineStyle; only bar supports barWidth: nonnegative pixels or 0-100% text; only pie supports radius: nonnegative pixels, 0-100% text, or an inner/outer pair. pie/scatter dimensions are exactly two text labels; only scatter supports nonnegative symbolSize.",
-	`itemStyle fields: ${CHART_FIELDS.itemStyle.join(", ")}; lineStyle fields: ${CHART_FIELDS.lineStyle.join(", ")}. Colors use #rgb/#rgba/#rrggbb/#rrggbbaa, basic CSS names, or comma-separated rgb/rgba/hsl/hsla with exactly 3/4 finite decimal components (RGB components are decimal numbers with a leading digit or percentages, alpha may be a percentage; HSL hue is a number and saturation/lightness are percentages). Widths are nonnegative finite numbers, opacity is 0-1, line type is solid/dashed/dotted. option.color is a nonempty color array, at most ${CHART_LIMITS.maxSeries} entries. Explicit colors override the preset.`,
-	`legend fields: ${CHART_FIELDS.legend.join(", ")}. selected maps existing series names (pie: category names) to booleans; it sets initial visibility.`,
-	"No tooltip, grid, graphic, toolbox, dataset, callback, function, HTML renderer, link or external-resource fields. The app supplies tooltip presentation. Empty/all-missing data and zero-total pie are successful no-data results.",
-].join(" ");
 
 // Bound traversal before serialization, including malformed historical payloads.
 function budget(value: unknown): void {

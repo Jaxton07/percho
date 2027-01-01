@@ -1,7 +1,11 @@
 import { emptyTranscript, environmentEntityKey, LOCAL_ENVIRONMENT, reduceEvent } from "@percho/shared";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionGcEntry, SessionGcOpen } from "./session-gc";
-import { runEnvironmentSessionGc, runSessionGcRound, type SessionGcRoundDeps } from "./session-gc-run";
+import {
+	createEnvironmentSessionGcRunner,
+	runSessionGcRound,
+	type SessionGcRoundDeps,
+} from "./session-gc-run";
 
 /** 空闲会话的 transcript 侧状态（全 false / 全空） */
 const IDLE_ENTRY: SessionGcEntry = {
@@ -140,8 +144,10 @@ it("uses independent local and remote retention budgets without subscription que
 		],
 		keep: 1,
 	});
-	const results = await runEnvironmentSessionGc([LOCAL_ENVIRONMENT, remote], {
+	const run = createEnvironmentSessionGcRunner();
+	const results = await run([LOCAL_ENVIRONMENT, remote], {
 		...deps,
+		availability: (environment) => environment,
 	});
 	expect(results[0]?.unloaded).toEqual(["a"]);
 	expect(results[1]?.unloaded).toEqual([key("a")]);
@@ -160,8 +166,10 @@ it("retains paused queues independently in local and remote environments", async
 		pendingMessages: [{ id: "pending", kind: "queue", text: "pending", images: [] }],
 	});
 	paused = reduceEvent(paused, { type: "compaction_pause", pause: { reason: "failed" } });
-	const results = await runEnvironmentSessionGc([LOCAL_ENVIRONMENT, remote], {
+	const run = createEnvironmentSessionGcRunner();
+	const results = await run([LOCAL_ENVIRONMENT, remote], {
 		...deps,
+		availability: (environment) => environment,
 		entryOf: (id) =>
 			id === "idle"
 				? IDLE_ENTRY

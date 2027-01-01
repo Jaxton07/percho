@@ -2,23 +2,32 @@ import "./pi-package-dir";
 import "./dev-agent-dir";
 import "./fix-path";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createLogger, initLogging, localSessionPaths, PiBackend } from "@percho/backend";
-import { app, Menu, nativeTheme, net, protocol, screen, shell } from "electron";
+import { app, Menu, nativeTheme, net, powerMonitor, protocol, screen, session, shell } from "electron";
+// Dev/build generate the single-file LAN shell before bundling the main process.
+import lanWebHtml from "../lan-web/dist/lan-web/index.html?raw";
 import { releaseChannel } from "./app-identity";
 import { installAppShutdown } from "./app-shutdown";
 import { backgroundsDir } from "./background";
+import { registerMediaProtocol } from "./chat-media";
+import { initializeIdleSleepPrevention } from "./idle-sleep-prevention";
 import { registerIpc } from "./ipc";
 import { initLanObserver, type LanObserverHandle } from "./lan";
 import { shutdownLoginCallbacks } from "./login-callback-desktop";
+import { loadSessionProjectFolders } from "./project-folders";
 import { remoteConnectionManager } from "./remote-connection";
 import { attachRendererWatchdog } from "./renderer-watchdog";
 import { prepareLocalStorage } from "./storage-startup";
+import { captureScheduledRunNotification } from "./task-notifications";
+import { publishScheduledVoiceOutcome } from "./task-voice-outcomes";
+import { desktopPrompt } from "./ui-plugins/desktop-prompt";
 import { UiPluginManager, uiPluginsResourcesDir } from "./ui-plugins/manager";
+import { pluginsDir } from "./ui-plugins/seeder";
 import { loadUiState } from "./ui-state";
 import { initUpdater, scheduleAutoUpdateCheck } from "./updater";
 import { startUsageStats } from "./usage-stats";
-import { applyChromeTheme, createWindow, resolveTheme } from "./window";
+import { applyChromeTheme, createWindow, installMediaPermissions, resolveTheme } from "./window";
 import { sanitizeWindowBounds } from "./window-bounds";
 import { windowLifecycle } from "./window-lifecycle";
 
@@ -57,21 +66,14 @@ process.on("unhandledRejection", (reason) => {
 	log.error("未处理的 Promise rejection", reason);
 });
 
-/**
- * 追加进每次会话系统提示词的桌面端段落（每次调用都付费，保持精简）。
- * 让 agent 知道自己跑在 Percho 桌面端、界面可被 UI 插件定制、以及定制流程与信任门。
- */
-const UI_PLUGIN_PROMPT: string[] = [
-	"你运行在 Percho 桌面端（Electron 图形界面），用户通过图形聊天界面与你交互，不是 CLI 终端。",
-	"Percho 的界面可以用 UI 插件定制：当前可替换「工具调用卡 / 子代理卡 / 任务列表面板」三处组件。",
-	"用户想改界面、或问「界面能改什么」时：读 ~/.percho/ui-plugins/SPEC.md（示例在 _examples/ 目录），按规范写一个插件，保存即自动热重载。",
-	"写完引导用户去「设置 → UI 插件」打开总开关并启用（信任门：agent 不能代劳）。",
-];
-
 /** renderer 加载自定义背景图的协议（pi-bg://background/<文件名>，只读 userData/backgrounds/） */
 const BG_PROTOCOL = "pi-bg";
 
 protocol.registerSchemesAsPrivileged([
+	{
+		scheme: "percho-media",
+		privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+	},
 	{ scheme: BG_PROTOCOL, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 
@@ -81,8 +83,10 @@ if (process.platform !== "darwin") Menu.setApplicationMenu(null);
 nativeTheme.on("updated", () => applyChromeTheme(nativeTheme.themeSource));
 
 app.whenReady().then(async () => {
+	installMediaPermissions(session.defaultSession);
 	// 必须早于 prepareLocalStorage：它会创建并加载首个文档，后补 handler 对该文档不生效。
 	// 自定义背景图协议：pi-bg://background/<文件名> → userData/backgrounds/<文件名>（文件名白名单防路径穿越）
+	registerMediaProtocol(() => backend);
 	protocol.handle(BG_PROTOCOL, (request) => {
 		const name = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
 		if (!/^[\w.-]+$/.test(name)) return new Response("invalid background name", { status: 400 });
@@ -101,43 +105,66 @@ app.whenReady().then(async () => {
 		initLogging(join(app.getPath("userData"), "logs"));
 		log.info("app ready", { version: app.getVersion(), userData: app.getPath("userData") });
 
+		// 隔离验收的主进程位置不同。开发态从 workspace 包定位，安装后使用 ASAR 外的文件。
+		const resources = app.isPackaged
+			? process.resourcesPath
+			: fileURLToPath(new URL("../", import.meta.resolve("@percho/backend")));
 		backend = new PiBackend({
+			nativeAudio: true,
 			localSessionPaths: localSessionPaths(storage.record, storage.selection.legacyRoots),
+			agentDocsDir: join(resources, "agent-docs"),
+			builtinSkillsDir: join(resources, "skills"),
 			// Windows 同时启用 Bash 与 PowerShell；只做增量选择，保留其他默认工具与扩展工具。
 			tools: process.platform === "win32" ? ["+bash", "+powershell"] : undefined,
 			// 桌面端集成：UI 插件技能目录和系统提示词段落
 			// MCP OAuth 授权页交给系统浏览器（官方内置 mcp 扩展用；缺省则扩展自行回落到平台默认浏览器）
 			openExternal: (url) => shell.openExternal(url),
 			desktopIntegration: {
-				appendSystemPrompt:
-					process.env.PERCHO_AGENT_DIR || releaseChannel === "beta"
-						? UI_PLUGIN_PROMPT.map((line) =>
-								line.replace("~/.percho/ui-plugins", join(app.getPath("userData"), "ui-plugins")),
-							)
-						: UI_PLUGIN_PROMPT,
+				appendSystemPrompt: desktopPrompt(pluginsDir()),
 				additionalSkillPaths: [join(uiPluginsResourcesDir(), "skills")],
+				loadProjectFolders: loadSessionProjectFolders,
 			},
 		});
 		await backend.init();
+		const { selection } = storage;
+		await backend
+			.startMemory(
+				!selection.custom && selection.target === join(selection.home, ".percho", "agent")
+					? join(selection.home, ".percho", "memory")
+					: join(selection.target, "memory"),
+			)
+			.catch((error) => log.error("Memory unavailable", error));
 		attachRendererWatchdog(backend);
 
-		lanObserver = await initLanObserver(
+		lanObserver = initLanObserver(
 			backend,
 			join(app.getPath("userData"), "lan-observer.json"),
+			lanWebHtml,
 			join(app.getPath("userData"), "lan-audit.jsonl"),
 		);
-		uiPluginsManager = new UiPluginManager();
+		uiPluginsManager = new UiPluginManager(app.commandLine.hasSwitch("disable-ui-plugins"));
 		await uiPluginsManager.init();
+		initializeIdleSleepPrevention(uiState?.preventIdleSleep === true);
 		registerIpc(backend, uiPluginsManager, lanObserver);
+		backend.onScheduledRunFinished(publishScheduledVoiceOutcome);
+		// A locked or damaged scheduler must not prevent access to ordinary chats.
+		await backend
+			.startSchedules(captureScheduledRunNotification)
+			.catch((error) => log.error("Scheduled tasks unavailable", error));
+		powerMonitor.on("suspend", () => backend?.suspendSchedules());
+		powerMonitor.on("resume", () => {
+			void backend?.resumeSchedules().catch((error) => log.error("Scheduled task recovery failed", error));
+		});
 		await initUpdater();
 		scheduleAutoUpdateCheck();
 		startUsageStats();
 		storage.launchWorkbench();
 		windowLifecycle.start();
+		void lanObserver.restore().catch((error) => log.error("LAN observer recovery failed", error));
 
 		app.on("activate", () => {
 			if (windowLifecycle.isQuitting || windowLifecycle.showMainWindow()) return;
-			createWindow(resolveTheme(uiState?.theme), initialBounds);
+			createWindow(resolveTheme(nativeTheme.themeSource), initialBounds);
 		});
 	} catch (error) {
 		storage.failWorkbench(error);
@@ -145,7 +172,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
-	if (process.platform !== "darwin") app.quit();
+	if (process.platform !== "darwin" && !windowLifecycle.isQuitting) app.quit();
 });
 
 installAppShutdown(app, async () => {
@@ -156,6 +183,7 @@ installAppShutdown(app, async () => {
 		backend?.shutdown(),
 		lanObserver?.stop(),
 		remoteConnectionManager.shutdown(),
+		uiPluginsManager?.pluginState.shutdown(),
 	]);
 	for (const result of results)
 		if (result.status === "rejected") log.warn("quit cleanup failed", result.reason);

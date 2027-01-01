@@ -1,0 +1,105 @@
+.app.mobile-shell {
+	--lan-rail-size: 44px;
+	--lan-gutter: 18px;
+	--lan-rail-top: 14px;
+	--lan-rail-clearance: calc(env(safe-area-inset-top) + var(--lan-rail-top) + var(--lan-rail-size) + 16px);
+	--lan-dock-safe-bottom: env(safe-area-inset-bottom);
+	position: relative;
+	top: var(--lan-keyboard-top, 0px);
+	padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+	padding-top: 0;
+	box-sizing: border-box;
+	background: var(--canvas);
+}
+[data-lan-keyboard] .app.mobile-shell {
+	--lan-dock-safe-bottom: 0px;
+}
+.mobile-menu {
+	position: absolute;
+	inset: calc(env(safe-area-inset-top) + var(--lan-rail-top)) auto auto
+		calc(env(safe-area-inset-left) + var(--lan-gutter));
+	z-index: 2;
+	display: grid;
+	place-items: center;
+	width: var(--lan-rail-size);
+	height: var(--lan-rail-size);
+	padding: 0;
+	border: 1px solid var(--hairline);
+	border-radius: 50%;
+	background: var(--surface-2);
+	backdrop-filter: blur(12px);
+	color: var(--ink);
+	box-shadow: var(--card-shadow);
+	cursor: pointer;
+}
+.mobile-menu:active {
+	transform: scale(0.96);
+}
+.mobile-conversation {
+	flex: 1;
+	display: flex;
+	min-height: 0;
+	flex-direction: column;
+	outline: none;
+}
+.mobile-empty {
+	display: grid;
+	align-content: center;
+	justify-items: center;
+	text-align: center;
+	flex: 1;
+	padding: var(--lan-rail-clearance) var(--lan-gutter) 52px;
+}
+.mobile-empty h1 {
+	margin: 0;
+	color: var(--faint);
+	font-size: 2.25rem;
+	letter-spacing: -0.025em;
+	font-weight: 500;
+}
+.mobile-empty p {
+	color: var(--ink-2);
+	font-size: 1.125rem;
+}
+.lan-inspection-parent {
+	position: relative;
+	--lan-dock-height: 0px;
+}
+.lan-composer-dock {
+	position: absolute;
+	z-index: 2;
+	inset: auto 0 0;
+	width: min(100%, 760px);
+	margin-inline: auto;
+	padding: 0 var(--lan-gutter) max(10px, var(--lan-dock-safe-bottom));
+	display: grid;
+	gap: 6px;
+	/* Only controls in the dock are interactive; the surrounding chat can still be scrolled. */
+	pointer-events: none;
+}
+.lan-composer-dock :is(.composer-bar, .receipt-check, select) {
+	pointer-events: auto;
+}
+.mobile-shell .lan-inspection-page {
+	padding-block-start: var(--lan-rail-clearance);
+}
+.mobile-shell .lan-inspection-feedback {
+	inset-block-start: var(--lan-rail-clearance);
+}
+.mobile-error {
+	margin-block-start: var(--lan-rail-clearance);
+}
+.mobile-error button {
+	min-height: 44px;
+	color: inherit;
+	background: transparent;
+	border: 0;
+	cursor: pointer;
+	font: inherit;
+}
+@media (min-width: 700px) {
+	.mobile-shell {
+		--lan-rail-top: 20px;
+		--lan-gutter: 24px;
+	}
+}

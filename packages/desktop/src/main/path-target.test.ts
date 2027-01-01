@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { cleanPathText, resolveExistingPath, resolvePathTarget } from "@percho/backend";
 import { describe, expect, it } from "vitest";
-import { cleanPathText, resolveExistingPath, resolvePathTarget } from "./path-target";
 
 /** 路径解析（issue #55 ④）：模型给的路径形态千奇百怪，这里把每类都钉住 */
 

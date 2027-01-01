@@ -5,8 +5,15 @@ import { CHANNEL_TABLE, SUBSCRIPTION_TABLE } from "./ipc-channels";
 /** Control messages only. Business method identities and payloads remain in ipc-channels.ts. */
 export const REMOTE_PROTOCOL_VERSION = 3;
 export const REMOTE_OUTCOME_UNKNOWN = "[PERCHO_REMOTE_OUTCOME_UNKNOWN]";
+export const REMOTE_ROUTE_OFFLINE = "[PERCHO_REMOTE_ROUTE_OFFLINE]";
+export const REMOTE_ROUTE_CHANGED = "[PERCHO_REMOTE_ROUTE_CHANGED]";
+export const REMOTE_METHOD_UNSUPPORTED = "[PERCHO_REMOTE_METHOD_UNSUPPORTED]";
 export const EXECUTION_EVENT_CONTRACT_VERSION = 9;
-export const OPTIONAL_EXECUTION_METHODS = ["getSessionNavigation"] as const;
+export const OPTIONAL_EXECUTION_METHODS = [
+	"getSessionNavigation",
+	"listProjectDirectories",
+	"setSessionGoal",
+] as const;
 export function executionContract() {
 	return {
 		eventContract: EXECUTION_EVENT_CONTRACT_VERSION,
@@ -106,6 +113,8 @@ export interface RemoteConnectionRecord {
 	connectionId: string;
 	alias: string;
 	revision: number;
+	/** Absent on older records; defaults to true. Does not control in-process reconnects. */
+	startupAutoConnect?: boolean;
 	binding?: RemoteConnectionBinding;
 }
 export interface RemoteCatalogSnapshot {
@@ -131,8 +140,12 @@ export interface RemoteAddCommand extends RemoteControlContext {
 export interface RemoteRemoveCommand extends RemoteRecordCommand {
 	recordRevision: number;
 }
-export interface RemoteSwitchCommand extends RemoteRecordCommand {
-	currentConnectionId: string;
+/** A saved-record edit, independent of the live connection generation. */
+export interface RemoteStartupAutoConnectCommand {
+	epoch: string;
+	connectionId: string;
+	recordRevision: number;
+	startupAutoConnect: boolean;
 }
 export interface RemoteTokenCommand extends RemoteRecordCommand {
 	token: string;
@@ -143,6 +156,10 @@ export interface RemoteEventBoundary {
 	generation: number;
 }
 export type RemoteConnectionPhase =
+	| "preparingNode"
+	| "downloadingNode"
+	| "uploadingNode"
+	| "installingNode"
 	| "checkingVersion"
 	| "preparing"
 	| "downloading"
@@ -161,6 +178,8 @@ export interface RemoteConnectionFailure {
 }
 export interface RemoteConnectionStatus {
 	revision: number;
+	/** Full desktop snapshot, keyed by saved connection ID. Per-connection entries omit this field. */
+	connections?: Readonly<Record<string, RemoteConnectionStatus>>;
 	/** Absent only in initial renderer/legacy test snapshots; main always supplies these. */
 	epoch?: string;
 	generation?: number;
@@ -176,6 +195,10 @@ export interface RemoteConnectionStatus {
 	operationsTruncated?: boolean;
 	state: "disconnected" | "checking" | "connecting" | "stopping" | "reconnecting" | "connected" | "error";
 	preflight?: SshPreflight;
+	/** Read-only detection confirmed the target but found no usable Node. */
+	nodePreparationNeeded?: boolean;
+	detectedTarget?: SshPreflight["target"];
+	detectedPlatform?: Pick<SshPreflight, "platform" | "arch" | "glibc">;
 	installation?: { token: string; releaseId: string; bytes: number; directory: string };
 	errorKind?:
 		| "network"
@@ -197,6 +220,12 @@ export interface RemoteConnectionStatus {
 	operations?: UncertainRemoteOperation[];
 }
 
+/** Main-process attachment identity observed in renderer connection status. */
+export interface RemoteConnectionBoundary {
+	epoch: string;
+	generation: number;
+}
+
 export interface MutationReference {
 	instanceId: string;
 	epoch: number;
@@ -213,6 +242,8 @@ export interface UncertainRemoteOperation {
 	operation: MutationReference;
 	createdAt: number;
 	receipt?: MutationReceipt;
+	/** Present while this operation vetoes automatic close of the session and cannot be dismissed. */
+	gcSessionId?: string;
 }
 
 /** A pending confirmation reserves the same slot as a running transport operation. */

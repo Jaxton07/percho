@@ -1,9 +1,11 @@
 import { type EnvironmentRef, environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
 import type { ComponentType, CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { EnvironmentContext } from "../../environment-context";
 import { getEnvironments } from "../../environment-registry";
 import { useT } from "../../i18n";
+import { stopReading, useDictating } from "../../lib/read-aloud";
 import { useEdgeFade } from "../../lib/use-edge-fade";
 import { PluginBoundary } from "../../plugins/PluginBoundary";
 import { EMPTY_CONTRIBUTIONS } from "../../plugins/RegionHost";
@@ -16,7 +18,6 @@ import {
 	type SettingsCategory,
 	useLocalSettingsStore as useSettingsStore,
 } from "../../stores/settings";
-import { useUiPluginsStore } from "../../stores/ui-plugins";
 import { ChevronDownIcon, PuzzleIcon } from "../icons";
 import { SettingsIcon } from "../icons/SettingsIcon";
 import { CloseButton } from "../ui/CloseButton";
@@ -29,13 +30,17 @@ import { ArchivedChatsPanel } from "./ArchivedChatsPanel";
 import { ExtensionsPanel } from "./extensions/ExtensionsPanel";
 import { GeneralPanel } from "./GeneralPanel";
 import { LanObserverPanel } from "./LanObserverPanel";
+import { MemoryPanel } from "./MemoryPanel";
 import { McpPanel } from "./mcp/McpPanel";
 import { ProvidersPanel } from "./providers/ProvidersPanel";
+import { ReadAloudSettings } from "./ReadAloudSettings";
 import { SkillsPanel } from "./SkillsPanel";
 
 const STATIC_CATEGORIES = [
 	"general",
+	"audio",
 	"appearance",
+	"memory",
 	"archived",
 	"models",
 	"skills",
@@ -48,7 +53,9 @@ const STATIC_CATEGORIES = [
 
 const CATEGORY_ICONS = {
 	general: "gear",
+	audio: "audio",
 	appearance: "sun",
+	memory: "file",
 	archived: "archive",
 	models: "sliders",
 	skills: "file",
@@ -62,13 +69,14 @@ const CATEGORY_ICONS = {
 /** 面板注册表：新增分类 = 写一个面板组件 + 在这里登记（未登记显示 coming soon） */
 const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
 	general: GeneralPanel,
+	audio: ReadAloudSettings,
 	appearance: AppearancePanel,
+	memory: MemoryPanel,
 	archived: ArchivedChatsPanel,
 	models: ProvidersPanel,
 	skills: SkillsPanel,
 	mcp: McpPanel,
 	extensions: ExtensionsPanel,
-	remote: RemoteConnectionPanel,
 	lan: LanObserverPanel,
 	about: AboutPanel,
 };
@@ -98,6 +106,11 @@ export function SettingsDialog() {
 }
 
 function SettingsEnvironment() {
+	const dictating = useDictating();
+	useEffect(() => {
+		if (dictating) useSettingsStore.getState().setOpen(false);
+		else stopReading();
+	}, [dictating]);
 	const [environment, setEnvironment] = useState<EnvironmentRef>(() => {
 		const state = useSessionsStore.getState();
 		return state.activeSessionId
@@ -107,9 +120,14 @@ function SettingsEnvironment() {
 	const category = useSettingsStore((state) => state.category);
 	const key = environmentKey(environment);
 	useEffect(() => {
-		if (environment.kind !== "local" && category !== "remote")
+		if (environment.kind !== "local" && category === "memory") {
+			useSettingsStore.getState().setCategory("general");
+			return;
+		}
+		if (environment.kind !== "local" && category !== "remote" && category !== "audio")
 			getSettingsStore(environment).getState().openWith(category);
 	}, [environment, category]);
+	if (dictating) return null;
 	return (
 		<EnvironmentContext.Provider value={environment}>
 			<SettingsDialogBody key={key} environment={environment} onEnvironmentChange={setEnvironment} />
@@ -148,10 +166,9 @@ function SettingsDialogBody({
 	const setCategory = useSettingsStore((s) => s.setCategory);
 
 	// settings.panel 贡献：动态分类（插件停用/卸载即消失）；稳定引用（空用模块级 EMPTY）
-	// 全局总开关关闭时隐藏插件分类（与 RegionHost 同一开关语义；当前正在看的分类回落 comingSoon 空态）
-	const masterOn = useUiPluginsStore((s) => s.config.enabled);
-	const registryCategories = useUiPluginRegistry((s) => s.contributions[UI_REGIONS.SettingsPanel]);
-	const pluginCategories = masterOn ? (registryCategories ?? EMPTY_CONTRIBUTIONS) : EMPTY_CONTRIBUTIONS;
+	const pluginCategories = useUiPluginRegistry(
+		(s) => s.contributions[UI_REGIONS.SettingsPanel] ?? EMPTY_CONTRIBUTIONS,
+	);
 	// 贡献边界 key 带 loadNonce（与 RegionHost 一致）：热重载换新边界实例，settings.panel 贡献崩溃后可恢复
 	const pluginNonces = useUiPluginRegistry((s) => s.loadNonces);
 
@@ -166,7 +183,7 @@ function SettingsDialogBody({
 	useEdgeFade(navRef);
 	useEdgeFade(contentRef);
 
-	const Panel = PANELS[category];
+	const Panel = category === "memory" && environment.kind !== "local" ? undefined : PANELS[category];
 	const staticCategory = STATIC_CATEGORIES.find((id) => id === category);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const environmentAnchorRef = useRef(environmentAnchor);
@@ -174,7 +191,11 @@ function SettingsDialogBody({
 	useEffect(() => {
 		const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		const dialog = dialogRef.current;
-		dialog?.querySelector<HTMLButtonElement>('button[aria-current="page"]')?.focus();
+		const initial =
+			useSettingsStore.getState().category === "audio"
+				? ".settings-dialog-close"
+				: 'button[aria-current="page"]';
+		dialog?.querySelector<HTMLButtonElement>(initial)?.focus({ preventScroll: true });
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!dialog || event.defaultPrevented) return;
 			const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
@@ -204,23 +225,33 @@ function SettingsDialogBody({
 		document.addEventListener("keydown", onKeyDown);
 		return () => {
 			document.removeEventListener("keydown", onKeyDown);
-			previous?.focus();
+			previous?.focus({ preventScroll: true });
 		};
 	}, [setOpen]);
 
 	return (
-		<div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/20">
+		<div
+			className={`fixed inset-0 z-40 flex items-center justify-center ${category === "audio" ? "bg-overlay/20" : "bg-ink/20"}`}
+			role="presentation"
+			onPointerDown={(event) => {
+				if (category === "audio" && event.button === 0 && event.target === event.currentTarget) {
+					event.preventDefault();
+					setOpen(false);
+				}
+			}}
+		>
 			<div
 				ref={dialogRef}
 				role="dialog"
 				aria-modal="true"
 				aria-label={t("settings.title")}
+				data-category={category}
 				className="settings-dialog relative flex flex-col overflow-hidden bg-surface shadow-dialog"
 			>
 				{/* 顶栏底边不画 1px 实线（与对话页顶栏同一决策）：下面的内容滚动时用边界淡出区分 */}
 				<div className="settings-dialog-toolbar">
 					<div>
-						{category !== "remote" && (
+						{category !== "remote" && category !== "audio" && (
 							<>
 								<button
 									type="button"
@@ -271,6 +302,7 @@ function SettingsDialogBody({
 							{t("settings.title")}
 						</h2>
 						{STATIC_CATEGORIES.map((id) => {
+							if (id === "memory" && environment.kind !== "local") return null;
 							return (
 								<button
 									key={id}
@@ -281,7 +313,11 @@ function SettingsDialogBody({
 											? "bg-hover font-medium text-ink"
 											: "text-ink-dim hover:bg-hover hover:text-ink"
 									}`}
-									onClick={() => setCategory(id)}
+									onClick={() => {
+										if (id === "models" && environment.kind !== "local")
+											useSettingsStore.setState({ category: id, remoteManagement: null });
+										else setCategory(id);
+									}}
 								>
 									<span className="flex w-3.5 shrink-0 items-center justify-center">
 										<SettingsIcon name={CATEGORY_ICONS[id]} />
@@ -324,22 +360,38 @@ function SettingsDialogBody({
 						className={`settings-dialog-content min-w-0 flex-1 ${
 							category === "extensions" ? "settings-dialog-content-extensions" : "edge-fade overflow-auto"
 						}`}
-						style={{ "--edge-fade-size": "20px" } as CSSProperties}
+						style={
+							{
+								"--edge-fade-size": "20px",
+								scrollbarGutter: category === "memory" ? "stable" : undefined,
+							} as CSSProperties
+						}
 					>
 						<div
-							className={
-								category === "general" || category === "appearance" || category === "remote"
-									? "settings-dialog-form"
-									: undefined
-							}
+							className={category === "general" || category === "remote" ? "settings-dialog-form" : undefined}
 						>
 							<h1 className="text-ui-28 font-semibold text-ink">
 								{staticCategory
 									? t(`settings.category.${staticCategory}`)
 									: (activePluginContribution?.title ?? activePluginContribution?.pluginName)}
 							</h1>
-							<div className="settings-dialog-panel">
-								{Panel ? (
+							<div
+								className={
+									category === "audio"
+										? "settings-dialog-panel settings-dialog-form"
+										: "settings-dialog-panel"
+								}
+							>
+								{category === "remote" ? (
+									<RemoteConnectionPanel
+										onModelSetup={(target) => {
+											flushSync(() => {
+												onEnvironmentChange(target);
+												useSettingsStore.setState({ category: "models", remoteManagement: null });
+											});
+										}}
+									/>
+								) : Panel ? (
 									<Panel />
 								) : activePluginContribution ? (
 									// 插件设置页：包 PluginBoundary（崩溃 → null，与其他贡献同一套隔离语义）

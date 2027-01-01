@@ -9,6 +9,21 @@ const rows = (value, validate) =>
 export function validRawEvidence(name, data) {
 	if (!completed(data)) return false;
 	switch (name) {
+		case "chat-media":
+			return (
+				data.status === "passed" &&
+				object(data.viewport) &&
+				number(data.ready) &&
+				rows(
+					data.samples,
+					(row) =>
+						number(row.seek) &&
+						number(row.preview) &&
+						Array.isArray(row.frames) &&
+						row.frames.length >= 30 &&
+						row.frames.every(number),
+				)
+			);
 		case "trace-resources":
 		case "subagent":
 			return (

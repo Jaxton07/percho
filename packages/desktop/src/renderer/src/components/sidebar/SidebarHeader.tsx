@@ -1,7 +1,8 @@
 import { useT } from "../../i18n";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
+import { openScheduledPlans, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
-import { EditIcon } from "../icons";
+import { ClockIcon, EditIcon } from "../icons";
 
 /**
  * 左栏固定头区：新会话入口。会话搜索位于顶栏独立浮层。它位于会话列表滚动容器之外，因此列表滚动时始终常驻。
@@ -10,6 +11,7 @@ import { EditIcon } from "../icons";
 export function SidebarHeader() {
 	const t = useT();
 	const activateNewSessionDraft = useSessionsStore((s) => s.activateNewSessionDraft);
+	const scheduleSelected = useScheduledTasksStore((s) => s.destination !== null);
 
 	const openNewSession = () => {
 		activateNewSessionDraft();
@@ -26,6 +28,15 @@ export function SidebarHeader() {
 			>
 				<EditIcon size={16} className="shrink-0" />
 				<span>{t("sidebar.newSession")}</span>
+			</button>
+			<button
+				type="button"
+				className={`flex h-[34px] w-full items-center gap-2 rounded-lg px-1.5 text-ui-14 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink ${scheduleSelected ? "bg-hover text-ink" : ""}`}
+				aria-current={scheduleSelected ? "page" : undefined}
+				onClick={openScheduledPlans}
+			>
+				<ClockIcon size={16} className="shrink-0" />
+				<span>{t("scheduledTasks.title")}</span>
 			</button>
 		</div>
 	);

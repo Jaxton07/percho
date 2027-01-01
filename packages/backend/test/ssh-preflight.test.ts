@@ -62,6 +62,39 @@ describe("runSsh child lifecycle", () => {
 	});
 });
 
+describe("preflightSsh selected Node", () => {
+	it("executes the selected absolute path literally instead of consulting PATH", async () => {
+		const commands: string[] = [];
+		spawn.mockImplementation((_file, args: string[]) => {
+			const child = Object.assign(new EventEmitter(), {
+				stdout: new PassThrough(),
+				stderr: new PassThrough(),
+				kill: vi.fn(),
+			});
+			queueMicrotask(() => {
+				if (args[0] === "-G") child.stdout.write("hostname host\nuser user\nport 22\n");
+				else {
+					commands.push(args.at(-1) ?? "");
+					child.stdout.write(
+						JSON.stringify({
+							uid: 1000,
+							home: "/home/user",
+							node: "/private/node",
+							commands: {},
+							installed: false,
+						}),
+					);
+				}
+				child.emit("close", 0);
+			});
+			return child;
+		});
+		await preflightSsh("dev", new AbortController().signal, "/private/a'b/node");
+		expect(commands[0]).toMatch(/^exec '\/private\/a'\\''b\/node' -e /);
+		expect(commands[0]).not.toContain("command -v node");
+	});
+});
+
 describe("preflightSsh owner lock evidence", () => {
 	async function runProbe(options: {
 		lock?: "safe" | "missing" | "symlink" | "public" | "foreign";

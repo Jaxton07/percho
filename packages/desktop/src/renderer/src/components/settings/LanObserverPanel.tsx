@@ -13,12 +13,13 @@ export function LanObserverPanel() {
 	const setRemoteControl = useSettingsStore((s) => s.setLanRemoteControl);
 	const [copied, setCopied] = useState(false);
 
-	// Initial load belongs to settings' category transition; this effect only polls while enabled.
+	// Initial load belongs to the settings category transition.
+	const phase = status?.phase;
 	useEffect(() => {
-		if (!status?.enabled) return;
-		const timer = setInterval(() => void refresh(), 5000);
+		if (saving || (phase !== "starting" && phase !== "running")) return;
+		const timer = setInterval(() => void refresh(), phase === "starting" ? 500 : 5000);
 		return () => clearInterval(timer);
-	}, [status?.enabled, refresh]);
+	}, [phase, refresh, saving]);
 
 	const url = status?.urls[0];
 	const copyUrl = async () => {
@@ -38,7 +39,7 @@ export function LanObserverPanel() {
 				<div className="flex items-center justify-between gap-4">
 					<h3 className="text-ui-13 font-medium text-ink">{t("settings.lan.title")}</h3>
 					<Switch
-						checked={status?.enabled === true}
+						checked={status?.requestedEnabled === true}
 						disabled={saving || status === null}
 						onCheckedChange={setEnabled}
 					/>
@@ -46,6 +47,26 @@ export function LanObserverPanel() {
 				<p className="mt-0.5 text-ui-11 leading-relaxed text-ink-faint">{t("settings.lan.hint")}</p>
 			</div>
 
+			{phase === "starting" && (
+				<p role="status" className="text-ui-11 text-ink-dim">
+					{t("settings.lan.starting")}
+				</p>
+			)}
+			{phase === "failed" && status?.requestedEnabled && (
+				<div className="flex items-center justify-between gap-4">
+					<p role="status" className="text-ui-11 text-ink-dim">
+						{t("settings.lan.startFailed")}
+					</p>
+					<button
+						type="button"
+						disabled={saving}
+						onClick={() => void setEnabled(true)}
+						className="rounded-md border border-border px-2 py-1 text-ui-11 text-ink-2 hover:bg-hover"
+					>
+						{t("settings.lan.retry")}
+					</button>
+				</div>
+			)}
 			{status?.enabled && (
 				<div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-3">
 					<div className="flex items-center justify-between text-ui-11 text-ink-dim">

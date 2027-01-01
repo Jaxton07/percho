@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { VERSION as SDK_VERSION } from "@earendil-works/pi-coding-agent";
 import {
 	CHANNEL_TABLE,
@@ -22,11 +23,14 @@ import { acquireOwner, ownerIsCurrent, type RuntimePaths } from "./paths";
 import { readRuntimeRelease } from "./release";
 
 export function createRuntimeExecution(paths: RuntimePaths) {
+	const resources = dirname(fileURLToPath(import.meta.url));
 	const backend = new PiBackend({
 		defaultCwd: paths.root,
 		validateWorkspace: true,
 		maintenanceSessionRoot: paths.agent,
 		disabledDailyAgentDir: paths.agent,
+		agentDocsDir: join(resources, "agent-docs"),
+		builtinSkillsDir: join(resources, "skills"),
 	});
 	return {
 		backend,
@@ -317,6 +321,21 @@ export async function startRuntimeServer(paths: RuntimePaths, exitStopped: () =>
 							return;
 						}
 						definition.validate(request.args);
+						// Inventory must stay available: the previous controller's admission hook
+						// may need a user response. Only a full baseline settles an uncertain write.
+						if (request.method === "getSessionBaseline")
+							await mutations.waitForWrites(
+								"setSessionGoal",
+								(request.args as { sessionId: string }).sessionId,
+							);
+						if (request.method === "mcpConfigList")
+							await mutations.waitForWrites(["mcpConfigUpsert", "mcpConfigImport", "mcpConfigRemove"]);
+						if (
+							request.method === "getLoadedResources" ||
+							request.method === "listSlashCommands" ||
+							request.method === "listSlashCommandsForCwd"
+						)
+							await mutations.waitForWrites("setSkillEnabled");
 						await authorized();
 						const value = await execute();
 						if (request.method === "getLoadedSessions") current.loaded = true;

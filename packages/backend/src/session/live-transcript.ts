@@ -17,8 +17,11 @@ export class LiveTranscript {
 	private userSources = new WeakMap<object, string>();
 	private imageSources = new WeakMap<DisplayImage[], object>();
 	private state = emptyTranscript();
-	// 仅由恢复事件置位；普通新任务的 streaming/compacting 不能替旧轮失败作恢复证明。
+	// 仅由恢复事件或已受理的手动重试置位；普通新任务不能替旧轮失败作恢复证明。
 	private recoveryActive = false;
+	startManualRecovery(): void {
+		this.recoveryActive = true;
+	}
 	apply(
 		event: SessionEvent,
 		branch: readonly SessionEntry[],
@@ -51,7 +54,9 @@ export class LiveTranscript {
 		}
 		this.state = reduceEvent(this.state, event);
 		if (event.type === "message_start" && event.message.role === "user") {
-			const user = this.state.messages.findLast((message) => message.kind === "user");
+			const user = this.state.messages.findLast(
+				(message) => message.kind === "user" && !message.goalSubmissionId,
+			);
 			if (user) this.userSources.set(rawUser ?? event.message, user.id);
 		}
 		if (event.type === "message_end" && event.message.role === "toolResult") {
@@ -110,7 +115,7 @@ export class LiveTranscript {
 						Boolean(this.state.retrying || runtime.streaming || runtime.compacting),
 				}),
 				...this.state.messages.map((message) =>
-					transient && (message.kind === "user" || message.kind === "image")
+					transient && ((message.kind === "user" && !message.goalSubmissionId) || message.kind === "image")
 						? {
 								...message,
 								...(message.kind === "user" && userEntries.has(message.id)

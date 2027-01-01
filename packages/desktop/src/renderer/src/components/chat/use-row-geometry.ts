@@ -29,6 +29,7 @@ export function useRowGeometry(
 	onResize: () => void,
 	pinAnchor?: (key: string | null) => void,
 	canAnchor?: () => boolean,
+	selectionKey?: string,
 ) {
 	const callbacks = useRef({ onChange, onResize, following, pinAnchor, canAnchor });
 	callbacks.current = { onChange, onResize, following, pinAnchor, canAnchor };
@@ -193,5 +194,5 @@ export function useRowGeometry(
 			callbacks.current.onChange();
 		}
 		snapshotRef.current?.();
-	}, [contentRef, scrollRef, positions, version, rows, start, end, layoutTick, following]);
+	}, [contentRef, scrollRef, positions, version, rows, start, end, layoutTick, following, selectionKey]);
 }

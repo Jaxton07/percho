@@ -1,12 +1,24 @@
-import type { SlashCommandInfo } from "@percho/shared";
-import { type RefObject, useEffect, useState } from "react";
+import {
+	environmentEntityRef,
+	LOCAL_ENVIRONMENT,
+	type SlashCommandInfo,
+	sameEnvironment,
+} from "@percho/shared";
+import { type RefObject, useEffect, useState, useSyncExternalStore } from "react";
+import { useStore } from "zustand";
 import { getExecutionApi } from "../../environment-api";
+import { getAttachedEnvironments, onAttachedEnvironmentsChanged } from "../../environment-registry";
 import { useT } from "../../i18n";
 import { isRetiredRemoteDailyCwd } from "../../lib/daily";
+import { getSettingsStore } from "../../stores/settings";
 import type { ComposerEditorHandle } from "./ComposerEditor";
 import { extractSlashToken, filterCommands, type SlashToken } from "./slash-filter";
+import { skillLabel } from "./slash-label";
+
+const NO_COMMANDS: SlashCommandInfo[] = [];
 
 export interface UseSlashMenuOptions {
+	hasAudio?: boolean;
 	activeSessionId: string | null;
 	cwd: string | null;
 	/** 信任决策应答后递增：按新决策（信任与否）重拉命令 */
@@ -20,7 +32,7 @@ export interface UseSlashMenuOptions {
 	runSlashCommand: (content: string, sessionId: string) => Promise<boolean>;
 	handleSend: () => Promise<void>;
 	showFeedback: (message: string, tone?: "info" | "warn") => void;
-	setError: (error: string | null) => void;
+	setError: (error: string) => void;
 }
 
 /**
@@ -31,15 +43,22 @@ export interface UseSlashMenuOptions {
 export function useSlashMenu(options: UseSlashMenuOptions) {
 	const t = useT();
 	const [slashSelected, setSlashSelected] = useState(0);
-	const [slashCommands, setSlashCommands] = useState<SlashCommandInfo[]>([]);
+	const [commands, setCommands] = useState(NO_COMMANDS);
 	/** 点击面板外部后隐藏菜单（保留文本，再次输入时恢复） */
 	const [slashDismissed, setSlashDismissed] = useState(false);
 	/** 光标前 / token（Composer 在 onChange/onSelect 时喂入） */
 	const [slashToken, setSlashToken] = useState<SlashToken | null>(null);
 
 	const { activeSessionId, cwd, trustVersion, text } = options;
-	const target = JSON.stringify([activeSessionId, cwd, trustVersion]);
+	const reference = activeSessionId || cwd;
+	const environment = reference ? environmentEntityRef(reference).environment : LOCAL_ENVIRONMENT;
+	const skillVersion = useStore(getSettingsStore(environment), (state) => state.skillCommandVersion);
+	const attached = useSyncExternalStore(onAttachedEnvironmentsChanged, getAttachedEnvironments).some((ref) =>
+		sameEnvironment(ref, environment),
+	);
+	const target = JSON.stringify([activeSessionId, cwd, trustVersion, skillVersion, attached]);
 	const [loadedTarget, setLoadedTarget] = useState("");
+	const slashCommands = loadedTarget === target ? commands : NO_COMMANDS;
 	/** 胶囊已存在时不再探测（发送拼装只支持单命令，args 里打 / 不开菜单） */
 	const updateToken = (value: string, cursor: number) => {
 		setSlashToken(options.slashCommand ? null : extractSlashToken(value, cursor));
@@ -54,38 +73,37 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 		!slashDismissed;
 	const slashQuery = slashOpen ? slashToken.query : "";
 
-	// 会话切换时重新拉取命令列表（模板/skill 随项目变化）；新会话页没有后端会话，按 cwd 拉
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 仅切换目标时重置 token，Skills 刷新保留光标处的菜单
+	useEffect(() => setSlashToken(null), [activeSessionId, cwd]);
+
+	// 切换会话或保存 Skill 后重新拉取；新会话页没有后端会话，按 cwd 拉。
 	// （三类命令只依赖资源加载器；项目信任已在选目录时经 ensureProjectTrust 决策落盘，
 	// 应答后 trustVersion 递增触发重拉，把项目级资源补进菜单）
 	useEffect(() => {
 		// 真实会话按 sessionId 拉（命令与项目的资源加载器绑定）；新会话页按 draft 的 cwd 拉
-		setSlashToken(null);
-		setSlashCommands([]);
+		setLoadedTarget("");
 		if (isRetiredRemoteDailyCwd(cwd)) return;
 		const request = activeSessionId
 			? getExecutionApi(activeSessionId).listSlashCommands({ sessionId: activeSessionId })
 			: cwd
 				? getExecutionApi(cwd).listSlashCommandsForCwd({ cwd })
 				: null;
-		if (!request) {
-			setSlashCommands([]);
-			return;
-		}
+		if (!request) return;
 		let cancelled = false;
 		void request
 			.then((list) => {
 				if (!cancelled) {
-					setSlashCommands(list);
-					setLoadedTarget(JSON.stringify([activeSessionId, cwd, trustVersion]));
+					setCommands(list);
+					setLoadedTarget(target);
 				}
 			})
 			.catch(() => {
-				if (!cancelled) setSlashCommands([]);
+				if (!cancelled) setCommands(NO_COMMANDS);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [activeSessionId, cwd, trustVersion]);
+	}, [activeSessionId, cwd, target]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 查询词变化时重置选中项
 	useEffect(() => {
@@ -94,8 +112,8 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 
 	/**
 	 * 确认选中命令。
-	 * - 整条文本恰为无参内置命令（compact/settings）→ 立即执行（选完即跑，现状行为）
-	 * - 其余 → 命令转胶囊：触发 token 原地移除，其余文字保留（= 命令参数），发送时拼 /cmd args
+	 * - 整条文本恰为无参内置命令（compact/settings）→ 在非 Tab 确认时立即执行
+	 * - 其余（含 /goal）→ 命令转胶囊，保留草稿其余文字，直到用户发送
 	 */
 	const confirmCommand = async (command: SlashCommandInfo, { allowInline = true } = {}) => {
 		if (!command.supported || !slashOpen) return;
@@ -108,7 +126,7 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			options.editorRef.current?.insertReference(token.start, token.end, {
 				type: "skill",
 				id: command.skillId,
-				label: command.name.replace(/^skill:/, ""),
+				label: skillLabel(command.name),
 			});
 			setSlashToken(null);
 			setSlashDismissed(true);
@@ -122,6 +140,10 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			command.source === "builtin" &&
 			new Set(["compact", "settings"]).has(command.name);
 		if (standaloneInline) {
+			if (options.hasAudio) {
+				options.showFeedback(t("composer.audioCommand"), "warn");
+				return;
+			}
 			options.setText("");
 			const sessionId = await options.ensureSession();
 			if (!sessionId) {
@@ -185,14 +207,11 @@ export function useSlashMenu(options: UseSlashMenuOptions) {
 			handleSlashTabComplete();
 			return true;
 		}
-		if (e.key === "ArrowDown") {
+		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
-			setSlashSelected((s) => s + 1);
-			return true;
-		}
-		if (e.key === "ArrowUp") {
-			e.preventDefault();
-			setSlashSelected((s) => s - 1);
+			const count = filterCommands(slashCommands, slashQuery, t).length;
+			const step = e.key === "ArrowDown" ? 1 : -1;
+			if (count > 0) setSlashSelected((s) => (Math.min(s, count - 1) + step + count) % count);
 			return true;
 		}
 		if (e.key === "Escape") {

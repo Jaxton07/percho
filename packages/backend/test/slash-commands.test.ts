@@ -43,7 +43,7 @@ function commandExtension(name: string, commands: string[]) {
 
 async function setup(
 	extensions = [
-		commandExtension("clash", ["compact", "review", "skill:lint"]),
+		commandExtension("clash", ["goal", "compact", "review", "skill:lint"]),
 		commandExtension("deploy-a", ["deploy"]),
 		commandExtension("deploy-b", ["deploy"]),
 	],
@@ -83,7 +83,7 @@ async function setup(
 }
 
 /** 只看本测试造的命令（用户机器上 ~/.agents/skills 之类的全局资源不参与断言） */
-const FIXTURE_NAMES = ["compact", "review", "plain", "skill:lint", "deploy", "deploy:1", "deploy:2"];
+const FIXTURE_NAMES = ["goal", "compact", "review", "plain", "skill:lint", "deploy", "deploy:1", "deploy:2"];
 const pick = (list: { name: string; source: string }[]) =>
 	list.filter((c) => FIXTURE_NAMES.includes(c.name)).map((c) => `${c.source} /${c.name}`);
 
@@ -94,6 +94,7 @@ describe("斜杠命令跨来源同名", () => {
 			const commands = slashCommandsForLoader(loader);
 			expect(pick(commands).sort()).toEqual(
 				[
+					"builtin /goal",
 					"builtin /compact",
 					"template /plain",
 					"extension /review",
@@ -104,12 +105,12 @@ describe("斜杠命令跨来源同名", () => {
 			);
 			const names = commands.map((c) => c.name);
 			expect(new Set(names).size).toBe(names.length);
-			// 内置命令表本身不受影响
 			expect(commands.filter((c) => c.source === "builtin").map((c) => c.name)).toEqual([
 				"compact",
 				"name",
 				"export",
 				"settings",
+				"goal",
 			]);
 		} finally {
 			session.dispose();

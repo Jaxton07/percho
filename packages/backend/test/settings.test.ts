@@ -29,10 +29,29 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 	getAgentDir: () => "/agent",
 }));
 
+import { ModelPrefsService } from "../src/settings/model-prefs";
 import { SettingsService } from "../src/settings/settings";
 
 describe("SettingsService provider mutations", () => {
 	beforeEach(() => files.clear());
+
+	it("拒绝同一服务商内去掉空格后重复的模型 ID", async () => {
+		const refresh = vi.fn();
+		const settings = new SettingsService(async () => ({ refresh }) as unknown as ModelRuntime);
+		await expect(
+			settings.addCustomProvider({
+				id: "proxy",
+				baseUrl: "https://proxy.example/v1",
+				api: "openai-completions",
+				models: [
+					{ id: "a", contextWindow: 128000 },
+					{ id: " a ", contextWindow: 32000 },
+				],
+			}),
+		).rejects.toThrow(/模型 ID 重复.*a/);
+		expect(files.has("/agent/models.json")).toBe(false);
+		expect(refresh).not.toHaveBeenCalled();
+	});
 
 	it("adds a custom provider without starting an unbounded network refresh", async () => {
 		const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map() });
@@ -51,6 +70,65 @@ describe("SettingsService provider mutations", () => {
 		expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy).toMatchObject({
 			baseUrl: "https://proxy.example/v1",
 			api: "openai-codex-responses",
+		});
+	});
+
+	it("新添加的自定义 provider 默认隐藏全部模型，编辑已存在 provider 不重设用户选择", async () => {
+		const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map() });
+		const prefs = new ModelPrefsService("/agent/model-prefs.json");
+		const settings = new SettingsService(async () => ({ refresh }) as unknown as ModelRuntime, prefs);
+
+		await settings.addCustomProvider({
+			id: "proxy",
+			baseUrl: "https://proxy.example/v1",
+			api: "openai-completions",
+			models: [{ id: "m1" }, { id: "m2" }],
+			apiKey: "secret",
+		});
+		expect(await prefs.getPrefs()).toMatchObject({ hiddenProviders: ["proxy"] });
+
+		// 用户开启其中一个模型后，编辑表单保存不应把默认隐藏重新覆盖掉
+		await prefs.setModelHidden("proxy", "m1", false);
+		await settings.updateCustomProvider({
+			id: "proxy",
+			baseUrl: "https://proxy.example/v1",
+			api: "openai-completions",
+			models: [{ id: "m1" }, { id: "m2" }],
+		});
+		expect(await prefs.getPrefs()).toMatchObject({
+			hiddenProviders: ["proxy"],
+			visibleModels: { proxy: ["m1"] },
+		});
+	});
+
+	it("内置 provider 首次保存 key/端点后默认隐藏全部模型，已配置时编辑不重设", async () => {
+		const refresh = vi.fn().mockResolvedValue({ aborted: false, errors: new Map() });
+		let configured = false;
+		const runtime = {
+			refresh,
+			getProviderAuthStatus: () => ({ configured }),
+		} as unknown as ModelRuntime;
+		const prefs = new ModelPrefsService("/agent/model-prefs.json");
+		const settings = new SettingsService(async () => runtime, prefs);
+
+		// 只覆写端点但没有凭证 → 仍不算配置好，不触发隐藏
+		await settings.setProviderBaseUrl("openai", "https://relay.example/v1");
+		expect(await prefs.getPrefs()).toEqual({ hiddenModels: {}, subagentModels: {} });
+
+		// 保存 key 后配置完成 → 默认隐藏全部模型
+		refresh.mockImplementation(async () => {
+			configured = true;
+			return { aborted: false, errors: new Map() };
+		});
+		await settings.setProviderBaseUrl("openai", "https://relay.example/v1", "sk-1");
+		expect(await prefs.getPrefs()).toMatchObject({ hiddenProviders: ["openai"] });
+
+		// 已配置后再次编辑端点/key，保留用户的模型选择
+		await prefs.setModelHidden("openai", "gpt-5", false);
+		await settings.setProviderBaseUrl("openai", "https://relay2.example/v1", "sk-2");
+		expect(await prefs.getPrefs()).toMatchObject({
+			hiddenProviders: ["openai"],
+			visibleModels: { openai: ["gpt-5"] },
 		});
 	});
 
@@ -97,6 +175,75 @@ describe("SettingsService provider mutations", () => {
 			key: "secret",
 		});
 		expect(refresh).toHaveBeenCalledWith({ allowNetwork: false });
+	});
+
+	it.each(["addCustomProvider", "updateCustomProvider"] as const)(
+		"%s preserves handwritten model metadata from the last matching definition",
+		async (save) => {
+			const { settings } = await seedProxy();
+			const config = JSON.parse(files.get("/agent/models.json") ?? "{}");
+			const compat = { forceAdaptiveThinking: true };
+			const cost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
+			config.providers.proxy.api = "anthropic-messages";
+			config.providers.proxy.models = [
+				null,
+				{ id: "gpt-5", compat: { forceAdaptiveThinking: false } },
+				{
+					id: "gpt-5",
+					name: "Handwritten name",
+					compat,
+					cost,
+					reasoning: true,
+					thinkingLevelMap: { high: "high" },
+					contextWindow: 128_000,
+					maxTokens: 16_384,
+					input: ["text", "image"],
+				},
+				{ id: "gpt-5-mini", compat },
+			];
+			files.set("/agent/models.json", JSON.stringify(config));
+
+			await settings[save]({
+				id: "proxy",
+				baseUrl: "https://proxy.example/v1",
+				api: "anthropic-messages",
+				models: [{ id: "gpt-5" }, { id: "gpt-5-mini-renamed" }],
+			});
+
+			expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy.models).toEqual([
+				{ id: "gpt-5", name: "Handwritten name", compat, cost },
+				{ id: "gpt-5-mini-renamed" },
+			]);
+		},
+	);
+
+	it("applies endpoint and credential changes without carrying over model routing and headers", async () => {
+		const { settings } = await seedProxy();
+		const config = JSON.parse(files.get("/agent/models.json") ?? "{}");
+		Object.assign(config.providers.proxy.models[0], {
+			api: "openai-completions",
+			baseUrl: "https://model-proxy.example/v1",
+			headers: { "x-relay-tenant": "old" },
+			compat: { forceAdaptiveThinking: true },
+		});
+		files.set("/agent/models.json", JSON.stringify(config));
+
+		await settings.updateCustomProvider({
+			id: "proxy",
+			baseUrl: "https://new-proxy.example",
+			api: "anthropic-messages",
+			apiKey: "new-test-key",
+			models: [{ id: "gpt-5", name: "New name" }],
+		});
+
+		expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy).toMatchObject({
+			api: "anthropic-messages",
+			baseUrl: "https://new-proxy.example",
+		});
+		expect(JSON.parse(files.get("/agent/models.json") ?? "{}").providers.proxy.models).toEqual([
+			{ id: "gpt-5", name: "New name", compat: { forceAdaptiveThinking: true } },
+		]);
+		expect(JSON.parse(files.get("/agent/auth.json") ?? "{}").proxy.key).toBe("new-test-key");
 	});
 
 	it("clears the display name when emptied on update", async () => {

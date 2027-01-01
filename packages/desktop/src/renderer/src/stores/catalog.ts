@@ -1,13 +1,12 @@
 import type {
 	BuiltinCapabilityInfo,
-	CatalogPackage,
-	CatalogPackageType,
 	InstalledPackageInfo,
 	PackageInventory,
 	PackageUpdateResult,
 } from "@percho/shared";
 import {
 	type EnvironmentRef,
+	environmentEntityRef,
 	environmentKey,
 	environmentRef,
 	isExactPackageVersion,
@@ -28,6 +27,7 @@ import {
 	type PackageUpdateTarget,
 	packageUpdateKey,
 } from "../lib/package-updates";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "./remote-connection";
 import { getSettingsStore, useLocalSettingsStore } from "./settings";
 
@@ -37,6 +37,7 @@ interface CatalogStore {
 	setExtensionsTab: (tab: CatalogStore["extensionsTab"]) => void;
 	selectedProjectPath: string | null;
 	setSelectedProjectPath: (path: string | null) => void;
+	checkProjectTrust: (path: string, signal: AbortSignal) => Promise<void>;
 	inventory: PackageInventory | null;
 	inventoryLoading: boolean;
 	inventoryError: string | null;
@@ -45,18 +46,6 @@ interface CatalogStore {
 	builtinsLoading: boolean;
 	builtinsError: string | null;
 	refreshBuiltins: () => Promise<void>;
-	catalogQuery: string;
-	catalogType: "" | CatalogPackageType;
-	catalogPackages: CatalogPackage[];
-	catalogTotal: number;
-	catalogPage: number;
-	catalogLoading: boolean;
-	catalogLoadingMore: boolean;
-	catalogError: string | null;
-	catalogSeq: number;
-	setCatalogQuery: (query: string) => void;
-	setCatalogType: (type: "" | CatalogPackageType) => void;
-	searchCatalog: (append?: boolean) => Promise<void>;
 	installingNames: Record<string, true>;
 	installErrors: Record<string, string>;
 	installUnknown: Record<string, UnknownWrite>;
@@ -80,22 +69,20 @@ function message(error: unknown): string {
 function createCatalogStore(environment: EnvironmentRef) {
 	return create<CatalogStore>((set, get) => {
 		let inventorySeq = 0;
+		let projectRevision = 0;
 		let builtinsSeq = 0;
 		let updatesRequest: { names: string[]; promise: Promise<void> } | undefined;
-		let catalogDebounceTimer: ReturnType<typeof setTimeout> | undefined;
-		const scheduleCatalogSearch = () => {
-			clearTimeout(catalogDebounceTimer);
-			catalogDebounceTimer = setTimeout(() => void get().searchCatalog(false), 300);
-		};
+		const readConnection = () =>
+			statusForEnvironment(useRemoteConnectionStore.getState().status, environment);
 		const captureContext = () => {
 			const projectPath = get().selectedProjectPath;
 			const remote = getEnvironments().find((entry) => environmentKey(entry) === environmentKey(environment));
-			const original = useRemoteConnectionStore.getState().status;
+			const original = readConnection();
 			return {
 				projectPath,
 				isConnected: () => {
 					if (environment.kind === "local") return true;
-					const current = useRemoteConnectionStore.getState().status;
+					const current = readConnection();
 					return (
 						!!remote &&
 						getEnvironments().includes(remote) &&
@@ -110,29 +97,21 @@ function createCatalogStore(environment: EnvironmentRef) {
 				},
 			};
 		};
+		const findOperation = (details: string, id?: string) => {
+			const matching = readConnection().operations?.filter(
+				(op) =>
+					environmentKey(op.environment) === environmentKey(environment) &&
+					// The runtime error carries its raw receipt reference; the desktop key is environment-qualified.
+					(id ? op.id === id : details.endsWith(`(${environmentEntityRef(op.id).id})`)),
+			);
+			return matching?.length === 1 ? matching[0] : undefined;
+		};
 		const unknownWrite = (error: unknown): UnknownWrite => {
 			const details = message(error);
-			const operations =
-				useRemoteConnectionStore
-					.getState()
-					.status.operations?.filter(
-						(op) => environmentKey(op.environment) === environmentKey(environment),
-					) ?? [];
-			const matched = operations.filter((op) => details.endsWith(`(${op.id})`));
-			const operation = matched.length === 1 ? matched[0] : undefined;
+			const operation = findOperation(details);
 			return { error: details, ...(operation ? { operationId: operation.id } : {}) };
 		};
-		const receiptFor = (unknown: UnknownWrite) => {
-			const matching =
-				useRemoteConnectionStore
-					.getState()
-					.status.operations?.filter(
-						(op) =>
-							environmentKey(op.environment) === environmentKey(environment) &&
-							(unknown.operationId ? op.id === unknown.operationId : unknown.error.endsWith(`(${op.id})`)),
-					) ?? [];
-			return matching.length === 1 ? matching[0]?.receipt : undefined;
-		};
+		const receiptFor = (unknown: UnknownWrite) => findOperation(unknown.error, unknown.operationId)?.receipt;
 		const currentPackage = (pkg: InstalledPackageInfo) => {
 			const { inventory, inventoryError, inventoryLoading } = get();
 			if (
@@ -258,6 +237,7 @@ function createCatalogStore(environment: EnvironmentRef) {
 			builtinsError: null,
 			setSelectedProjectPath: (path) => {
 				if (path === get().selectedProjectPath) return;
+				projectRevision++;
 				set({ selectedProjectPath: path, inventory: null, inventoryError: null });
 				void get()
 					.refreshInventory()
@@ -265,6 +245,24 @@ function createCatalogStore(environment: EnvironmentRef) {
 						if (get().selectedProjectPath === path && get().extensionsTab === "loaded")
 							void get().checkUpdates();
 					});
+			},
+			checkProjectTrust: async (path, signal) => {
+				const context = captureContext();
+				const revision = projectRevision;
+				if (context.projectPath !== path || signal.aborted) return;
+				try {
+					const trusted = await getExecutionApi(environment).ensureProjectTrust({ cwd: path });
+					if (
+						trusted &&
+						!signal.aborted &&
+						revision === projectRevision &&
+						get().selectedProjectPath === path &&
+						context.isConnected()
+					)
+						await get().refreshInventory();
+				} catch {
+					// Keep the inventory read error visible; refusing trust never repairs it.
+				}
 			},
 			refreshInventory: async () => {
 				const seq = ++inventorySeq;
@@ -295,60 +293,6 @@ function createCatalogStore(environment: EnvironmentRef) {
 					}
 				} catch (error) {
 					if (seq === builtinsSeq) set({ builtinsLoading: false, builtinsError: message(error) });
-				}
-			},
-			catalogQuery: "",
-			catalogType: "",
-			catalogPackages: [],
-			catalogTotal: 0,
-			catalogPage: 0,
-			catalogLoading: false,
-			catalogLoadingMore: false,
-			catalogError: null,
-			catalogSeq: 0,
-			setCatalogQuery: (catalogQuery) => {
-				set({ catalogQuery });
-				scheduleCatalogSearch();
-			},
-			setCatalogType: (catalogType) => {
-				set({ catalogType });
-				scheduleCatalogSearch();
-			},
-			searchCatalog: async (append = false) => {
-				const { catalogQuery, catalogType, catalogPage, catalogSeq } = get();
-				const page = append ? catalogPage + 1 : 1;
-				const seq = catalogSeq + 1;
-				const context = captureContext();
-				set(
-					append
-						? { catalogSeq: seq, catalogLoadingMore: true, catalogError: null }
-						: { catalogSeq: seq, catalogLoading: true, catalogError: null },
-				);
-				try {
-					const result = await getExecutionApi(environment).searchCatalog({
-						query: catalogQuery,
-						type: catalogType,
-						page,
-					});
-					if (get().catalogSeq !== seq) return;
-					if (!context.isConnected()) {
-						set({
-							catalogLoading: false,
-							catalogLoadingMore: false,
-							catalogError: PACKAGE_CONNECTION_UNAVAILABLE,
-						});
-						return;
-					}
-					set((state) => ({
-						catalogPackages: append ? [...state.catalogPackages, ...result.packages] : result.packages,
-						catalogTotal: result.total,
-						catalogPage: result.page,
-						catalogLoading: false,
-						catalogLoadingMore: false,
-					}));
-				} catch (error) {
-					if (get().catalogSeq === seq)
-						set({ catalogLoading: false, catalogLoadingMore: false, catalogError: message(error) });
 				}
 			},
 			installingNames: {},

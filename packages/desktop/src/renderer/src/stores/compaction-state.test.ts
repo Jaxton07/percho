@@ -1,4 +1,4 @@
-import type { PendingMessage } from "@percho/shared";
+import type { PendingMessage, SessionEvent } from "@percho/shared";
 import { emptyTranscript, reduceEvent } from "@percho/shared";
 import { describe, expect, it } from "vitest";
 
@@ -17,16 +17,18 @@ describe("channel wake pause state", () => {
 });
 
 describe("compaction pause state", () => {
-	it("preserves a pause and its queue after late settled and clears it on explicit recovery", () => {
+	const replay = (row: string) => JSON.parse(row) as SessionEvent;
+	const legacyPause = replay(
+		'{"type":"compaction_pause","pause":{"reason":"failed","errorMessage":"network unavailable"}}',
+	);
+
+	it("replays a legacy pause with its queue through settlement and explicit release", () => {
 		let state = reduceEvent(emptyTranscript(), {
 			type: "pending_messages",
 			pendingMessages: [{ id: "pending", kind: "queue", text: "pending", images: [] }],
 		});
 		state = reduceEvent(state, { type: "compaction_start", reason: "threshold" });
-		state = reduceEvent(state, {
-			type: "compaction_pause",
-			pause: { reason: "failed", errorMessage: "network unavailable" },
-		});
+		state = reduceEvent(state, legacyPause);
 		state = reduceEvent(state, { type: "agent_settled", aborted: false });
 		expect(state).toMatchObject({
 			compactionPause: { reason: "failed" },
@@ -35,9 +37,37 @@ describe("compaction pause state", () => {
 			agentActive: false,
 			phase: "idle",
 		});
-		state = reduceEvent(state, { type: "compaction_pause", pause: null });
+		state = reduceEvent(state, replay('{"type":"compaction_pause","pause":null}'));
 		expect(state.compactionPause).toBeNull();
 		expect(state.pendingMessages).toEqual([{ id: "pending", kind: "queue", text: "pending", images: [] }]);
+	});
+
+	it.each(['{"type":"compaction_pause"}', '{"type":"compaction_pause","pause":{}}'])(
+		"does not freeze a running transcript on an empty legacy trace event: %s",
+		(row) => {
+			const running = reduceEvent(emptyTranscript(), { type: "agent_start" });
+			expect(reduceEvent(running, replay(row))).toMatchObject({
+				compactionPause: null,
+				agentActive: true,
+				phase: "streaming",
+			});
+		},
+	);
+
+	it("keeps valid legacy diagnostics without trusting malformed optional fields", () => {
+		const event = replay(
+			'{"type":"compaction_pause","pause":{"reason":"failed","tokens":42,"errorMessage":{},"contextWindow":"bad"}}',
+		);
+		expect(reduceEvent(emptyTranscript(), event).compactionPause).toEqual({ reason: "failed", tokens: 42 });
+	});
+
+	it("does not carry a replayed pause into a new task", () => {
+		const paused = reduceEvent(emptyTranscript(), legacyPause);
+		expect(reduceEvent(paused, { type: "agent_start" })).toMatchObject({
+			compactionPause: null,
+			agentActive: true,
+			phase: "streaming",
+		});
 	});
 
 	it("shows retry progress without a premature error card, and clears it on cancellation", () => {

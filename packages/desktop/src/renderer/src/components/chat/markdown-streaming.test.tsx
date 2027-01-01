@@ -149,6 +149,15 @@ describe("切换会话后的流式正文", () => {
 		expect(container.textContent).toContain(existing);
 	});
 
+	it("超长历史段落按句分组并保留全文和词间空格", async () => {
+		const prose = "Synthetic output. ".repeat(65536);
+		await renderMessage(prose, false);
+		const parts = [...container.querySelectorAll("[data-single-spaced-prose] .text-node")];
+		expect(parts.length).toBeGreaterThan(1);
+		expect(parts.slice(0, -1).every((part) => part.textContent?.endsWith(". "))).toBe(true);
+		expect(parts.map((part) => part.textContent).join("")).toBe(prose.trimEnd());
+	});
+
 	it("只让单空格的大段历史纯文本使用普通换行，保留正文和连续空格", async () => {
 		const prose = "Synthetic output. ".repeat(4096);
 		await renderMessage(prose, false);

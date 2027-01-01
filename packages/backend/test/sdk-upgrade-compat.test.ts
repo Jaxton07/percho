@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import {
 	createBashTool,
 	createFindTool,
@@ -45,9 +45,20 @@ it("官方 1.5.1 生成的历史保持分支、上下文编辑和嵌套结果，
 		expect(JSON.stringify(baseline.transcript)).toContain("image/png");
 		expect(JSON.stringify(baseline.transcript)).not.toContain("obsolete answer");
 		await f.run(meta.sessionId, "continue legacy");
-		expect(JSON.stringify(f.requests)).not.toContain("iVBORw0KGgo");
+		expect(f.requests).toHaveLength(1);
+		expect(JSON.stringify(f.requests[0].messages)).not.toContain("iVBORw0KGgo");
 		await f.backend.closeSession(meta.sessionId);
-		await f.backend.openSession(path);
+		const reopened = await f.backend.openSession(path);
+		expect(reopened.sessionId).toBe(meta.sessionId);
+		const branch = SessionManager.open(path).getBranch();
+		expect(
+			branch.filter(
+				(entry) =>
+					entry.type === "message" &&
+					entry.message.role === "user" &&
+					JSON.stringify(entry.message.content).includes("continue legacy"),
+			),
+		).toHaveLength(1);
 		expect(JSON.stringify(f.backend.getSessionBaseline(meta.sessionId).transcript)).toContain("continued");
 		expect((await readFile(path, "utf8")).startsWith(original)).toBe(true);
 		expect(
@@ -55,6 +66,35 @@ it("官方 1.5.1 生成的历史保持分支、上下文编辑和嵌套结果，
 				.getEntries()
 				.some((entry) => entry.type === "context_edit"),
 		).toBe(true);
+	} finally {
+		await f.close();
+	}
+});
+
+it("普通历史、派生历史和显式子目录各归其主，离线改名不搬文件", async () => {
+	const f = await workflow(() => textReply("fork point"));
+	try {
+		const parent = await f.create();
+		const file = parent.sessionFile!;
+		expect(file.startsWith(join(f.agentDir, "sessions") + sep)).toBe(true);
+		await f.run(parent.sessionId, "first turn");
+		const fork = await f.backend.forkSession(parent.sessionId, { text: "fork point" });
+		expect(fork.sessionId).not.toBe(parent.sessionId);
+		expect(dirname(fork.sessionFile!)).toBe(dirname(file));
+		expect(SessionManager.open(fork.sessionFile!).getHeader()?.parentSession).toBe(file);
+		await f.backend.closeSession(parent.sessionId);
+		await f.backend.setSessionName(parent.sessionId, "renamed", f.cwd);
+		expect(SessionManager.findById(f.cwd, parent.sessionId)).toBe(file);
+		expect(SessionManager.open(file).getSessionName()).toBe("renamed");
+
+		const children = join(f.agentDir, "sessions-subagents", "explicit");
+		const child = SessionManager.create(f.cwd, children);
+		expect(child.getSessionDir()).toBe(children);
+		child.appendMessage({ role: "user", content: "child turn", timestamp: Date.now() });
+		child.appendMessage(textReply("child result"));
+		expect(SessionManager.findById(f.cwd, child.getSessionId())).toBeUndefined();
+		expect(SessionManager.findById(f.cwd, child.getSessionId(), children)).toBe(child.getSessionFile());
+		expect(SessionManager.open(child.getSessionFile()!, children).getSessionDir()).toBe(children);
 	} finally {
 		await f.close();
 	}

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { finished } from "node:stream/promises";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { createPackage } from "@electron/asar";
+import { createPackage, uncache } from "@electron/asar";
 import nodePolicy from "../../packages/shared/src/runtime-node-policy.json" with { type: "json" };
+import { PI_SDK_PACKAGES, PI_SDK_VERSION } from "../pi-sdk-version.mjs";
 import { verifyBundle } from "./bundle.mjs";
 import { artifactNames, builderTargetArguments, releasePlan, root } from "./plan.mjs";
 import { run } from "./run.mjs";
@@ -17,7 +19,7 @@ import { verifyApp } from "./verify-app.mjs";
 const release = releasePlan("0.6.6-beta.1", "a".repeat(40));
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 async function fixture(t) {
-	const parent = join(root, ".local/tmp/release-tests");
+	const parent = join(root, ".local/tmp/general-optimization/delivery/release-tests");
 	await mkdir(parent, { recursive: true });
 	const directory = await mkdtemp(join(parent, "case-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
@@ -39,7 +41,7 @@ async function runtimes(directory, plan = release) {
 			arch,
 			asset,
 			protocol: 3,
-			sdkVersion: "1.4.0",
+			sdkVersion: PI_SDK_VERSION,
 			minimumGlibc: "2.35",
 			node: nodePolicy.node,
 			bytes: bytes.length,
@@ -139,6 +141,11 @@ test("runtime manifest requires both architectures, exact version/source and int
 		releasePlan("0.6.6-beta.2", release.sourceCommit),
 	])
 		await assert.rejects(prepareRuntimeManifest(directory, output, wrong), /metadata/);
+	const runtimeMetadata = join(directory, "runtime-linux-x64.json");
+	const correct = JSON.parse(await readFile(runtimeMetadata, "utf8"));
+	await json(runtimeMetadata, { ...correct, sdkVersion: "0.0.0" });
+	await assert.rejects(prepareRuntimeManifest(directory, output, release), /SDK/);
+	await json(runtimeMetadata, correct);
 	await writeFile(join(directory, "percho-runtime-linux-arm64.tar.gz"), "damaged");
 	await assert.rejects(prepareRuntimeManifest(directory, output, release), /integrity/);
 	assert.deepEqual(
@@ -204,17 +211,90 @@ test("actual asar metadata and external resources are verified", async (t) => {
 		productName: "Percho Beta",
 		perchoBuildCommit: release.sourceCommit,
 	});
-	await createPackage(source, join(resources, "app.asar"));
+	for (const name of PI_SDK_PACKAGES) {
+		const sdk = join(source, "node_modules/@earendil-works", name);
+		await mkdir(sdk, { recursive: true });
+		await json(join(sdk, "package.json"), { version: PI_SDK_VERSION });
+	}
+	const archive = join(resources, "app.asar");
+	// @electron/asar returns the output stream after end(), not after its writes finish.
+	await finished(await createPackage(source, archive));
+	const projectDir = join(root, "packages/desktop");
+	const require = createRequire(join(projectDir, "package.json"));
+	const { getConfig } = require("app-builder-lib/out/util/config/config.js");
+	const { copyFiles, getFileMatchers } = require("app-builder-lib/out/fileMatcher.js");
+	const config = await getConfig(projectDir, "electron-builder.beta.cjs");
+	const matchers = getFileMatchers(config, "extraResources", resources, {
+		defaultSrc: projectDir,
+		globalOutDir: directory,
+		customBuildOptions: config.linux ?? {},
+		macroExpander: (value) => value,
+	});
+	await copyFiles(matchers.filter((matcher) => matcher.to === join(resources, "skills")));
+	await cp(join(root, "packages/backend/agent-docs"), join(resources, "agent-docs"), { recursive: true });
+	await json(join(resources, "pi-package/package.json"), { version: PI_SDK_VERSION });
 	await json(join(resources, "remote-runtime/manifest.json"), { fixture: true });
 	for (const file of ["template.html", "vendor/marked-cjk-friendly.min.js"])
 		await writeFile(join(resources, "pi-package/dist/core/export-html", file), "fixture");
 	await verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	let check;
 	await assert.rejects(
-		verifyApp(join(directory, "app"), "linux", { ...release, version: "0.6.6" }, { fixture: true }),
+		verifyApp(
+			join(directory, "app"),
+			"linux",
+			{ ...release, version: "0.6.6" },
+			{ fixture: true },
+			(label) => {
+				check = label;
+			},
+		),
 		/version/,
 	);
-	await rm(join(resources, "pi-package/dist/core/export-html/template.html"));
-	await assert.rejects(verifyApp(join(directory, "app"), "linux", release, { fixture: true }));
+	assert.equal(check, "Packaged application version matches the release");
+	const secret = "do-not-report-runtime-manifest-payload";
+	await assert.rejects(
+		verifyApp(join(directory, "app"), "linux", release, { secret }, (label) => {
+			check = label;
+		}),
+		/Packaged runtime manifest/,
+	);
+	assert.equal(check, "Packaged remote runtime manifest is readable and matches the frozen input");
+	assert.ok(!check.includes(secret));
+	const verify = () => verifyApp(join(directory, "app"), "linux", release, { fixture: true });
+	const script = join(resources, "skills/video-creation/scripts/render.mjs");
+	const sourceScript = await readFile(script);
+	await rm(script);
+	await assert.rejects(verify(), /render.mjs/);
+	await writeFile(script, sourceScript);
+	for (const name of ["SKILL.md", "time-rules.md"]) {
+		const file = join(resources, "skills/percho-schedule", name);
+		const original = await readFile(file);
+		await rm(file);
+		await assert.rejects(verify(), { code: "ENOENT", path: file });
+		await writeFile(file, " \n");
+		await assert.rejects(verify(), /Empty Skill file/);
+		const differentBuild =
+			name === "SKILL.md"
+				? "# Percho scheduled tasks\n\nSee [time rules][reference].\n\n[reference]: time-rules.md\n"
+				: "# Different time rules\n";
+		await writeFile(file, differentBuild);
+		await assert.rejects(verify(), /Packaged Skill file percho-schedule/);
+		await writeFile(file, original);
+	}
+	const guide = join(resources, "agent-docs/tools/subagent.md");
+	const original = await readFile(guide, "utf8");
+	await writeFile(guide, "stale reference from a different build");
+	await assert.rejects(verify(), /Percho agent docs/);
+	await writeFile(guide, original);
+	const template = join(resources, "pi-package/dist/core/export-html/template.html");
+	await rm(template);
+	await assert.rejects(verify(), { code: "ENOENT" });
+	await writeFile(template, "fixture");
+	// A correct resource override does not conceal a wrong bundled dependency.
+	await json(join(source, "node_modules/@earendil-works/pi-codemode/package.json"), { version: "0.0.0" });
+	await finished(await createPackage(source, archive));
+	uncache(archive);
+	await assert.rejects(verify(), /Packaged node_modules\/@earendil-works\/pi-codemode/);
 });
 test("a failed subprocess stops the pipeline", async () => {
 	await assert.rejects(run(process.execPath, ["-e", "process.exit(9)"]), /exited with 9/);
@@ -275,12 +355,24 @@ if (basename(process.argv[1]) === "git") {
 		await writeFile(join(bin, name), cli);
 		await chmod(join(bin, name), 0o700);
 	}
-	for (const mode of ["public", "incomplete", "success"]) {
+	const bad = await fixture(t);
+	await bundle(bad);
+	const asset = files.find((name) => name.endsWith(".dmg"));
+	assert.ok(asset);
+	const brokenAsset = join(bad, asset);
+	await writeFile(brokenAsset, Buffer.alloc((await stat(brokenAsset)).size));
+	for (const mode of ["bad-preview", "bad-publish", "preview", "public", "incomplete", "success"]) {
+		const broken = mode.startsWith("bad-");
+		const preview = mode.endsWith("preview");
 		const calls = join(directory, `calls-${mode}.jsonl`);
 		const exec = promisify(execFile);
 		const operation = exec(
 			process.execPath,
-			[join(root, "scripts/publish-release.mjs"), directory, "--publish"],
+			[
+				join(root, "scripts/publish-release.mjs"),
+				broken ? bad : directory,
+				...(preview ? [] : ["--publish"]),
+			],
 			{
 				env: {
 					...process.env,
@@ -294,6 +386,16 @@ if (basename(process.argv[1]) === "git") {
 				},
 			},
 		);
+		if (broken || preview) {
+			if (broken) await assert.rejects(operation, /Asset hash .*\.dmg/);
+			else assert.equal(JSON.parse((await operation).stdout).verified, true);
+			await assert.rejects(
+				stat(calls),
+				{ code: "ENOENT" },
+				"Rejected bundles and previews must not invoke gh",
+			);
+			continue;
+		}
 		if (mode === "success") await operation;
 		else await assert.rejects(operation, mode === "public" ? /public release/ : /Incomplete draft/);
 		const commands = (await readFile(calls, "utf8"))

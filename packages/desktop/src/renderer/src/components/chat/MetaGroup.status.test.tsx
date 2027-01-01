@@ -80,7 +80,119 @@ it.each([
 	["channel_subscribe", "", "订阅频道", "Subscribing to a channel"],
 	["channel_unsubscribe", "", "退订频道", "Unsubscribing from a channel"],
 	["channel_list", "", "查看频道列表", "Listing channels"],
+	["propose_schedule", "", "正在拟定定时任务草案", "Drafting a scheduled task"],
+	["end_schedule", "{}", "正在查看或停止定时任务", "Looking up or stopping a scheduled task"],
+	["report_schedule_failure", "", "正在报告本次定时运行失败", "Reporting a scheduled run failure"],
+	["report_schedule_success", "", "正在报告本次检查完成", "Reporting a completed check"],
 	["mcp__server__tool", "", "server › tool", "server › tool"],
+	[
+		"bash",
+		JSON.stringify({ command: "cd packages/desktop && npm run build" }),
+		"正在构建项目",
+		"Building the project",
+	],
+	[
+		"bash",
+		JSON.stringify({ command: "PI_CODING_AGENT_DIR=isolated npm run test" }),
+		"正在运行项目测试",
+		"Running project tests",
+	],
+	[
+		"bash",
+		JSON.stringify({ command: "git diff --stat 2>/dev/null" }),
+		"正在查看项目改动",
+		"Reviewing project changes",
+	],
+	[
+		"bash",
+		JSON.stringify({ command: 'rg -n "SessionManager" packages | head -50' }),
+		"正在搜索代码",
+		"Searching code",
+	],
+	[
+		"bash",
+		JSON.stringify({ command: 'git commit -m "fix && test"' }),
+		"正在记录本次修改",
+		"Committing changes",
+	],
+	[
+		"bash",
+		JSON.stringify({ command: 'git commit -m "--dry-run"' }),
+		"正在记录本次修改",
+		"Committing changes",
+	],
+	["bash", JSON.stringify({ command: "rg --no-ignore-vcs --files" }), "正在查找文件", "Finding files"],
+	["bash", JSON.stringify({ command: "rg -- '--help'" }), "正在搜索代码", "Searching code"],
+	["bash", JSON.stringify({ command: "npx git push" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "bunx curl example.com" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "bunx -y eslint src" }), "正在检查代码质量", "Checking code quality"],
+	["bash", JSON.stringify({ command: "rg -g '*.ts' --files" }), "正在查找文件", "Finding files"],
+	[
+		"bash",
+		JSON.stringify({ command: "git show HEAD:README.md" }),
+		"正在查看文件内容",
+		"Reading file contents",
+	],
+	["bash", JSON.stringify({ command: 'FOO="a b" npm test' }), "正在运行项目测试", "Running project tests"],
+	["bash", JSON.stringify({ command: "rg --hidden --files" }), "正在查找文件", "Finding files"],
+	[
+		"bash",
+		JSON.stringify({ command: "git diff | tail -n 10" }),
+		"正在查看项目改动",
+		"Reviewing project changes",
+	],
+	["bash", JSON.stringify({ command: "rg -e --files" }), "正在搜索代码", "Searching code"],
+	["bash", JSON.stringify({ command: "git push --dry-run" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: 'rg "a | head" src' }), "正在搜索代码", "Searching code"],
+	["bash", JSON.stringify({ command: "npm test && npm run build" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: 'rg "$dynamic"' }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "rg a | grep b" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "rg a | head file" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: 'git "log --" tests' }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: 'gh "pr view"' }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "npm test\nnpm run build" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: 'git diff | head "' }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "cargo check" }), "正在检查代码质量", "Checking code quality"],
+	["bash", JSON.stringify({ command: "cargo test" }), "正在运行项目测试", "Running project tests"],
+	["bash", JSON.stringify({ command: "git pushy" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "git log -- tests/" }), "正在查看提交历史", "Reviewing commit history"],
+	["bash", JSON.stringify({ command: "git show HEAD" }), "正在查看提交详情", "Reviewing commit details"],
+	["bash", JSON.stringify({ command: "git branch" }), "正在处理 Git 分支", "Working with Git branches"],
+	["bash", JSON.stringify({ command: "git fetch" }), "正在获取远程更新", "Fetching remote updates"],
+	["bash", JSON.stringify({ command: "git push" }), "正在推送代码", "Pushing changes"],
+	["bash", JSON.stringify({ command: "git rebase main" }), "正在整理提交历史", "Rebasing commits"],
+	["bash", JSON.stringify({ command: "gh pr view" }), "正在查看 PR 详情", "Reviewing a pull request"],
+	["bash", JSON.stringify({ command: "gh pr checks" }), "正在检查 CI 状态", "Checking CI status"],
+	["bash", JSON.stringify({ command: "gh run watch" }), "正在等待 CI 完成", "Waiting for CI to finish"],
+	["bash", JSON.stringify({ command: "docker ps" }), "正在查看容器列表", "Listing containers"],
+	["bash", JSON.stringify({ command: "sed -i 's/a/b/' file" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "find . -delete" }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: 'echo "npm test"' }), "正在执行命令", "Running a command"],
+	["bash", JSON.stringify({ command: "rg --files-with-matches pattern" }), "正在搜索代码", "Searching code"],
+	["bash", JSON.stringify({ command: "find . -name readme" }), "正在查找文件", "Finding files"],
+	["bash", JSON.stringify({ command: "ls -la" }), "正在浏览目录结构", "Browsing directories"],
+	[
+		"bash",
+		JSON.stringify({ command: "sed -n '100,200p' file" }),
+		"正在查看文件内容",
+		"Reading file contents",
+	],
+	["bash", JSON.stringify({ command: "wc -l file" }), "正在统计文件内容", "Counting file contents"],
+	["bash", JSON.stringify({ command: "du -sh ." }), "正在检查磁盘占用", "Checking disk usage"],
+	["bash", JSON.stringify({ command: "ps aux" }), "正在检查运行中的进程", "Checking running processes"],
+	["bash", JSON.stringify({ command: "lsof -i" }), "正在检查资源占用", "Checking open files"],
+	[
+		"bash",
+		JSON.stringify({ command: "curl https://example.com" }),
+		"正在请求网络资源",
+		"Requesting network resources",
+	],
+	["bash", JSON.stringify({ command: "which git" }), "正在查找可执行程序", "Locating programs"],
+	["bash", JSON.stringify({ command: "mkdir dir" }), "正在创建目录", "Creating directories"],
+	["bash", JSON.stringify({ command: "cp a b" }), "正在复制文件", "Copying files"],
+	["bash", JSON.stringify({ command: "mv a b" }), "正在移动文件", "Moving files"],
+	["bash", JSON.stringify({ command: "chmod +x file" }), "正在修改文件权限", "Changing file permissions"],
+	["bash", JSON.stringify({ command: "rg --files" }), "正在查找文件", "Finding files"],
 	["bash", '{"command":"npm test"}', "正在运行项目测试", "Running project tests"],
 	["bash", '{"command":"pnpm run typecheck"}', "正在检查代码质量", "Checking code quality"],
 	["bash", '{"command":"yarn build"}', "正在构建项目", "Building the project"],
@@ -98,7 +210,7 @@ it.each([
 	["bash", JSON.stringify({ command: "biome init" }), "正在执行命令", "Running a command"],
 	["bash", JSON.stringify({ command: 'git" status"' }), "正在执行命令", "Running a command"],
 	["bash", '{"command":"npm run dev"}', "正在启动开发服务", "Starting the development server"],
-	["bash", '{"command":"git log -- test"}', "正在执行命令", "Running a command"],
+	["bash", '{"command":"git log -- test"}', "正在查看提交历史", "Reviewing commit history"],
 	["bash", '{"command":"npm run mystery-build"}', "正在执行命令", "Running a command"],
 	["bash", '{"command":"npm test && npm build"}', "正在执行命令", "Running a command"],
 	["bash", '{"command":"npm test"', "正在执行命令", "Running a command"],
@@ -136,6 +248,150 @@ it.each([
 		);
 		expect(required(container.querySelector("summary")).textContent).toBe(expected);
 	}
+});
+
+it.each([
+	["list", "read", "正在查询定时任务", "查询定时任务"],
+	["get", "read", "正在查看定时任务详情", "查看定时任务详情"],
+	["create", "pending_confirmation", "正在拟定定时任务草案", "拟定定时任务草案 · 待确认"],
+	["update", "pending_confirmation", "正在拟定任务修改", "修改定时任务 · 待确认"],
+	["pause", "pending_confirmation", "正在拟定任务暂停", "暂停定时任务 · 待确认"],
+	["resume", "error", "正在拟定任务恢复", "恢复定时任务 · 失败"],
+	["end", "applied", "正在处理任务结束", "结束定时任务 · 已生效"],
+] as const)(
+	"schedule %s uses its action and actual result in the status and tool card",
+	async (action, status, running, finished) => {
+		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		locale.language = "zh";
+		container = document.createElement("div");
+		document.body.append(container);
+		root = createRoot(container);
+		let state = emptyTranscript();
+		const send = (type: string, fields: object = {}) => {
+			state = reduceEvent(state, { type, ...fields } as AgentSessionEvent);
+		};
+		const args = { action };
+		const toolCall = { type: "toolCall", id: "schedule-1", name: "schedule", arguments: args };
+		send("agent_start");
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: 0, partial: { content: [toolCall] } },
+		});
+		send("message_update", { assistantMessageEvent: { type: "toolcall_end", contentIndex: 0, toolCall } });
+		send("tool_execution_start", { toolCallId: toolCall.id, toolName: toolCall.name, args });
+		const render = async () => {
+			const row = buildChatRows(state, "session").find((r) => r.kind === "metaGroup");
+			if (row?.kind !== "metaGroup") throw new Error("Missing projected group");
+			await act(() =>
+				required(root).render(<MetaGroup items={row.items} working={row.working} endImmediately />),
+			);
+			return required(required(container).querySelector("summary")).textContent;
+		};
+		expect(await render()).toBe(running);
+		send("tool_execution_end", {
+			toolCallId: toolCall.id,
+			toolName: toolCall.name,
+			isError: false,
+			result: { details: { status }, content: [] },
+		});
+		expect(await render()).toBe(finished);
+		send("agent_end", { messages: [] });
+		expect(await render()).toContain(finished);
+	},
+);
+
+it.each([
+	[
+		"zh",
+		"propose_schedule",
+		{ prompt: "Daily brief" },
+		"正在拟定定时任务草案",
+		"拟定定时任务草案",
+		"组合执行",
+		undefined,
+	],
+	[
+		"en",
+		"propose_schedule",
+		{ prompt: "Daily brief" },
+		"Drafting a scheduled task",
+		"Draft a scheduled task",
+		"Run script",
+		undefined,
+	],
+	[
+		"zh",
+		"schedule",
+		{ action: "pause" },
+		"正在拟定任务暂停",
+		"暂停定时任务 · 待确认",
+		"组合执行",
+		"pending_confirmation",
+	],
+	[
+		"en",
+		"schedule",
+		{ action: "end" },
+		"Handling the end of a scheduled task",
+		"End scheduled task · Applied",
+		"Run script",
+		"applied",
+	],
+] as const)("%s：%s 在组合执行中的文案", async (language, tool, args, running, name, script, status) => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	locale.language = language;
+	container = document.createElement("div");
+	document.body.append(container);
+	root = createRoot(container);
+	let state = emptyTranscript();
+	const send = (type: string, fields: object = {}) => {
+		state = reduceEvent(state, { type, ...fields } as AgentSessionEvent);
+	};
+	const content: object[] = [];
+	const startTool = (id: string, toolName: string, index: number, args: object) => {
+		const toolCall = { type: "toolCall", id, name: toolName, arguments: args };
+		content.push(toolCall);
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_start", contentIndex: index, partial: { content } },
+		});
+		send("message_update", {
+			assistantMessageEvent: { type: "toolcall_end", contentIndex: index, toolCall },
+		});
+		send("tool_execution_start", { toolCallId: id, toolName, args });
+	};
+	const endTool = (toolCallId: string, toolName: string) => {
+		send("tool_execution_end", {
+			toolCallId,
+			toolName,
+			isError: false,
+			result: { content: [], ...(toolName === tool && { details: { status } }) },
+		});
+	};
+	const summary = async () => {
+		const row = buildChatRows(state, "session").find((r) => r.kind === "metaGroup");
+		if (row?.kind !== "metaGroup") throw new Error("Missing projected group");
+		await act(() =>
+			required(root).render(<MetaGroup items={row.items} working={row.working} endImmediately />),
+		);
+		return required(container?.querySelector("summary")).textContent;
+	};
+	send("agent_start");
+	startTool("root", "codemode", 0, {});
+	send("tool_execution_start", {
+		toolCallId: "root/1",
+		parentToolCallId: "root",
+		toolName: tool,
+		args,
+	});
+	expect(await summary()).toBe(running);
+	endTool("root/1", tool);
+	if (status) expect(await summary()).toBe(name);
+	endTool("root", "codemode");
+	startTool("direct", tool, 1, args);
+	expect(await summary()).toBe(running);
+	endTool("direct", tool);
+	expect(await summary()).toBe(name);
+	send("agent_end", { messages: [] });
+	expect(await summary()).toBe(`${script} ×1 · ${name} ×1`);
 });
 
 it("正文后的图片状态不能借用正文前工具摘要", async () => {
@@ -385,11 +641,11 @@ it("减少动态时立即同步最新摘要，等待间隙不伪装思考", asyn
 	expect(container.textContent).toContain("first_tool");
 	expect(container.textContent).not.toContain("first arg");
 	const summary = required(container.querySelector("summary"));
-	const particles = required(summary.querySelector('svg[aria-hidden="true"]'));
+	const statusRow = required(summary.querySelector(".activity-status"));
 	await render([thinking, first, second]);
 	expect(container.textContent).toContain("second_tool");
 	expect(container.textContent).not.toContain("second arg");
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	expect(summary.textContent).not.toContain("first_tool");
 	await act(() => vi.advanceTimersByTime(1000));
 	expect(container.textContent).toContain("second_tool");
@@ -398,10 +654,10 @@ it("减少动态时立即同步最新摘要，等待间隙不伪装思考", asyn
 	await render([thinking]);
 	expect(container.textContent).toContain(zh.message.activity.thinking);
 	expect(summary.textContent).not.toContain("reason");
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 });
 
-it.each(["zh", "en"] as const)("%s 工具标题、粒子与完整详情展开交互", async (language) => {
+it.each(["zh", "en"] as const)("%s 工具标题、状态行与完整详情展开交互", async (language) => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	locale.language = language;
 	container = document.createElement("div");
@@ -430,14 +686,14 @@ it.each(["zh", "en"] as const)("%s 工具标题、粒子与完整详情展开交
 	expect(summary.querySelector("[data-orb]")).not.toBeNull();
 	expect(container.querySelector(".meta-dot-running")).not.toBeNull();
 	const name = required(summary.querySelector(".activity-status-label"));
-	const particles = required(summary.querySelector('svg[aria-hidden="true"]'));
+	const statusRow = required(summary.querySelector(".activity-status"));
 	expect(name.classList.contains("font-bold")).toBe(true);
 	expect(required(name.parentElement).textContent).not.toContain("argument-value");
-	expect(particles.classList.contains("status-particles")).toBe(true);
-	expect(particles.classList.contains("font-bold")).toBe(false);
+	expect(statusRow.querySelector(".status-particles")).toBeNull();
+	expect(statusRow.classList.contains("font-bold")).toBe(false);
 	await act(() => summary.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
 	expect(summary.closest("details")?.open).toBe(true);
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	expect(summary.textContent).toContain("custom_tool");
 	const detail = required(container.querySelector("details details summary"));
 	await act(() => detail.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
@@ -467,10 +723,10 @@ it.each(["zh", "en"] as const)("%s 工具标题、粒子与完整详情展开交
 	expect(summary.textContent).toContain("custom_tool");
 	expect(summary.textContent).toContain("2");
 	expect(container.querySelectorAll(".meta-dot-running")).toHaveLength(0);
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBeNull();
+	expect(summary.querySelector(".activity-status")).toBeNull();
 });
 
-it("保留短间隙缓冲，真实结束立即撤下粒子；完整思考仍按需展开", async () => {
+it("保留短间隙缓冲，真实结束立即撤下状态行；完整思考仍按需展开", async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.useFakeTimers();
 	locale.language = "zh";
@@ -488,14 +744,14 @@ it("保留短间隙缓冲，真实结束立即撤下粒子；完整思考仍按�
 		);
 	await render(true);
 	const summary = required(container.querySelector("summary"));
-	const particles = required(summary.querySelector('svg[aria-hidden="true"]'));
+	const statusRow = required(summary.querySelector(".activity-status"));
 	expect(summary.textContent).not.toContain("full thinking value");
 	await render(false);
 	await act(() => vi.advanceTimersByTime(1499));
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	await render(true);
 	await act(() => vi.advanceTimersByTime(10));
-	expect(summary.querySelector('svg[aria-hidden="true"]')).toBe(particles);
+	expect(summary.querySelector(".activity-status")).toBe(statusRow);
 	await act(() => summary.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
 	const thinkingSummary = required(container.querySelector("details details summary"));
 	await act(() =>
@@ -503,5 +759,28 @@ it("保留短间隙缓冲，真实结束立即撤下粒子；完整思考仍按�
 	);
 	expect(container.textContent).toContain("full thinking value");
 	await render(false, true);
-	expect(particles.isConnected).toBe(false);
+	expect(statusRow.isConnected).toBe(false);
 });
+
+it("follows actual Code Mode child calls from the SDK through the live chat projection", async () => {
+	const { runActivityFixture } = await import("../../../../../../backend/test/activity-fixture");
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	locale.language = "en";
+	container = document.createElement("div");
+	document.body.append(container);
+	root = createRoot(container);
+	let state = emptyTranscript();
+	const labels: string[] = [];
+	const capture = async () => {
+		const row = buildChatRows(state, "fixture").findLast((r) => r.kind === "metaGroup");
+		if (row?.kind !== "metaGroup") throw Error("No live group");
+		await act(() => required(root).render(<MetaGroup items={row.items} working={row.working} />));
+		labels.push(required(container?.querySelector("summary")).textContent ?? "");
+	};
+	await runActivityFixture((event) => {
+		state = reduceEvent(state, event);
+	}, capture);
+	expect(labels).toEqual(["Reviewing relevant content", "Searching code", "Running project tests"]);
+	await capture();
+	expect(labels.at(-1)).toBe("Running a command");
+}, 15000);

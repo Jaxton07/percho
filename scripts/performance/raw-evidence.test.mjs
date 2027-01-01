@@ -3,6 +3,12 @@ import { test } from "node:test";
 import { validRawEvidence } from "./raw-evidence.mjs";
 
 const examples = {
+	"chat-media": {
+		status: "passed",
+		viewport: { width: 1100, height: 750, dpr: 2 },
+		ready: 100,
+		samples: [{ seek: 25, preview: 20, frames: Array(60).fill(16) }],
+	},
 	subagent: {
 		status: "passed",
 		mode: "built-renderer",

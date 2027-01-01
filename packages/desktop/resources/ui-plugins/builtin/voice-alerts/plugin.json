@@ -1,9 +1,10 @@
 {
 	"name": "voice-alerts",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"displayName": "语音提醒",
-	"description": "全部会话连续安静数秒（任务完成）或出现权限审批等待时播放提示音；安静窗口过滤跨会话自动循环的噪音。开关即本插件的启用开关。",
+	"description": "权限审批、提问、任务失败和定时任务完成时播放语音，执行会话没打开也会提醒。普通会话的完成音仍等待已打开的会话安静数秒。不依赖系统通知。",
 	"perchoUi": 1,
 	"main": "src/index.ts",
-	"headless": true
+	"headless": true,
+	"defaultEnabled": true
 }

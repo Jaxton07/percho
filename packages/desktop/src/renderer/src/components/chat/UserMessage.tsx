@@ -1,18 +1,29 @@
-import { formatSkillCommand } from "@percho/shared";
+import { type AudioReference, formatSkillCommand } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
+import { audioTime } from "../../lib/audio";
 import { withdrawPendingMessage } from "../../lib/pending-queue";
+import {
+	goalPanelContentId,
+	goalPanelKey,
+	isCompletedGoalPreview,
+	toggleGoalSubmission,
+	useGoalDraftStore,
+} from "../../stores/goal";
+import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
-import type { UIMessage } from "../../stores/transcript";
+import { type UIMessage, useTranscriptStore } from "../../stores/transcript";
 import { ReferenceText } from "../composer/ReferenceText";
+import { PlayCircleIcon, TargetIcon } from "../icons";
 import { HistoryImage } from "./history-image/HistoryImage";
 import { ATTACHMENT_IMAGE_MODE } from "./history-image-layout";
 import { ImagePreviewOverlay } from "./ImagePreview";
+import { Player } from "./media/Player";
 import { CopyButton, RecallButton } from "./message-actions";
 import { UserMessageText } from "./UserMessageText";
 
 /**
- * 用户消息气泡：缩略图 + skill 调用气泡 + 文本气泡 + 操作行（复制/撤回）+ 全屏预览。
+ * 用户消息气泡：缩略图 + skill 调用气泡 + 文本气泡 + 操作行（目标/复制/撤回）+ 全屏预览。
  * `steering` 存在时是“引导中”状态：顶部一行小字说明生效时机、气泡内一道横向高光，可撤回成排队。
  */
 const bubbleClass =
@@ -21,6 +32,28 @@ const bubbleClass =
 /** 引导中的横向高光：白色叠加（浅灰底用 ink 只会变脏），深色主题压到 14% */
 function SteeringSweep() {
 	return <span aria-hidden="true" className="queue-sweep pointer-events-none absolute inset-0" />;
+}
+
+function AudioAttachment({ clip, sessionId }: { clip: AudioReference; sessionId?: string | null }) {
+	const t = useT();
+	const [opened, open] = useState(false);
+	if (opened && sessionId)
+		return (
+			<Player inline showAudioName asset={clip.digest} target={clip.name} sessionId={sessionId} cwd={null} />
+		);
+	return (
+		<button
+			type="button"
+			disabled={!sessionId}
+			className="inline-flex max-w-full items-center gap-1.5 rounded-2xl bg-user-bubble px-4 py-2 align-middle text-ink"
+			onClick={() => open(true)}
+		>
+			<PlayCircleIcon className="shrink-0" />
+			<span className="sr-only">{t("media.play")} </span>
+			<span className="truncate">{clip.name}</span>
+			<span className="shrink-0 tabular-nums">· {audioTime(clip.duration)}</span>
+		</button>
+	);
 }
 
 export function UserMessage({
@@ -33,6 +66,7 @@ export function UserMessage({
 	const t = useT();
 	const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 	const steeringId = message.steering?.itemId;
+	const submissionId = message.goalSubmissionId;
 
 	return (
 		<div className="group flex justify-end">
@@ -73,7 +107,21 @@ export function UserMessage({
 						))}
 					</div>
 				)}
-				{message.document ? (
+				{message.document?.audio?.map((clip, index) => (
+					<div
+						className="my-1 text-ui-13"
+						key={
+							clip.batch +
+							":" +
+							clip.digest +
+							":" +
+							message.document?.audio?.slice(0, index).filter((a) => a.digest === clip.digest).length
+						}
+					>
+						<AudioAttachment clip={clip} sessionId={steeringId ? null : sessionId} />
+					</div>
+				))}
+				{message.document && !message.text && message.document.audio?.length ? null : message.document ? (
 					<div className={`${bubbleClass}${steeringId ? " relative overflow-hidden" : ""}`}>
 						{steeringId && <SteeringSweep />}
 						<span className={steeringId ? "relative" : undefined}>
@@ -104,13 +152,20 @@ export function UserMessage({
 						</div>
 					)
 				)}
-				{(message.skill || message.text || message.images.length > 0) && (
+				{(submissionId !== undefined ||
+					message.skill ||
+					message.text ||
+					message.document?.audio?.length ||
+					message.images.length > 0) && (
 					<div className="mt-1 flex items-center justify-end gap-1">
+						{submissionId !== undefined && (
+							<GoalSubmissionButton sessionId={sessionId ?? undefined} submissionId={submissionId} />
+						)}
 						{(message.skill || message.text) && (
 							<CopyButton text={message.skill ? formatSkillCommand(message.skill) : message.text} />
 						)}
-						{/* pending（乐观回显、权威消息未到）时不给「撤回」：后端还没这条消息，点了只会报错 */}
-						{!message.pending && !message.fromParentAgent && (
+						{/* 乐观回显、主代理消息和目标提交都不是可撤回的 SDK 输入。 */}
+						{submissionId === undefined && !message.pending && !message.fromParentAgent && (
 							<RecallButton
 								entryId={message.entryId}
 								matchText={message.sourceText ?? message.text}
@@ -128,5 +183,38 @@ export function UserMessage({
 				/>
 			)}
 		</div>
+	);
+}
+
+function GoalSubmissionButton({ sessionId, submissionId }: { sessionId?: string; submissionId: string }) {
+	const t = useT();
+	const goal = useTranscriptStore((state) => (sessionId ? state.bySession[sessionId]?.goal : undefined));
+	const readOnly = useSessionsStore(
+		(state) => state.sessions.find((session) => session.sessionId === sessionId)?.readOnly === true,
+	);
+	const draft = useGoalDraftStore((state) => state.panels[goalPanelKey(sessionId)]);
+	const available = !readOnly && goal?.submissionId === submissionId;
+	const completed = goal?.status === "completed";
+	const expanded = available && (completed ? isCompletedGoalPreview(goal, draft) : !!draft?.open);
+	const label = t(expanded ? "goal.collapse" : "goal.expand");
+	const unavailable = available ? undefined : t("goal.submissionUnavailable");
+	return (
+		<button
+			type="button"
+			aria-label={label}
+			aria-description={unavailable}
+			aria-disabled={!available || undefined}
+			aria-expanded={available ? expanded : undefined}
+			aria-controls={
+				sessionId && available && (!completed || expanded) ? goalPanelContentId(sessionId) : undefined
+			}
+			title={unavailable ?? label}
+			className={`flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors duration-150 ${available ? "hover:bg-border/70 hover:text-ink-2 aria-expanded:text-ink-2" : "cursor-not-allowed opacity-50"}`}
+			onClick={() => {
+				if (sessionId && available) toggleGoalSubmission(sessionId, submissionId);
+			}}
+		>
+			<TargetIcon size={16} />
+		</button>
 	);
 }

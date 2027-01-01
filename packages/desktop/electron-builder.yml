@@ -1,5 +1,6 @@
 appId: io.github.jaxton07.percho
 productName: Percho
+extends: "./build/builtin-skills.cjs"
 extraMetadata:
   releaseChannel: stable
 beforePack: resources/remote-runtime/before-pack.cjs
@@ -9,12 +10,11 @@ files:
   - out/**
   - package.json
   - "!node_modules/@percho"
+  # 编译器由 package:release 按目标架构作为 extraResources 注入，不带构建机的可执行文件。
+  - "!**/node_modules/@esbuild/**"
+  - "!**/node_modules/esbuild/bin/**"
 asarUnpack:
   - "**/*.node"
-  # UI 插件运行时构建：esbuild 要 spawn 平台二进制，asar 内无法 exec（spawn ENOTDIR）；
-  # unpack 后 Electron child_process 自动把 app.asar 路径重写为 app.asar.unpacked
-  - "**/node_modules/esbuild/**"
-  - "**/node_modules/@esbuild/**"
 # pi SDK 包资源镜像：docs/examples/README 不进 asar，agent 的 read/bash 工具都能直接访问。
 # main 进程经 PI_PACKAGE_DIR 指到这里（export-html/themes/package.json 同根解析，必须一起带）。
 extraResources:
@@ -25,6 +25,12 @@ extraResources:
   - from: "resources/remote-runtime"
     to: "remote-runtime"
     filter: ["manifest.json"]
+  - from: "resources/package-catalog"
+    to: "package-catalog"
+    filter: ["catalog-v1.json"]
+  - from: "../backend/agent-docs"
+    to: "agent-docs"
+    filter: ["overview.md", "app/*.md", "tools/*.md"]
   - from: "../../node_modules/@earendil-works/pi-coding-agent/docs"
     to: "pi-package/docs"
   - from: "../../node_modules/@earendil-works/pi-coding-agent/examples"
@@ -48,6 +54,8 @@ extraResources:
   - from: "resources/update-diagnostics"
     to: "update-diagnostics"
 mac:
+  extendInfo:
+    NSMicrophoneUsageDescription: "Percho uses the microphone for on-device dictation into your draft."
   category: public.app-category.developer-tools
   # adhoc 临时签名整个 bundle：Gatekeeper 从「已损坏（无绕过）」→「无法验证开发者（可右键打开）」
   # hardenedRuntime 必须关：library validation 会拒绝预签名 Electron 框架和 pi SDK 的 .node prebuild

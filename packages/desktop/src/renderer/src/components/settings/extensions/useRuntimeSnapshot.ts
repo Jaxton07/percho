@@ -8,13 +8,14 @@ import {
 } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { getExecutionApi } from "../../../environment-api";
+import { statusForEnvironment } from "../../../lib/remote-connection-status";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { useSessionsStore } from "../../../stores/sessions";
 
 export function useRuntimeSnapshot(environment: EnvironmentRef, inventory: PackageInventory | null) {
 	const id = useSessionsStore((s) => s.activeSessionId);
 	const session = useSessionsStore((s) => s.sessions.find((item) => item.sessionId === s.activeSessionId));
-	const status = useRemoteConnectionStore((s) => s.status);
+	const status = useRemoteConnectionStore((s) => statusForEnvironment(s.status, environment));
 	const [snapshot, setSnapshot] = useState<{
 		id: string;
 		cwd: string;

@@ -74,7 +74,7 @@ describe("MCP review regressions", () => {
 		);
 		await importMcpServers({ cwd, json: '\ufeff{"imported":{"command":"node"}}' }, { projectTrusted: true });
 		writeFileSync(projectPath, '\ufeff{"mcpServers":{"project":{"command":"node"}}}');
-		await removeMcpServer({ scope: "project", cwd, name: "project" });
+		await removeMcpServer({ scope: "project", cwd, name: "project" }, { projectTrusted: true });
 		expect(JSON.parse(readFileSync(projectPath, "utf8")).mcpServers).toEqual({});
 		expect(JSON.parse(readFileSync(path, "utf8")).extra).toBe(1);
 		writeFileSync(path, "\ufeff{broken");

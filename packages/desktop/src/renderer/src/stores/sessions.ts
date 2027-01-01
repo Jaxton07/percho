@@ -9,6 +9,9 @@ import {
 	LOCAL_ENVIRONMENT,
 	type PermissionMode,
 	REMOTE_DAILY_UNAVAILABLE,
+	REMOTE_OUTCOME_UNKNOWN,
+	type RemoteConnectionBoundary,
+	readLegacyCompactionPause,
 	type SessionCloseIntent,
 	type SessionMeta,
 	sameEnvironment,
@@ -20,9 +23,12 @@ import { invalidateImageEnvironment } from "../components/chat/history-image/ima
 import { releaseComposerEditor } from "../components/composer/editor-host";
 import { getExecutionApi } from "../environment-api";
 import { isEnvironmentRegistered } from "../environment-registry";
+import { translate, useI18nStore } from "../i18n";
 import { selectActiveCwd } from "../lib/active-cwd";
 import { isRetiredRemoteDailyCwd } from "../lib/daily";
 import { errText } from "../lib/error-text";
+import { reportRemoteDiagnostic } from "../lib/remote-diagnostics";
+import { RemoteOperationBlocked } from "../lib/remote-operation-feedback";
 import { clampThinkingLevel } from "../lib/thinking";
 import { useChannelNavigation } from "./channel-navigation";
 import { useChannelSubscriptionsStore } from "./channel-subscriptions";
@@ -33,10 +39,13 @@ import {
 	newSessionDraftKey,
 	useDraftStore,
 } from "./drafts";
+import { moveGoalDraft } from "./goal";
 import { invalidateInteractions, synchronizeInteractions } from "./interactions";
 import { useLocalSessionsStore } from "./local-sessions";
 import {
 	beginSessionBaseline,
+	type EnvironmentPauseReason,
+	failSessionBaseline,
 	finishSessionBaseline,
 	forgetSessionBoundary,
 	isEnvironmentSynchronizing,
@@ -65,7 +74,7 @@ import { beginProjectAddition, canRestoreProject, restoreProject } from "./proje
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSubagentReturnStore } from "./subagent-return";
 import { pushToast } from "./toasts";
-import { useTranscriptStore } from "./transcript";
+import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
 
 /**
@@ -112,6 +121,10 @@ function rejectRetired(
 
 let draftGenerationSeq = 0;
 const modelLoads = new Map<string, number>();
+export function invalidateEnvironmentModelLoads(environment: EnvironmentRef): void {
+	const key = environmentKey(environment);
+	modelLoads.set(key, (modelLoads.get(key) ?? 0) + 1);
+}
 type ModelPreference = Pick<SessionsStore, "lastUsedModel" | "lastUsedThinkingLevel">;
 type ModelSettingPatch = Pick<SessionMeta, "model" | "thinkingLevel">;
 type ModelSettingOwners = Partial<Record<keyof ModelSettingPatch, symbol>>;
@@ -119,6 +132,27 @@ const preferenceOwners = new Map<string, ModelSettingOwners>();
 const sessionSettingOwners = new Map<string, ModelSettingOwners>();
 const DEFAULT_MODEL_PREFERENCE: ModelPreference = { lastUsedModel: null, lastUsedThinkingLevel: "medium" };
 const EMPTY_MODELS: AvailableModel[] = [];
+
+interface RemoteUnloadContext {
+	boundary: RemoteConnectionBoundary;
+	isCurrent: () => boolean;
+}
+const lastUnloadWarning = new Map<string, number>();
+
+function warnUnloadFailure(
+	environment: EnvironmentRef,
+	category: "outcome-unknown" | "request-failed",
+): void {
+	const key = `${environmentKey(environment)}:${category}`;
+	const now = Date.now();
+	const last = lastUnloadWarning.get(key);
+	if (last !== undefined && now - last < 60_000) return;
+	lastUnloadWarning.set(key, now);
+	void reportRemoteDiagnostic(
+		category === "outcome-unknown" ? "unload-outcome-unknown" : "unload-request-failed",
+		environment,
+	);
+}
 
 /**
  * 真实会话快照是「已定」的选择；其他字段跟随所属环境，目录没到时仍可由 loadModels 补齐。
@@ -211,8 +245,8 @@ async function optimisticSessionSetting(
 		draftPatch: Partial<
 			Pick<NewSessionDraftConfig, "model" | "thinkingLevel" | "modelResolved" | "thinkingResolved">
 		>;
-		/** 真实会话的 SDK 同步 */
-		sync: (sessionId: string) => Promise<void>;
+		/** 真实会话的 SDK 同步；当前运行时返回实际档位，旧远端无返回值。 */
+		sync: (sessionId: string, ownsModel: () => boolean) => Promise<{ thinkingLevel: string } | undefined>;
 	},
 ): Promise<void> {
 	const s = useSessionsStore.getState();
@@ -258,20 +292,36 @@ async function optimisticSessionSetting(
 			? { newSessionDraft: { ...state.newSessionDraft, ...draftPatch } }
 			: {}),
 	}));
-	persist(preference, (error) => {
+	const reportSaveError = (error: unknown) => {
 		console.error("ui-state 持久化失败", error);
 		pushToast("warning", "toast.uiStateSaveFailed", errText(error));
-	});
+	};
+	persist(preference, reportSaveError);
 	// 新会话页（activeSessionId === null）没有后端会话：选择只写 draft 配置 + 跟随值，不调 SDK
 	if (onDraftPage) return;
 	try {
-		await sync(activeSessionId);
-		if (sessionSettingOwners.get(activeSessionId)?.model === operation)
+		const result = await sync(
+			activeSessionId,
+			() => sessionSettingOwners.get(activeSessionId)?.model === operation,
+		);
+		const owners = sessionSettingOwners.get(activeSessionId);
+		const level = result?.thinkingLevel;
+		const appliedSession = {
+			...(owners?.model === operation ? { modelFallbackMessage: undefined } : {}),
+			...(owners?.thinkingLevel === operation && level !== undefined ? { thinkingLevel: level } : {}),
+		};
+		const appliedPreference =
+			preferenceOwners.get(key)?.thinkingLevel === operation &&
+			level !== undefined &&
+			level !== preference.lastUsedThinkingLevel
+				? { lastUsedThinkingLevel: level }
+				: {};
+		if (Object.keys(appliedSession).length > 0 || Object.keys(appliedPreference).length > 0)
 			commitSessionState((state) => ({
-				sessions: patchSessionModelSettings(state.sessions, activeSessionId, {
-					modelFallbackMessage: undefined,
-				}),
+				...modelPreferencePatch(state, key, appliedPreference),
+				sessions: patchSessionModelSettings(state.sessions, activeSessionId, appliedSession),
 			}));
+		persist(appliedPreference, reportSaveError);
 	} catch (error) {
 		const state = useSessionsStore.getState();
 		const latest = modelPreference(state, key);
@@ -301,6 +351,11 @@ async function optimisticSessionSetting(
 			sessions: patchSessionModelSettings(current.sessions, activeSessionId, sessionRollback),
 		}));
 		persist(preferenceRollback, (e) => console.error("ui-state 回滚持久化失败", e));
+		if (errText(error)?.includes("audio_confirmation_required")) return;
+		if (errText(error)?.includes("audio_unsupported")) {
+			pushToast("warning", "composer.audioUnsupported");
+			return;
+		}
 		console.error(`${label}失败`, error);
 		pushToast("warning", toastKey, errText(error));
 	} finally {
@@ -414,6 +469,7 @@ async function promoteDraft(draft: NewSessionDraftConfig): Promise<string | null
 		useTranscriptStore.getState().resetSession(meta.sessionId);
 		// 同样安装带打开代次的权威基线，再开始首条prompt；不能发送无令牌ACK。
 		await loadSessionBundle(meta.sessionId).catch((error) => console.warn("新会话基线补拉失败", error));
+		moveGoalDraft(draft.generation, meta.sessionId);
 		if (isLatestActivation(token)) rememberCwd(targetCwd);
 		// draft 上选过的权限档位（入口快照）：后端新会话一律 default 起步，这里补上
 		// （失败只 toast，不回滚转正）
@@ -474,10 +530,14 @@ interface SessionsStore {
 	/** draft 的权限档位（纯 renderer，promotion 时才应用到后端会话） */
 	setDraftPermissionMode: (mode: PermissionMode) => void;
 	switchSession: (sessionId: string) => void;
-	closeSession: (sessionId: string, intent?: SessionCloseIntent) => Promise<{ closed: boolean }>;
+	closeSession: (
+		sessionId: string,
+		intent?: SessionCloseIntent,
+		gc?: RemoteUnloadContext,
+	) => Promise<{ closed: boolean }>;
 	forgetArchivedSession: (sessionId: string, navigate: boolean) => void;
 	/** 自动卸载（内存策略专用，见实现处注释）；传 intent="gc" 让后端区分自动 GC 与用户意图 */
-	unloadSession: (sessionId: string) => Promise<{ closed: boolean }>;
+	unloadSession: (sessionId: string, gc?: RemoteUnloadContext) => Promise<{ closed: boolean }>;
 	openFromHistory: (
 		filePath: string,
 		canActivate?: (meta: SessionMeta) => boolean,
@@ -493,7 +553,7 @@ interface SessionsStore {
 	/** 自动命名等事件带来的标题变更 */
 	updateSessionName: (sessionId: string, name: string | undefined) => void;
 	pickDirectory: () => Promise<void>;
-	loadModels: (environment?: EnvironmentRef) => Promise<void>;
+	loadModels: (environment?: EnvironmentRef, source?: "reconnect") => Promise<void>;
 	setModelDiagnostic: (
 		environment: EnvironmentRef,
 		diagnostic: string | null,
@@ -550,6 +610,12 @@ export function selectTargetModel(state: SessionsStore, sessionId = state.active
 			modelPreference(state, environmentKey(environment)).lastUsedModel)
 		: state.newSessionDraft?.model;
 	return findModel(selectEnvironmentModels(state, environment), model);
+}
+
+export function selectAudioModel(state: SessionsStore, sessionId = state.activeSessionId) {
+	if (sessionId && !state.sessions.find((session) => session.sessionId === sessionId)?.model) return;
+	const target = selectTargetModel(state, sessionId);
+	return target?.audioInput ? target : undefined;
 }
 
 export function selectTargetThinkingLevel(state: SessionsStore): string {
@@ -804,10 +870,13 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const environment = environmentEntityRef(sessionId).environment;
 		if (environment.kind === "ssh") {
 			// 离线或恢复期间只导航到缓存；恢复流程在事件接续后补拉当前会话。
-			if (!isEnvironmentSynchronizing(environment) && !isHistoryReady(sessionId))
-				void loadSessionBundle(sessionId).catch((error) =>
-					pushToast("warning", "toast.sessionOpenFailed", errText(error)),
-				);
+			if (!isEnvironmentSynchronizing(environment) && !isHistoryReady(sessionId)) {
+				if (target?.active === false && target.sessionFile) void reloadSessionHistory(sessionId);
+				else
+					void loadSessionBundle(sessionId).catch((error) =>
+						pushToast("warning", "toast.sessionOpenFailed", errText(error)),
+					);
+			}
 		} else if (!isHistoryReady(sessionId) && hasPendingSessionHistory(sessionId)) {
 			void retrySessionHistory(sessionId);
 		} else if (useTranscriptStore.getState().bySession[sessionId] === undefined) {
@@ -857,15 +926,19 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		});
 	},
 
-	closeSession: async (sessionId, intent) => {
+	closeSession: async (sessionId, intent, gc) => {
+		const environment = environmentEntityRef(sessionId).environment;
+		if (gc && !gc.isCurrent()) return { closed: false };
 		try {
 			// intent 只在本轮是「内存策略自动卸载」时带上，用户主动关不传（保持既有语义）
-			const { closed } = await getExecutionApi(sessionId).closeSession(
-				intent ? { sessionId, intent } : { sessionId },
-			);
+			const { closed } = await getExecutionApi(sessionId).closeSession({
+				sessionId,
+				...(intent && { intent }),
+				...(gc && { boundary: gc.boundary }),
+			});
 			// 后端拒绝（agent 在跑 / 等审批）：**渲染层状态必须原样保留** —— 事务语义，
 			// 不能出现「后端会话还在、前端条目已消失」的半个动作（内存策略也会看走眼）
-			if (!closed) return { closed: false };
+			if (!closed || (gc && !gc.isCurrent())) return { closed: false };
 			// 自动卸载的选择竞态（spec D5）：策略判定「可卸」时它还不是 active，
 			// 但 close 在我们这个 await 里真的关掉了它 —— 此时用户刚好选中了它。
 			// 那样就把用户刚点的会话换成空白/消失 —— 所以重新打开后端会话，而不是把 UI 抹掉。
@@ -874,16 +947,29 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				const file = get().sessions.find((s) => s.sessionId === sessionId)?.sessionFile;
 				// 重建的后端事件序号从 1 重新计数；旧边界会把它们当成过期事件全部丢弃（界面停在「思考中」）。
 				forgetSessionBoundary(sessionId);
-				if (file && (await ensureOpenSession(file, { loadBundle: false }))) {
+				if (
+					file &&
+					(await ensureOpenSession(file, {
+						loadBundle: false,
+						onBackgroundFailure: gc ? () => warnUnloadFailure(environment, "request-failed") : undefined,
+					}))
+				) {
 					await loadSessionBundle(sessionId);
 					return { closed: false };
 				}
-				// 恢复失败（或没有会话文件）：下面的常规清理照走；提示已由共享 open 链报过一次
+				// 恢复失败（或没有会话文件）：仍只清理本次卸载所属的会话代次。
+				if (gc && !gc.isCurrent()) return { closed: false };
 			}
 		} catch (error) {
-			// 会话关闭失败：UI 状态保留（用户可重试），显形不静默（曾「点了没反应」）
-			console.error("关闭会话失败", error);
-			pushToast("warning", "toast.closeFailed", errText(error));
+			if (intent === "gc" && environment.kind === "ssh") {
+				const message = error instanceof Error ? error.message : String(error);
+				if (message.includes(REMOTE_OUTCOME_UNKNOWN)) warnUnloadFailure(environment, "outcome-unknown");
+				// Main can lose the route before the renderer receives its next status.
+				else if (!(error instanceof RemoteOperationBlocked)) warnUnloadFailure(environment, "request-failed");
+			} else {
+				if (environment.kind === "local") console.error("关闭会话失败", error);
+				pushToast("warning", "toast.closeFailed", errText(error));
+			}
 			return { closed: false };
 		}
 		const closedFile = get().sessions.find((s) => s.sessionId === sessionId)?.sessionFile;
@@ -928,7 +1014,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 	 *  后端据此对「有频道订阅」的会话拒绝（订阅 = 明确驻留语义，见 spec channel-watch retention）。
 	 *  受保护会话不会走到这里（保护判定在 lib/session-gc.ts 的 isProtected，订阅条件也在那边）；
 	 *  返回 `closed=false` 表示后端拒绝（竞态：策略判定后它恰好又开始跑了/刚订阅了）。 */
-	unloadSession: (sessionId) => get().closeSession(sessionId, "gc"),
+	unloadSession: (sessionId, gc) => get().closeSession(sessionId, "gc", gc),
 
 	openFromHistory: async (filePath, canActivate) => {
 		// 先领号再发请求：这次点击就是当前最新意图（同文件双击则第二次领号，自然胜出）
@@ -1045,6 +1131,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				appendDraftInput(d, {
 					document: recalled.document ?? composerDocumentFromText(recalled.text),
 					images: recalled.images,
+					audio: recalled.audio,
 				}),
 			);
 			// 重建消息流 + 队列/todo 对齐（同 fork 的恢复套路；会话 meta 不变无需更新）
@@ -1088,7 +1175,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			),
 		})),
 
-	loadModels: async (environment = currentEnvironment(get())) => {
+	loadModels: async (environment = currentEnvironment(get()), source) => {
 		const key = environmentKey(environment);
 		const seq = (modelLoads.get(key) ?? 0) + 1;
 		modelLoads.set(key, seq);
@@ -1133,6 +1220,10 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 			});
 		} catch (error) {
 			if (modelLoads.get(key) !== seq) return;
+			if (environment.kind === "ssh" && source === "reconnect") {
+				void reportRemoteDiagnostic("models-load-failed", environment);
+				return;
+			}
 			console.error("加载模型列表失败", error);
 			pushToast("warning", "toast.modelsLoadFailed", errText(error));
 		}
@@ -1160,7 +1251,23 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 				modelResolved: true,
 				thinkingResolved: true,
 			},
-			sync: (sessionId) => getExecutionApi(sessionId).setModel({ sessionId, provider, modelId }),
+			sync: async (sessionId, ownsModel) => {
+				const api = getExecutionApi(sessionId);
+				try {
+					return await api.setModel({ sessionId, provider, modelId });
+				} catch (error) {
+					if (
+						!errText(error)?.includes("audio_confirmation_required") ||
+						!ownsModel() ||
+						get().activeSessionId !== sessionId ||
+						!window.confirm(
+							translate(useI18nStore.getState().language, "composer.confirmAudio", { provider }),
+						)
+					)
+						throw error;
+					return api.setModel({ sessionId, provider, modelId, confirmAudio: true });
+				}
+			},
 		}));
 	},
 
@@ -1194,7 +1301,8 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 }));
 
 const sessionLoader = createSessionLoader({
-	getCachedMeta: (file) => useSessionsStore.getState().sessions.find((meta) => meta.sessionFile === file),
+	getCachedMeta: (file) =>
+		useSessionsStore.getState().sessions.find((meta) => meta.active && meta.sessionFile === file),
 	isOpen: (sessionId) => useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId),
 	isReadOnly: (sessionId) =>
 		useSessionsStore.getState().sessions.some((s) => s.sessionId === sessionId && s.readOnly === true),
@@ -1207,14 +1315,48 @@ const sessionLoader = createSessionLoader({
 });
 // Bind the coordinator methods directly; no private forwarding facade.
 const { loadSessionBundle, ensureOpenSession } = sessionLoader;
-export const { reloadHistory: reloadSessionHistory } = sessionLoader;
-
 const remoteRecovery = new Map<string, number>();
-export function invalidateEnvironmentSessions(environment: EnvironmentRef): number {
+
+async function reopenCachedRemoteSession(sessionId: string, file: string): Promise<boolean> {
+	const environment = environmentEntityRef(sessionId).environment;
+	const key = environmentKey(environment);
+	const generation = remoteRecovery.get(key);
+	const isCurrent = () =>
+		remoteRecovery.get(key) === generation && useSessionsStore.getState().activeSessionId === sessionId;
+	if (!isCurrent() || isEnvironmentSynchronizing(environment)) return false;
+	const token = pendingSessionBaselineToken(sessionId) ?? beginSessionBaseline(sessionId);
+	// Retry is presented in this transcript, not as an app-wide toast.
+	const opened = await ensureOpenSession(file, { loadBundle: false, onBackgroundFailure: () => {} });
+	if (!isCurrent()) return false;
+	if (opened) return true;
+	failSessionBaseline(sessionId, token);
+	setSessionHistoryLoadError(
+		sessionId,
+		translate(useI18nStore.getState().language, "toast.sessionOpenFailed"),
+	);
+	void reportRemoteDiagnostic("active-history-failed", environment);
+	return false;
+}
+
+export async function reloadSessionHistory(sessionId: string, full = false, recovering?: () => boolean) {
+	const meta = useSessionsStore.getState().sessions.find((entry) => entry.sessionId === sessionId);
+	if (
+		meta?.active === false &&
+		meta.sessionFile &&
+		environmentEntityRef(sessionId).environment.kind === "ssh" &&
+		!(await reopenCachedRemoteSession(sessionId, meta.sessionFile))
+	)
+		return;
+	return sessionLoader.reloadHistory(sessionId, full, recovering);
+}
+export function invalidateEnvironmentSessions(
+	environment: EnvironmentRef,
+	reason?: EnvironmentPauseReason,
+): number {
 	const key = environmentKey(environment);
 	const generation = (remoteRecovery.get(key) ?? 0) + 1;
 	remoteRecovery.set(key, generation);
-	pauseEnvironmentEvents(environment);
+	pauseEnvironmentEvents(environment, reason);
 	invalidateImageEnvironment(environment);
 	invalidateInteractions(environment);
 	for (const meta of useSessionsStore.getState().sessions) {
@@ -1227,6 +1369,7 @@ export function invalidateEnvironmentSessions(environment: EnvironmentRef): numb
 export async function synchronizeEnvironmentSessions(
 	environment: EnvironmentRef,
 	generation: number,
+	onReady?: () => void,
 ): Promise<void> {
 	const key = environmentKey(environment);
 	const [summaries] = await Promise.all([
@@ -1240,6 +1383,12 @@ export async function synchronizeEnvironmentSessions(
 	const active = old.activeSessionId;
 	const previousActive = old.sessions.find((meta) => meta.sessionId === active);
 	const loadedIds = new Set(summaries.map((summary) => summary.meta.sessionId));
+	const cachedActive =
+		previousActive?.sessionFile &&
+		!loadedIds.has(previousActive.sessionId) &&
+		sameEnvironment(environmentEntityRef(previousActive.sessionId).environment, environment)
+			? { ...previousActive, sessionFile: previousActive.sessionFile, active: false }
+			: undefined;
 	for (const meta of old.sessions) {
 		if (
 			!sameEnvironment(environmentEntityRef(meta.sessionId).environment, environment) ||
@@ -1264,6 +1413,7 @@ export async function synchronizeEnvironmentSessions(
 						pendingMessages: [],
 						retrying: null,
 						pendingLlmError: null,
+						goal: null,
 						pendingPermissions: [],
 						pendingDialogs: [],
 					},
@@ -1283,6 +1433,8 @@ export async function synchronizeEnvironmentSessions(
 				(meta) => !sameEnvironment(environmentEntityRef(meta.sessionId).environment, environment),
 			),
 			...summaries.map((summary) => summary.meta),
+			// Keep the visible session's cached metadata available to the existing history retry.
+			...(cachedActive ? [cachedActive] : []),
 		],
 	}));
 	for (const summary of summaries) {
@@ -1299,8 +1451,9 @@ export async function synchronizeEnvironmentSessions(
 							agentActive: summary.streaming,
 							subagents: summary.subagents,
 							compacting: summary.compacting,
-							compactionPause: summary.compactionPause ?? null,
+							compactionPause: readLegacyCompactionPause(summary.compactionPause),
 							channelWakePause: summary.channelWakePause ?? null,
+							goal: summary.goal ?? null,
 							summarizationRetry: null,
 							phase: previous?.pendingPermissions.length
 								? "awaiting_permission"
@@ -1315,16 +1468,24 @@ export async function synchronizeEnvironmentSessions(
 			applyBackendPermissionMode(id, summary.permissionMode);
 		});
 	}
+	if (remoteRecovery.get(key) !== generation) return;
 	resumeEnvironmentEvents(environment);
+	onReady?.();
 	if (active && previousActive && sameEnvironment(environmentEntityRef(active).environment, environment)) {
-		if (!summaries.some((summary) => summary.meta.sessionId === active) && previousActive.sessionFile)
-			await ensureOpenSession(previousActive.sessionFile, { loadBundle: false });
+		const logActiveFailure = () => {
+			if (remoteRecovery.get(key) === generation)
+				void reportRemoteDiagnostic("active-history-failed", environment);
+		};
+		if (cachedActive && !(await reopenCachedRemoteSession(active, cachedActive.sessionFile))) return;
 		if (
 			remoteRecovery.get(key) === generation &&
 			useSessionsStore.getState().activeSessionId === active &&
 			useSessionsStore.getState().sessions.some((meta) => meta.sessionId === active)
 		)
-			await loadSessionBundle(active, { observeSubagent: previousActive.readOnly === true });
+			// Per-session history failure has its own retry UI; the environment baseline is complete.
+			await loadSessionBundle(active, { observeSubagent: previousActive.readOnly === true }).catch(
+				logActiveFailure,
+			);
 	}
 }
 
@@ -1334,7 +1495,9 @@ function synchronizeViewedSubagent(): void {
 	const state = useSessionsStore.getState();
 	const current =
 		useChannelNavigation.getState().content === "conversation"
-			? state.sessions.find((meta) => meta.sessionId === state.activeSessionId && meta.readOnly)?.sessionId
+			? state.sessions.find(
+					(meta) => meta.sessionId === state.activeSessionId && meta.active && meta.readOnly,
+				)?.sessionId
 			: undefined;
 	const previous = viewedSubagent;
 	if (previous === current) return;

@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdir, open, realpath, rename, rm, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { ImageInput, ReferenceImage } from "@percho/shared";
+import { AUDIO_FORMATS, AUDIO_INLINE_LIMIT } from "@percho/shared";
 import { JsonStore } from "../json-store";
 import { privateDirectory } from "../storage/private-directory";
 
@@ -19,6 +20,13 @@ const MIME_TYPES = new Set([
 	"image/heic",
 	"image/heif",
 ]);
+function mediaLimit(mime: string) {
+	return Object.hasOwn(AUDIO_FORMATS, mime)
+		? AUDIO_INLINE_LIMIT
+		: MIME_TYPES.has(mime)
+			? DISPLAY_IMAGE_BYTES
+			: 0;
+}
 const DIGEST = /^[a-f0-9]{64}$/;
 interface AssetMetadata {
 	version: 1;
@@ -65,6 +73,9 @@ function originalMime(bytes: Uint8Array, fallback: string): string {
 export class SessionMediaStore {
 	private readonly root: string;
 	private readonly owners = new Map<string, OwnerState>();
+	// Consecutive display ranges share one verified original per store. Integrity checks for
+	// export, maintenance and forks always use a fresh read.
+	private display?: { owner: string; identity: string; bytes: Buffer };
 	private readonly verified = new Map<string, string>();
 	private rootReady: Promise<void> | null = null;
 	constructor(
@@ -84,6 +95,7 @@ export class SessionMediaStore {
 		state.identity = identity;
 	}
 	closeOwner(owner: string, expected?: object): void {
+		if (this.display?.owner === owner) this.display = undefined;
 		const state = this.state(owner);
 		if (expected && state.identity !== expected) return;
 		state.epoch++;
@@ -109,7 +121,14 @@ export class SessionMediaStore {
 		lease.assert();
 		if (!MIME_TYPES.has(mimeType) || !bytes.byteLength || bytes.byteLength > DISPLAY_IMAGE_BYTES)
 			throw new Error("Unsupported or oversized display image");
-		mimeType = originalMime(bytes, mimeType);
+		return this.store(lease, bytes, originalMime(bytes, mimeType));
+	}
+	async putAudio(lease: MediaLease, bytes: Uint8Array, mime: string) {
+		if (!Object.hasOwn(AUDIO_FORMATS, mime) || !bytes.length || bytes.length > mediaLimit(mime))
+			throw Error("Invalid audio");
+		return this.store(lease, bytes, mime);
+	}
+	private async store(lease: MediaLease, bytes: Uint8Array, mimeType: string) {
 		const digest = sha(bytes);
 		return this.exclusive(lease.owner, async () => {
 			lease.assert();
@@ -169,6 +188,7 @@ export class SessionMediaStore {
 
 	async read(owner: string, id: string, revision: string): Promise<ImageInput & { byteLength: number }> {
 		const original = await this.readOriginal(owner, id, revision);
+		if (!MIME_TYPES.has(original.mimeType)) throw Error("Not an image");
 		return {
 			mimeType: original.mimeType,
 			data: original.bytes.toString("base64"),
@@ -181,10 +201,22 @@ export class SessionMediaStore {
 		await this.readOriginal(owner, id, revision);
 	}
 
+	/** LAN receives a private, freshly verified byte buffer from a bound history reference. */
+	async readLanAsset(owner: string, image: ReferenceImage) {
+		if (image.ownerSessionId !== owner) throw new Error("Media owner mismatch");
+		const original = await this.readOriginal(owner, image.id, image.revision);
+		if (!MIME_TYPES.has(original.mimeType)) throw Error("Not an image");
+		return original;
+	}
+
+	async readForDisplay(owner: string, digest: string) {
+		return this.readOriginal(owner, `asset:${digest}`, digest, true);
+	}
 	private async readOriginal(
 		owner: string,
 		id: string,
 		revision: string,
+		forDisplay = false,
 	): Promise<{ mimeType: string; bytes: Buffer; byteLength: number }> {
 		const digest = this.digest(id, revision),
 			directory = await this.directory(owner, false);
@@ -196,12 +228,20 @@ export class SessionMediaStore {
 		await this.safeFile(file);
 		const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 		try {
-			const info = await handle.stat();
-			if (!info.isFile() || info.size !== metadata.byteLength || info.size > DISPLAY_IMAGE_BYTES)
+			const info = await handle.stat({ bigint: true });
+			if (
+				!info.isFile() ||
+				Number(info.size) !== metadata.byteLength ||
+				info.size > mediaLimit(metadata.mimeType)
+			)
 				throw new Error("Media size changed");
+			const identity = `${digest}:${info.dev}:${info.ino}:${info.ctimeNs}`;
+			if (forDisplay && this.display?.owner === owner && this.display.identity === identity)
+				return { mimeType: metadata.mimeType, bytes: this.display.bytes, byteLength: metadata.byteLength };
 			const bytes = await handle.readFile();
 			if (bytes.byteLength !== metadata.byteLength || sha(bytes) !== digest)
 				throw new Error("Media checksum mismatch");
+			if (forDisplay) this.display = { owner, identity, bytes };
 			return { mimeType: metadata.mimeType, bytes, byteLength: bytes.byteLength };
 		} finally {
 			await handle.close();
@@ -247,6 +287,7 @@ export class SessionMediaStore {
 	}
 
 	async deleteOwner(owner: string): Promise<void> {
+		if (this.display?.owner === owner) this.display = undefined;
 		this.owner(owner);
 		const state = this.state(owner);
 		state.epoch++;
@@ -325,10 +366,10 @@ export class SessionMediaStore {
 				const value = parsed as AssetMetadata;
 				return value.version === 1 &&
 					DIGEST.test(value.sha256) &&
-					MIME_TYPES.has(value.mimeType) &&
+					typeof value.mimeType === "string" &&
 					Number.isSafeInteger(value.byteLength) &&
 					value.byteLength > 0 &&
-					value.byteLength <= DISPLAY_IMAGE_BYTES
+					value.byteLength <= mediaLimit(value.mimeType)
 					? value
 					: undefined;
 			},
@@ -371,7 +412,7 @@ export class SessionMediaStore {
 			throw new Error("Linked media directory is not allowed");
 		await this.checkPrivate(path, stat);
 	}
-	private async safeFile(path: string, maxBytes = DISPLAY_IMAGE_BYTES): Promise<void> {
+	private async safeFile(path: string, maxBytes = AUDIO_INLINE_LIMIT): Promise<void> {
 		const stat = await lstat(path);
 		if (stat.size > maxBytes || stat.isSymbolicLink() || !stat.isFile())
 			throw new Error("Linked media file is not allowed");

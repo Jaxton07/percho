@@ -34,6 +34,18 @@ describe("PermissionGate", () => {
 		expect(await next.confirm("tool", "late")).toBe(false);
 		expect(next.listPending()).toEqual([]);
 	});
+	it("records the request creation time and carries it through pending snapshots", async () => {
+		const { gate, requests } = makeGate();
+		const before = Date.now();
+		const promise = gate.confirm("运行 bash?", "rm -rf /");
+		const after = Date.now();
+		expect(requests[0].requestedAt).toBeGreaterThanOrEqual(before);
+		expect(requests[0].requestedAt).toBeLessThanOrEqual(after);
+		expect(gate.listPending()[0]?.requestedAt).toBe(requests[0].requestedAt);
+		gate.respond(requests[0].id, "allow");
+		await expect(promise).resolves.toBe(true);
+	});
+
 	it("发出 permission_request 并等待应答", async () => {
 		const { gate, requests } = makeGate();
 

@@ -1,11 +1,10 @@
-import { lstat, mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "@percho/backend";
 import { app } from "electron";
 import { releaseChannel } from "../app-identity";
 import { copyTree } from "./fs-tree";
-import { NAME_RE } from "./manifest";
 
 const log = createLogger("ui-plugins");
 
@@ -13,46 +12,9 @@ export function pluginsDir(): string {
 	return join(app.getPath("userData"), "ui-plugins");
 }
 
-/** 内置插件源码目录（随包分发，packaged 态在 .app 内只读）；init 时导出到用户插件目录 */
+/** 内置插件源码目录（随包分发，packaged 态在 .app 内只读） */
 export function builtinPluginsDir(): string {
 	return join(uiPluginsResourcesDir(), "builtin");
-}
-
-/** 内置插件导出戳：记录上次导出时的应用版本（点开头过不了 NAME_RE，不会被当插件扫描） */
-function builtinSeedStampPath(): string {
-	return join(pluginsDir(), ".builtin-seed.json");
-}
-
-/**
- * 导出内置插件到用户插件目录——之后与用户插件走**同一条**扫描/构建/热重载/读码路径，无特殊分支。
- * 策略：仅首次安装 / 应用版本变化时整树刷新（copyTree 内容一致自动跳过）；同版本重启直接返回零开销；
- * dev 态每次跑 copyTree（一致跳过 ≈ 零开销，源码迭代即时生效）。
- * 边界语义：手动删除某内置目录 → 本版本内不再回来（尊重删除），下次升级重新导出；
- * 直接改内置副本 → 升级时被覆盖（注释与 SPEC 都写明：魔改请把目录改名另存，面板「打开目录」可达）。
- */
-export async function seedBuiltinPlugins(): Promise<void> {
-	const stampPath = builtinSeedStampPath();
-	const version = app.getVersion();
-	const stamp = await readFile(stampPath, "utf-8")
-		.then((s) => JSON.parse(s) as { version?: string })
-		.catch(() => null);
-	if (app.isPackaged && stamp?.version === version) return;
-	const src = builtinPluginsDir();
-	const entries = await readdir(src, { withFileTypes: true }).catch(() => []);
-	let allOk = true;
-	for (const entry of entries) {
-		if (!entry.isDirectory() || !NAME_RE.test(entry.name)) continue;
-		const ok = await copyTree(join(src, entry.name), join(pluginsDir(), entry.name));
-		if (!ok) allOk = false;
-	}
-	if (!allOk) {
-		// 任一导出失败不写版本戳，下次启动重试（否则部分插件缺失被版本戳永久遮蔽，B9）
-		log.error("builtin plugins seed incomplete, will retry next launch");
-		return;
-	}
-	await writeFile(stampPath, JSON.stringify({ version }), "utf-8").catch((err) =>
-		log.error("builtin seed stamp failed", err),
-	);
 }
 
 /** 随包资源目录：dev 态 = packages/desktop/resources/ui-plugins；packaged 态 = resources/ui-plugins（extraResources 镜像） */

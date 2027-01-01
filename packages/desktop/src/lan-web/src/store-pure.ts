@@ -1,6 +1,7 @@
 import {
 	emptyTranscript,
 	type LanSessionBrief,
+	type LanSessionGoal,
 	type LanSessionView,
 	type LanSnapshot,
 	type LanSseFrame,
@@ -28,12 +29,14 @@ export interface LanAppState {
 	remoteControl: boolean;
 	list: LanSessionBrief[];
 	views: Record<string, LanSessionView>;
+	viewSeq: Record<string, number>;
+	historyGoals: Record<string, LanSessionGoal | null>;
 	transcripts: Record<string, SessionTranscriptState>;
 	/** 每会话消息是否被尾部 cap 截断（snapshot truncated）。 */
 	truncated: Record<string, boolean>;
 	/** 未决权限请求（含 requestId；perm/perm_resolved 帧驱动）。 */
 	pendingPerms: Record<string, PermissionRequest[]>;
-	/** 当前选中的会话（null = 会话列表页）。 */
+	/** 当前选中的会话（null = 空白对话）。 */
 	selected: string | null;
 	/** 最近一次快照的服务端帧序号（event 帧去重边界）。 */
 	snapshotSeq: number;
@@ -48,6 +51,8 @@ export const initialLanState: LanAppState = {
 	remoteControl: false,
 	list: [],
 	views: {},
+	viewSeq: {},
+	historyGoals: {},
 	transcripts: {},
 	truncated: {},
 	pendingPerms: {},
@@ -63,15 +68,19 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	for (const view of snap.views) views[view.sessionId] = view;
 	const transcripts: Record<string, SessionTranscriptState> = {};
 	const truncated: Record<string, boolean> = {};
+	const historyGoals: LanAppState["historyGoals"] = {};
 	for (const entry of snap.transcripts) {
 		transcripts[entry.sessionId] = entry.state;
 		truncated[entry.sessionId] = entry.truncated;
 	}
-	// 保留 selected（仍存在的话），否则回落到列表页
-	const selected =
-		state.selected && (views[state.selected] || snap.list.some((s) => s.sessionId === state.selected))
-			? state.selected
-			: null;
+	// 快照中的目录页不是存在性核验；保留正在读的历史，直到权威读取确认它失效。
+	const selected = state.selected;
+	if (selected && !views[selected] && !transcripts[selected] && state.transcripts[selected]) {
+		transcripts[selected] = state.transcripts[selected];
+		truncated[selected] = state.truncated[selected] ?? false;
+		const goal = state.views[selected]?.goal ?? state.historyGoals[selected];
+		if (goal !== undefined) historyGoals[selected] = goal && { ...goal, canControl: false };
+	}
 	// 未决权限种子（perm 帧的补充；快照权威 → 整体重置）
 	const pendingPerms: Record<string, PermissionRequest[]> = {};
 	for (const request of snap.pendingPermissions ?? []) {
@@ -82,6 +91,8 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	return {
 		list: snap.list,
 		views,
+		viewSeq: {},
+		historyGoals,
 		transcripts,
 		truncated,
 		pendingPerms,
@@ -99,13 +110,30 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 	switch (frame.event) {
 		case "hello":
 		case "ping":
+		case "access_revoked":
 			return {}; // 心跳不携带状态（判活由接线层 lastFrameAt 记录）
+		case "control":
+			return frame.data.seq > state.snapshotSeq ? { remoteControl: frame.data.remoteControl } : {};
 		case "list":
-			return { list: frame.data.list };
-		case "view":
-			// view 帧 = 服务端派生视图快照（六状态字段都从服务端投影派生，客户端 transcript 即权威态，
-			// 无需回写状态位——投影与服务端 reducer 同源，双写只会制造第二事实源）
-			return { views: { ...state.views, [frame.data.sessionId]: frame.data.view } };
+			return frame.data.seq > state.snapshotSeq ? { list: frame.data.list } : {};
+		case "view": {
+			const { sessionId, view, seq, unloaded } = frame.data;
+			if (seq <= Math.max(state.snapshotSeq, state.viewSeq[sessionId] ?? 0)) return {};
+			const viewSeq = { ...state.viewSeq, [sessionId]: seq };
+			if (unloaded) {
+				const { [sessionId]: _old, ...views } = state.views;
+				// Keep the displayed history; reopening must fetch a new live transcript baseline.
+				return { views, viewSeq, historyGoals: { ...state.historyGoals, [sessionId]: view.goal ?? null } };
+			}
+			// View state (including Goal) is authoritative for a loaded conversation. Never write it
+			// back to the transcript reducer or fall back to an older, unloaded history projection.
+			const { [sessionId]: _old, ...historyGoals } = state.historyGoals;
+			return {
+				views: { ...state.views, [sessionId]: view },
+				viewSeq,
+				historyGoals,
+			};
+		}
 		case "event": {
 			const { sessionId, event, seq } = frame.data;
 			// 快照去重边界：效果已含在快照种子内
@@ -117,13 +145,15 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 			return { transcripts: { ...state.transcripts, [sessionId]: next } };
 		}
 		case "perm": {
-			const { sessionId, request } = frame.data;
+			const { sessionId, request, seq } = frame.data;
+			if (seq <= state.snapshotSeq) return {};
 			const existing = state.pendingPerms[sessionId] ?? [];
 			if (existing.some((r) => r.id === request.id)) return {};
 			return { pendingPerms: { ...state.pendingPerms, [sessionId]: [...existing, request] } };
 		}
 		case "perm_resolved": {
-			const { sessionId, requestId } = frame.data;
+			const { sessionId, requestId, seq } = frame.data;
+			if (seq <= state.snapshotSeq) return {};
 			const existing = state.pendingPerms[sessionId];
 			if (!existing) return {};
 			return {
@@ -138,9 +168,14 @@ export function seedSessions(state: LanAppState, snap: LanSnapshot): Partial<Lan
 
 /** 单会话 transcript 按需种子（历史会话点开时拉取；已有种子不覆盖）。 */
 export function seedTranscript(state: LanAppState, entry: LanTranscriptHistory): Partial<LanAppState> {
-	if (state.transcripts[entry.sessionId]) return {};
 	const view = state.views[entry.sessionId];
+	const history =
+		!view && entry.goal !== undefined
+			? { historyGoals: { ...state.historyGoals, [entry.sessionId]: entry.goal } }
+			: {};
+	if (state.transcripts[entry.sessionId]) return history;
 	return {
+		...history,
 		transcripts: {
 			...state.transcripts,
 			[entry.sessionId]: {

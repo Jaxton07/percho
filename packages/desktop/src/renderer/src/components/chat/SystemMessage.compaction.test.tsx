@@ -106,9 +106,7 @@ describe("compaction events in the conversation", () => {
 			});
 			await render();
 			expect(host.querySelectorAll("details")).toHaveLength(2);
-			const retry = Array.from(host.querySelectorAll("button")).find((button) =>
-				button.textContent?.includes("error.action.retry"),
-			);
+			const retry = host.querySelector<HTMLButtonElement>('button[aria-label="error.action.retry"]');
 			expect(retry?.disabled).toBe(false);
 			await act(async () => retry?.click());
 			expect(api.retryLastFailedTurn).toHaveBeenCalledWith({

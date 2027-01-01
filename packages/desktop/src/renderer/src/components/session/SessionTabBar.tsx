@@ -27,6 +27,7 @@ import { useWorkspaceRemoval } from "../../lib/workspace-actions";
 import { useChannelNavigation } from "../../stores/channel-navigation";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { loadReferencedSessionMetadata, useProjectsStore } from "../../stores/projects";
+import { useScheduledTasksStore, visibleChatId } from "../../stores/scheduled-tasks";
 import {
 	resolveWorkspaceSessions,
 	useSessionWorkspaceStore,
@@ -38,7 +39,7 @@ import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon, SearchIcon } from "../icons";
 import { SessionSearchDialog } from "../session-search/SessionSearchDialog";
-import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
+import { ContextMenu } from "../ui/ContextMenu";
 import type { MenuAnchor } from "../ui/place-menu";
 import { Tooltip } from "../ui/Tooltip";
 import { RenamePopover } from "./RenamePopover";
@@ -242,7 +243,8 @@ export function SessionTabBar() {
 	const sessions = useSessionsStore((s) => s.sessions);
 	const backgroundSessionId = useSessionsStore((s) => s.activeSessionId);
 	const content = useChannelNavigation((s) => s.content);
-	const activeSessionId = content === "conversation" ? backgroundSessionId : null;
+	const destination = useScheduledTasksStore((s) => s.destination);
+	const activeSessionId = visibleChatId(backgroundSessionId, content === "channel", destination);
 	const activateNewSessionDraft = useSessionsStore((s) => s.activateNewSessionDraft);
 
 	const cwd = useSessionsStore(selectActiveCwd);
@@ -311,7 +313,7 @@ export function SessionTabBar() {
 		setMenu({ sessionId, anchor });
 	};
 	/** 右键菜单项（重命名 + 置顶/取消置顶）：规则与动作在 components/session/session-menu.tsx，与悬浮面板共用一份 */
-	const contextMenuItems = (sessionId: string): ContextMenuItem[] =>
+	const contextMenuItems = (sessionId: string) =>
 		sessionMenuItems(t, {
 			sessionId,
 			session: barSessions.find((s) => s.sessionId === sessionId),
@@ -357,7 +359,7 @@ export function SessionTabBar() {
 
 	return (
 		<div
-			className={`${dragging ? "" : "drag-region"} flex h-12 shrink-0 items-center gap-1 bg-canvas ${chromePadding}`}
+			className={`session-tab-bar ${dragging ? "" : "drag-region"} flex h-12 shrink-0 items-center gap-1 bg-canvas ${chromePadding}`}
 		>
 			{/* 左栏开合（右栏 diff 图标的镜像）：开态底色区分；左栏收起后展开也靠它，设置入口就在左栏里 */}
 			<button

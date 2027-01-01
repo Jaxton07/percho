@@ -23,17 +23,23 @@ import { backButtonOffset } from "./subagent-back-offset";
  */
 export function SubagentBackButton() {
 	const t = useT();
-	const ref = useRef<HTMLButtonElement>(null);
 	const activeSessionId = useSessionsStore((s) => s.activeSessionId);
 	const returnToParent = useSessionsStore((s) => s.returnToParent);
 	const hasParent = useSubagentReturnStore((s) =>
 		activeSessionId ? Boolean(s.relations[activeSessionId]) : false,
 	);
-	const show = Boolean(activeSessionId && hasParent);
+	if (!activeSessionId || !hasParent) return null;
+	return (
+		<ChatBackButton
+			label={t("message.subagent.backToParent")}
+			onClick={() => void withSessionSlide("pop", () => returnToParent(activeSessionId))}
+		/>
+	);
+}
 
-	// 注意：hook 必须在提前 return 之前（有关系的会话才渲染，所以用 show 作依赖）
+export function ChatBackButton({ label, onClick }: { label: string; onClick: () => void }) {
+	const ref = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
-		if (!show) return;
 		const el = ref.current;
 		const main = el?.closest("main");
 		const column = main?.querySelector("[data-chat-column]");
@@ -63,18 +69,14 @@ export function SubagentBackButton() {
 			observer.disconnect();
 			el.style.transform = "";
 		};
-	}, [show]);
-
-	// 用原始条件（而非 show）提前返回，才能把 activeSessionId 收窄成 string
-	if (!activeSessionId || !hasParent) return null;
+	}, []);
 
 	return (
 		<button
 			ref={ref}
 			type="button"
-			aria-label={t("message.subagent.backToParent")}
-			// 推出过渡：父会话从左向右滑回（子页同时向右滑出）
-			onClick={() => void withSessionSlide("pop", () => returnToParent(activeSessionId))}
+			aria-label={label}
+			onClick={onClick}
 			className="pointer-events-auto flex h-[42px] w-[42px] shrink-0 self-start items-center justify-center rounded-xl text-ink-faint transition-colors hover:bg-hover hover:text-ink"
 		>
 			<ArrowLeftIcon size={21} />

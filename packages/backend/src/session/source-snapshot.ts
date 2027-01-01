@@ -6,6 +6,7 @@ import {
 	parseSessionEntries,
 	type SessionEntry,
 	type SessionHeader,
+	type SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type DisplayImage,
@@ -20,7 +21,7 @@ import { displayDetails } from "./media-entries";
 import { blockImages, toBranchSessionMessages } from "./messages";
 import { measureSessionSwitch } from "./switch-diagnostics";
 
-type Fingerprint = { identity: string; stamp: string };
+export type Fingerprint = { identity: string; stamp: string };
 type Metadata = { owner: string; version: string; fingerprint: Fingerprint };
 export interface SourceSnapshot {
 	owner: string;
@@ -39,7 +40,7 @@ export interface SourceSnapshot {
 	pendingKeys: WeakMap<DisplayImage[], string>;
 }
 
-function fingerprint(file: string): Fingerprint {
+export function fingerprint(file: string): Fingerprint {
 	const info = statSync(file, { bigint: true });
 	if (!info.isFile()) throw new Error("Session source is not a regular file");
 	return { identity: `${info.dev}:${info.ino}`, stamp: `${info.size}:${info.mtimeNs}:${info.ctimeNs}` };
@@ -250,6 +251,30 @@ export class SessionSourceSnapshots {
 		return view;
 	}
 
+	prepareModelSettingsAppend(owner: object, manager: SessionManager, file: string) {
+		if (this.disposed.has(owner)) return;
+		const view = this.views.get(owner);
+		const loaded = this.loaded.get(manager);
+		const expected = view?.fingerprint ?? loaded?.fingerprint;
+		if (!expected) return;
+		try {
+			file = realpathSync(file);
+			if ((view ? view.file === file : loaded?.trusted) && same(expected, fingerprint(file))) {
+				return (entry: SessionEntry) => {
+					if (view) this.noteAppend(owner, entry, manager.getEntryCount(), file, manager);
+					else this.notePersisted(manager, file, entry);
+				};
+			}
+		} catch {
+			// A missing or unreadable source cannot prove an append.
+		}
+		// Check before writing as well as after: a same-size external rewrite can leave a valid appended tail.
+		this.metadata.delete(file);
+		if (view?.file) this.metadata.delete(view.file);
+		this.views.delete(owner);
+		this.loaded.set(manager, { fingerprint: expected, trusted: false });
+	}
+
 	/** SDK entry_appended在实际持久化后发出。仅可信追加保留旧图版本，不把外部换文件当追加。 */
 	noteAppend(
 		owner: object,
@@ -322,7 +347,8 @@ export class SessionSourceSnapshots {
 		branch: readonly SessionEntry[] = view.branch,
 	): SessionMessage[] {
 		return toBranchSessionMessages(branch, view.owner, view.branch).map((message) => {
-			if (message.role !== "image" && !(includeUsers && message.role === "user")) return message;
+			if (message.role !== "image" && !(includeUsers && message.role === "user" && !message.goalSubmissionId))
+				return message;
 			if (!message.entryId) throw new Error("Image history has no entry identity");
 			const entryId = message.entryId;
 			return {

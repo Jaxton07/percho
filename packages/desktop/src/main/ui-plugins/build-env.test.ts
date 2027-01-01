@@ -1,113 +1,141 @@
 // @vitest-environment node
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { accessSync, constants } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/**
- * loadEsbuild 的 env 现场恢复：打包态设 ESBUILD_BINARY_PATH 仅为让 esbuild 在模块求值时缓存
- * 真实二进制路径（main.js 顶层一次性读取），求值完成后必须恢复——该 env 会被主进程 spawn 的
- * 子进程（agent bash / MCP 等）继承，其他版本 esbuild 读到指向旧二进制的路径会版本不匹配崩溃。
- *
- * 测试手法：mock existsSync 使命中打包态分支 + 模拟 esbuild 自身的包解析；
- * 每个用例 vi.resetModules 拿全新 build 模块（loadEsbuild 模块级单例，否则第二例不重跑）。
- * esbuild 本体走原生 require（vitest 不拦截 node_modules CJS），不受 fs mock 影响。
- */
-
-const realPlatform = process.platform;
-const realArch = process.arch;
-const resolution = vi.hoisted(() => ({
-	entry: "/fake/Resources/app.asar/node_modules/esbuild/lib/main.js",
-	binary: "/fake/Resources/app.asar/node_modules/@esbuild/darwin-arm64/bin/esbuild",
-	resolveBinary: vi.fn(),
+const fixture = vi.hoisted(() => ({
+	packaged: true,
+	importEsbuild: vi.fn(() => ({ build: vi.fn(), binaryPath: process.env.ESBUILD_BINARY_PATH })),
 }));
 
-vi.mock("node:module", () => ({
-	createRequire: vi.fn((filename: string) =>
-		filename === resolution.entry
-			? { resolve: resolution.resolveBinary }
-			: { resolve: vi.fn(() => resolution.entry) },
-	),
+vi.mock("electron", () => ({
+	app: {
+		get isPackaged() {
+			return fixture.packaged;
+		},
+	},
 }));
-
-vi.mock("node:fs", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:fs")>();
-	return { ...actual, existsSync: vi.fn(() => true) };
-});
-
+vi.mock("node:fs", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:fs")>()),
+	accessSync: vi.fn(),
+}));
 beforeEach(() => {
-	resolution.binary = "/fake/Resources/app.asar/node_modules/@esbuild/darwin-arm64/bin/esbuild";
-	resolution.resolveBinary.mockImplementation(() => resolution.binary);
-});
-
-async function freshLoadEsbuild() {
 	vi.resetModules();
-	const mod = await import("./build");
-	return mod.loadEsbuild();
-}
+	vi.doMock("esbuild", () => fixture.importEsbuild());
+	vi.stubEnv("ESBUILD_BINARY_PATH", undefined);
+	vi.stubGlobal("process", Object.create(process, { resourcesPath: { value: "/fake/Resources" } }));
+	fixture.packaged = true;
+});
 
 afterEach(() => {
-	delete process.env.ESBUILD_BINARY_PATH;
-	Object.defineProperty(process, "platform", { value: realPlatform });
-	Object.defineProperty(process, "arch", { value: realArch });
+	vi.doUnmock("esbuild");
+	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	vi.clearAllMocks();
-	resolution.resolveBinary.mockReset();
 });
 
-describe("loadEsbuild env 现场恢复", () => {
-	it("打包态二进制存在：求值后删除 env（原本未设置）", async () => {
-		delete process.env.ESBUILD_BINARY_PATH;
-		const esbuild = await freshLoadEsbuild();
-		expect(typeof esbuild.build).toBe("function");
-		expect(process.env.ESBUILD_BINARY_PATH).toBeUndefined();
-	});
+async function load() {
+	return (await import("./build")).loadEsbuild();
+}
 
-	it("打包态二进制存在：求值后恢复用户预设值", async () => {
-		process.env.ESBUILD_BINARY_PATH = "/user/own/esbuild";
-		await freshLoadEsbuild();
-		expect(process.env.ESBUILD_BINARY_PATH).toBe("/user/own/esbuild");
-	});
-});
+function binaryAtImport() {
+	return fixture.importEsbuild.mock.results.at(-1)?.value?.binaryPath;
+}
 
-describe("loadEsbuild 打包路径", () => {
+describe("loadEsbuild", () => {
 	it.each([
-		["win32", "x64", "esbuild.exe"],
-		["win32", "arm64", "esbuild.exe"],
-		["darwin", "arm64", "bin/esbuild"],
-		["linux", "x64", "bin/esbuild"],
-	])("解析 %s-%s 的 %s", async (platform, arch, binary) => {
-		Object.defineProperty(process, "platform", { value: platform });
-		Object.defineProperty(process, "arch", { value: arch });
-		const relative = `node_modules/esbuild/node_modules/@esbuild/${platform}-${arch}/${binary}`;
-		resolution.binary = `/fake/Resources/app.asar/${relative}`;
-		await freshLoadEsbuild();
-		expect(createRequire).toHaveBeenCalledWith(resolution.entry);
-		expect(resolution.resolveBinary).toHaveBeenCalledWith(`@esbuild/${platform}-${arch}/${binary}`);
-		expect(existsSync).toHaveBeenCalledWith(`/fake/Resources/app.asar.unpacked/${relative}`);
+		["darwin", "esbuild"],
+		["win32", "esbuild.exe"],
+		["linux", "esbuild"],
+	])("%s loads only the compiler staged for the package", async (platform, filename) => {
+		vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+		const binary = join("/fake/Resources", "ui-plugin-compiler", filename);
+		await load();
+		expect(accessSync).toHaveBeenCalledWith(binary, platform === "win32" ? constants.R_OK : constants.X_OK);
+		expect(binaryAtImport()).toBe(binary);
 		expect(process.env.ESBUILD_BINARY_PATH).toBeUndefined();
 	});
 
-	it("开发态保留 esbuild 默认解析", async () => {
-		resolution.binary = "/dev/node_modules/@esbuild/darwin-arm64/bin/esbuild";
-		process.env.ESBUILD_BINARY_PATH = "/user/own/esbuild";
-		await freshLoadEsbuild();
-		expect(existsSync).not.toHaveBeenCalled();
+	it("restores a user override after esbuild captures the packaged path", async () => {
+		vi.stubEnv("ESBUILD_BINARY_PATH", "/user/own/esbuild");
+		await load();
+		expect(binaryAtImport()).not.toBe("/user/own/esbuild");
 		expect(process.env.ESBUILD_BINARY_PATH).toBe("/user/own/esbuild");
-	});
-	it("保留 Windows 路径分隔符", async () => {
-		resolution.binary = "C:\\Percho\\resources\\app.asar\\node_modules\\@esbuild\\win32-x64\\esbuild.exe";
-		await freshLoadEsbuild();
-		expect(existsSync).toHaveBeenCalledWith(
-			"C:\\Percho\\resources\\app.asar.unpacked\\node_modules\\@esbuild\\win32-x64\\esbuild.exe",
-		);
 	});
 
-	it("可选平台包缺失时保留 esbuild 默认解析", async () => {
-		resolution.resolveBinary.mockImplementationOnce(() => {
-			throw new Error("Cannot find module '@esbuild/darwin-arm64/bin/esbuild'");
+	it("restores a user override if the esbuild module fails while importing", async () => {
+		vi.stubEnv("ESBUILD_BINARY_PATH", "/user/own/esbuild");
+		let duringImport: string | undefined;
+		fixture.importEsbuild.mockImplementationOnce(() => {
+			duringImport = process.env.ESBUILD_BINARY_PATH;
+			throw new Error("Invalid esbuild module");
 		});
-		process.env.ESBUILD_BINARY_PATH = "/user/own/esbuild";
-		await freshLoadEsbuild();
-		expect(existsSync).not.toHaveBeenCalled();
+		await expect(load()).rejects.toThrow();
+		expect(duringImport).toContain("ui-plugin-compiler");
 		expect(process.env.ESBUILD_BINARY_PATH).toBe("/user/own/esbuild");
+	});
+
+	it("reports a missing packaged compiler without falling back to the host dependency tree", async () => {
+		const missing = Object.assign(new Error("Missing fixture binary"), { code: "ENOENT" });
+		vi.mocked(accessSync).mockImplementationOnce(() => {
+			throw missing;
+		});
+		await expect(load()).rejects.toBe(missing);
+		expect(fixture.importEsbuild).not.toHaveBeenCalled();
+	});
+
+	it("leaves normal dev resolution and user overrides alone", async () => {
+		fixture.packaged = false;
+		vi.stubEnv("ESBUILD_BINARY_PATH", "/user/own/esbuild");
+		await load();
+		expect(accessSync).not.toHaveBeenCalled();
+		expect(binaryAtImport()).toBe("/user/own/esbuild");
+		expect(process.env.ESBUILD_BINARY_PATH).toBe("/user/own/esbuild");
+	});
+});
+
+describe("UI plugin compiler lifetime", () => {
+	const build = vi.fn();
+	const stop = vi.fn(async () => {});
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.doMock("esbuild", () => ({ build, stop }));
+	});
+	afterEach(() => {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	});
+
+	it("restarts the idle delay after another build and allows builds after stop", async () => {
+		const { buildPlugin } = await import("./build");
+		await buildPlugin("plugin", "index.ts");
+		await vi.advanceTimersByTimeAsync(4_000);
+		await buildPlugin("plugin", "index.ts");
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(stop).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(stop).toHaveBeenCalledTimes(1);
+		expect(await buildPlugin("plugin", "index.ts")).toEqual({ ok: true });
+		expect(build).toHaveBeenCalledTimes(3);
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(stop).toHaveBeenCalledTimes(2);
+	});
+
+	it("waits for the last overlapping build even when it fails", async () => {
+		const { buildPlugin } = await import("./build");
+		let fail!: (error: Error) => void;
+		const slow = new Promise((_, reject) => {
+			fail = reject;
+		});
+		build.mockReturnValueOnce(slow);
+		const pending = buildPlugin("slow", "index.ts");
+		expect(await buildPlugin("fast", "index.ts")).toEqual({ ok: true });
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(stop).not.toHaveBeenCalled();
+		fail(new Error("invalid source"));
+		expect(await pending).toEqual({ ok: false, error: "Error: invalid source" });
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(stop).toHaveBeenCalledTimes(1);
 	});
 });

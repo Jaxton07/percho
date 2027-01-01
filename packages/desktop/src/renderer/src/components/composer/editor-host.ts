@@ -52,11 +52,12 @@ export function getComposerEditor(key: string, document: ComposerDocument): Edit
 
 export function syncComposerDocument(entry: EditorEntry, document: ComposerDocument) {
 	if (entry.document === document) return;
-	if (JSON.stringify(entry.document) !== JSON.stringify(document)) {
+	const changed = JSON.stringify(entry.document) !== JSON.stringify(document);
+	entry.document = document;
+	if (changed) {
 		if (document.parts.length === 0) entry.editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
 		entry.editor.update(() => $replaceComposerDocument(document), { tag: HISTORY_PUSH_TAG, discrete: true });
 	}
-	entry.document = document;
 }
 
 export function releaseComposerEditor(key: string) {

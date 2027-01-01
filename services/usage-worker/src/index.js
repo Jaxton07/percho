@@ -6,6 +6,32 @@ const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,24})?$/;
 const CHANNELS = ["stable", "beta"];
 const PLATFORMS = ["darwin", "win32", "linux"];
 const ARCHES = ["arm64", "x64"];
+const MAX_BODY_BYTES = 1024;
+const TOO_LARGE = Symbol("heartbeat body too large");
+
+async function readHeartbeat(request) {
+	const reader = request.body?.getReader();
+	if (!reader) return null;
+	const bytes = new Uint8Array(MAX_BODY_BYTES);
+	let offset = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (offset + value.byteLength > bytes.length) {
+				void reader.cancel().catch(() => {});
+				return TOO_LARGE;
+			}
+			bytes.set(value, offset);
+			offset += value.byteLength;
+		}
+		return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset)));
+	} catch {
+		return null;
+	} finally {
+		reader.releaseLock();
+	}
+}
 
 function isHeartbeat(body) {
 	return (
@@ -24,7 +50,8 @@ export default {
 		if (request.method !== "POST" || new URL(request.url).pathname !== "/hb") {
 			return new Response(null, { status: 404 });
 		}
-		const body = await request.json().catch(() => null);
+		const body = await readHeartbeat(request);
+		if (body === TOO_LARGE) return new Response(null, { status: 413 });
 		if (!isHeartbeat(body)) return new Response(null, { status: 400 });
 		// index1 = 安装标识；blob1..5 = 版本、通道、平台、架构、国家
 		env.USAGE.writeDataPoint({

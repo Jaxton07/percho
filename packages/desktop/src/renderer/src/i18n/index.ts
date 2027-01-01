@@ -9,7 +9,7 @@ const dictionaries: Record<Language, Messages> = { zh, en };
 
 /** 默认跟随系统语言（仅首期支持中/英，其他按英文处理） */
 function detectLanguage(): Language {
-	const saved = localStorage.getItem(STORAGE_KEY);
+	const saved = globalThis.localStorage?.getItem(STORAGE_KEY);
 	if (saved === "zh" || saved === "en") return saved;
 	return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }

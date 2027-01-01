@@ -10,6 +10,7 @@ import { getExecutionApi } from "../../environment-api";
 import { useEnvironment } from "../../environment-context";
 import { useT } from "../../i18n";
 import { initDailyDir } from "../../lib/daily";
+import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { ArchiveIcon, FilterIcon, TrashIcon } from "../icons";
@@ -23,7 +24,7 @@ const sorts: SessionCatalogSort[] = ["archived", "modified", "created", "name"];
 export function ArchivedChatsPanel() {
 	const t = useT();
 	const environment = useEnvironment();
-	const status = useRemoteConnectionStore((s) => s.status);
+	const status = useRemoteConnectionStore((s) => statusForEnvironment(s.status, environment));
 	const online =
 		environment.kind === "local" ||
 		(status.state === "connected" &&

@@ -88,7 +88,11 @@ vi.mock("../../../main/ui-plugins/config", async (importOriginal) => {
 });
 
 import { registerUiPluginsIpc } from "../../../main/ipc/ui-plugins";
-import { loadUiPluginsConfig, updateUiPluginsConfig } from "../../../main/ui-plugins/config";
+import {
+	loadUiPluginsConfig,
+	migrateUiPluginsConfig,
+	updateUiPluginsConfig,
+} from "../../../main/ui-plugins/config";
 import { UiPluginManager } from "../../../main/ui-plugins/manager";
 import { useUiPluginsStore } from "./ui-plugins";
 
@@ -145,7 +149,7 @@ beforeEach(async () => {
 		serve: (_name, read) => read(),
 	});
 	useUiPluginsStore.setState({
-		config: { enabled: false, plugins: {}, assignments: {} },
+		config: { plugins: {}, assignments: {} },
 		plugins: [],
 		loadErrors: {},
 	});
@@ -166,6 +170,55 @@ async function assertRendererAligned() {
 		expect(plugin.trusted).toBe(config.plugins[plugin.name]?.trusted ?? false);
 	}
 }
+
+describe("legacy UI plugins master switch migration", () => {
+	it.each([false, true, undefined, "true"])("migrates the old master switch (%s)", async (enabled) => {
+		const file = join(state.root, "ui-plugins.json");
+		const plugins = {
+			alpha: { enabled: true, trusted: true, workbenchTrusted: true },
+			beta: { enabled: true, trusted: true },
+			untouched: { enabled: false, trusted: false },
+		};
+		const assignments = { "chat.todo-panel": "alpha" };
+		await writeFile(file, JSON.stringify({ enabled, plugins, assignments }));
+		const expected = {
+			plugins: {
+				alpha: { ...plugins.alpha, enabled: enabled === true },
+				beta: { ...plugins.beta, enabled: enabled === true },
+				untouched: plugins.untouched,
+			},
+			assignments,
+		};
+		expect(await loadUiPluginsConfig()).toEqual(expected);
+		await migrateUiPluginsConfig();
+		await migrateUiPluginsConfig();
+		expect(state.writes).toHaveLength(1);
+		expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ...expected, version: 1 });
+		await manager.scanAll();
+		await assertRendererAligned();
+		await invoke("uiPluginsSetPluginEnabled", { name: "alpha", enabled: true });
+		expect(await loadUiPluginsConfig()).toEqual({
+			...expected,
+			plugins: { ...expected.plugins, alpha: plugins.alpha },
+		});
+	});
+
+	it("failed migration leaves old bytes unchanged but never activates dormant plugins", async () => {
+		const file = join(state.root, "ui-plugins.json");
+		const before = JSON.stringify({ enabled: false, plugins: { alpha: { enabled: true, trusted: true } } });
+		await writeFile(file, before);
+		state.failWrite = true;
+		await migrateUiPluginsConfig();
+		expect(await readFile(file, "utf8")).toBe(before);
+		await manager.scanAll();
+		expect(manager.info("alpha")).toMatchObject({ enabled: false, trusted: true });
+		await expect(invoke("uiPluginsReadCode", { name: "alpha" })).resolves.toHaveProperty("error");
+		state.failWrite = false;
+		await invoke("uiPluginsAssignSlot", { slot: "chat.todo-panel", pluginName: "alpha" });
+		expect(manager.info("alpha")).toMatchObject({ enabled: false, trusted: true });
+		expect(JSON.parse(await readFile(file, "utf8"))).not.toHaveProperty("enabled");
+	});
+});
 
 describe("ticket 02 atomic commands and ordered cache publication", () => {
 	it("旧工具槽位使混合插件整体无效且不改写用户文件或旧分配，合法插件仍可构建", async () => {
@@ -200,6 +253,7 @@ describe("ticket 02 atomic commands and ordered cache publication", () => {
 		const legal = join(state.root, "plugins", "alpha");
 		await mkdir(join(legal, "src"), { recursive: true });
 		await writeFile(join(legal, "src/index.ts"), source);
+		await invoke("uiPluginsSetPluginEnabled", { name: "alpha", enabled: true });
 		expect(await manager.readCode("alpha")).toHaveProperty("code");
 	});
 	it("real JsonStore preserves two concurrent commands even without manager serialization", async () => {
@@ -251,13 +305,10 @@ describe("ticket 02 atomic commands and ordered cache publication", () => {
 				invoke("uiPluginsSetPluginEnabled", { name: "beta", enabled: false }),
 				invoke("uiPluginsAssignSlot", { slot: "chat.todo-panel", pluginName: "alpha" }),
 				invoke("uiPluginsAssignSlot", { slot: "chat.todo-panel", pluginName: "beta" }),
-				invoke("uiPluginsSetEnabled", { enabled: true }),
-				invoke("uiPluginsSetEnabled", { enabled: false }),
 			]),
 			"ordered commands",
 		);
 		expect(await loadUiPluginsConfig()).toEqual({
-			enabled: false,
 			plugins: { alpha: { enabled: false, trusted: true }, beta: { enabled: false, trusted: false } },
 			assignments: { legacy: "missing", "chat.subagent-card": "removed-plugin", "chat.todo-panel": "beta" },
 		});
@@ -269,7 +320,7 @@ describe("ticket 02 atomic commands and ordered cache publication", () => {
 		await assertRendererAligned();
 	});
 	it("invalid parameters or missing enable targets remain no-ops; assigning a missing plugin remains allowed", async () => {
-		await invoke("uiPluginsSetEnabled", { enabled: "true" });
+		await invoke("uiPluginsSetPluginEnabled", { name: "alpha", enabled: "true" });
 		await invoke("uiPluginsSetPluginEnabled", { name: "missing", enabled: true });
 		await invoke("uiPluginsAssignSlot", { slot: "unknown-slot", pluginName: "alpha" });
 		expect(state.commandStarts).toBe(0);
@@ -299,11 +350,11 @@ describe("ticket 02 atomic commands and ordered cache publication", () => {
 	it("corrupted config rejects without success event, overwrite, or poisoning the next command", async () => {
 		const file = join(state.root, "ui-plugins.json");
 		await writeFile(file, "{broken");
-		await expect(invoke("uiPluginsSetEnabled", { enabled: true })).rejects.toThrow();
+		await expect(invoke("uiPluginsSetPluginEnabled", { name: "alpha", enabled: true })).rejects.toThrow();
 		expect(state.send).not.toHaveBeenCalled();
 		expect(await readFile(file, "utf8")).toBe("{broken");
-		await writeFile(file, JSON.stringify({ enabled: false, plugins: {}, assignments: {} }));
-		await invoke("uiPluginsSetEnabled", { enabled: true });
+		await writeFile(file, JSON.stringify({ plugins: {}, assignments: {}, version: 1 }));
+		await invoke("uiPluginsSetPluginEnabled", { name: "alpha", enabled: true });
 		expect(state.send).toHaveBeenCalledTimes(1);
 		await assertRendererAligned();
 	});

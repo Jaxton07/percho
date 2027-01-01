@@ -21,6 +21,34 @@ function outcomes(events: object[]) {
 	return results;
 }
 describe("whole task outcome boundaries", () => {
+	it("does not announce an unfinished goal while waiting for a delegated report", () => {
+		const update = (status: string) => ({ type: "goal_update", goal: { status } });
+		expect(
+			outcomes([
+				start,
+				success,
+				end,
+				update("active"),
+				settled,
+				start,
+				success,
+				end,
+				update("completed"),
+				settled,
+			]),
+		).toEqual(["completed"]);
+		expect(outcomes([start, success, end, update("blocked"), settled])).toEqual([]);
+		expect(outcomes([start, success, end, update("paused"), settled])).toEqual([]);
+	});
+	it("reports verification failures after the work itself ended normally", () => {
+		const reviewing = { type: "goal_update", goal: { status: "active", phase: "reviewing" } };
+		const failed = {
+			type: "goal_update",
+			goal: { status: "paused", pauseReason: "error", failure: "review" },
+		};
+		expect(outcomes([start, success, end, reviewing, failed, settled])).toEqual(["failed"]);
+		expect(outcomes([start, success, end, reviewing, failed, { ...settled, aborted: true }])).toEqual([]);
+	});
 	it("emits once for multiple internally consumed follow-ups", () => {
 		expect(outcomes([start, success, success, success, end, settled, settled])).toEqual(["completed"]);
 	});
@@ -68,7 +96,7 @@ describe("whole task outcome boundaries", () => {
 				start,
 				success,
 				end,
-				{ type: "compaction_pause", pause: {} },
+				{ type: "compaction_pause", pause: { reason: "failed" } },
 				settled,
 				start,
 				success,
@@ -76,5 +104,10 @@ describe("whole task outcome boundaries", () => {
 				settled,
 			]),
 		).toEqual(["completed"]);
+	});
+	it("does not carry a legacy pause into a new run or interpret an empty pause as active", () => {
+		const pause = { type: "compaction_pause", pause: { reason: "failed" } };
+		expect(outcomes([start, pause, start, success, end, settled])).toEqual(["completed"]);
+		expect(outcomes([start, pause, { ...pause, pause: {} }, success, end, settled])).toEqual(["completed"]);
 	});
 });

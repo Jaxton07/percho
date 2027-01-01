@@ -1,4 +1,4 @@
-import type { PermissionRequest, SessionMessage } from "./session";
+import type { PermissionRequest, SessionGoal, SessionMessage } from "./session";
 import type { TodoItem } from "./todo";
 import type { SessionTranscriptState } from "./transcript";
 
@@ -14,7 +14,10 @@ export interface LanObserverConfig {
 
 /** 局域网观察服务的运行状态（供设置页显示）。 */
 export interface LanStatus {
+	/** Actual running state, kept separate from the stored switch. */
 	enabled: boolean;
+	requestedEnabled: boolean;
+	phase: "stopped" | "starting" | "running" | "failed";
 	/** 实际监听端口；未监听时为 null。 */
 	port: number | null;
 	/** 各网卡 IPv4 的完整观察 URL（含 token）。 */
@@ -46,6 +49,17 @@ export interface LanPendingPermission {
 	kind: string;
 }
 
+/** Only the current, unfinished goal and the wall-clock interval it is accruing. */
+export interface LanSessionGoal {
+	id: string;
+	status: "active" | "paused" | "blocked";
+	phase?: SessionGoal["phase"];
+	elapsedMs: number;
+	runningSince?: number;
+	text?: string;
+	canControl: boolean;
+}
+
 export interface LanSessionView {
 	sessionId: string;
 	name: string;
@@ -56,6 +70,7 @@ export interface LanSessionView {
 	currentTool: string | null;
 	assistantTail: string | null;
 	todos: TodoItem[];
+	goal?: LanSessionGoal | null;
 	pendingPermission: { title: string; message: string; kind: string } | null;
 	lastError: string | null;
 	stats: { inputTokens: number; outputTokens: number; cost: number } | null;
@@ -71,7 +86,8 @@ export interface LanSseHelloFrame {
 /** SSE 单会话全量投影视图帧。 */
 export interface LanSseViewFrame {
 	event: "view";
-	data: { sessionId: string; view: LanSessionView; seq: number };
+	/** An unloaded view carries the last read-only Goal, not a live transcript baseline. */
+	data: { sessionId: string; view: LanSessionView; seq: number; unloaded?: true };
 }
 
 /** SSE 会话列表帧。 */
@@ -106,6 +122,8 @@ export interface LanSsePingFrame {
 
 /** 局域网观察服务的所有 SSE 数据帧。 */
 export type LanSseFrame =
+	| { event: "control"; data: { remoteControl: boolean; seq: number } }
+	| { event: "access_revoked"; data: null }
 	| LanSseHelloFrame
 	| LanSseViewFrame
 	| LanSseListFrame
@@ -128,6 +146,9 @@ export interface LanTranscriptProjection {
 /** GET /api/sessions/:id/transcript 响应：历史会话按需拉取（无活跃投影，客户端 messagesToUIMessages 种子）。 */
 export interface LanTranscriptHistory {
 	sessionId: string;
+	readOnly?: boolean;
+	canContinue?: boolean;
+	goal?: LanSessionGoal | null;
 	/** sanitize 后的历史消息，尾部 cap 100 条。 */
 	messages: SessionMessage[];
 	/** 被 cap 截断 = true（客户端显示「仅显示最近消息」）。 */
@@ -147,10 +168,38 @@ export interface LanSnapshot {
 	snapshotSeq: number;
 }
 
+/** Read-only child lookup. The reference is meaningful only under the selected parent and short ID. */
+export interface LanSubagentReference {
+	shortId: string;
+	ref: string;
+}
+
+/** Every inspection stream starts with a full, redacted baseline; later frames replace it in order. */
+export interface LanSubagentInspection {
+	ref: string;
+	status: import("./subagent").SubagentRunStatus;
+	state: SessionTranscriptState;
+	truncated: boolean;
+}
+
 /** M2 POST /api/sessions/:id/prompt 请求体。 */
 export interface LanPromptBody {
 	text: string;
+	submissionId?: string;
 }
+
+/** POST /api/sessions/:id/goal: change only the identified existing goal. */
+export interface LanGoalBody {
+	goalId: string;
+	action: "pause" | "resume";
+}
+
+export type LanPromptDisposition = "started" | "queued" | "handled";
+
+export type LanSubmissionReceipt =
+	| { state: "pending" }
+	| { state: "accepted"; sessionId: string; queued: boolean }
+	| { state: "rejected"; error: string };
 
 /** M2 POST /api/permissions/:id/respond 请求体（远程只允许允许一次/拒绝）。 */
 export interface LanRespondBody {
@@ -164,3 +213,22 @@ export interface LanWriteResult {
 
 /** sanitize 后图片数据的哨兵值（base64 被剥除）；客户端据此渲染占位而非尝试加载。 */
 export const LAN_IMAGE_PLACEHOLDER = "lan-image-stripped";
+
+const LAN_IMAGE_ID_PATTERN = "([A-Za-z0-9_-]{1,128}):([a-f0-9]{32})";
+const LAN_IMAGE_MARKER = new RegExp(`^lan-image:${LAN_IMAGE_ID_PATTERN}(?![\\s\\S])`);
+const LAN_IMAGE_ROUTE = /^\/api\/sessions\/([A-Za-z0-9_-]{1,128})\/images\/([a-f0-9]{32})(?![\s\S])/;
+
+export function encodeLanImage(sessionId: string, imageId: string): string | undefined {
+	const data = `lan-image:${sessionId}:${imageId}`;
+	return LAN_IMAGE_MARKER.test(data) ? data : undefined;
+}
+
+export function lanImageUrl(data: string): string | undefined {
+	const match = LAN_IMAGE_MARKER.exec(data);
+	return match ? `/api/sessions/${match[1]}/images/${match[2]}` : undefined;
+}
+
+export function matchLanImageRoute(path: string): { sessionId: string; imageId: string } | undefined {
+	const match = LAN_IMAGE_ROUTE.exec(path);
+	return match?.[1] && match[2] ? { sessionId: match[1], imageId: match[2] } : undefined;
+}

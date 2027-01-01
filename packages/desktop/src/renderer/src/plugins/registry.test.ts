@@ -210,6 +210,20 @@ describe("ui plugin registry", () => {
 		expect(useUiPluginRegistry.getState().overrides[UI_SLOTS.TodoPanel]).toBeDefined();
 	});
 
+	it("桌宠贡献保留宿主几何信息，不作为应用内浮层挂载", () => {
+		const pet = { width: 100, height: 120, padding: 12, hitArea: "50% 0%, 100% 100%, 0% 100%" };
+		useUiPluginRegistry
+			.getState()
+			.applyPlugin(
+				manifest({}, "demo", [{ id: "cat", region: "desktop.pet", export: "Cat", pet }]),
+				{ Cat: noop },
+				[],
+			);
+		const { contributions } = useUiPluginRegistry.getState();
+		expect(contributions["desktop.pet"]?.[0]).toMatchObject({ pet });
+		expect(contributions[UI_REGIONS.AppOverlay]).toBeUndefined();
+	});
+
 	it("同区域多插件堆叠：顺序 = 注册顺序（先注册在前）", () => {
 		useUiPluginRegistry
 			.getState()

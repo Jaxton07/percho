@@ -10,6 +10,7 @@ export class MutationProtocolError extends Error {
 	}
 }
 interface ReceiptEntry {
+	method: string;
 	epoch: number;
 	sequence: number;
 	digest: string;
@@ -18,6 +19,7 @@ interface ReceiptEntry {
 	resultOmitted?: true;
 	error?: string;
 	pending?: Promise<unknown>;
+	pendingSessionId?: string;
 	bytes: number;
 }
 
@@ -56,6 +58,18 @@ export class MutationBook {
 			this.bytes += size;
 		}
 	}
+	/** A reconnect may race a write admitted in the previous epoch. Never replay it. */
+	async waitForWrites(methods: string | readonly string[], sessionId?: string): Promise<void> {
+		const selected = typeof methods === "string" ? [methods] : methods;
+		const pending = [...this.entries.values()].filter(
+			(entry) =>
+				selected.includes(entry.method) &&
+				entry.pending &&
+				(sessionId === undefined || entry.pendingSessionId === sessionId),
+		);
+		await Promise.allSettled(pending.map((entry) => entry.pending));
+	}
+
 	query(epoch: number, sequence: number): MutationReceipt {
 		const entry = this.entries.get(this.key(epoch, sequence));
 		if (!entry) return { state: "expired" };
@@ -109,7 +123,7 @@ export class MutationBook {
 		if (sequence !== this.highWater + 1)
 			throw new MutationProtocolError("SEQUENCE_GAP", "Mutation sequence is not contiguous");
 		this.highWater = sequence;
-		const entry: ReceiptEntry = { epoch, sequence, digest, state: "pending", bytes: 256 };
+		const entry: ReceiptEntry = { method, epoch, sequence, digest, state: "pending", bytes: 256 };
 		let validationError: string | undefined;
 		try {
 			validate();
@@ -128,6 +142,8 @@ export class MutationBook {
 			entry.state = "rejected";
 			return Promise.reject(new MutationProtocolError("NOT_EXECUTED", validationError));
 		}
+		if (args && typeof args === "object" && "sessionId" in args && typeof args.sessionId === "string")
+			entry.pendingSessionId = args.sessionId;
 		const pending = Promise.resolve()
 			.then(execute)
 			.then(
@@ -161,6 +177,7 @@ export class MutationBook {
 			)
 			.finally(() => {
 				entry.pending = undefined;
+				entry.pendingSessionId = undefined;
 			});
 		entry.pending = pending;
 		return pending;

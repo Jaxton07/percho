@@ -42,6 +42,28 @@ function importSpecifiers(file: string, text: string): string[] {
 	visit(source);
 	return specs;
 }
+it("storage selection is a Node-only entry, never the SDK barrel", () => {
+	const entry = resolve(__dirname, "../../../../backend/src/storage/path-policy.ts");
+	const imports = importSpecifiers(entry, readFileSync(entry, "utf8"));
+	expect(imports.filter((spec) => !spec.startsWith("node:"))).toEqual([]);
+	const boot = resolve(__dirname, "../../main/dev-agent-dir.ts");
+	expect(
+		importSpecifiers(boot, readFileSync(boot, "utf8")).filter((s) => s.startsWith("@percho/backend")),
+	).toEqual(["@percho/backend/storage-path"]);
+});
+it("backend domain modules do not take types or operations from their assemblers", () => {
+	const root = resolve(__dirname, "../../../../backend/src");
+	for (const domain of ["schedule", "project", "session", "lan"]) {
+		for (const [file, source] of sourcesIn(join(root, domain))) {
+			for (const spec of importSpecifiers(file, source)) {
+				if (!spec.startsWith(".")) continue;
+				const target = resolve(dirname(file), spec).replace(/\.[tj]s$/, "");
+				expect(target, file).not.toBe(join(root, "pi-backend"));
+				if (file === join(root, "lan/navigation.ts")) expect(target).not.toBe(join(root, "lan/server"));
+			}
+		}
+	}
+});
 function buildGraph(sources: Map<string, string>) {
 	const graph = new Map<string, string[]>();
 	let parsedSpecifiers = 0;

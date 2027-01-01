@@ -7,6 +7,7 @@ import {
 } from "@percho/shared";
 import { create } from "zustand";
 import { getExecutionApi } from "../environment-api";
+import { statusForEnvironment } from "../lib/remote-connection-status";
 import { channelDraftKey, EMPTY_CHANNEL_DRAFT, useChannelDrafts } from "./channel-drafts";
 import { mergeConfirmedChannelMessage } from "./channel-history-cache";
 import type { ChannelViewTarget } from "./channel-target";
@@ -30,7 +31,7 @@ interface Posts {
 }
 function capture(target: ChannelViewTarget): Source | null | undefined {
 	if (target.environment.kind !== "ssh") return undefined;
-	const status = useRemoteConnectionStore.getState().status;
+	const status = statusForEnvironment(useRemoteConnectionStore.getState().status, target.environment);
 	if (
 		status.state !== "connected" ||
 		!status.environment ||

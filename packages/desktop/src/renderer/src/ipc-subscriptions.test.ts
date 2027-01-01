@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 // Historical compatibility data, not another production definition or payload registry.
 const LEGACY_SUBSCRIPTION_SNAPSHOT = [
 	["onProviderLoginEvent", "SettingsLoginEvent", "settings:loginEvent"],
+	["onSkillRefresh", "SkillRefresh", "skills:refresh"],
 	["onMcpServersChanged", "McpServersChanged", "mcp:serversChanged"],
 	["onChannelSubscriptionsChanged", "ChannelSubscriptionsChanged", "channel:subscriptionsChanged"],
 	["onUiPluginsEvent", "UiPluginsEvent", "uiPlugins:event"],
@@ -158,6 +159,36 @@ describe("single-source subscription contract and real bundled preload", () => {
 			args: undefined,
 		});
 	});
+	it("setSessionGoal uses the explicitly bound environment and never falls back when the remote is offline", async () => {
+		const { api, ipc, listeners } = bootPreload();
+		const environment = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
+		const args = { sessionId: "same-id", action: "start", text: "目标" } as const;
+		const channel = CHANNEL_TABLE.setSessionGoal.channel;
+		await api.forEnvironment(LOCAL_ENVIRONMENT).setSessionGoal(args);
+		expect(ipc.invoke).toHaveBeenLastCalledWith(channel, {
+			__perchoEnvironment: 1,
+			environment: LOCAL_ENVIRONMENT,
+			args,
+		});
+		await expect(api.forEnvironment(environment).setSessionGoal(args)).rejects.toThrow(
+			"[PERCHO_REMOTE_ROUTE_OFFLINE]",
+		);
+		expect(ipc.invoke.mock.calls.filter(([name]) => name === channel)).toHaveLength(1);
+		const remoteBoundary = { epoch: "run", generation: 1 };
+		for (const listener of listeners.get(SUBSCRIPTION_TABLE.onRemoteConnectionStatus.channel) ?? []) {
+			listener(
+				{},
+				{ state: "connected", revision: 1, ...remoteBoundary, connectionId: "company", environment },
+			);
+		}
+		await api.forEnvironment(environment).setSessionGoal(args);
+		expect(ipc.invoke).toHaveBeenLastCalledWith(channel, {
+			__perchoEnvironment: 1,
+			environment,
+			args,
+			remoteBoundary,
+		});
+	});
 	it("the sandboxed preload binds an immutable target and keeps remote events out of explicitly bound local listeners", async () => {
 		const { api, ipc, listeners } = bootPreload();
 		const environment = { kind: "ssh" as const, connectionId: "company", environmentId: "data" };
@@ -181,6 +212,7 @@ describe("single-source subscription contract and real bundled preload", () => {
 			__perchoEnvironment: 1,
 			environment: { kind: "ssh", connectionId: "company", environmentId: "data" },
 			args: { cwd: "/project" },
+			remoteBoundary: { epoch: "run", generation: 1 },
 		});
 		expect("openPath" in bound).toBe(false);
 		const local = vi.fn(),

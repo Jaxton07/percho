@@ -3,18 +3,23 @@ import type { AvailableModel } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useLocalSettingsStore } from "../../stores/settings";
 import { ModelPicker } from "./ModelPicker";
 
-const { models, setCurrentModel } = vi.hoisted(() => ({
-	models: ["standard", "extended", "preview", "short"].map((suffix) => ({
+const { defaultModels, models, setCurrentModel } = vi.hoisted(() => {
+	const defaultModels = ["standard", "extended", "preview", "short"].map((suffix) => ({
 		provider: "test-provider",
 		providerName: "Test Provider",
 		id: `model-${suffix}`,
 		label: suffix === "short" ? "Short model" : `gateway-${"long-model-name-".repeat(8)}${suffix}`,
 		authed: true,
-	})),
-	setCurrentModel: vi.fn(),
-}));
+	}));
+	return {
+		defaultModels,
+		models: [...defaultModels],
+		setCurrentModel: vi.fn(),
+	};
+});
 vi.mock("../../stores/sessions", () => ({
 	selectEnvironmentModels: (state: { models: AvailableModel[] }) => state.models,
 	useSessionsStore: (
@@ -33,7 +38,9 @@ let root: Root;
 beforeEach(async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.useFakeTimers();
+	models.splice(0, models.length, ...defaultModels);
 	setCurrentModel.mockClear();
+	useLocalSettingsStore.setState({ modelPrefs: null });
 	// happy-dom has no layout; model the measured text width, not just the label length in production.
 	vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
 		return this.matches("[data-model-key] > .truncate") ? (this.textContent?.length ?? 0) * 8 : 0;
@@ -61,6 +68,28 @@ const key = async (value: string) =>
 			.querySelector("input")
 			?.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true })),
 	);
+
+it("applies saved order only to visible options and keeps the current model selected", async () => {
+	await act(() =>
+		useLocalSettingsStore.setState({
+			modelPrefs: {
+				hiddenModels: {},
+				subagentModels: {},
+				modelDisplayOrder: { "test-provider": ["model-short", "missing", "model-standard"] },
+			},
+		}),
+	);
+	expect(rows().map((row) => row.dataset.modelKey?.split("/").at(-1))).toEqual([
+		"model-short",
+		"model-standard",
+		"model-extended",
+		"model-preview",
+	]);
+	expect(models[0]?.id).toBe("model-standard");
+	expect(setCurrentModel).not.toHaveBeenCalled();
+	await key("Enter");
+	expect(setCurrentModel).toHaveBeenCalledExactlyOnceWith("test-provider", "model-standard");
+});
 
 it("shows the full hovered label outside the scroll container without changing selection", async () => {
 	const row = rows()[1];
@@ -217,3 +246,69 @@ it("flips and clamps the hint at viewport edges, wrapping even unbroken labels",
 	await act(() => window.dispatchEvent(new Event("resize")));
 	expect(hint?.style.left).toBe("14px");
 });
+
+it.each([
+	{
+		name: "single unique target in third provider",
+		query: "target",
+		expectedFiltered: ["gw-3/gamma"],
+	},
+	{
+		name: "multiple same-name groups kept after filtering",
+		query: "shared",
+		expectedFiltered: ["gw-1/alpha", "gw-2/beta"],
+	},
+])(
+	"reconciles same-display-name provider groups without stale/duplicate rows or key warnings ($name)",
+	async ({ query, expectedFiltered }) => {
+		const sameNameModels: AvailableModel[] = [
+			{
+				provider: "gw-1",
+				providerName: "Gateway",
+				id: "alpha",
+				label: "Shared Alpha",
+				authed: true,
+			},
+			{
+				provider: "gw-2",
+				providerName: "Gateway",
+				id: "beta",
+				label: "Shared Beta",
+				authed: true,
+			},
+			{
+				provider: "gw-3",
+				providerName: "Other Gateway",
+				id: "gamma",
+				label: "Unique Gamma Target",
+				authed: true,
+			},
+		];
+		const allKeys = ["gw-1/alpha", "gw-2/beta", "gw-3/gamma"];
+		const rowKeys = () => rows().map((el) => el.getAttribute("data-model-key"));
+		const consoleError = vi.spyOn(console, "error");
+
+		await act(() => root.unmount());
+		models.splice(0, models.length, ...sameNameModels);
+		root = createRoot(host);
+		await act(() => root.render(<ModelPicker />));
+		await act(() => host.querySelector("button")?.click());
+
+		expect(rowKeys()).toEqual(allKeys);
+
+		const input = host.querySelector("input");
+		if (!input) throw new Error("Missing search input");
+		await act(() => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, query);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		expect(rowKeys()).toEqual(expectedFiltered);
+
+		const clearButton = input.parentElement?.querySelector<HTMLButtonElement>("button");
+		if (!clearButton) throw new Error("Missing clear search button");
+		await act(() => clearButton.click());
+		expect(input.value).toBe("");
+		expect(rowKeys()).toEqual(allKeys);
+		expect(consoleError).not.toHaveBeenCalled();
+	},
+);
