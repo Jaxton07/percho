@@ -126,6 +126,8 @@ interface SettingsStore {
 	test: (providerId: string) => Promise<void>;
 	loadModelPrefs: () => Promise<void>;
 	setModelDisplayOrder: (provider: string, modelIds: string[]) => Promise<void>;
+	setPinnedModels: (modelKeys: string[]) => Promise<void>;
+	setProviderDisplayOrder: (providerIds: string[]) => Promise<void>;
 	setModelHidden: (provider: string, modelId: string, hidden: boolean) => Promise<void>;
 	setModelsHidden: (provider: string, modelIds: string[], hidden: boolean) => Promise<void>;
 	setProviderModelsHidden: (provider: string, hidden: boolean) => Promise<void>;
@@ -873,6 +875,22 @@ function createSettingsStore(environment: EnvironmentRef) {
 					confirmedPrefs = await getExecutionApi(environment).setModelDisplayOrder({
 						provider,
 						modelIds: ids,
+					});
+					publishPrefs();
+				});
+			},
+			setPinnedModels: (modelKeys) => {
+				const keys = [...modelKeys];
+				return enqueuePrefs(async () => {
+					confirmedPrefs = await getExecutionApi(environment).setPinnedModels({ modelKeys: keys });
+					publishPrefs();
+				});
+			},
+			setProviderDisplayOrder: (providerIds) => {
+				const ids = [...providerIds];
+				return enqueuePrefs(async () => {
+					confirmedPrefs = await getExecutionApi(environment).setProviderDisplayOrder({
+						providerIds: ids,
 					});
 					publishPrefs();
 				});

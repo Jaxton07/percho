@@ -32,7 +32,7 @@ export function SubagentPanel() {
 	const setSubagentPreferBuiltin = useSettingsStore((s) => s.setSubagentPreferBuiltin);
 	const environment = useEnvironment();
 	const models = useSessionsStore((state) => selectEnvironmentModels(state, environment));
-	const displayModels = modelsInDisplayOrder(models, prefs?.modelDisplayOrder);
+	const displayModels = modelsInDisplayOrder(models, prefs?.modelDisplayOrder, prefs?.providerDisplayOrder);
 	const [conflicts, setConflicts] = useState<string[]>([]);
 
 	// 这里只生成用户级提示，不更改扩展页独立的项目选择或清单。

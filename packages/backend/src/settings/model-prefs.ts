@@ -15,6 +15,8 @@ const fields = Object.keys({
 	hiddenProviders: true,
 	visibleModels: true,
 	modelDisplayOrder: true,
+	pinnedModels: true,
+	providerDisplayOrder: true,
 	subagentModels: true,
 	subagentThinking: true,
 	subagentPreferBuiltin: true,
@@ -27,6 +29,8 @@ function copyPrefs(prefs: ModelPrefs): ModelPrefs {
 	};
 	if (prefs.modelDisplayOrder) copy.modelDisplayOrder = normalizeDisplayOrder(prefs.modelDisplayOrder);
 	// 可缺省字段：无非空内容时不写进 json（向后兼容旧文件；读侧仍视作缺省）
+	if (prefs.pinnedModels?.length) copy.pinnedModels = [...prefs.pinnedModels];
+	if (prefs.providerDisplayOrder?.length) copy.providerDisplayOrder = [...prefs.providerDisplayOrder];
 	if (prefs.subagentThinking && Object.keys(prefs.subagentThinking).length > 0) {
 		copy.subagentThinking = { ...prefs.subagentThinking };
 	}
@@ -77,6 +81,10 @@ function normalizePrefs(data: Record<string, unknown>): ModelPrefs {
 	};
 	const order = normalizeDisplayOrder(data.modelDisplayOrder);
 	if (order) prefs.modelDisplayOrder = order;
+	const pinned = normalizeOrderedIds(data.pinnedModels);
+	if (pinned.length) prefs.pinnedModels = pinned;
+	const providerOrder = normalizeOrderedIds(data.providerDisplayOrder);
+	if (providerOrder.length) prefs.providerDisplayOrder = providerOrder;
 	if (Object.keys(thinking).length > 0) prefs.subagentThinking = thinking;
 	// 非 boolean 脏值按缺省处理（读取方一律 `!== false` → true）。
 	if (typeof data.subagentPreferBuiltin === "boolean")
@@ -158,6 +166,24 @@ export class ModelPrefsService {
 			if (!ids.length) delete order[key];
 			if (Object.keys(order).length) prefs.modelDisplayOrder = order;
 			else delete prefs.modelDisplayOrder;
+			return prefs;
+		});
+	}
+
+	setPinnedModels(modelKeys: string[]): Promise<ModelPrefs> {
+		const keys = normalizeOrderedIds(modelKeys);
+		return this.mutate((prefs) => {
+			if (keys.length) prefs.pinnedModels = keys;
+			else delete prefs.pinnedModels;
+			return prefs;
+		});
+	}
+
+	setProviderDisplayOrder(providerIds: string[]): Promise<ModelPrefs> {
+		const ids = normalizeOrderedIds(providerIds);
+		return this.mutate((prefs) => {
+			if (ids.length) prefs.providerDisplayOrder = ids;
+			else delete prefs.providerDisplayOrder;
 			return prefs;
 		});
 	}

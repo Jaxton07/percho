@@ -929,6 +929,18 @@ export const SETTINGS_CHANNELS = {
 		provider: input.id,
 		modelIds: input.array(input.id),
 	}),
+	/** 保存置顶常用模型键顺序（`${provider}/${modelId}`）；空数组清空置顶。 */
+	setPinnedModels: ch(
+		"settings:setPinnedModels",
+		"environment",
+		"mutation",
+	)<{ modelKeys: string[] }, ModelPrefs>({ modelKeys: input.array(input.id) }),
+	/** 保存服务商分组展示顺序；空数组恢复目录顺序。 */
+	setProviderDisplayOrder: ch(
+		"settings:setProviderDisplayOrder",
+		"environment",
+		"mutation",
+	)<{ providerIds: string[] }, ModelPrefs>({ providerIds: input.array(input.id) }),
 	/** 设置模型在选择器中的可见性；隐藏不影响已经选中的会话运行 */
 	setModelHidden: ch(
 		"settings:setModelHidden",

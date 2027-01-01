@@ -41,6 +41,7 @@ export function MemoryPanel() {
 	const [confirm, setConfirm] = useState(false);
 	const [models, setModels] = useState<AvailableModel[]>([]);
 	const displayOrder = useLocalSettingsStore((s) => s.modelPrefs?.modelDisplayOrder);
+	const providerOrder = useLocalSettingsStore((s) => s.modelPrefs?.providerDisplayOrder);
 	const [range, setRange] = useState<MemoryRange>(7);
 	const [switchModel, setSwitchModel] = useState<{
 		command: MemoryCommand;
@@ -155,7 +156,7 @@ export function MemoryPanel() {
 									value={model ? `${model.provider}/${model.modelId}` : ""}
 									options={[
 										fallback,
-										...modelsInDisplayOrder(models, displayOrder)
+										...modelsInDisplayOrder(models, displayOrder, providerOrder)
 											.filter((m) => m.authed)
 											.map((m) => ({
 												value: `${m.provider}/${m.id}`,
