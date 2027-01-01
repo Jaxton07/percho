@@ -1309,6 +1309,10 @@ export const zh = {
 	},
 	sessionMenu: {
 		copy: "复制",
+		copyId: "复制会话 ID",
+		copyIdDone: "已复制会话 ID",
+		copyTitle: "复制会话标题",
+		copyTitleDone: "已复制会话标题",
 		copyIdentity: "复制会话 ID 和标题",
 		copyIdentityDone: "已复制会话 ID 和标题",
 		identityId: "会话 ID：{id}",

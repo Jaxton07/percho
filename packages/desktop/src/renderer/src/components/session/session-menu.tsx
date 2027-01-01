@@ -1,7 +1,7 @@
 import { environmentEntityRef, type SessionMeta } from "@percho/shared";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
-import type { Translate } from "../../i18n";
+import type { MessageKey, Translate } from "../../i18n";
 import { buildDiagnosticsText } from "../../lib/diagnostics";
 import { useProjectsStore } from "../../stores/projects";
 import { archiveDisabledReason, archiveHasSubscriptions, archiveSession } from "../../stores/session-archive";
@@ -88,17 +88,33 @@ export async function copySessionDiagnostics(session: SessionMeta): Promise<void
 	}
 }
 
-/** 复制会话搜索所用的原始 ID 和侧栏显示标题。 */
-export async function copySessionIdentity(session: SessionMeta, t: Translate): Promise<void> {
+/** 写剪贴板并给轻提示；剪贴板不可用（权限/非安全上下文）时提示失败。 */
+async function copyText(text: string, doneKey: MessageKey): Promise<void> {
 	try {
-		const { id } = environmentEntityRef(session.sessionId);
-		const title = sessionTitle(session, t("projects.untitled"), t("projects.daily"));
-		const text = [t("sessionMenu.identityId", { id }), t("sessionMenu.identityTitle", { title })].join("\n");
 		await navigator.clipboard.writeText(text);
-		pushToast("info", "sessionMenu.copyIdentityDone");
+		pushToast("info", doneKey);
 	} catch {
 		pushToast("error", "sessionMenu.copyFailed");
 	}
+}
+
+/** 复制会话搜索所用的原始 ID（去掉环境前缀）。 */
+export async function copySessionId(session: SessionMeta): Promise<void> {
+	await copyText(environmentEntityRef(session.sessionId).id, "sessionMenu.copyIdDone");
+}
+
+/** 复制侧栏显示标题（无名时回退项目目录 / 每日会话 / 未命名）。 */
+export async function copySessionTitle(session: SessionMeta, t: Translate): Promise<void> {
+	const title = sessionTitle(session, t("projects.untitled"), t("projects.daily"));
+	await copyText(title, "sessionMenu.copyTitleDone");
+}
+
+/** 复制会话搜索所用的原始 ID 和侧栏显示标题。 */
+export async function copySessionIdentity(session: SessionMeta, t: Translate): Promise<void> {
+	const { id } = environmentEntityRef(session.sessionId);
+	const title = sessionTitle(session, t("projects.untitled"), t("projects.daily"));
+	const text = [t("sessionMenu.identityId", { id }), t("sessionMenu.identityTitle", { title })].join("\n");
+	await copyText(text, "sessionMenu.copyIdentityDone");
 }
 
 /** 调用方保证会话可写。左侧栏提供复制子菜单以及删除入口。 */
@@ -109,7 +125,7 @@ export function sessionMenuItems(
 		session?: SessionMeta;
 		pinned: boolean;
 		onRename: () => void;
-		copy?: { identity: () => void; diagnostics: () => void };
+		copy?: { id: () => void; title: () => void; identity: () => void; diagnostics: () => void };
 		onMediaMaintenance?: () => void;
 		onDelete?: () => void;
 	},
@@ -140,6 +156,18 @@ export function sessionMenuItems(
 						icon: <CopyIcon size={13} />,
 						submenu: [
 							{
+								key: "copy-id",
+								label: t("sessionMenu.copyId"),
+								icon: <CopyIcon size={13} />,
+								onSelect: options.copy.id,
+							},
+							{
+								key: "copy-title",
+								label: t("sessionMenu.copyTitle"),
+								icon: <CopyIcon size={13} />,
+								onSelect: options.copy.title,
+							},
+							{
 								key: "copy-identity",
 								label: t("sessionMenu.copyIdentity"),
 								icon: <CopyIcon size={13} />,
@@ -149,6 +177,7 @@ export function sessionMenuItems(
 								key: "copy-diagnostics",
 								label: t("sessionMenu.copyDiagnostics"),
 								icon: <CopyIcon size={13} />,
+								separatorBefore: true,
 								onSelect: options.copy.diagnostics,
 							},
 						],

@@ -1355,6 +1355,10 @@ export const en: Messages = {
 	},
 	sessionMenu: {
 		copy: "Copy",
+		copyId: "Copy session ID",
+		copyIdDone: "Session ID copied",
+		copyTitle: "Copy session title",
+		copyTitleDone: "Session title copied",
 		copyIdentity: "Copy session ID and title",
 		copyIdentityDone: "Session ID and title copied",
 		identityId: "Session ID: {id}",

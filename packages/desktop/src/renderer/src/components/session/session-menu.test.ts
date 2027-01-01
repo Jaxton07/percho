@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Translate, translate } from "../../i18n";
 import { useChannelSubscriptionsStore } from "../../stores/channel-subscriptions";
 import { useToastsStore } from "../../stores/toasts";
-import { canOpenSessionMenu, copySessionIdentity, sessionMenuItems, sidebarMenuKind } from "./session-menu";
+import {
+	canOpenSessionMenu,
+	copySessionId,
+	copySessionIdentity,
+	copySessionTitle,
+	sessionMenuItems,
+	sidebarMenuKind,
+} from "./session-menu";
 
 function meta(overrides: Partial<SessionMeta>): SessionMeta {
 	return { sessionId: "s1", cwd: "/proj/demo", active: true, messageCount: 0, createdAt: 1, ...overrides };
@@ -77,7 +84,9 @@ describe("copy session id / title（issue #283）", () => {
 		useToastsStore.setState({ toasts: [], overflowCount: 0 });
 	});
 
-	it("左栏只露出一个复制入口，子菜单包含会话信息和诊断信息", () => {
+	it("左栏只露出一个复制入口，子菜单依次包含 ID、标题、会话信息和诊断信息", () => {
+		const id = vi.fn();
+		const title = vi.fn();
 		const identity = vi.fn();
 		const diagnostics = vi.fn();
 		const items = sessionMenuItems(keys, {
@@ -85,13 +94,22 @@ describe("copy session id / title（issue #283）", () => {
 			session: meta({}),
 			pinned: false,
 			onRename: () => {},
-			copy: { identity, diagnostics },
+			copy: { id, title, identity, diagnostics },
 		});
 		expect(items.map((item) => item.key)).toEqual(["rename", "pin", "copy", "archive"]);
 		const children = items.find((item) => item.key === "copy")?.submenu;
-		expect(children?.map((item) => item.key)).toEqual(["copy-identity", "copy-diagnostics"]);
-		expect(children?.[0]?.onSelect).toBe(identity);
-		expect(children?.[1]?.onSelect).toBe(diagnostics);
+		expect(children?.map((item) => item.key)).toEqual([
+			"copy-id",
+			"copy-title",
+			"copy-identity",
+			"copy-diagnostics",
+		]);
+		expect(children?.[0]?.onSelect).toBe(id);
+		expect(children?.[1]?.onSelect).toBe(title);
+		expect(children?.[2]?.onSelect).toBe(identity);
+		expect(children?.[3]?.onSelect).toBe(diagnostics);
+		expect(children?.slice(0, 3).every((item) => !item.separatorBefore)).toBe(true);
+		expect(children?.[3]?.separatorBefore).toBe(true);
 	});
 
 	it("顶栏胶囊菜单没有复制入口", () => {
@@ -143,6 +161,54 @@ describe("copy session id / title（issue #283）", () => {
 	it("剪贴板拒绝写入时提示失败", async () => {
 		vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
 		await copySessionIdentity(meta({}), zh);
+		expect(useToastsStore.getState().toasts).toMatchObject([
+			{ severity: "error", titleKey: "sessionMenu.copyFailed" },
+		]);
+	});
+
+	it("复制会话 ID：只写原始 ID 并给轻提示", async () => {
+		const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+		await copySessionId(meta({ name: "官网改版发布前验收清单与上线回归记录" }));
+		expect(writeText).toHaveBeenCalledExactlyOnceWith("s1");
+		expect(useToastsStore.getState().toasts).toMatchObject([
+			{ severity: "info", titleKey: "sessionMenu.copyIdDone" },
+		]);
+	});
+
+	it("复制会话 ID：SSH 会话去掉环境前缀只写原始 ID", async () => {
+		const remote = { kind: "ssh", connectionId: "connection-a", environmentId: "server-a" } as const;
+		const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+		await copySessionId(
+			meta({
+				sessionId: environmentEntityKey(remote, "remote-id"),
+				cwd: environmentEntityKey(remote, "/srv/demo"),
+				name: "Release review",
+			}),
+		);
+		expect(writeText).toHaveBeenCalledExactlyOnceWith("remote-id");
+	});
+
+	it("复制会话标题：写显示标题，没有名称时回退项目目录末级", async () => {
+		const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+		await copySessionTitle(meta({ name: "官网改版发布前验收清单与上线回归记录" }), zh);
+		expect(writeText).toHaveBeenLastCalledWith("官网改版发布前验收清单与上线回归记录");
+		expect(useToastsStore.getState().toasts).toMatchObject([
+			{ severity: "info", titleKey: "sessionMenu.copyTitleDone" },
+		]);
+		const session = meta({ cwd: "/work/code/ai/percho" });
+		await copySessionTitle(session, zh);
+		expect(writeText).toHaveBeenLastCalledWith("percho");
+		expect(session.name).toBeUndefined();
+	});
+
+	it("复制 ID / 标题时剪贴板拒绝写入提示失败", async () => {
+		vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+		await copySessionId(meta({}));
+		expect(useToastsStore.getState().toasts).toMatchObject([
+			{ severity: "error", titleKey: "sessionMenu.copyFailed" },
+		]);
+		useToastsStore.setState({ toasts: [], overflowCount: 0 });
+		await copySessionTitle(meta({}), zh);
 		expect(useToastsStore.getState().toasts).toMatchObject([
 			{ severity: "error", titleKey: "sessionMenu.copyFailed" },
 		]);
