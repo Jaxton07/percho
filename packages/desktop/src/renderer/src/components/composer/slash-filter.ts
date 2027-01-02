@@ -2,7 +2,13 @@ import type { SlashCommandInfo } from "@percho/shared";
 import type { Translate } from "../../i18n";
 import { skillLabel, slashPresentation } from "./slash-label";
 
-export const SOURCE_ORDER: SlashCommandInfo["source"][] = ["builtin", "template", "skill", "extension"];
+// 穷举来源：新增来源时必须显式决定菜单分组顺序。
+export const SOURCE_ORDER = Object.keys({
+	builtin: true,
+	template: true,
+	skill: true,
+	extension: true,
+} satisfies Record<SlashCommandInfo["source"], true>) as SlashCommandInfo["source"][];
 
 /** 光标前的 / token：/ 必须在行首或空白后（空格+/ 触发；防 URL/路径误伤），query 不含空白 */
 export interface SlashToken {

@@ -10,6 +10,7 @@ describe("filterCommands", () => {
 	const commands: SlashCommandInfo[] = [
 		cmd("compact", "builtin"),
 		cmd("rename", "builtin"),
+		cmd("summary", "template"),
 		cmd("skill:mindmap", "skill"),
 		cmd("skill:research", "skill"),
 		cmd("help", "extension"),
@@ -22,6 +23,7 @@ describe("filterCommands", () => {
 		expect(filterCommands([...commands].reverse(), "")).toEqual([
 			cmd("rename", "builtin"),
 			cmd("compact", "builtin"),
+			cmd("summary", "template"),
 			cmd("skill:research", "skill"),
 			cmd("skill:mindmap", "skill"),
 			cmd("help", "extension"),
