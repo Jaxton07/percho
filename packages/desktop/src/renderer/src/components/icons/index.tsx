@@ -524,7 +524,7 @@ export function ChevronRightIcon({ size = 12, className }: IconProps) {
 	);
 }
 
-/** 复制（详情复制） */
+/** 复制：左下方框在前，右上方框在后。 */
 export function CopyIcon({ size = 12, className }: IconProps) {
 	return (
 		<svg
@@ -537,27 +537,8 @@ export function CopyIcon({ size = 12, className }: IconProps) {
 			strokeLinejoin="round"
 			aria-hidden="true"
 		>
-			<rect x="9" y="9" width="12" height="12" rx="2" />
-			<path d="M5 15V5a2 2 0 0 1 2-2h10" />
-		</svg>
-	);
-}
-
-/** 复制（消息操作行，14px 完整形状；与详情复制 CopyIcon 路径不同，保持原样） */
-export function CopyActionIcon({ size = 14, className }: IconProps) {
-	return (
-		<svg
-			className={className}
-			width={size}
-			height={size}
-			viewBox="0 0 24 24"
-			{...strokeProps}
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			aria-hidden="true"
-		>
-			<rect x="9" y="9" width="13" height="13" rx="2" />
-			<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+			<rect x="2.5" y="8.5" width="13" height="13" rx="3" />
+			<path d="M8.5 8.5v-3a3 3 0 0 1 3-3h7a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-3" />
 		</svg>
 	);
 }

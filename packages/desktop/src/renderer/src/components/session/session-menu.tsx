@@ -109,14 +109,6 @@ export async function copySessionTitle(session: SessionMeta, t: Translate): Prom
 	await copyText(title, "sessionMenu.copyTitleDone");
 }
 
-/** 复制会话搜索所用的原始 ID 和侧栏显示标题。 */
-export async function copySessionIdentity(session: SessionMeta, t: Translate): Promise<void> {
-	const { id } = environmentEntityRef(session.sessionId);
-	const title = sessionTitle(session, t("projects.untitled"), t("projects.daily"));
-	const text = [t("sessionMenu.identityId", { id }), t("sessionMenu.identityTitle", { title })].join("\n");
-	await copyText(text, "sessionMenu.copyIdentityDone");
-}
-
 /** 调用方保证会话可写。左侧栏提供复制子菜单以及删除入口。 */
 export function sessionMenuItems(
 	t: Translate,
@@ -125,7 +117,7 @@ export function sessionMenuItems(
 		session?: SessionMeta;
 		pinned: boolean;
 		onRename: () => void;
-		copy?: { id: () => void; title: () => void; identity: () => void; diagnostics: () => void };
+		copy?: { id: () => void; title: () => void; diagnostics: () => void };
 		onMediaMaintenance?: () => void;
 		onDelete?: () => void;
 	},
@@ -166,12 +158,6 @@ export function sessionMenuItems(
 								label: t("sessionMenu.copyTitle"),
 								icon: <CopyIcon size={13} />,
 								onSelect: options.copy.title,
-							},
-							{
-								key: "copy-identity",
-								label: t("sessionMenu.copyIdentity"),
-								icon: <CopyIcon size={13} />,
-								onSelect: options.copy.identity,
 							},
 							{
 								key: "copy-diagnostics",

@@ -8,7 +8,6 @@ import { RenamePopover } from "../session/RenamePopover";
 import {
 	copySessionDiagnostics,
 	copySessionId,
-	copySessionIdentity,
 	copySessionTitle,
 	renameSession,
 	sessionMenuItems,
@@ -53,7 +52,6 @@ export function useSessionMenu() {
 						copy: {
 							id: () => void copySessionId(menu.session),
 							title: () => void copySessionTitle(menu.session, t),
-							identity: () => void copySessionIdentity(menu.session, t),
 							diagnostics: () => void copySessionDiagnostics(menu.session),
 						},
 						onMediaMaintenance: menu.session.sessionFile
