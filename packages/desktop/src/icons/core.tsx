@@ -1236,6 +1236,44 @@ export function VolumeIcon({ muted, size = 17, className }: IconProps & { muted:
 	);
 }
 
+export function StarIcon({ size = 12, className, filled = false }: IconProps & { filled?: boolean }) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			fill={filled ? "currentColor" : "none"}
+			stroke="currentColor"
+			strokeWidth={1.6}
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M12 3.4l2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6L3.3 9.8l6-.9L12 3.4Z" />
+		</svg>
+	);
+}
+
+export function GripVerticalIcon({ size = 12, className }: IconProps) {
+	return (
+		<svg
+			className={className}
+			width={size}
+			height={size}
+			viewBox="0 0 24 24"
+			fill="currentColor"
+			aria-hidden="true"
+		>
+			<circle cx="9" cy="6" r="1.4" />
+			<circle cx="15" cy="6" r="1.4" />
+			<circle cx="9" cy="12" r="1.4" />
+			<circle cx="15" cy="12" r="1.4" />
+			<circle cx="9" cy="18" r="1.4" />
+			<circle cx="15" cy="18" r="1.4" />
+		</svg>
+	);
+}
+
 export function FullscreenIcon({ active, size = 17, className }: IconProps & { active: boolean }) {
 	return (
 		<svg

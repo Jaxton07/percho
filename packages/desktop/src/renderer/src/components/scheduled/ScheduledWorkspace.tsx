@@ -460,6 +460,7 @@ function ScheduledEditor({
 	const t = useT();
 	const models = useSessionsStore((s) => selectEnvironmentModels(s, LOCAL_ENVIRONMENT));
 	const displayOrder = useLocalSettingsStore((s) => s.modelPrefs?.modelDisplayOrder);
+	const providerOrder = useLocalSettingsStore((s) => s.modelPrefs?.providerDisplayOrder);
 	const preference = useSessionsStore(
 		(s) => s.modelPreferencesByEnvironment[localKey]?.lastUsedModel ?? undefined,
 	);
@@ -537,7 +538,7 @@ function ScheduledEditor({
 			getEntryAnchor={proposal ? getEntryAnchor : undefined}
 			defaultCwd={defaultCwd}
 			projects={projects}
-			models={modelsInDisplayOrder(models, displayOrder)}
+			models={modelsInDisplayOrder(models, displayOrder, providerOrder)}
 			defaultModel={
 				models.some(
 					(model) =>

@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-import type { AvailableModel } from "@percho/shared";
+import type { AvailableModel, ModelPrefs } from "@percho/shared";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { ModelPicker } from "./ModelPicker";
 
-const { defaultModels, models, setCurrentModel } = vi.hoisted(() => {
+const { defaultModels, models, setCurrentModel, settingsActions } = vi.hoisted(() => {
 	const defaultModels = ["standard", "extended", "preview", "short"].map((suffix) => ({
 		provider: "test-provider",
 		providerName: "Test Provider",
@@ -18,6 +18,11 @@ const { defaultModels, models, setCurrentModel } = vi.hoisted(() => {
 		defaultModels,
 		models: [...defaultModels],
 		setCurrentModel: vi.fn(),
+		settingsActions: {
+			setPinnedModels: vi.fn(async () => {}),
+			setProviderDisplayOrder: vi.fn(async () => {}),
+			setModelDisplayOrder: vi.fn(async () => {}),
+		},
 	};
 });
 vi.mock("../../stores/sessions", () => ({
@@ -40,7 +45,8 @@ beforeEach(async () => {
 	vi.useFakeTimers();
 	models.splice(0, models.length, ...defaultModels);
 	setCurrentModel.mockClear();
-	useLocalSettingsStore.setState({ modelPrefs: null });
+	for (const action of Object.values(settingsActions)) action.mockReset().mockResolvedValue(undefined);
+	useLocalSettingsStore.setState({ modelPrefs: null, ...settingsActions });
 	// happy-dom has no layout; model the measured text width, not just the label length in production.
 	vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
 		return this.matches("[data-model-key] > .truncate") ? (this.textContent?.length ?? 0) * 8 : 0;
@@ -60,6 +66,22 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 const rows = () => Array.from(host.querySelectorAll<HTMLButtonElement>("[data-model-key]"));
+async function renderWith(nextModels: AvailableModel[], prefs: ModelPrefs | null) {
+	await act(() => root.unmount());
+	models.splice(0, models.length, ...nextModels);
+	useLocalSettingsStore.setState({ modelPrefs: prefs });
+	root = createRoot(host);
+	await act(() => root.render(<ModelPicker />));
+	await act(() => host.querySelector("button")?.click());
+}
+async function setSearch(value: string) {
+	const input = host.querySelector("input");
+	if (!input) throw new Error("Missing search input");
+	await act(() => {
+		Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+}
 const tooltip = () => document.querySelector<HTMLSpanElement>('body > [role="tooltip"]');
 const delay = async () => act(() => vi.advanceTimersByTime(300));
 const key = async (value: string) =>
@@ -312,3 +334,173 @@ it.each([
 		expect(consoleError).not.toHaveBeenCalled();
 	},
 );
+
+const multiProviderModels: AvailableModel[] = [
+	{ provider: "p1", providerName: "Provider One", id: "m1", label: "P1 M1", authed: true },
+	{ provider: "p1", providerName: "Provider One", id: "m2", label: "P1 M2", authed: true },
+	{ provider: "p2", providerName: "Provider Two", id: "m2", label: "P2 M2", authed: true },
+];
+
+it("shows pinned models in a top pinned group with provider subtext and hides them from provider groups", async () => {
+	const consoleError = vi.spyOn(console, "error");
+	await renderWith(multiProviderModels, {
+		hiddenModels: {},
+		subagentModels: {},
+		pinnedModels: ["p2/m2", "p1/m1"],
+	});
+	expect(rows().map((row) => row.dataset.modelKey)).toEqual(["p2/m2", "p1/m1", "p1/m2"]);
+	const headers = Array.from(host.querySelectorAll<HTMLElement>("[data-model-group]"));
+	expect(headers.map((header) => header.dataset.modelGroup)).toEqual(["pinned", "p1"]);
+	expect(headers[0]?.textContent).toBe("composer.modelPinnedGroup");
+	expect(headers[1]?.textContent).toBe("Provider One");
+	const providers = Array.from(host.querySelectorAll<HTMLElement>("[data-model-provider]"));
+	expect(providers.map((item) => item.textContent)).toEqual(["Provider Two", "Provider One"]);
+	expect(providers.every((item) => item.className.includes("text-ink-faint"))).toBe(true);
+	// 置顶模型不在原分组重复，同 id 跨服务商的 DOM 键也不重复
+	const keys = rows().map((row) => row.dataset.modelKey);
+	expect(new Set(keys).size).toBe(keys.length);
+	expect(consoleError).not.toHaveBeenCalled();
+});
+
+it("keeps keyboard navigation in display order across pinned and provider rows without skipping", async () => {
+	await renderWith(multiProviderModels, {
+		hiddenModels: {},
+		subagentModels: {},
+		pinnedModels: ["p2/m2", "p1/m1"],
+	});
+	const active = () => rows().find((row) => row.classList.contains("bg-hover"))?.dataset.modelKey;
+	expect(rows().map((row) => row.dataset.modelKey)).toEqual(["p2/m2", "p1/m1", "p1/m2"]);
+	expect(rows().map((row) => row.dataset.modelKey)).toEqual(["p2/m2", "p1/m1", "p1/m2"]);
+	// 当前模型是 models[0] = p1/m1，位于「常用」分组第二行
+	expect(active()).toBe("p1/m1");
+	await key("ArrowDown");
+	expect(active()).toBe("p1/m2");
+	await key("ArrowDown");
+	expect(active()).toBe("p2/m2");
+	await key("ArrowDown");
+	expect(active()).toBe("p1/m1");
+	await key("ArrowUp");
+	expect(active()).toBe("p2/m2");
+	await key("Enter");
+	expect(setCurrentModel).toHaveBeenCalledExactlyOnceWith("p2", "m2");
+});
+
+it("toggles pin from the star without selecting the model or closing the picker", async () => {
+	const star = host.querySelector<HTMLButtonElement>('[data-pin-toggle="test-provider/model-standard"]');
+	if (!star) throw new Error("Missing pin toggle");
+	expect(star.getAttribute("aria-label")).toBe("composer.modelPin");
+	expect(star.className).toContain("opacity-0");
+	await act(() => star.click());
+	expect(settingsActions.setPinnedModels).toHaveBeenCalledExactlyOnceWith(["test-provider/model-standard"]);
+	expect(setCurrentModel).not.toHaveBeenCalled();
+	expect(host.querySelector("input")).not.toBeNull();
+
+	await act(() =>
+		useLocalSettingsStore.setState({
+			modelPrefs: {
+				hiddenModels: {},
+				subagentModels: {},
+				pinnedModels: ["test-provider/model-standard"],
+			},
+		}),
+	);
+	settingsActions.setPinnedModels.mockClear();
+	const pinnedStar = host.querySelector<HTMLButtonElement>(
+		'[data-pin-toggle="test-provider/model-standard"]',
+	);
+	if (!pinnedStar) throw new Error("Missing pinned toggle");
+	expect(pinnedStar.getAttribute("aria-label")).toBe("composer.modelUnpin");
+	expect(pinnedStar.className).toContain("opacity-100");
+	await act(() => pinnedStar.click());
+	expect(settingsActions.setPinnedModels).toHaveBeenCalledExactlyOnceWith([]);
+	expect(setCurrentModel).not.toHaveBeenCalled();
+	expect(host.querySelector("input")).not.toBeNull();
+});
+
+const pressKey = async (target: EventTarget, init: KeyboardEventInit) =>
+	act(() => target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })));
+const dragWithKeyboard = async (handle: HTMLElement, direction: "ArrowDown" | "ArrowUp") => {
+	await pressKey(handle, { key: " ", code: "Space" });
+	await act(async () => {
+		vi.advanceTimersByTime(1);
+	});
+	await pressKey(document, { key: direction, code: direction });
+	await act(async () => {
+		vi.advanceTimersByTime(1);
+	});
+	await pressKey(document, { key: " ", code: "Space" });
+	await act(async () => {
+		vi.advanceTimersByTime(1);
+	});
+};
+
+it("saves pinned, provider, and per-provider model order when dragging in sort mode without selecting", async () => {
+	const sortModels: AvailableModel[] = [
+		{ provider: "p1", providerName: "Provider One", id: "m1", label: "P1 M1", authed: true },
+		{ provider: "p1", providerName: "Provider One", id: "m2", label: "P1 M2", authed: true },
+		{ provider: "p1", providerName: "Provider One", id: "m4", label: "P1 M4", authed: true },
+		{ provider: "p2", providerName: "Provider Two", id: "m3", label: "P2 M3", authed: true },
+		{ provider: "p2", providerName: "Provider Two", id: "m5", label: "P2 M5", authed: true },
+	];
+	await renderWith(sortModels, {
+		hiddenModels: {},
+		subagentModels: {},
+		pinnedModels: ["p1/m1", "p2/m3"],
+	});
+	vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+		if (this.hasAttribute("data-model-sortable")) {
+			const all = Array.from(host.querySelectorAll("[data-model-sortable]"));
+			return new DOMRect(0, all.indexOf(this) * 30, 280, 24);
+		}
+		if (this.hasAttribute("data-provider-sortable")) {
+			const all = Array.from(host.querySelectorAll("[data-provider-sortable]"));
+			return new DOMRect(0, all.indexOf(this) * 120, 280, 100);
+		}
+		// 分组容器要能容纳行的移动范围（拖拽被限制在父元素内）
+		return new DOMRect(0, 0, 280, 1000);
+	});
+
+	const toggle = host.querySelector<HTMLButtonElement>("[data-model-sort-toggle]");
+	if (!toggle) throw new Error("Missing sort toggle");
+	expect(toggle.getAttribute("aria-label")).toBe("composer.modelSortToggle");
+	await act(() => toggle.click());
+	expect(toggle.getAttribute("aria-label")).toBe("composer.modelSortDone");
+	expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+	// 排序态点击行不切换模型
+	await act(() => rows()[0]?.click());
+	expect(setCurrentModel).not.toHaveBeenCalled();
+
+	const pinnedHandle = host.querySelector<HTMLElement>('[data-model-sort-handle="p1/m1"]');
+	if (!pinnedHandle) throw new Error("Missing pinned drag handle");
+	await dragWithKeyboard(pinnedHandle, "ArrowDown");
+	expect(settingsActions.setPinnedModels).toHaveBeenCalledExactlyOnceWith(["p2/m3", "p1/m1"]);
+
+	const providerHandle = host.querySelector<HTMLElement>('[data-provider-sort-handle="p1"]');
+	if (!providerHandle) throw new Error("Missing provider drag handle");
+	await dragWithKeyboard(providerHandle, "ArrowDown");
+	expect(settingsActions.setProviderDisplayOrder).toHaveBeenCalledExactlyOnceWith(["p2", "p1"]);
+
+	// p1 的完整模型顺序 [m1, m2, m4] 中把 m2 拖到 m4 之后（m1 已置顶仍保留在完整顺序里）
+	const modelHandle = host.querySelector<HTMLElement>('[data-model-sort-handle="p1/m2"]');
+	if (!modelHandle) throw new Error("Missing model drag handle");
+	await dragWithKeyboard(modelHandle, "ArrowDown");
+	expect(settingsActions.setModelDisplayOrder).toHaveBeenCalledExactlyOnceWith("p1", ["m1", "m4", "m2"]);
+	expect(setCurrentModel).not.toHaveBeenCalled();
+});
+
+it("hides sort toggle and drag handles when search text is entered, and pauses the sort selection guard", async () => {
+	const toggle = host.querySelector<HTMLButtonElement>("[data-model-sort-toggle]");
+	if (!toggle) throw new Error("Missing sort toggle");
+	await act(() => toggle.click());
+	expect(host.querySelectorAll("[data-model-sort-handle]")).toHaveLength(defaultModels.length);
+	expect(host.querySelectorAll("[data-provider-sort-handle]")).toHaveLength(1);
+
+	await setSearch("preview");
+	expect(host.querySelector("[data-model-sort-toggle]")).toBeNull();
+	expect(host.querySelectorAll("[data-model-sort-handle]")).toHaveLength(0);
+	expect(host.querySelectorAll("[data-provider-sort-handle]")).toHaveLength(0);
+	expect(rows()).toHaveLength(1);
+	await act(() => rows()[0]?.click());
+	expect(setCurrentModel).toHaveBeenCalledExactlyOnceWith("test-provider", "model-preview");
+});

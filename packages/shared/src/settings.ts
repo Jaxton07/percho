@@ -31,6 +31,10 @@ export interface ModelPrefs {
 	visibleModels?: Record<string, string[]>;
 	/** UI 展示顺序（provider → modelId 列表）。不参与模型选择或执行。 */
 	modelDisplayOrder?: Record<string, string[]>;
+	/** 置顶常用模型键列表（`${provider}/${modelId}`，按数组顺序展示）。不参与模型选择或执行。 */
+	pinnedModels?: string[];
+	/** 服务商分组展示顺序（providerId 列表，未列出的按原顺序排在后面）。不参与模型选择或执行。 */
+	providerDisplayOrder?: string[];
 	subagentModels: Record<string, string>;
 	/** 逐代理思考深度覆盖（agent name → level）；无键 = 跟随 agent 定义 */
 	subagentThinking?: Record<string, string>;

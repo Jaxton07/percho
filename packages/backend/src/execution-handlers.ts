@@ -115,6 +115,8 @@ export function createExecutionHandlers(
 		getModelPrefs: () => backend.modelPrefs.getPrefs(),
 		setModelDisplayOrder: ({ provider, modelIds }) =>
 			backend.modelPrefs.setModelDisplayOrder(provider, modelIds),
+		setPinnedModels: ({ modelKeys }) => backend.modelPrefs.setPinnedModels(modelKeys),
+		setProviderDisplayOrder: ({ providerIds }) => backend.modelPrefs.setProviderDisplayOrder(providerIds),
 		setModelHidden: ({ provider, modelId, hidden }) =>
 			backend.modelPrefs.setModelHidden(provider, modelId, hidden),
 		setModelsHidden: ({ provider, modelIds, hidden }) =>

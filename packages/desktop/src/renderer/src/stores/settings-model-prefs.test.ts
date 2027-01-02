@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
 	setSubagentModel: vi.fn(),
 	setSubagentThinking: vi.fn(),
 	setSubagentPreferBuiltin: vi.fn(),
+	setPinnedModels: vi.fn(),
+	setProviderDisplayOrder: vi.fn(),
 	listProviders: vi.fn(),
 	getModelDiagnostics: vi.fn(async (): Promise<string | null> => null),
 	listSubagents: vi.fn(),
@@ -322,5 +324,29 @@ describe("settings modelPrefs serial optimistic projection", () => {
 		await store.getState().setProviderModelsHidden("p", true);
 		expect(store.getState().modelPrefs).toEqual(authority);
 		expect(api.setProviderModelsHidden).toHaveBeenCalledTimes(1);
+	});
+
+	it("置顶与服务商顺序走环境 API，固定数组快照且共用串行队列", async () => {
+		const pinnedReply = deferred<ModelPrefs>();
+		const providerReply = deferred<ModelPrefs>();
+		api.setPinnedModels.mockReturnValue(pinnedReply.promise);
+		api.setProviderDisplayOrder.mockReturnValue(providerReply.promise);
+		const keys = ["p/a", "q/b"];
+		const ids = ["p", "q"];
+		const first = store.getState().setPinnedModels(keys);
+		const second = store.getState().setProviderDisplayOrder(ids);
+		keys.push("later");
+		ids.push("later");
+		await vi.waitFor(() => expect(api.setPinnedModels).toHaveBeenCalledWith({ modelKeys: ["p/a", "q/b"] }));
+		expect(api.setProviderDisplayOrder).not.toHaveBeenCalled();
+		const pinnedPrefs: ModelPrefs = { ...empty(), pinnedModels: ["p/a", "q/b"] };
+		pinnedReply.resolve(pinnedPrefs);
+		await vi.waitFor(() =>
+			expect(api.setProviderDisplayOrder).toHaveBeenCalledWith({ providerIds: ["p", "q"] }),
+		);
+		const finalPrefs: ModelPrefs = { ...pinnedPrefs, providerDisplayOrder: ["p", "q"] };
+		providerReply.resolve(finalPrefs);
+		await Promise.all([first, second]);
+		expect(store.getState().modelPrefs).toEqual(finalPrefs);
 	});
 });
