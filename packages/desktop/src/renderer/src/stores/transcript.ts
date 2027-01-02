@@ -2,6 +2,7 @@ import type {
 	ComposerDocument,
 	ExtensionDialogRequest,
 	ImageInput,
+	SessionCloseIntent,
 	SessionEvent,
 	PermissionRequest as SharedPermissionRequest,
 	TodoItem,
@@ -91,6 +92,8 @@ export const EMPTY_TODOS: TodoItem[] = [];
 
 interface TranscriptStore {
 	bySession: Record<string, SessionEntry>;
+	/** 自动卸载后只保留未读会话 ID，不能用空 transcript 占位（会阻止历史按需加载）。 */
+	unloadedCompletions: ReadonlySet<string>;
 	/** isActiveViewing：事件到达时该会话是否正被查看（活跃 tab 且 chat 视图），由调用方判定避免依赖 sessions store */
 	applyEvent: (sessionId: string, event: SessionEvent, opts?: { isActiveViewing?: boolean }) => void;
 	reserveSend: (sessionId: string) => (() => void) | undefined;
@@ -112,15 +115,23 @@ interface TranscriptStore {
 	/** 扩展对话框入队/结算（结算幂等 filter，IPC 应答与 resolved 事件双路径都安全） */
 	addExtensionDialog: (sessionId: string, req: ExtensionDialogRequest) => void;
 	resolveExtensionDialog: (sessionId: string, requestId: string) => void;
-	resetSession: (sessionId: string) => void;
+	resetSession: (sessionId: string, intent?: SessionCloseIntent) => void;
 	/** 打开历史会话时回放已有消息（不触发 reducer 事件流） */
 	loadHistory: (sessionId: string, messages: UIMessage[]) => void;
 	/** 打开会话时从 backend 恢复任务列表（compaction 后 UI 面板数据源；仅写 todos，不动消息） */
 	loadTodos: (sessionId: string, todos: TodoItem[]) => void;
 }
 
+export function withoutCompletion(ids: ReadonlySet<string>, id: string) {
+	if (!ids.has(id)) return ids;
+	const next = new Set(ids);
+	next.delete(id);
+	return next;
+}
+
 export const useTranscriptStore = create<TranscriptStore>((set) => ({
 	bySession: {},
+	unloadedCompletions: new Set(),
 	applyEvent: (sessionId, event, opts) => {
 		useSessionViewStore.getState().ensure(sessionId);
 		set((state) => {
@@ -135,7 +146,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 				event.type === "goal_update" &&
 				event.goal?.status === "completed" &&
 				(prev.goal?.id !== event.goal.id || prev.goal.status !== "completed");
-			let unseenCompletion = prev.unseenCompletion;
+			let unseenCompletion = prev.unseenCompletion || state.unloadedCompletions.has(sessionId);
 			if (goalCompleted) unseenCompletion = !opts?.isActiveViewing;
 			else if ((!prev.agentActive && next.agentActive) || (!wasGoalActive && goalActive))
 				unseenCompletion = false;
@@ -143,6 +154,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 				unseenCompletion = true;
 			if (current && next === prev && unseenCompletion === prev.unseenCompletion) return state;
 			return {
+				unloadedCompletions: withoutCompletion(state.unloadedCompletions, sessionId),
 				bySession: {
 					...state.bySession,
 					[sessionId]: {
@@ -168,6 +180,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			if (entry.agentActive) return state;
 			reserved = true;
 			return {
+				unloadedCompletions: withoutCompletion(state.unloadedCompletions, sessionId),
 				bySession: {
 					...state.bySession,
 					[sessionId]: { ...entry, agentActive: true, unseenCompletion: false, sendReservation: token },
@@ -195,6 +208,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			if (index < 0) return state;
 			const messages = current.messages.filter((message) => message !== card);
 			return {
+				unloadedCompletions: withoutCompletion(state.unloadedCompletions, sessionId),
 				bySession: {
 					...state.bySession,
 					[sessionId]: {
@@ -262,8 +276,11 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 	markCompletionSeen: (sessionId) => {
 		set((state) => {
 			const current = state.bySession[sessionId];
-			if (!current?.unseenCompletion) return state;
+			const unloadedCompletions = withoutCompletion(state.unloadedCompletions, sessionId);
+			if (!current?.unseenCompletion)
+				return unloadedCompletions === state.unloadedCompletions ? state : { unloadedCompletions };
 			return {
+				unloadedCompletions,
 				bySession: {
 					...state.bySession,
 					[sessionId]: { ...current, unseenCompletion: false },
@@ -327,15 +344,20 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 			};
 		});
 	},
-	resetSession: (sessionId) => {
+	resetSession: (sessionId, intent) => {
 		useSessionViewStore.getState().forget(sessionId);
 		// 删 key 而非写空 entry：读取点全部走 `?? EMPTY_ENTRY` / `?.`（selectTranscript 兜底），
 		// 「会话无数据」状态与从未打开过的会话一致，也是 switchSession 懒加载的判定依据
 		set((state) => {
-			if (!(sessionId in state.bySession)) return state;
+			let unloadedCompletions = state.unloadedCompletions;
+			if (intent !== "gc") unloadedCompletions = withoutCompletion(unloadedCompletions, sessionId);
+			else if (state.bySession[sessionId]?.unseenCompletion)
+				unloadedCompletions = new Set(unloadedCompletions).add(sessionId);
+			if (!(sessionId in state.bySession))
+				return unloadedCompletions === state.unloadedCompletions ? state : { unloadedCompletions };
 			const bySession = { ...state.bySession };
 			delete bySession[sessionId];
-			return { bySession };
+			return { bySession, unloadedCompletions };
 		});
 	},
 	loadHistory: (sessionId, messages) => {
@@ -356,6 +378,7 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 				pendingMessages: current?.pendingMessages ?? [],
 			});
 			return {
+				unloadedCompletions: withoutCompletion(state.unloadedCompletions, sessionId),
 				bySession: {
 					...state.bySession,
 					[sessionId]: preserveErrorRetry(current, {
@@ -366,7 +389,9 @@ export const useTranscriptStore = create<TranscriptStore>((set) => ({
 						streaming: null,
 						phase: "idle",
 						agentActive: false,
-						unseenCompletion: false,
+						unseenCompletion:
+							current?.goal?.status !== "active" &&
+							(current?.unseenCompletion || state.unloadedCompletions.has(sessionId)),
 						compacting: false,
 						compactionPause: current?.compactionPause ?? null,
 						summarizationRetry: null,

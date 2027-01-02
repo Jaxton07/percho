@@ -17,7 +17,6 @@ const IDLE_ENTRY: SessionGcEntry = {
 	agentActive: false,
 	pendingPermissions: [],
 	pendingDialogs: [],
-	unseenCompletion: false,
 	compacting: false,
 	pendingMessages: [],
 	messageCount: 0,
@@ -54,7 +53,7 @@ describe("pickUnloadCandidates · 单条保护条件", () => {
 				ids({ open, entryOf: () => ({ ...IDLE_ENTRY, subagents: [{ agent: "worker", status }] }) }),
 			).toEqual(["parent"]);
 	});
-	it("只读检视可卸载而不停止实际运行者，但仍保护当前页、未决交互及未读完成", () => {
+	it("只读检视可卸载而不停止实际运行者，只保护当前页和未决交互", () => {
 		const open = [session("view", NOW - 10_000_000, { readOnly: true, messageCount: 0 })];
 		const busy = {
 			...IDLE_ENTRY,
@@ -64,7 +63,9 @@ describe("pickUnloadCandidates · 单条保护条件", () => {
 		};
 		expect(ids({ open, entryOf: () => busy })).toEqual(["view"]);
 		expect(ids({ open, activeSessionId: "view", entryOf: () => busy })).toEqual([]);
-		for (const extra of [{ pendingPermissions: [{}] }, { pendingDialogs: [{}] }, { unseenCompletion: true }])
+		const unread = { ...busy, unseenCompletion: true };
+		expect(ids({ open, entryOf: () => unread })).toEqual(["view"]);
+		for (const extra of [{ pendingPermissions: [{}] }, { pendingDialogs: [{}] }])
 			expect(ids({ open, entryOf: () => ({ ...busy, ...extra }) })).toEqual([]);
 	});
 	it("活跃会话不卸（哪怕它是内存里最久未用的那个）", () => {
@@ -96,14 +97,14 @@ describe("pickUnloadCandidates · 单条保护条件", () => {
 		).toEqual([]);
 	});
 
-	it("完成未读（绿点）/ 正在压缩不卸", () => {
+	it("完成未读不阻止卸载，正在压缩仍受保护", () => {
 		expect(
 			ids({
 				open: [session("unread", NOW - 10_000_000), session("compacting", NOW - 10_000_000)],
 				entryOf: (id) =>
 					id === "unread" ? { ...IDLE_ENTRY, unseenCompletion: true } : { ...IDLE_ENTRY, compacting: true },
 			}),
-		).toEqual([]);
+		).toEqual(["unread"]);
 	});
 
 	it("等权限审批 / 等扩展应答不卸", () => {

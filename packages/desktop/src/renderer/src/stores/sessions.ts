@@ -74,7 +74,7 @@ import { beginProjectAddition, canRestoreProject, restoreProject } from "./proje
 import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSubagentReturnStore } from "./subagent-return";
 import { pushToast } from "./toasts";
-import { setSessionHistoryLoadError, useTranscriptStore } from "./transcript";
+import { setSessionHistoryLoadError, useTranscriptStore, withoutCompletion } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
 
 /**
@@ -975,7 +975,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		const closedFile = get().sessions.find((s) => s.sessionId === sessionId)?.sessionFile;
 		releaseComposerEditor(sessionId);
 		sessionLoader.forget(sessionId, closedFile);
-		useTranscriptStore.getState().resetSession(sessionId);
+		useTranscriptStore.getState().resetSession(sessionId, intent);
 		// 频道订阅快照是「后端会话实例」的附属状态：会话关了（含 GC 卸载）就丢掉，并让在途查询作废
 		useChannelSubscriptionsStore.getState().forget(sessionId);
 		set((state) => {
@@ -1009,11 +1009,7 @@ export const useSessionsStore = create<SessionsStore>((_set, get) => ({
 		return { closed: true };
 	},
 
-	/** 自动卸载（内存策略专用）：与 closeSession 同一套行为，只是把调用点与意图区分开——
-	 *  「用户主动关/删」走 closeSession（intent 缺省 = user），「内存策略判定该卸」走这里并带 intent="gc"：
-	 *  后端据此对「有频道订阅」的会话拒绝（订阅 = 明确驻留语义，见 spec channel-watch retention）。
-	 *  受保护会话不会走到这里（保护判定在 lib/session-gc.ts 的 isProtected，订阅条件也在那边）；
-	 *  返回 `closed=false` 表示后端拒绝（竞态：策略判定后它恰好又开始跑了/刚订阅了）。 */
+	/** 仅自动卸载保留完成未读；后端拒绝关闭时不动前端状态。 */
 	unloadSession: (sessionId, gc) => get().closeSession(sessionId, "gc", gc),
 
 	openFromHistory: async (filePath, canActivate) => {
@@ -1359,6 +1355,15 @@ export function invalidateEnvironmentSessions(
 	pauseEnvironmentEvents(environment, reason);
 	invalidateImageEnvironment(environment);
 	invalidateInteractions(environment);
+	if (reason === "offline") {
+		useTranscriptStore.setState((state) => {
+			const retained = new Set(state.unloadedCompletions);
+			for (const id of retained) {
+				if (sameEnvironment(environmentEntityRef(id).environment, environment)) retained.delete(id);
+			}
+			return retained.size === state.unloadedCompletions.size ? state : { unloadedCompletions: retained };
+		});
+	}
 	for (const meta of useSessionsStore.getState().sessions) {
 		if (!sameEnvironment(environmentEntityRef(meta.sessionId).environment, environment)) continue;
 		sessionLoader.forget(meta.sessionId, meta.sessionFile, { preserveHistoryAck: true });
@@ -1442,13 +1447,17 @@ export async function synchronizeEnvironmentSessions(
 		finishSessionBaseline(id, tokens.get(id) as number, summary.sequence, () => {
 			useTranscriptStore.setState((state) => {
 				const previous = state.bySession[id];
+				const running = summary.streaming || summary.goal?.status === "active";
 				return {
+					unloadedCompletions: withoutCompletion(state.unloadedCompletions, id),
 					bySession: {
 						...state.bySession,
 						[id]: syncSteeringUserMessages({
 							...(previous ?? { ...emptyTranscript(), pendingPermissions: [], pendingDialogs: [] }),
 							streaming: null,
 							agentActive: summary.streaming,
+							unseenCompletion:
+								!running && (!!previous?.unseenCompletion || state.unloadedCompletions.has(id)),
 							subagents: summary.subagents,
 							compacting: summary.compacting,
 							compactionPause: readLegacyCompactionPause(summary.compactionPause),

@@ -28,6 +28,7 @@ import { useSessionWorkspaceStore } from "./session-workspace";
 import { useSessionsStore } from "./sessions";
 import { useSubagentReturnStore } from "./subagent-return";
 import { pushToast } from "./toasts";
+import { useTranscriptStore } from "./transcript";
 import { useUiPreferencesStore } from "./ui-preferences";
 
 const ADDED_KEY = "pi-desktop.projects";
@@ -228,6 +229,7 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => {
 				sessionId: session.sessionId,
 				sessionFile: session.sessionFile,
 			});
+			useTranscriptStore.getState().markCompletionSeen(session.sessionId);
 			sessionReadingPositions.delete(session.sessionId);
 			useLocalSessionsStore.getState().forget(session.sessionId);
 			invalidateImageOwner(session.sessionId);

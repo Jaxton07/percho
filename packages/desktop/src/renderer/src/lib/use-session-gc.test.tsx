@@ -14,8 +14,11 @@ import {
 import { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useSessionStatus } from "../components/session/session-status";
 import { useI18nStore } from "../i18n";
 import { initRemoteConnectionBridge, useRemoteConnectionStore } from "../stores/remote-connection";
+import { installSessionBaseline } from "../stores/session-baseline-install";
+import { beginSessionBaseline } from "../stores/session-event-boundary";
 import { reloadSessionHistory, useSessionsStore } from "../stores/sessions";
 import { useToastsStore } from "../stores/toasts";
 import { useTranscriptStore } from "../stores/transcript";
@@ -92,7 +95,7 @@ beforeEach(() => {
 	openSession.mockReset();
 	getSessionBaseline.mockReset();
 	reportDiagnostic.mockClear();
-	useTranscriptStore.setState({ bySession: {} });
+	useTranscriptStore.setState({ bySession: {}, unloadedCompletions: new Set() });
 	useToastsStore.setState({ toasts: [] });
 	useSessionsStore.setState({
 		activeSessionId: null,
@@ -146,6 +149,82 @@ afterEach(async () => {
 const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 const mount = () => act(async () => root.render(<WorkbenchEffects />));
 const openIds = () => useSessionsStore.getState().sessions.map(({ sessionId }) => sessionId);
+
+function CompletionStatus() {
+	return <output>{useSessionStatus("local")}</output>;
+}
+
+it("unloads an unread session but keeps its completion until viewed", async () => {
+	const store = useTranscriptStore.getState();
+	store.applyEvent("local", { type: "agent_start" });
+	store.applyEvent("local", { type: "agent_end", messages: [], willRetry: false });
+	const host = document.createElement("div");
+	const view = createRoot(host);
+	try {
+		await act(async () => view.render(<CompletionStatus />));
+		expect(host.textContent).toBe("done");
+		await mount();
+		await tick(0);
+		expect(closeLocal).toHaveBeenCalledExactlyOnceWith({ sessionId: "local", intent: "gc" });
+		expect(openIds()).not.toContain("local");
+		expect(useTranscriptStore.getState().bySession.local).toBeUndefined();
+		expect(host.textContent).toBe("done");
+		await act(async () => store.markCompletionSeen("local"));
+		expect(host.textContent).toBe("idle");
+		expect(useTranscriptStore.getState().bySession.local).toBeUndefined();
+	} finally {
+		await act(async () => view.unmount());
+	}
+});
+
+it("restores unread on background reload but not after a new send or explicit close", async () => {
+	const store = useTranscriptStore.getState();
+	store.applyEvent("local", { type: "agent_start" });
+	store.applyEvent("local", { type: "agent_end", messages: [], willRetry: false });
+	await useSessionsStore.getState().unloadSession("local");
+	installSessionBaseline("local", beginSessionBaseline("local"), {
+		meta: session("local"),
+		hydrationToken: "reopened",
+		sequence: 0,
+		permissionMode: "default",
+		transcript: emptyTranscript(),
+	});
+	expect(useTranscriptStore.getState().bySession.local?.unseenCompletion).toBe(true);
+	store.reserveSend("local")?.();
+	expect(useTranscriptStore.getState().bySession.local?.unseenCompletion).toBe(false);
+	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(false);
+	store.applyEvent("local", { type: "agent_start" });
+	store.applyEvent("local", { type: "agent_end", messages: [], willRetry: false });
+	await useSessionsStore.getState().closeSession("local");
+	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(false);
+});
+
+it.each([false, true])("loadHistory preserves unread until viewed (unloaded: %s)", async (unloaded) => {
+	const store = useTranscriptStore.getState();
+	store.applyEvent("local", { type: "agent_start" });
+	store.applyEvent("local", { type: "agent_end", messages: [], willRetry: false });
+	if (unloaded) await useSessionsStore.getState().unloadSession("local");
+	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(unloaded);
+
+	store.loadHistory("local", []);
+	expect(useTranscriptStore.getState().bySession.local?.unseenCompletion).toBe(true);
+	expect(useTranscriptStore.getState().unloadedCompletions.has("local")).toBe(false);
+
+	store.markCompletionSeen("local");
+	store.loadHistory("local", []);
+	expect(useTranscriptStore.getState().bySession.local?.unseenCompletion).toBe(false);
+});
+
+it("clears unloaded completions only for the disconnected environment", async () => {
+	getLoadedSessions.mockResolvedValue([]);
+	await mount();
+	connection("connected");
+	await tick(0);
+	const other = environmentEntityKey(peer, "done");
+	useTranscriptStore.setState({ unloadedCompletions: new Set([key("done"), other, "done"]) });
+	connection("disconnected");
+	expect(useTranscriptStore.getState().unloadedCompletions).toEqual(new Set([other, "done"]));
+});
 
 it.each(["success", "failure"])("ignores a model load %s from a disconnected generation", async (result) => {
 	getLoadedSessions.mockResolvedValue(remoteSummaries);

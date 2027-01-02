@@ -24,8 +24,6 @@ export interface SessionGcEntry {
 	pendingPermissions: unknown[];
 	/** 未决扩展对话框（等用户应答） */
 	pendingDialogs: unknown[];
-	/** 完成未读（绿点）：不卸，否则用户回来时线索没了 */
-	unseenCompletion: boolean;
 	/** 正在压缩上下文 */
 	compacting: boolean;
 	/** 待发送内容（**只活在后端会话内存里、不落盘**，卸载即丢） */
@@ -87,10 +85,7 @@ export const GC_DEFAULTS = {
  */
 export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefined): boolean {
 	if (item.readOnly)
-		return (
-			!!entry &&
-			(entry.pendingPermissions.length > 0 || entry.pendingDialogs.length > 0 || entry.unseenCompletion)
-		);
+		return !!entry && (entry.pendingPermissions.length > 0 || entry.pendingDialogs.length > 0);
 	// 0 消息会话还没有会话文件（SDK 只在追加 entry 时才建文件）：磁盘历史里查不到它，
 	// 卸掉 = 会话条目从 UI 消失、用户刚选的模型/档位丢失（审计实测）。
 	// 判据取「磁盘 meta」与「transcript 实时条数」的较大值 —— 只信 meta 会把本次进程内
@@ -103,7 +98,6 @@ export function isProtected(item: SessionGcOpen, entry: SessionGcEntry | undefin
 		entry.agentActive ||
 		(entry.subagents?.some((run) => isActiveSubagent(run.status)) ?? false) ||
 		entry.compacting ||
-		entry.unseenCompletion ||
 		entry.pendingPermissions.length > 0 ||
 		entry.pendingDialogs.length > 0 ||
 		entry.pendingMessages.length > 0
