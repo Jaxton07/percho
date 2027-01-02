@@ -1,3 +1,4 @@
+import { RefreshIcon } from "@icons";
 import {
 	type BuiltinCapabilityInfo,
 	type CatalogPackage,
@@ -25,7 +26,6 @@ import { useCatalogStore } from "../../../stores/catalog";
 import { useProjectVisibilityStore } from "../../../stores/project-visibility";
 import { deriveProjects, useProjectsStore } from "../../../stores/projects";
 import { useSessionCatalogStore } from "../../../stores/session-catalog";
-import { RefreshIcon } from "../../icons";
 import { Select } from "../../ui/Select";
 import { Tooltip } from "../../ui/Tooltip";
 import { card, grid, primaryAction as installAction, pill } from "../plugin-card-styles";

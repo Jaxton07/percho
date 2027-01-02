@@ -1,7 +1,7 @@
+import { CheckIcon, CloseIcon, MicrophoneIcon, TodoSpinnerIcon } from "@icons";
 import { audioTime, type ComposerDocument, composerPartText } from "@percho/shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../../i18n";
-import { CheckIcon, CloseIcon, MicrophoneIcon, TodoSpinnerIcon } from "../../icons";
 import { VoiceAction } from "../../ui/VoiceAction";
 import { ReferenceText } from "../ReferenceText";
 import type { useDictation } from "./use-dictation";

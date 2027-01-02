@@ -1,3 +1,4 @@
+import { CloseIcon } from "@icons";
 import type { AudioInput } from "@percho/shared";
 import { useT } from "../../i18n";
 import { audioTime, pausePlayback } from "../../lib/audio";
@@ -28,9 +29,9 @@ export function AudioTray({ audio, remove }: { audio?: AudioInput[]; remove: (i:
 						type="button"
 						aria-label={t("composer.removeAudio")}
 						onClick={() => remove(i)}
-						className="size-7 rounded-full hover:bg-hover"
+						className="grid size-7 place-items-center rounded-full hover:bg-hover"
 					>
-						×
+						<CloseIcon size={12} />
 					</button>
 				</div>
 			))}

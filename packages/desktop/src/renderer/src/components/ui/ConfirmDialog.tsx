@@ -1,6 +1,6 @@
+import { CloseIcon } from "@icons";
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { CloseIcon } from "../icons";
 
 /**
  * 通用确认弹窗（破坏性操作用）：极淡蒙层 + 细边框卡片（设计稿画板 D ④），点卡片外 / Esc / 右上 ✕ = 取消。

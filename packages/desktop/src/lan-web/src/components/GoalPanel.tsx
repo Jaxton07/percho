@@ -1,3 +1,4 @@
+import { PauseCircleIcon, PlayCircleIcon, TargetIcon } from "@icons";
 import { goalElapsedMs, type LanSessionGoal } from "@percho/shared";
 import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../i18n";
@@ -80,23 +81,7 @@ export function GoalPanel({
 					aria-description={status}
 					onClick={toggle}
 				>
-					<svg
-						className="lan-goal-target"
-						width="18"
-						height="18"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth="1.8"
-						strokeLinejoin="round"
-						strokeLinecap="round"
-						aria-hidden="true"
-					>
-						<path d="M20.8 9.3a9.3 9.3 0 1 1-6.1-6.1" />
-						<path d="M16.9 11.1A5 5 0 1 1 12.9 7" />
-						<path d="M12 12l6-6m-1 1V4.6l3-3V4h2.4l-3 3H17Z" />
-						<circle cx="12" cy="12" r=".8" />
-					</svg>
+					<TargetIcon className="lan-goal-target" size={18} />
 					<span className="lan-goal-status">{status}</span>
 					<GoalClock goal={goal} connected={connected} />
 				</button>
@@ -110,24 +95,7 @@ export function GoalPanel({
 							void changeGoal(sessionId, { goalId: goal.id, action: active ? "pause" : "resume" })
 						}
 					>
-						<svg
-							width="18"
-							height="18"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.8"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							aria-hidden="true"
-						>
-							<circle cx="12" cy="12" r="9.5" />
-							{active ? (
-								<path d="M10 9v6m4-6v6" strokeWidth="2.1" />
-							) : (
-								<path d="M10 8.5 15.4 12 10 15.5Z" fill="currentColor" strokeWidth="1.2" />
-							)}
-						</svg>
+						{active ? <PauseCircleIcon size={18} /> : <PlayCircleIcon size={18} />}
 					</button>
 				)}
 			</div>

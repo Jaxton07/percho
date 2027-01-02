@@ -1,7 +1,7 @@
+import { CloseIcon } from "@icons";
 import type { ImageInput } from "@percho/shared";
 import { useT } from "../../i18n";
 import { imageSrc } from "../chat/ImagePreview";
-import { CloseIcon } from "../icons";
 
 /**
  * 待发送图片缩略图条：点击放大预览，× 删除。

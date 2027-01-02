@@ -1,8 +1,8 @@
+import { PlusIcon } from "@icons";
 import type { SessionMeta } from "@percho/shared";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { SidebarProjectEntry } from "../../lib/sidebar-groups";
-import { PlusIcon } from "../icons";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ProjectFoldersDialog } from "./ProjectFoldersDialog";

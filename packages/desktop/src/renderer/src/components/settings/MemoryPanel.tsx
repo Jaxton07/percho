@@ -1,3 +1,4 @@
+import { HistoryIcon } from "@icons";
 import {
 	type AvailableModel,
 	isThinkingLevel,
@@ -15,11 +16,9 @@ import { getExecutionApi } from "../../environment-api";
 import { useI18nStore, useT } from "../../i18n";
 import { modelsInDisplayOrder } from "../../lib/model-display-order";
 import { formatScheduledTime } from "../../lib/scheduled-display";
-
 import { changeMemory, useMemory } from "../../stores/memory";
 import { openScheduledHistory, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useLocalSettingsStore } from "../../stores/settings";
-import { HistoryIcon } from "../icons";
 import { TimePicker } from "../scheduled/schedule-form-pickers";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Select } from "../ui/Select";

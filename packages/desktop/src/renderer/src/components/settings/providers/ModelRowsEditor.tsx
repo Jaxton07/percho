@@ -1,7 +1,7 @@
+import { ArrowUpIcon, ChevronDownIcon, CloseIcon, DownloadIcon, PlusIcon } from "@icons";
 import type { UpstreamModelInfo } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../../i18n";
-import { ArrowUpIcon, ChevronDownIcon, CloseIcon, DownloadIcon, PlusIcon } from "../../icons";
 import { SelectionMenu } from "../../ui/SelectionMenu";
 import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";

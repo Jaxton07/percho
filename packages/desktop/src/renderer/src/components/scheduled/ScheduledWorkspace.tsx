@@ -1,3 +1,4 @@
+import { ClockIcon, SuccessBadgeIcon } from "@icons";
 import {
 	environmentEntityRef,
 	environmentKey,
@@ -33,12 +34,10 @@ import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions
 import { useLocalSettingsStore } from "../../stores/settings";
 import { pushToast } from "../../stores/toasts";
 import { ChatBackButton } from "../chat/SubagentBackButton";
-import { ClockIcon } from "../icons";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { historyCalendar, RunHistory } from "./RunHistory";
 import { PlanCards, targetForPlan } from "./ScheduledPages";
 import { ScheduleForm } from "./ScheduleForm";
-import { ScheduleSuccessMark } from "./ScheduleSuccessMark";
 import "./schedule-proposal.css";
 
 const localKey = environmentKey(LOCAL_ENVIRONMENT);
@@ -106,7 +105,7 @@ function ScheduleProposalBar({
 						>
 							<span className="schedule-proposal-glyph">
 								<ClockIcon size={14} className="schedule-proposal-clock" />
-								{confirmed && <ScheduleSuccessMark />}
+								{confirmed && <SuccessBadgeIcon className="schedule-success-mark" />}
 							</span>
 							<span className="truncate">
 								{change

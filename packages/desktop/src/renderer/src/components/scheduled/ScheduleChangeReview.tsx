@@ -1,7 +1,7 @@
+import { ClockIcon } from "@icons";
 import type { ScheduleProposal } from "@percho/shared";
 import { type MessageKey, useT } from "../../i18n";
 import { scheduledPlanName } from "../../lib/scheduled-display";
-import { ClockIcon } from "../icons";
 import { useRuleCopy } from "./schedule-form-rule";
 
 const changeCopy = {

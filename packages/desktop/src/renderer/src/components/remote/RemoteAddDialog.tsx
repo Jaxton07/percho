@@ -1,7 +1,7 @@
+import { LaptopIcon, RefreshIcon } from "@icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import { Tooltip } from "../ui/Tooltip";
 import { RemoteActionError } from "./RemoteActionError";
 import { RemoteModal } from "./RemoteModal";
@@ -114,7 +114,7 @@ export function RemoteAddDialog({
 										disabled={loading || saving}
 										onClick={refresh}
 									>
-										<SettingsIcon name="refresh" className={loading ? "remote-spin" : ""} />
+										<RefreshIcon size={17} className={loading ? "remote-spin" : ""} />
 									</button>
 								</Tooltip>
 								<button
@@ -169,7 +169,7 @@ export function RemoteAddDialog({
 						) : (
 							aliases.map((alias, index) => (
 								<label className="remote-alias" key={alias}>
-									<SettingsIcon name="laptop" size={16} />
+									<LaptopIcon size={16} />
 									<span className="truncate flex-1">{alias}</span>
 									{aliasesSaved.includes(alias) && (
 										<span className="text-ui-11 text-ink-faint">{t("remote.ux.added")}</span>

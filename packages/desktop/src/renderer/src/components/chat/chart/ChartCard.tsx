@@ -1,9 +1,9 @@
+import { ChevronRightIcon, CloseIcon, CopyIcon } from "@icons";
 import { type ChartResult, chartHasData, truncateDetail } from "@percho/shared";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../../i18n";
 import { useEdgeFade } from "../../../lib/use-edge-fade";
-import { CloseIcon, CopyIcon, ExpandArrowIcon } from "../../icons";
 import { Tooltip } from "../../ui/Tooltip";
 import { ErrorCard } from "../ErrorCard";
 import { loadChartEngine } from "./chart-loader";
@@ -369,7 +369,7 @@ export const ChartCard = memo(
 								label={t("tool.chart.expand")}
 								onClick={() => setExpanded(true)}
 							>
-								<ExpandArrowIcon size={14} />
+								<ChevronRightIcon size={14} />
 							</Action>
 						)}
 					</div>

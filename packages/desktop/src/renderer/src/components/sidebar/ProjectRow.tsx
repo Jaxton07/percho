@@ -1,7 +1,7 @@
+import { CoffeeIcon, ComposeIcon, FolderIcon, FolderOpenIcon, MoreIcon, PinIcon } from "@icons";
 import type { EnvironmentRef } from "@percho/shared";
 import { useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { CoffeeIcon, EditIcon, FolderIcon, FolderOpenIcon, MoreIcon, PinIcon } from "../icons";
 import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator";
 import { ContextMenu } from "../ui/ContextMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
@@ -124,7 +124,7 @@ export function ProjectRow({
 					className="flex h-5 w-5 items-center justify-center rounded-md text-ink-dim hover:bg-hover hover:text-ink focus-visible:text-ink"
 					onClick={onNewSession}
 				>
-					<EditIcon size={14} />
+					<ComposeIcon size={14} />
 				</button>
 			</div>
 			{menu && togglePin && (

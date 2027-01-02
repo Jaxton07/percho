@@ -1,3 +1,4 @@
+import { FolderAddIcon, GlobeIcon, MoreIcon, ServerIcon } from "@icons";
 import {
 	type EnvironmentRef,
 	environmentEntityRef,
@@ -16,7 +17,6 @@ import {
 	useRemoteConnectionStore,
 } from "../../stores/remote-connection";
 import { useLocalSettingsStore } from "../../stores/settings";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import { ContextMenu } from "../ui/ContextMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
 import { Switch } from "../ui/Switch";
@@ -241,7 +241,7 @@ function ManagementVisit({
 				</div>
 			) : !catalog.records.length ? (
 				<div className="remote-empty">
-					<SettingsIcon name="server" size={27} />
+					<ServerIcon size={27} />
 					<strong>{t("remote.ux.empty")}</strong>
 					<p>{t("remote.ux.emptyHint")}</p>
 				</div>
@@ -285,7 +285,7 @@ function ManagementVisit({
 								/>
 								<div className="remote-host">
 									<div className="remote-host-name">
-										<SettingsIcon name="globe" size={14} />
+										<GlobeIcon size={14} />
 										<span className="truncate">{record.alias}</span>
 									</div>
 									<div role="status" aria-busy={pending || syncing || undefined} className="remote-status">
@@ -362,7 +362,7 @@ function ManagementVisit({
 													}
 												}}
 											>
-												<SettingsIcon name="folder" size={16} />
+												<FolderAddIcon size={16} />
 												{!projectKnown && t("remote.ux.addProject")}
 											</button>
 										</Tooltip>
@@ -405,7 +405,7 @@ function ManagementVisit({
 													);
 												}}
 											>
-												<SettingsIcon name="more" />
+												<MoreIcon size={17} />
 											</button>
 										</Tooltip>
 									)}

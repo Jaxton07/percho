@@ -11,9 +11,25 @@
 - 滚动边界用 `.edge-fade` 和 `lib/use-edge-fade.ts`，仅在该方向还有内容时淡出；聊天贴输入框的下沿不淡。
 - 代码注释写行为与原因，不链接会被清理的 `.local/` 设计稿或原型。
 
+## 图标组件
+
+桌面 renderer 和局域网网页端统一从 [`@icons`](../packages/desktop/src/icons/index.ts) 按名字引用。做设计稿时也先在这个入口查找对应语义：复制用 `CopyIcon`，关闭用 `CloseIcon`，编辑用 `PencilIcon`。能用现有图标就复用；同一动作或状态不因页面、平台或尺寸不同另画一份。只有用户明确要求视觉上区分时，才新增具名图标并从 `@icons` 导出；如果没有合适图标，先确认要区分的语义。业务组件不自绘 SVG、不用 `×`、`✓` 等文本替代图标，也不直接引用图标库内部文件。品牌标志、头像、图表和表达实时数值的进度图形不属于这套图标。
+
+```tsx
+import { CopyIcon } from "@icons";
+
+<button type="button" aria-label={t("message.copy")} onClick={copy}>
+    <CopyIcon size={14} className="shrink-0 text-ink-faint" />
+</button>
+```
+
+- `size` 是 SVG 视口的宽和高，单位为 px，不是按钮的点击范围。优先用组件默认值；要和同排图标对齐时传 `size={...}`，例如菜单常用 13、操作栏常用 14–16。不要用 CSS 重新设宽高或改路径、描边来调大小。
+- `className` 用于布局、语义色和必要的旋转或动效。图标随 `currentColor` 继承前景色，状态图标需要的参数（如 `VolumeIcon` 的 `muted`）由调用方传入。图标本身对辅助技术隐藏，纯图标按钮在按钮上提供无障碍名称。
+- 桌面新弹窗默认复用 `components/ui/CloseButton`（如 `<CloseButton onClick={onClose} />`）；已有按钮容器需要保留布局或交互时，只替换里面的 `CloseIcon`，不重画叉。
+
 ## 设置与 SSH 管理的局部视觉例外
 
-设置使用较大的自适应容器和专用线性导航图标，不修改聊天等界面的共享图标。设置及 SSH 流程允许高对比实心主按钮和 `text-ui-28` 页面标题；其他动作仍用幽灵按钮。设置及 SSH 子弹窗的关闭图标不加 Tooltip 或原生 `title`，但保留无障碍名称、焦点环和悬停反馈。
+设置使用较大的自适应容器，图标仍复用共享库。设置及 SSH 流程允许高对比实心主按钮和 `text-ui-28` 页面标题；其他动作仍用幽灵按钮。设置及 SSH 子弹窗的关闭图标不加 Tooltip 或原生 `title`，但保留无障碍名称、焦点环和悬停反馈。
 
 ## 字号只有一套入口
 

@@ -1,3 +1,4 @@
+import { ArchiveIcon, FilterIcon, TrashIcon } from "@icons";
 import {
 	environmentKey,
 	type SessionCatalogPage,
@@ -13,7 +14,6 @@ import { initDailyDir } from "../../lib/daily";
 import { statusForEnvironment } from "../../lib/remote-connection-status";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import { ArchiveIcon, FilterIcon, TrashIcon } from "../icons";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Select } from "../ui/Select";
 import { Tooltip } from "../ui/Tooltip";

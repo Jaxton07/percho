@@ -1,7 +1,7 @@
+import { ErrorCircleIcon, ImageIcon, RefreshIcon } from "@icons";
 import type { DisplayImage } from "@percho/shared";
 import { type Ref, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../../../i18n";
-import { ErrorCircleIcon } from "../../icons";
 import { useImageMenu } from "../use-image-menu";
 import { createHistoryImageBinding, type HistoryImageBinding, INERT_SNAPSHOT } from "./history-image-binding";
 import { historyImageObserver } from "./history-image-observer";
@@ -167,17 +167,7 @@ export function HistoryImageSurface({
 			) : (
 				<span className="absolute inset-0 flex items-center justify-center">
 					{waiting ? (
-						<svg
-							viewBox="0 0 16 16"
-							width="16"
-							height="16"
-							aria-hidden="true"
-							className="text-ink-faint opacity-40"
-						>
-							<rect x="1.5" y="3" width="13" height="10" rx="1.5" fill="none" stroke="currentColor" />
-							<circle cx="5.5" cy="6.5" r="1" fill="currentColor" />
-							<path d="M2.5 12l3.5-3.5 2.5 2.5 2-2 3 3" fill="none" stroke="currentColor" />
-						</svg>
+						<ImageIcon size={16} className="text-ink-faint opacity-40" />
 					) : (
 						<span className="error-note-sev text-err">
 							<ErrorCircleIcon size={14} />
@@ -204,16 +194,7 @@ export function HistoryImageSurface({
 						onRetry();
 					}}
 				>
-					<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-						<path
-							d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5V5.5H10"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.2"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-						/>
-					</svg>
+					<RefreshIcon size={14} />
 				</button>
 			) : null}
 		</span>

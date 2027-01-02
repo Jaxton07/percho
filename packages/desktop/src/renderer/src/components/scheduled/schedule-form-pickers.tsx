@@ -1,3 +1,4 @@
+import { CheckIcon, ChevronDownIcon, ClockIcon } from "@icons";
 import {
 	type KeyboardEvent,
 	type ReactNode,
@@ -9,7 +10,6 @@ import {
 } from "react";
 import { useT } from "../../i18n";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { CheckIcon, ChevronDownIcon, ClockIcon } from "../icons";
 import { anchorOfElement, placeMenu } from "../ui/place-menu";
 import "./schedule-form-pickers.css";
 

@@ -7,7 +7,8 @@ import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import { RenamePopover } from "../session/RenamePopover";
 import {
 	copySessionDiagnostics,
-	copySessionIdentity,
+	copySessionId,
+	copySessionTitle,
 	renameSession,
 	sessionMenuItems,
 	sidebarMenuKind,
@@ -49,7 +50,8 @@ export function useSessionMenu() {
 						pinned: pinnedSessions.includes(menu.session.sessionId),
 						onRename: () => setRenaming({ session: menu.session, anchor: menu.anchor }),
 						copy: {
-							identity: () => void copySessionIdentity(menu.session, t),
+							id: () => void copySessionId(menu.session),
+							title: () => void copySessionTitle(menu.session, t),
 							diagnostics: () => void copySessionDiagnostics(menu.session),
 						},
 						onMediaMaintenance: menu.session.sessionFile

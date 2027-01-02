@@ -1,6 +1,6 @@
+import { WifiIcon } from "@icons";
 import type { RetryInfo } from "@percho/shared";
 import { useT } from "../../i18n";
-import { WifiIcon } from "../icons";
 
 /**
  * 自动重试瞬时状态行：灰色连接图标 + 当前重试次数，不显示等待时间。

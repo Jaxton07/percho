@@ -1,3 +1,4 @@
+import { CopyIcon, FileTextIcon, FolderIcon } from "@icons";
 import { environmentEntityRef, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
@@ -5,7 +6,6 @@ import { type MessageKey, useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
 import { remoteFilePath } from "../../lib/remote-file-path";
 import { useToastsStore } from "../../stores/toasts";
-import { CopyIcon, FileTextIcon, FolderIcon } from "../icons";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import type { MenuAnchor } from "./place-menu";
 

@@ -1,9 +1,9 @@
+import { CheckIcon, ShieldIcon, WarningIcon } from "@icons";
 import type { PermissionMode } from "@percho/shared";
 import { useEffect } from "react";
 import { useT } from "../../i18n";
 import { useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
-import { CheckIcon, ShieldIcon, WarningIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { usePicker } from "./use-menu";
 

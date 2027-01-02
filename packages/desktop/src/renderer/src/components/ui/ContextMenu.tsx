@@ -1,6 +1,6 @@
+import { ChevronRightIcon } from "@icons";
 import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRightIcon } from "../icons";
 import { anchorOfElement, type MenuAnchor, placeMenu, placeSubmenu } from "./place-menu";
 import { Tooltip } from "./Tooltip";
 

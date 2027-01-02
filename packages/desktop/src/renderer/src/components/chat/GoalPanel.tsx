@@ -1,3 +1,4 @@
+import { PauseCircleIcon, PlayCircleIcon, TargetIcon, TrashIcon } from "@icons";
 import { goalElapsedMs, type SessionGoal } from "@percho/shared";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
@@ -16,7 +17,6 @@ import {
 import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { startGoal } from "../composer/goal-start";
-import { TargetIcon, TrashIcon } from "../icons";
 import "./goal-panel.css";
 
 const actionClass =
@@ -239,7 +239,7 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 								disabled={busy}
 								onClick={() => void apply(goal.status === "active" ? "pause" : "resume")}
 							>
-								<ControlIcon resume={goal.status !== "active"} />
+								{goal.status !== "active" ? <PlayCircleIcon size={18} /> : <PauseCircleIcon size={18} />}
 							</button>
 							<div className="goal-remove" inert={!open}>
 								<div className="overflow-hidden">
@@ -321,28 +321,5 @@ export function GoalPanel({ sessionId }: { sessionId?: string }) {
 				</div>
 			</section>
 		</div>
-	);
-}
-
-function ControlIcon({ resume }: { resume: boolean }) {
-	return (
-		<svg
-			width="18"
-			height="18"
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			strokeWidth="1.8"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			aria-hidden="true"
-		>
-			<circle cx="12" cy="12" r="9.5" />
-			{resume ? (
-				<path d="M10 8.5 15.4 12 10 15.5Z" fill="currentColor" strokeWidth="1.2" />
-			) : (
-				<path d="M10 9v6m4-6v6" strokeWidth="2.1" />
-			)}
-		</svg>
 	);
 }

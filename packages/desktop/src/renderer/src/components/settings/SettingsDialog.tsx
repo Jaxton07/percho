@@ -1,3 +1,19 @@
+import {
+	ArchiveIcon,
+	AudioWaveIcon,
+	ChevronDownIcon,
+	DevicesIcon,
+	FileTextIcon,
+	GearIcon,
+	type IconProps,
+	InfoIcon,
+	PackageIcon,
+	PlugIcon,
+	PuzzleIcon,
+	ServerIcon,
+	SlidersIcon,
+	SunIcon,
+} from "@icons";
 import { type EnvironmentRef, environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT } from "@percho/shared";
 import type { ComponentType, CSSProperties } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -18,8 +34,6 @@ import {
 	type SettingsCategory,
 	useLocalSettingsStore as useSettingsStore,
 } from "../../stores/settings";
-import { ChevronDownIcon, PuzzleIcon } from "../icons";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import { CloseButton } from "../ui/CloseButton";
 import "./settings-dialog.css";
 import { RemoteConnectionPanel } from "../remote/RemoteConnectionPanel";
@@ -52,19 +66,19 @@ const STATIC_CATEGORIES = [
 ] as const satisfies readonly SettingsCategory[];
 
 const CATEGORY_ICONS = {
-	general: "gear",
-	audio: "audio",
-	appearance: "sun",
-	memory: "file",
-	archived: "archive",
-	models: "sliders",
-	skills: "file",
-	mcp: "plug",
-	extensions: "package",
-	remote: "server",
-	lan: "devices",
-	about: "info",
-} as const;
+	general: GearIcon,
+	audio: AudioWaveIcon,
+	appearance: SunIcon,
+	memory: FileTextIcon,
+	archived: ArchiveIcon,
+	models: SlidersIcon,
+	skills: FileTextIcon,
+	mcp: PlugIcon,
+	extensions: PackageIcon,
+	remote: ServerIcon,
+	lan: DevicesIcon,
+	about: InfoIcon,
+} satisfies Record<(typeof STATIC_CATEGORIES)[number], ComponentType<IconProps>>;
 
 /** 面板注册表：新增分类 = 写一个面板组件 + 在这里登记（未登记显示 coming soon） */
 const PANELS: Partial<Record<SettingsCategory, ComponentType>> = {
@@ -303,6 +317,7 @@ function SettingsDialogBody({
 						</h2>
 						{STATIC_CATEGORIES.map((id) => {
 							if (id === "memory" && environment.kind !== "local") return null;
+							const CategoryIcon = CATEGORY_ICONS[id];
 							return (
 								<button
 									key={id}
@@ -320,7 +335,7 @@ function SettingsDialogBody({
 									}}
 								>
 									<span className="flex w-3.5 shrink-0 items-center justify-center">
-										<SettingsIcon name={CATEGORY_ICONS[id]} />
+										<CategoryIcon size={17} />
 									</span>
 									<span className="min-w-0">
 										{t(`settings.category.${id}`)}

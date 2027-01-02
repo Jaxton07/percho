@@ -1,10 +1,10 @@
+import { AudioWaveIcon, ChevronRightIcon } from "@icons";
 import { dotsFromItems, type MetaDot, type MetaItem, summarizeCategories } from "@percho/shared";
 import { Fragment, memo, useMemo } from "react";
 import { ThinkingOrb } from "thinking-orbs";
 import { summaryLabel } from "../../../../chat-presentation/labels";
 import { useT } from "../../i18n";
 import { thinkingViewKey } from "../../lib/session-view-keys";
-import { AudioWaveIcon, ExpandArrowIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { ActivityStatusRow } from "./ActivityStatusRow";
@@ -30,7 +30,10 @@ const ThinkingRow = memo(function ThinkingRow({ thinking, viewKey }: { thinking:
 					<span className="shrink-0 text-ui-13 font-semibold text-ink-faint transition-colors group-hover/row:text-ink">
 						{t("message.thinking")}
 					</span>
-					<ExpandArrowIcon className="shrink-0 text-ink-faint opacity-0 transition-[opacity,transform,color] group-hover/row:opacity-100 group-hover/row:text-ink-2 group-open/dets:rotate-90" />
+					<ChevronRightIcon
+						size={10}
+						className="shrink-0 text-ink-faint opacity-0 transition-[opacity,transform,color] group-hover/row:opacity-100 group-hover/row:text-ink-2 group-open/dets:rotate-90"
+					/>
 				</>
 			}
 			bodyClassName="py-1 pl-4 text-ui-13 leading-relaxed whitespace-pre-wrap break-words text-ink-dim select-text"

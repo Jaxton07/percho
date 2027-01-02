@@ -1,3 +1,4 @@
+import { ChevronDownIcon, ClockIcon, CloseIcon, FolderOpenIcon } from "@icons";
 import {
 	type AvailableModel,
 	isThinkingLevel,
@@ -14,7 +15,6 @@ import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { scheduleDiagnostic } from "../../lib/scheduled-display";
 import { syncEdgeFade, useEdgeFade } from "../../lib/use-edge-fade";
-import { ChevronDownIcon, ClockIcon, CloseIcon, FolderOpenIcon } from "../icons";
 import { ScheduleChangeReview } from "./ScheduleChangeReview";
 import { ScheduleSelect } from "./schedule-form-pickers";
 import {

@@ -1,8 +1,8 @@
+import { ChevronRightIcon } from "@icons";
 import { isMcpReconnectable, type McpServerView } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../../i18n";
 import { mcpActionKey, mcpToggleKey, useMcpStore } from "../../../stores/mcp";
-import { ChevronRightIcon } from "../../icons";
 import { Switch } from "../../ui/Switch";
 import { serverState, toolsSummary } from "./pure";
 

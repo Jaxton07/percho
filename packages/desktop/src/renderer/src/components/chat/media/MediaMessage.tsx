@@ -1,3 +1,4 @@
+import { CloseIcon, PlayIcon } from "@icons";
 import { ImageNode, LinkNode, ParagraphNode, setCustomComponents } from "markstream-react";
 import {
 	type ComponentProps,
@@ -17,7 +18,6 @@ import {
 	parseMarkdownToStructure,
 } from "stream-markdown-parser";
 import { useT } from "../../../i18n";
-import { CloseIcon } from "../../icons";
 import { Tooltip } from "../../ui/Tooltip";
 import { historyImageObserver } from "../history-image/history-image-observer";
 import { useMessageImageRoot } from "../history-image/history-image-root";
@@ -148,7 +148,8 @@ function Timecode({ video, time, label }: { video: string; time: number; label: 
 			title={t("media.jump", { time: label })}
 			onClick={() => ctx?.players.get(video)?.(time)}
 		>
-			▶ {label}
+			<PlayIcon size={10} className="mr-1 inline-block align-baseline" />
+			{label}
 		</button>
 	);
 }
@@ -366,7 +367,8 @@ function InlineMedia({ href, label, startTime }: { href: string; label: string; 
 					className="media-inline-play media-time"
 					onClick={() => setOpen(true)}
 				>
-					▶ {label || href}
+					<PlayIcon size={10} className="mr-1 inline-block align-baseline" />
+					{label || href}
 				</button>
 			</Tooltip>
 			{open &&

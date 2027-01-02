@@ -1,3 +1,4 @@
+import { ChevronRightIcon } from "@icons";
 import type { ScheduledPlan, ScheduleRun } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useI18nStore, useT } from "../../i18n";
@@ -10,7 +11,6 @@ import {
 	scheduledRunUnavailable,
 } from "../../stores/scheduled-tasks";
 import { pushToast } from "../../stores/toasts";
-import { ChevronRightIcon } from "../icons";
 import { DatePicker } from "./DatePicker";
 
 const DAY = 86_400_000;

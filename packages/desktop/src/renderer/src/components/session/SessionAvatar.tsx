@@ -1,7 +1,7 @@
+import { CoffeeIcon } from "@icons";
 import type { SessionMeta } from "@percho/shared";
 import { ThinkingOrb } from "thinking-orbs";
 import { isDailyCwd } from "../../lib/daily";
-import { CoffeeIcon } from "../icons";
 import { type SessionStatus, sessionAvatarTone, sessionLetter } from "./session-status";
 
 /**

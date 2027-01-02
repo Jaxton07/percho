@@ -1,3 +1,4 @@
+import { WarningIcon } from "@icons";
 import { type PermissionRequest, truncateDetail } from "@percho/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
@@ -5,7 +6,6 @@ import { useT } from "../../i18n";
 import { useCanAnswerInteraction } from "../../stores/interactions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { ErrorCard } from "../chat/ErrorCard";
-import { WarningIcon } from "../icons";
 
 /** 退出动画时长，与 globals.css 的 dock-exit（approval-exit）同步 */
 const EXIT_MS = 150;

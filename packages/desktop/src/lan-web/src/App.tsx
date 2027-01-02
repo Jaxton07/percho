@@ -1,3 +1,4 @@
+import { MenuIcon } from "@icons";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/ChatView";
 import { Composer } from "./components/Composer";
@@ -150,18 +151,7 @@ export function App() {
 					aria-expanded={open}
 					onClick={openMenu}
 				>
-					<svg
-						aria-hidden="true"
-						viewBox="0 0 24 24"
-						width="20"
-						height="20"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth="1.8"
-						strokeLinecap="round"
-					>
-						<path d="M5 6.5h14M5 12h14M5 17.5h14" />
-					</svg>
+					<MenuIcon size={20} />
 				</button>
 			)}
 			{!inspection.active && remoteControl && (

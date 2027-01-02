@@ -1,8 +1,8 @@
+import { ArrowLeftIcon } from "@icons";
 import { MCP_EXPOSURES, type McpExposure, type McpServerView, type McpUpsertInput } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../../i18n";
 import { useMcpStore } from "../../../stores/mcp";
-import { ArrowLeftIcon } from "../../icons";
 
 interface FormState {
 	name: string;

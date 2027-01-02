@@ -1,8 +1,8 @@
+import { CheckIcon, ChevronRightIcon, PauseIcon, RefreshIcon, TodoSpinnerIcon } from "@icons";
 import { MEMORY_QUERY_TIMEOUT_MINUTES, type MemoryCommand, type MemoryTask } from "@percho/shared";
 import { type ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { type Translate, useI18nStore, useT } from "../../i18n";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { CheckIcon, ChevronRightIcon, RefreshIcon, TodoSpinnerIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import "./memory-activity.css";
 
@@ -97,19 +97,7 @@ function TaskButton({ task, enabled, busy, send }: Controls & { task: MemoryTask
 			onClick={click}
 			className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-ui-12 font-medium hover:bg-hover disabled:opacity-50"
 		>
-			{action === "pause" && (
-				<svg
-					width="12"
-					height="12"
-					viewBox="0 0 12 12"
-					stroke="currentColor"
-					strokeWidth="1.6"
-					strokeLinecap="round"
-					aria-hidden="true"
-				>
-					<path d="M4 2.5v7m4-7v7" />
-				</svg>
-			)}
+			{action === "pause" && <PauseIcon size={12} />}
 			{label}
 		</button>
 	);

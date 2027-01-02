@@ -1,8 +1,8 @@
+import { ChevronRightIcon, CloseIcon, PlusIcon } from "@icons";
 import { isThinkingLevel, THINKING_LEVELS } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../../i18n";
 import { thinkingLevelKey } from "../../../lib/thinking";
-import { ChevronRightIcon, CloseIcon, PlusIcon } from "../../icons";
 import { Select } from "../../ui/Select";
 import {
 	disableThinkingLevel,

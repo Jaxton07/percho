@@ -1,3 +1,4 @@
+import { CheckIcon, ChevronDownIcon, CloseIcon, SearchIcon } from "@icons";
 import { type AvailableModel, type EnvironmentRef, LOCAL_ENVIRONMENT } from "@percho/shared";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
@@ -7,7 +8,6 @@ import { inModelDisplayOrder, providerDisplayOrder } from "../../lib/model-displ
 import { thinkingLevelKey } from "../../lib/thinking";
 import { selectEnvironmentModels, useSessionsStore } from "../../stores/sessions";
 import { getSettingsStore } from "../../stores/settings";
-import { CheckIcon, ChevronDownIcon, CloseIcon, SearchIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { filterModelGroups, type ModelGroup } from "./model-filter";
 import { ThinkingSlider } from "./ThinkingSlider";

@@ -1,7 +1,7 @@
+import { ChevronRightIcon, CopyIcon, ErrorCircleIcon } from "@icons";
 import type { UiErrorSeverity } from "@percho/shared";
 import { type ReactNode, useState } from "react";
 import { useT } from "../../i18n";
-import { ChevronRightIcon, CopyIcon, ErrorCircleIcon } from "../icons";
 
 /** 纯展示与复制；恢复操作由来源提供。 */
 export function ErrorCard({

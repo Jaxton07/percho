@@ -1,3 +1,4 @@
+import { CoffeeIcon, ForkIcon } from "@icons";
 import { environmentEntityRef, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getExecutionApi } from "../../environment-api";
@@ -17,7 +18,6 @@ import { deriveProjects, useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useSessionCatalogStore } from "../../stores/session-catalog";
 import { useSessionsStore } from "../../stores/sessions";
-import { CoffeeIcon } from "../icons";
 import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { RemoteEnvironmentIndicator } from "../remote/RemoteEnvironmentIndicator";
 import { AddProjectDialog } from "../sidebar/AddProjectDialog";
@@ -203,7 +203,12 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 			</span>
 		);
 	if (!cwd || !current) {
-		return <span className="text-ink-faint">⎇ {t("projects.noGit")}</span>;
+		return (
+			<span className="flex items-center gap-1.5 text-ink-faint">
+				<ForkIcon size={13} className="shrink-0" />
+				{t("projects.noGit")}
+			</span>
+		);
 	}
 
 	return (
@@ -212,7 +217,7 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 				onOpen={() => setRevision((value) => value + 1)}
 				trigger={
 					<span className="flex items-center gap-1.5">
-						<span aria-hidden="true">⎇</span>
+						<ForkIcon size={13} className="shrink-0" />
 						{current}
 					</span>
 				}
@@ -242,7 +247,7 @@ function BranchPicker({ cwd }: { cwd: string | null }) {
 									close();
 								}}
 							>
-								<span aria-hidden="true">⎇</span>
+								<ForkIcon size={13} className="shrink-0" />
 								<span className="truncate">{branch}</span>
 							</button>
 						))}

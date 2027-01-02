@@ -1,10 +1,10 @@
+import { ChevronRightIcon } from "@icons";
 import { type EnvironmentRef, environmentKey, type RemoteAuthGuide } from "@percho/shared";
 import { useId, useState } from "react";
 import { getPi } from "../../../api";
 import { useEnvironment } from "../../../environment-context";
 import { useT } from "../../../i18n";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
-import { ChevronRightIcon } from "../../icons";
 import { Button } from "../../ui/Button";
 
 /** 远端凭据说明与终端维护后备；常规订阅登录直接在桌面完成。 */

@@ -1,9 +1,9 @@
+import { ReadAloudIcon, StopIcon } from "@icons";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { readAloud, reserveReading, useDictating } from "../../lib/read-aloud";
 import { checkAudio, openAudioDownload } from "../../stores/audio-packs";
 import { pushToast } from "../../stores/toasts";
-import { ReadAloudIcon, StopIcon } from "../icons";
 import { VoiceAction } from "../ui/VoiceAction";
 
 export function ReadAloudButton({ text }: { text: string }) {

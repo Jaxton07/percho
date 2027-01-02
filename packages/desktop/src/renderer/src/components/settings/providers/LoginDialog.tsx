@@ -1,9 +1,9 @@
+import { CheckIcon, CopyIcon } from "@icons";
 import type { LoginAuthPrompt } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../../i18n";
 import { useProviderLoginStore } from "../../../stores/provider-login";
-import { CheckIcon, CopyIcon } from "../../icons";
 import { Button } from "../../ui/Button";
 import { Tooltip } from "../../ui/Tooltip";
 

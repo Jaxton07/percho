@@ -1,7 +1,7 @@
+import { DownloadIcon } from "@icons";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
 import { useUpdateStore } from "../../stores/update";
-import { DownloadIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 
 const RING_RADIUS = 8.5;

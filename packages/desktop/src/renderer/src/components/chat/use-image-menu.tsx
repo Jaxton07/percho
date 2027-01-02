@@ -1,7 +1,7 @@
+import { CopyIcon } from "@icons";
 import type { DisplayImage } from "@percho/shared";
 import { type MouseEvent, useState } from "react";
 import { useT } from "../../i18n";
-import { CopyIcon } from "../icons";
 import { ContextMenu } from "../ui/ContextMenu";
 import { imageReader } from "./history-image/image-reader";
 

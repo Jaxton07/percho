@@ -1,4 +1,6 @@
-export function ChannelBell() {
+import type { IconProps } from "./core";
+
+export function BellIcon({ size = 16, className }: IconProps) {
 	return (
 		<svg
 			aria-hidden="true"
@@ -8,7 +10,9 @@ export function ChannelBell() {
 			strokeWidth="2"
 			strokeLinecap="round"
 			strokeLinejoin="round"
-			className="h-4 w-4 shrink-0"
+			width={size}
+			height={size}
+			className={className}
 		>
 			<path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9ZM10 20h4" />
 		</svg>

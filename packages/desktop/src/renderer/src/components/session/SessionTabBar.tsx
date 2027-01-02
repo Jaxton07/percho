@@ -15,6 +15,7 @@ import {
 	sortableKeyboardCoordinates,
 	useSortable,
 } from "@dnd-kit/sortable";
+import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon, SearchIcon } from "@icons";
 import type { SessionMeta } from "@percho/shared";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -37,7 +38,6 @@ import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { CloseIcon, DiffIcon, PanelLeftIcon, PinIcon, PlusIcon, SearchIcon } from "../icons";
 import { SessionSearchDialog } from "../session-search/SessionSearchDialog";
 import { ContextMenu } from "../ui/ContextMenu";
 import type { MenuAnchor } from "../ui/place-menu";

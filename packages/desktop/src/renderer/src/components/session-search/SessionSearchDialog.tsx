@@ -1,3 +1,4 @@
+import { ChatBubbleIcon, SearchIcon } from "@icons";
 import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useT } from "../../i18n";
@@ -7,7 +8,6 @@ import { useNavigationPersistenceStatus } from "../../stores/navigation-persiste
 import { isProjectHidden } from "../../stores/project-visibility";
 import { useProjectsStore } from "../../stores/projects";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
-import { ChatBubbleIcon, SearchIcon } from "../icons";
 import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { sessionTitle } from "../session/session-status";
 import { type SessionSearchItem, useSessionSearch } from "./use-session-search";

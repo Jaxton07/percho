@@ -1,7 +1,7 @@
+import { ShieldIcon } from "@icons";
 import type { PermissionRequest } from "@percho/shared";
 import { useState } from "react";
 import { t } from "../i18n";
-import { ShieldIcon } from "./icons";
 
 /**
  * 权限卡。M1 只读（只显示等待提示）；remoteControl=true 时显示「拒绝 / 允许一次」。

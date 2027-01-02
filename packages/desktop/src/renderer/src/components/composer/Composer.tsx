@@ -1,3 +1,4 @@
+import { PencilIcon, PlusIcon, StopIcon, TargetIcon } from "@icons";
 import type { ComposerDocument, ImageInput } from "@percho/shared";
 import {
 	environmentEntityRef,
@@ -28,7 +29,6 @@ import { selectAudioModel, useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { selectTranscript, useTranscriptStore } from "../../stores/transcript";
 import { ImagePreviewOverlay } from "../chat/ImagePreview";
-import { PencilIcon, PlusIcon, StopIcon, TargetIcon } from "../icons";
 import { AtMenu } from "./AtMenu";
 import { AudioTray } from "./AudioTray";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";

@@ -9,7 +9,7 @@
 | 哪一层拥有会话状态、历史或跨进程契约？ | [架构与数据边界](architecture.md) |
 | Agent 如何按需了解产品和复杂工具？ | [随包手册](../packages/backend/agent-docs/overview.md)；分发见[构建边界](build-release.md#必须保留的构建边界) |
 | SDK 如何绑定、关闭、压缩或升级？ | [SDK 集成](sdk.md)；扩展弹窗与终端能力降级另见[扩展 UI](extension-ui.md) |
-| 界面该遵循哪些视觉和交互规则？ | [UI 规范](ui.md) |
+| 界面该遵循哪些视觉和交互规则？如何复用图标？ | [UI 规范](ui.md) · [图标组件](ui.md#图标组件) |
 | 要启动隔离实例、验证真实点击或截图？ | [桌面验收](ui-debugging.md)；比较性能或保留基线用[性能评测](performance-testing.md) |
 | 数据属于哪个目录，能否迁移、备份或恢复？ | [本机数据隔离与迁移](local-agent-storage.md)；会话图片的归属见[会话图片](session-images.md) |
 | 远端运行包、SSH 连接或断线如何恢复？ | [远端开发](ssh-remote.md) |

@@ -1,8 +1,8 @@
+import { ChevronRightIcon, CloseIcon, DownloadIcon, ErrorCircleIcon } from "@icons";
 import { type DisplayImage, type ImageInput, isReferenceImage } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
-import { ChevronRightIcon, CloseIcon, DownloadIcon, ErrorCircleIcon } from "../icons";
 import { subscribeImageInvalidation } from "./history-image/image-invalidation";
 import { imageReader } from "./history-image/image-reader";
 import { useImageMenu } from "./use-image-menu";

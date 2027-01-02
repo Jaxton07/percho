@@ -1,7 +1,7 @@
+import { CloseIcon } from "@icons";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import "./remote.css";
 
 function canRestoreFocus(element: Element | null | undefined): element is HTMLElement {
@@ -133,7 +133,7 @@ export function RemoteModal({
 						onClick={onClose}
 						className="remote-icon focus-visible:outline-2 focus-visible:outline-ink-faint"
 					>
-						<SettingsIcon name="close" />
+						<CloseIcon size={12} />
 					</button>
 				</header>
 				<div className="remote-modal-body">{children}</div>

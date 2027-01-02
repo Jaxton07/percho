@@ -1,7 +1,7 @@
+import { CloseIcon, LockIcon } from "@icons";
 import { useState } from "react";
 import { t } from "../i18n";
 import { useLanStore } from "../store";
-import { LockIcon, XIcon } from "./icons";
 
 /** 令牌输入页（无 ?t= 且 localStorage 无缓存时；401 也回落到这里）。
  *  UX v2：品牌 Orb 三圈涟漪 + 中央 ink 圆球、lock 图标输入框、黑白主按钮（bg-ink text-canvas）。
@@ -40,7 +40,7 @@ export function TokenGate() {
 			</div>
 			{authFailed && (
 				<div className="token-err">
-					<XIcon size={12} />
+					<CloseIcon size={12} />
 					{t("token.invalid")}
 				</div>
 			)}

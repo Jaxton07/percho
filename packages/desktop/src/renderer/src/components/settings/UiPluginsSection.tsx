@@ -1,3 +1,4 @@
+import { FolderIcon, MoreIcon, PencilIcon, PlusIcon, RefreshIcon, TrashIcon } from "@icons";
 import {
 	KNOWN_UI_REGIONS,
 	KNOWN_UI_SLOTS,
@@ -13,7 +14,6 @@ import { PET_SCALE, usePetScale } from "../../plugins/pet-scale";
 import { PluginNameContext } from "../../plugins/plugin-state";
 import { useUiPluginRegistry } from "../../plugins/registry";
 import { useUiPluginsStore } from "../../stores/ui-plugins";
-import { FolderIcon, MoreIcon, PencilIcon, PlusIcon, RefreshIcon, TrashIcon } from "../icons";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";

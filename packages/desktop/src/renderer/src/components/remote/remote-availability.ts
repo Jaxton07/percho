@@ -1,7 +1,7 @@
+import type { RemoteCloudState } from "@icons";
 import { type EnvironmentRef, isRemoteConnectionBusy, sameEnvironment } from "@percho/shared";
 import type { MessageKey } from "../../i18n";
 import { recoveryForEnvironment, statusForConnection } from "../../stores/remote-connection";
-import type { RemoteCloudState } from "./RemoteCloudIcon";
 
 /** Connection rows are keyed by record; projects must also match the bound environment. */
 export function remoteAvailability(

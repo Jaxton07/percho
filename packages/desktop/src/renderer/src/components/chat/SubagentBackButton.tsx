@@ -1,9 +1,9 @@
+import { ArrowLeftIcon } from "@icons";
 import { useLayoutEffect, useRef } from "react";
 import { useT } from "../../i18n";
 import { withSessionSlide } from "../../lib/session-page-slide";
 import { useSessionsStore } from "../../stores/sessions";
 import { useSubagentReturnStore } from "../../stores/subagent-return";
-import { ArrowLeftIcon } from "../icons";
 import { backButtonOffset } from "./subagent-back-offset";
 
 /**

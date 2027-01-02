@@ -1,3 +1,4 @@
+import { ChatBubbleIcon, FolderIcon, FolderOpenIcon } from "@icons";
 import type { LanNavigationProject, LanNavigationSession } from "@percho/shared";
 import { useEffect, useId } from "react";
 import {
@@ -100,7 +101,13 @@ function Group({
 				aria-controls={id}
 				onClick={toggle}
 			>
-				<FolderIcon open={open} daily={project.kind === "daily"} />
+				{project.kind === "daily" ? (
+					<ChatBubbleIcon size={17} />
+				) : open ? (
+					<FolderOpenIcon size={17} />
+				) : (
+					<FolderIcon size={17} />
+				)}
 				<span className="lan-nav-title">{lanProjectName(project)}</span>
 			</button>
 			<div id={id} className="lan-nav-group" data-expanded={open || undefined} inert={!open}>
@@ -172,34 +179,5 @@ function SessionRow({ session, onSelect }: { session: LanNavigationSession; onSe
 				/>
 			)}
 		</button>
-	);
-}
-
-function FolderIcon({ open, daily }: { open: boolean; daily: boolean }) {
-	return (
-		<svg
-			aria-hidden="true"
-			width="17"
-			height="17"
-			viewBox="0 0 24 24"
-			fill="none"
-			stroke="currentColor"
-			strokeWidth="1.6"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-		>
-			{daily ? (
-				<path d="M20.5 11.5a7 7 0 0 1-7 7h-5l-4 2v-9a7 7 0 0 1 7-7h2a7 7 0 0 1 7 7Z" />
-			) : (
-				<>
-					<path d="M3 18V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2" />
-					{open ? (
-						<path d="M3 18l3-8h16l-3 8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-					) : (
-						<path d="M3 18a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8H3" />
-					)}
-				</>
-			)}
-		</svg>
 	);
 }

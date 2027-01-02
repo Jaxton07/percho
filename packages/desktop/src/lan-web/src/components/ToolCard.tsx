@@ -1,7 +1,7 @@
+import { ChevronRightIcon } from "@icons";
 import type { UIToolCall } from "@percho/shared";
 import { toolCardLabel } from "../../../chat-presentation/labels";
 import { tChat } from "./chat-copy";
-import { ChevronRightIcon } from "./icons";
 
 /** 与桌面端 ToolCallCard.summarizeArgs 同逻辑：优先 command/filePath/url 字段，容忍流式不完整 JSON */
 export function summarizeArgs(args: string): string {

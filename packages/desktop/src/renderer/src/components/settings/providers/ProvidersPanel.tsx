@@ -1,8 +1,8 @@
+import { PlusIcon, RefreshIcon, SearchIcon } from "@icons";
 import type { ProviderInfo } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { useT } from "../../../i18n";
 import { useSettingsStore } from "../../../stores/settings";
-import { PlusIcon, RefreshIcon, SearchIcon } from "../../icons";
 import { ModelDiagnostic } from "../../ui/ModelDiagnostic";
 import { CustomProviderForm } from "./CustomProviderForm";
 import { LoginDialog } from "./LoginDialog";

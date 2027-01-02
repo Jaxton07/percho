@@ -1,7 +1,7 @@
+import { CheckIcon, ChevronRightIcon, TodoPendingIcon, TodoSpinnerIcon } from "@icons";
 import type { TodoItem } from "@percho/shared";
 import { useId } from "react";
 import { t } from "../i18n";
-import { CheckIcon, ChevronRightIcon, CircleIcon } from "./icons";
 
 const RING = Math.PI * 16;
 
@@ -65,26 +65,9 @@ export function TodoPanel({
 								{status === "completed" ? (
 									<CheckIcon size={14} />
 								) : status === "in_progress" ? (
-									<svg
-										className="lan-todo-spinner"
-										width="14"
-										height="14"
-										viewBox="0 0 16 16"
-										fill="none"
-										stroke="currentColor"
-										aria-hidden="true"
-									>
-										<circle
-											cx="8"
-											cy="8"
-											r="6"
-											strokeWidth="1.8"
-											strokeDasharray="26 12"
-											strokeLinecap="round"
-										/>
-									</svg>
+									<TodoSpinnerIcon className="lan-todo-spinner" size={14} />
 								) : (
-									<CircleIcon size={14} />
+									<TodoPendingIcon size={14} />
 								)}
 								<span>
 									<span className="lan-progress-sr">{t(`todo.${status}`)} · </span>

@@ -1,3 +1,4 @@
+import { RemoteCloudIcon, type RemoteCloudState } from "@icons";
 import type { EnvironmentRef } from "@percho/shared";
 import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -11,7 +12,6 @@ import { useUiPreferencesStore } from "../../stores/ui-preferences";
 import type { SidebarSessionPaging } from "../sidebar/SidebarSessionList";
 import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
 import { Tooltip } from "../ui/Tooltip";
-import { RemoteCloudIcon, type RemoteCloudState } from "./RemoteCloudIcon";
 import { remoteAvailability } from "./remote-availability";
 
 /** 远端归属不会随断线消失；目录重读与 SSH 重新连接是不同操作。 */

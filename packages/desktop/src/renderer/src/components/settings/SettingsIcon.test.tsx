@@ -1,11 +1,11 @@
+import { PackageIcon, PlugIcon } from "@icons";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { SettingsIcon } from "../icons/SettingsIcon";
 
 describe("设置图标", () => {
 	it("插头和包裹采用不同的冻结图形及共同线条样式", () => {
-		const plug = renderToStaticMarkup(<SettingsIcon name="plug" />);
-		const box = renderToStaticMarkup(<SettingsIcon name="package" size={20} className="test" />);
+		const plug = renderToStaticMarkup(<PlugIcon />);
+		const box = renderToStaticMarkup(<PackageIcon size={20} className="test" />);
 		expect(plug).toContain('viewBox="0 0 24 24"');
 		expect(plug).toContain('stroke-width="1.55"');
 		expect(plug).toContain('width="17"');

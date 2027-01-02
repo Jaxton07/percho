@@ -1,7 +1,7 @@
+import { CloseIcon, ErrorCircleIcon, InfoIcon, WarningIcon } from "@icons";
 import { REMOTE_DAILY_UNAVAILABLE } from "@percho/shared";
 import { type MessageKey, useT } from "../i18n";
 import { useToastsStore } from "../stores/toasts";
-import { CloseIcon, ErrorCircleIcon, InfoIcon, WarningIcon } from "./icons";
 
 /** severity glyph：error=「!」包 / warning=三角 / info=「i」包（ink-faint 近乎隐形，error-system 画板⑥） */
 function SeverityGlyph({ severity }: { severity: "error" | "warning" | "info" }) {

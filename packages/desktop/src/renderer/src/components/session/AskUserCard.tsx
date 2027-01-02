@@ -1,7 +1,7 @@
+import { CheckIcon, ChevronRightIcon, CloseIcon, HelpIcon, PencilIcon } from "@icons";
 import type { AskUserAnswer, AskUserQuestion, ExtensionDialogRespond } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { CheckIcon, ChevronRightIcon, CloseIcon, HelpIcon, PencilIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 
 interface Draft {
