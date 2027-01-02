@@ -1,9 +1,9 @@
+import { SearchIcon } from "@icons";
 import { isModelVisible, type ModelPrefs, type ProviderInfo } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../../i18n";
 import { inModelDisplayOrder, providerDisplayOrder } from "../../../lib/model-display-order";
 import { useSettingsStore } from "../../../stores/settings";
-import { SearchIcon } from "../../icons";
 import { Switch } from "../../ui/Switch";
 
 const EMPTY_MODEL_PREFS: ModelPrefs = { hiddenModels: {}, subagentModels: {} };

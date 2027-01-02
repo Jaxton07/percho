@@ -1,5 +1,7 @@
-/** Codex-style compose icon shared by the desktop and LAN presentation. */
-export function ComposeIcon({ size = 14, className }: { size?: number; className?: string }) {
+import type { IconProps } from "./core";
+
+/** 开始新会话。 */
+export function ComposeIcon({ size = 14, className }: IconProps) {
 	return (
 		<svg
 			className={className}

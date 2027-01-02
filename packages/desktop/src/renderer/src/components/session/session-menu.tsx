@@ -1,3 +1,4 @@
+import { ArchiveIcon, CopyIcon, ImageIcon, PencilIcon, PinIcon, TrashIcon } from "@icons";
 import { environmentEntityRef, type SessionMeta } from "@percho/shared";
 import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
@@ -8,7 +9,6 @@ import { archiveDisabledReason, archiveHasSubscriptions, archiveSession } from "
 import { useSessionsStore } from "../../stores/sessions";
 import { pushToast, useToastsStore } from "../../stores/toasts";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { ArchiveIcon, CopyIcon, ImageIcon, PencilIcon, PinIcon, TrashIcon } from "../icons";
 import type { ContextMenuEntry, ContextMenuItem } from "../ui/ContextMenu";
 import { sessionTitle } from "./session-status";
 

@@ -1,6 +1,6 @@
+import { GearIcon } from "@icons";
 import { useT } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
-import { GearIcon } from "../icons";
 
 /**
  * 左栏底部：设置入口——左栏收起时整栏藏起，所以设置入口就只在侧栏，不另设临时图标。

@@ -1,3 +1,4 @@
+import { ChevronRightIcon, PlusIcon } from "@icons";
 import type { McpServerView } from "@percho/shared";
 import { environmentEntityRef, environmentKey, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
 import { useEffect, useState } from "react";
@@ -9,7 +10,6 @@ import { statusForEnvironment } from "../../../lib/remote-connection-status";
 import { useMcpStore } from "../../../stores/mcp";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { useSessionsStore } from "../../../stores/sessions";
-import { ChevronRightIcon, PlusIcon } from "../../icons";
 import { filterServers, serverState, showSearch, sortServers, toolsSummary } from "./pure";
 import { PasteJsonPage, ServerEditorPage } from "./ServerEditorPage";
 import { ServerRow } from "./ServerRow";

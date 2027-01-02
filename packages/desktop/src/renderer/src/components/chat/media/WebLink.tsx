@@ -1,8 +1,8 @@
+import { ArrowRightIcon, CopyIcon } from "@icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getPi } from "../../../api";
 import { useT } from "../../../i18n";
-import { CopyIcon } from "../../icons";
 import { anchorOfElement, placeMenu } from "../../ui/place-menu";
 
 export function external(href: string) {
@@ -112,12 +112,14 @@ export function WebLink({
 			{card && copyState === "idle" ? null : copyLabel}
 		</button>
 	);
+	const externalArrow = <ArrowRightIcon size={12} className="ml-0.5 inline-block -rotate-45 align-middle" />;
 	const details = (
 		<span className="flex flex-col min-w-0 gap-1">
 			<strong className="line-clamp-2 break-all text-ui-15">{label || host}</strong>
 			<span className="truncate text-ink-dim text-ui-12">
 				{host}
-				{new URL(url).pathname.replace(/\/$/, "")} ↗
+				{new URL(url).pathname.replace(/\/$/, "")}
+				{externalArrow}
 			</span>
 		</span>
 	);
@@ -157,7 +159,7 @@ export function WebLink({
 				}}
 			>
 				{label || host}
-				<span aria-hidden="true"> ↗</span>
+				{externalArrow}
 			</a>
 			{open &&
 				createPortal(
@@ -175,7 +177,8 @@ export function WebLink({
 						<div className="flex flex-wrap items-center gap-3 justify-between border-t border-border pt-2 text-ui-12">
 							{copyButton}
 							<button type="button" onClick={() => void getPi().openExternal({ url })}>
-								{t("media.browse")} ↗
+								{t("media.browse")}
+								{externalArrow}
 							</button>
 						</div>
 					</div>,

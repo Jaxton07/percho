@@ -1,3 +1,13 @@
+import {
+	AudioWaveIcon,
+	CopyIcon,
+	DownloadIcon,
+	FolderOpenIcon,
+	FullscreenIcon,
+	PauseIcon,
+	PlayIcon,
+	VolumeIcon,
+} from "@icons";
 import { environmentEntityRef, mediaType } from "@percho/shared";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { getPi } from "../../../api";
@@ -6,14 +16,6 @@ import { pausePlayback } from "../../../lib/audio";
 import { environmentLabel } from "../../../lib/environment-label";
 import { useRemoteConnectionStore } from "../../../stores/remote-connection";
 import { pushToast } from "../../../stores/toasts";
-import {
-	AudioWaveIcon,
-	CopyIcon,
-	DownloadIcon,
-	FolderOpenIcon,
-	FullscreenIcon,
-	VolumeIcon,
-} from "../../icons";
 import { AudioLabel } from "./AudioLabel";
 import { AutomaticFrames } from "./AutomaticFrames";
 import { mediaPath } from "./media-path";
@@ -235,9 +237,7 @@ export function Player({
 			aria-label={t(paused ? "media.play" : "media.pause")}
 			onClick={play}
 		>
-			<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-				<path d={paused ? "M6 3v18l15-9Z" : "M5 4h5v16H5zM14 4h5v16h-5z"} />
-			</svg>
+			{paused ? <PlayIcon size={18} /> : <PauseIcon size={18} />}
 		</button>
 	);
 	const clock = (

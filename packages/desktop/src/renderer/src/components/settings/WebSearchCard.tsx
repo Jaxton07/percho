@@ -1,8 +1,8 @@
+import { CheckIcon, EyeIcon, EyeOffIcon } from "@icons";
 import { useEffect, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
 import { useEnvironment } from "../../environment-context";
 import { useT } from "../../i18n";
-import { CheckIcon, EyeIcon, EyeOffIcon } from "../icons";
 import { Button } from "../ui/Button";
 import { HintIcon } from "./HintIcon";
 

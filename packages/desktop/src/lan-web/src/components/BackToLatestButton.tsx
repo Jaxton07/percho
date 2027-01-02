@@ -1,5 +1,5 @@
+import { ArrowUpIcon } from "@icons";
 import { chatCopy } from "./chat-copy";
-import { ArrowUpIcon } from "./icons";
 
 export function BackToLatestButton({ onClick }: { onClick: () => void }) {
 	return (

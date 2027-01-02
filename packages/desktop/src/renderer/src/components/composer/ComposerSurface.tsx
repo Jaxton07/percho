@@ -1,5 +1,5 @@
+import { ArrowUpIcon } from "@icons";
 import { type MouseEventHandler, type ReactNode, useState } from "react";
-import { ArrowUpIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 
 export function ComposerSurface({

@@ -1,8 +1,8 @@
+import { ClockIcon, ComposeIcon } from "@icons";
 import { useT } from "../../i18n";
 import { COMPOSER_FOCUS_EVENT } from "../../stores/drafts";
 import { openScheduledPlans, useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
-import { ClockIcon, EditIcon } from "../icons";
 
 /**
  * 左栏固定头区：新会话入口。会话搜索位于顶栏独立浮层。它位于会话列表滚动容器之外，因此列表滚动时始终常驻。
@@ -26,7 +26,7 @@ export function SidebarHeader() {
 				className="flex h-[34px] w-full items-center gap-2 rounded-lg px-1.5 text-ui-14 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
 				onClick={openNewSession}
 			>
-				<EditIcon size={16} className="shrink-0" />
+				<ComposeIcon size={16} className="shrink-0" />
 				<span>{t("sidebar.newSession")}</span>
 			</button>
 			<button

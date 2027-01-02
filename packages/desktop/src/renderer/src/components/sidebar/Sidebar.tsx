@@ -1,3 +1,4 @@
+import { BellIcon } from "@icons";
 import { environmentEntityRef, environmentKey } from "@percho/shared";
 import { type CSSProperties, useCallback, useRef, useState } from "react";
 import { useT } from "../../i18n";
@@ -9,7 +10,6 @@ import { useProjectsStore } from "../../stores/projects";
 import { useScheduledTasksStore } from "../../stores/scheduled-tasks";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { ChannelBell } from "../channels/ChannelBell";
 import { ChannelDirectory } from "../channels/ChannelDirectory";
 import { NavigationPersistenceNotice } from "../navigation/NavigationPersistenceNotice";
 import { ProjectDiscoveryError } from "./ProjectDiscoveryError";
@@ -132,7 +132,7 @@ export function Sidebar() {
 										className="mx-2 flex h-[34px] items-center gap-2 rounded-lg px-1.5 text-left text-ui-14 font-medium text-ink-2 hover:bg-hover"
 										onClick={() => setSidebarMode("channels")}
 									>
-										<ChannelBell />
+										<BellIcon className="shrink-0" />
 										<span>{t("channels.entry")}</span>
 									</button>
 								)}

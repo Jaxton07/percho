@@ -1,3 +1,4 @@
+import { ArrowLeftIcon } from "@icons";
 import { buildChatRows, type LanSubagentInspection, subagentUiStatus } from "@percho/shared";
 import { useLayoutEffect, useRef } from "react";
 import { t } from "../i18n";
@@ -11,19 +12,7 @@ import { useChatReading } from "./use-chat-reading";
 export function SubagentBack({ onClick }: { onClick: () => void }) {
 	return (
 		<button type="button" className="mobile-menu" aria-label={subagentCopy.back} onClick={onClick}>
-			<svg
-				aria-hidden="true"
-				viewBox="0 0 24 24"
-				width="20"
-				height="20"
-				fill="none"
-				stroke="currentColor"
-				strokeWidth="1.8"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-			>
-				<path d="m12 5-7 7 7 7M5 12h14" />
-			</svg>
+			<ArrowLeftIcon size={20} />
 		</button>
 	);
 }

@@ -1,10 +1,9 @@
+import { FolderOpenIcon, GearIcon, PinIcon, TrashIcon } from "@icons";
 import { environmentEntityRef } from "@percho/shared";
 import { getPi } from "../../api";
 import type { Translate } from "../../i18n";
 import { errText } from "../../lib/error-text";
 import { useToastsStore } from "../../stores/toasts";
-import { FolderOpenIcon, PinIcon, TrashIcon } from "../icons";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import type { ContextMenuItem } from "../ui/ContextMenu";
 
 /** 项目 «⋯» 菜单项；本机项目可在系统文件管理器中打开，远程目录不交给本机 shell。 */
@@ -26,7 +25,7 @@ export function projectMenuItems(
 					{
 						key: "edit",
 						label: t("projectFolders.settings"),
-						icon: <SettingsIcon name="gear" size={13} />,
+						icon: <GearIcon size={13} />,
 						onSelect: ops.onEdit,
 					},
 				]

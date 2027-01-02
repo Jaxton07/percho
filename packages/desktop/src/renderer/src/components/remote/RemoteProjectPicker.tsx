@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, ChevronRightIcon, FolderIcon } from "@icons";
 import { Fragment, type RefObject, useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { errText } from "../../lib/error-text";
@@ -8,8 +9,6 @@ import {
 	useRemoteConnectionStore,
 } from "../../stores/remote-connection";
 import { pushToast } from "../../stores/toasts";
-import { ArrowLeftIcon, ChevronRightIcon } from "../icons";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import { RemoteModal } from "./RemoteModal";
 
 type DirectoryRequest = { path?: string };
@@ -292,7 +291,7 @@ export function RemoteProjectPicker({
 										disabled={working}
 										onClick={() => move(directory.path)}
 									>
-										<SettingsIcon name="folder" size={16} className="shrink-0" />
+										<FolderIcon size={16} className="shrink-0" />
 										<span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre">
 											{directory.name}
 										</span>

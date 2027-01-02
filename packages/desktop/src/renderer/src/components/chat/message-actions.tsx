@@ -1,8 +1,8 @@
+import { CheckIcon, CopyIcon, ForkIcon, UndoIcon } from "@icons";
 import { useEffect, useRef, useState } from "react";
 import { useSessionBusy, useSessionReadOnly } from "../../hooks/use-session-state";
 import { useT } from "../../i18n";
 import { useSessionsStore } from "../../stores/sessions";
-import { CopyCheckIcon, CopyIcon, ForkIcon, UndoIcon } from "../icons";
 
 /** 复制按钮（用户气泡/助手正文共用）：常驻显示，复制成功短暂变为对勾 */
 export function CopyButton({ text }: { text: string }) {
@@ -30,7 +30,7 @@ export function CopyButton({ text }: { text: string }) {
 			aria-label={copied ? t("message.copied") : t("message.copy")}
 			className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors duration-150 hover:bg-border/70 hover:text-ink-2 disabled:cursor-not-allowed"
 		>
-			{copied ? <CopyCheckIcon className="text-green-500" /> : <CopyIcon size={14} />}
+			{copied ? <CheckIcon size={14} className="text-green-500" /> : <CopyIcon size={14} />}
 		</button>
 	);
 }

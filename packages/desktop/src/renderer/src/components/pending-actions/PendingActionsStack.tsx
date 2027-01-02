@@ -1,3 +1,4 @@
+import { ChevronRightIcon, ErrorCircleIcon, HelpIcon, InfoIcon, SparklesIcon, WarningIcon } from "@icons";
 import {
 	type MouseEvent,
 	type RefObject,
@@ -20,7 +21,6 @@ import {
 	type PendingItem,
 } from "../../lib/pending-actions";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { ChevronRightIcon, ErrorCircleIcon, HelpIcon, InfoIcon, SparklesIcon, WarningIcon } from "../icons";
 import type { DesktopPendingActions } from "./useDesktopPendingActions";
 import "./pending-actions.css";
 

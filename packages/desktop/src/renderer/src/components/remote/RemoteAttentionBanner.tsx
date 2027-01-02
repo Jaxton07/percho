@@ -1,3 +1,4 @@
+import { CloseIcon, ServerIcon, WarningIcon } from "@icons";
 import { type EnvironmentRef, environmentEntityRef, type RemoteConnectionStatus } from "@percho/shared";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -19,7 +20,6 @@ import {
 import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { useTranscriptStore } from "../../stores/transcript";
-import { ServerIcon, WarningIcon } from "../icons";
 import { InteractionDock } from "../session/InteractionDock";
 
 function available(
@@ -166,7 +166,7 @@ export function RemoteAttentionBanner() {
 							<ServerIcon size={13} className="shrink-0" /> {alias} {source ? `· ${displayPath(source)}` : ""}
 						</span>
 						<button type="button" onClick={() => setDialog(null)} aria-label={t("common.close")}>
-							✕
+							<CloseIcon size={12} />
 						</button>
 					</div>
 					<InteractionDock sessionId={dialogSession} />

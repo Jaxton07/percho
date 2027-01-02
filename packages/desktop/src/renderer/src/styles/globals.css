@@ -380,9 +380,9 @@
 }
 
 /* todo 完成对勾描边绘制：仅新挂载的行触发（React 复用 DOM 节点不会重放动画） */
-.todo-check-path {
-	stroke-dasharray: 16;
-	stroke-dashoffset: 16;
+.todo-check-draw path {
+	stroke-dasharray: 1;
+	stroke-dashoffset: 1;
 	animation: todo-check-draw 0.45s cubic-bezier(0.65, 0, 0.35, 1) 0.05s forwards;
 }
 @keyframes todo-check-draw {
@@ -506,7 +506,7 @@ html[data-session-slide] {
 	.todo-breath-dot {
 		animation: none;
 	}
-	.todo-check-path {
+	.todo-check-draw path {
 		animation: none;
 		stroke-dashoffset: 0;
 	}

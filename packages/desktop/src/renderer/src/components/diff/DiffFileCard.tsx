@@ -1,7 +1,7 @@
+import { ChevronRightIcon, FileTextIcon, MoreIcon } from "@icons";
 import { type PatchHunk, parsePatch, type TurnFileChange } from "@percho/shared";
 import { type CSSProperties, memo, useMemo, useState } from "react";
 import { useT } from "../../i18n";
-import { MoreIcon } from "../icons";
 import { DeferredDetails, useDetailValue } from "../ui/DeferredDetails";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
@@ -151,20 +151,7 @@ export const DiffFileCard = memo(function DiffFileCard({
 				}}
 				summary={
 					<>
-						<svg
-							width="12"
-							height="12"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.8"
-							strokeLinecap="round"
-							className="diff-file-icon"
-							aria-hidden="true"
-						>
-							<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-							<path d="M14 2v6h6" />
-						</svg>
+						<FileTextIcon size={12} className="diff-file-icon" />
 						<span className="diff-file-path" title={file.path}>
 							{/* LRM 前缀：RTL 截断时防路径开头的 "/" 被 bidi 算法甩到行尾 */}
 							{`\u200e${file.path}`}
@@ -186,18 +173,7 @@ export const DiffFileCard = memo(function DiffFileCard({
 							<MoreIcon />
 						</span>
 						<span className="diff-file-chev" aria-hidden="true">
-							<svg
-								width="11"
-								height="11"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								strokeWidth="2.2"
-								strokeLinecap="round"
-								aria-hidden="true"
-							>
-								<path d="m9 6 6 6-6 6" />
-							</svg>
+							<ChevronRightIcon size={11} />
 						</span>
 					</>
 				}

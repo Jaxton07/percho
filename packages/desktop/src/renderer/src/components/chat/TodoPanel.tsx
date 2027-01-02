@@ -1,9 +1,9 @@
+import { CheckIcon, TodoPendingIcon, TodoSpinnerIcon } from "@icons";
 import type { TodoItem } from "@percho/shared";
 import { useT } from "../../i18n";
 import { useSessionsStore } from "../../stores/sessions";
 import { EMPTY_TODOS, useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
-import { TodoCompleteIcon, TodoPendingIcon, TodoSpinnerIcon } from "../icons";
 
 /** 进度环几何参数（r=8，周长用于 dashoffset 弹性推进） */
 const RING_R = 8;
@@ -34,7 +34,7 @@ function TodoRow({ todo, spinnerPaused }: { todo: TodoItem; spinnerPaused?: bool
 	if (todo.status === "completed") {
 		return (
 			<li className="flex items-start gap-2 rounded-md px-2 py-1">
-				<TodoCompleteIcon size={14} className="mt-[3px] shrink-0 text-green-500" />
+				<CheckIcon size={14} className="todo-check-draw mt-[3px] shrink-0 text-green-500" />
 				<span className="min-w-0 flex-1 break-words text-ui-13 leading-5 text-ink-dim line-through">
 					{todo.content}
 				</span>

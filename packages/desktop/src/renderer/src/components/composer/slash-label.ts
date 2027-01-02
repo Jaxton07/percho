@@ -1,6 +1,3 @@
-import type { SlashCommandInfo } from "@percho/shared";
-import type { Translate } from "../../i18n";
-import type { Messages } from "../../i18n/zh";
 import {
 	CompactIcon,
 	DownloadIcon,
@@ -11,7 +8,10 @@ import {
 	SkillIcon,
 	TargetIcon,
 	TerminalIcon,
-} from "../icons";
+} from "@icons";
+import type { SlashCommandInfo } from "@percho/shared";
+import type { Translate } from "../../i18n";
+import type { Messages } from "../../i18n/zh";
 
 type BuiltinCommandName = keyof Messages["slash"]["builtin"];
 const builtinIcons = {

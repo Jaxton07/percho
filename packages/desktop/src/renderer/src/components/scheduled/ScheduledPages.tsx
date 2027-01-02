@@ -1,3 +1,4 @@
+import { CheckIcon, ClockIcon, FilterIcon, MoreIcon, PlusIcon, SearchIcon, SuccessBadgeIcon } from "@icons";
 import type { ScheduleCommand, ScheduledPlan, ScheduleRun, ScheduleSession } from "@percho/shared";
 import { type ReactNode, useRef, useState } from "react";
 import { type Translate, useI18nStore, useT } from "../../i18n";
@@ -6,10 +7,8 @@ import { useEdgeFade } from "../../lib/use-edge-fade";
 import { changeMemory } from "../../stores/memory";
 import { type ScheduledUnavailable, scheduledRunUnavailable } from "../../stores/scheduled-tasks";
 import { pushToast } from "../../stores/toasts";
-import { ClockIcon, FilterIcon, MoreIcon, PlusIcon, SearchIcon } from "../icons";
 import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import { Tooltip } from "../ui/Tooltip";
-import { ScheduleSuccessMark } from "./ScheduleSuccessMark";
 import "./scheduled-pages.css";
 
 function CardHint({
@@ -140,13 +139,13 @@ export function PlanCards({
 				...(["all", "active", "paused", "ended", "deleted"] as const).map((key) => ({
 					key,
 					label: t(`scheduledTasks.${key}`),
-					icon: filter === key ? "✓" : "",
+					icon: <CheckIcon className={filter === key ? undefined : "invisible"} />,
 					onSelect: () => setFilter(key),
 				})),
 				...(["sortNext", "sortNewest", "sortName"] as const).map((key, i) => ({
 					key,
 					label: t(`scheduledTasks.${key}`),
-					icon: sort === key ? "✓" : "",
+					icon: <CheckIcon className={sort === key ? undefined : "invisible"} />,
 					separatorBefore: i === 0,
 					onSelect: () => setSort(key),
 				})),
@@ -246,7 +245,7 @@ export function PlanCards({
 										onClick={(e) => setMenu({ element: e.currentTarget, planId: plan.id })}
 									>
 										{savedPlanId === plan.id && menu?.planId !== plan.id ? (
-											<ScheduleSuccessMark />
+											<SuccessBadgeIcon className="schedule-success-mark" />
 										) : (
 											<MoreIcon size={16} />
 										)}

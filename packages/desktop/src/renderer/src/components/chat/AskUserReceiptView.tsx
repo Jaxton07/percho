@@ -1,6 +1,6 @@
+import { HelpIcon } from "@icons";
 import type { AskUserReceipt } from "@percho/shared";
 import { useT } from "../../i18n";
-import { HelpIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 
 /**

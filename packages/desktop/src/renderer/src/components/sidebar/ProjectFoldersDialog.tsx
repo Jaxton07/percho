@@ -1,3 +1,4 @@
+import { CloseIcon, FolderAddIcon, FolderIcon } from "@icons";
 import {
 	LOCAL_ENVIRONMENT,
 	MAX_PROJECT_FOLDERS,
@@ -10,8 +11,6 @@ import { getPi } from "../../api";
 import { getExecutionApi } from "../../environment-api";
 import { useT } from "../../i18n";
 import { useEdgeFade } from "../../lib/use-edge-fade";
-import { FolderIcon } from "../icons";
-import { SettingsIcon } from "../icons/SettingsIcon";
 import { CloseButton } from "../ui/CloseButton";
 
 export function ProjectFoldersDialog({
@@ -203,7 +202,7 @@ export function ProjectFoldersDialog({
 											});
 										}}
 									>
-										<SettingsIcon name="close" />
+										<CloseIcon size={12} />
 									</button>
 								</div>
 							</li>
@@ -220,7 +219,7 @@ export function ProjectFoldersDialog({
 								if (saved) void add(saved.primary);
 							}}
 						>
-							<SettingsIcon name="folder" size={15} className="shrink-0" />
+							<FolderAddIcon size={15} className="shrink-0" />
 							{t("projectFolders.add")}
 						</button>
 						{atLimit && (

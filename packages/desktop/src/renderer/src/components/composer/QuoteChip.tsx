@@ -1,5 +1,5 @@
+import { CloseIcon } from "@icons";
 import { useT } from "../../i18n";
-import { CloseIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import { quoteSummary } from "./quote";
 

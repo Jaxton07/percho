@@ -1,6 +1,6 @@
+import { RemoteCloudIcon, type RemoteCloudState } from "@icons";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RemoteCloudIcon, type RemoteCloudState } from "./RemoteCloudIcon";
 
 describe("RemoteCloudIcon", () => {
 	it("renders the original cloud as a decorative connected icon", () => {

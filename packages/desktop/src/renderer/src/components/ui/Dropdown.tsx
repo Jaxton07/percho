@@ -1,5 +1,5 @@
+import { ChevronDownIcon } from "@icons";
 import { type Ref, useEffect, useRef, useState } from "react";
-import { ChevronDownIcon } from "../icons";
 
 /** 轻量下拉：trigger + 上弹面板，点击外部关闭 */
 export function Dropdown({

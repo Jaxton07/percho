@@ -1,8 +1,8 @@
+import { ImageIcon } from "@icons";
 import { type DisplayImage, lanImageUrl } from "@percho/shared";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { useLanStore } from "../store";
-import { ImageIcon } from "./icons";
 import "./image-tiles.css";
 
 function Thumbnail({ path, label }: { path?: string; label: string }) {

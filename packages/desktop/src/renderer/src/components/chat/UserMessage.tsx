@@ -1,3 +1,4 @@
+import { PlayCircleIcon, TargetIcon } from "@icons";
 import { type AudioReference, formatSkillCommand } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
@@ -14,7 +15,6 @@ import { useSessionsStore } from "../../stores/sessions";
 import { pushToast } from "../../stores/toasts";
 import { type UIMessage, useTranscriptStore } from "../../stores/transcript";
 import { ReferenceText } from "../composer/ReferenceText";
-import { PlayCircleIcon, TargetIcon } from "../icons";
 import { HistoryImage } from "./history-image/HistoryImage";
 import { ATTACHMENT_IMAGE_MODE } from "./history-image-layout";
 import { ImagePreviewOverlay } from "./ImagePreview";

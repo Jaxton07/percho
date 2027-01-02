@@ -1,3 +1,4 @@
+import { PlayIcon } from "@icons";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ImagePreviewOverlay } from "../ImagePreview";
 import { useImageMenu } from "../use-image-menu";
@@ -95,7 +96,8 @@ function StillTile({ frame, open, jump }: { frame: Still; open: () => void; jump
 				className="media-time"
 				onClick={() => jump(frame.seconds)}
 			>
-				▶ {frame.label}
+				<PlayIcon size={10} className="mr-1 inline-block align-baseline" />
+				{frame.label}
 			</button>
 		</div>
 	);

@@ -1,7 +1,7 @@
+import { ChevronRightIcon } from "@icons";
 import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
-import { ChevronRightIcon } from "../icons";
 import { CloseButton } from "../ui/CloseButton";
 import { anchorOfElement, placeMenu } from "../ui/place-menu";
 import { Tooltip } from "../ui/Tooltip";

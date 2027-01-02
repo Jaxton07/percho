@@ -1,14 +1,7 @@
+import { ArrowLeftIcon, ChevronRightIcon, CopyIcon, ErrorCircleIcon, FileTextIcon, FolderIcon } from "@icons";
 import type { StorageStartupAction, StorageStartupState } from "@percho/shared";
 import { type ComponentType, type ReactNode, useState } from "react";
 import { useT } from "../../i18n";
-import {
-	ArrowLeftIcon,
-	ChevronRightIcon,
-	CopyIcon,
-	ErrorCircleIcon,
-	FileTextIcon,
-	FolderIcon,
-} from "../icons";
 import { Button } from "../ui/Button";
 import { StartupSheet } from "./StartupSheet";
 

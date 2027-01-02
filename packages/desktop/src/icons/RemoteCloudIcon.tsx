@@ -1,3 +1,5 @@
+import type { IconProps } from "./core";
+
 export type RemoteCloudState = "connected" | "loading" | "offline" | "error" | "stale";
 
 const stateColors: Record<RemoteCloudState, string> = {
@@ -8,15 +10,7 @@ const stateColors: Record<RemoteCloudState, string> = {
 	stale: "text-warn",
 };
 
-export function RemoteCloudIcon({
-	state,
-	size = 16,
-	className,
-}: {
-	state: RemoteCloudState;
-	size?: number;
-	className?: string;
-}) {
+export function RemoteCloudIcon({ state, size = 16, className }: IconProps & { state: RemoteCloudState }) {
 	return (
 		<svg
 			className={[stateColors[state], className].filter(Boolean).join(" ")}

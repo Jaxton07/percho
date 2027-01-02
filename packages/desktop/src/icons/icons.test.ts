@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
  * 图标 path 数据回归测试：生产环境曾因 ForkIcon 末尾 s 段缺一个参数
  * （`…37.12999821 37.1299982z`，s 每组需 4 个数）被 Chromium 报
  * `<path> attribute d: Expected number` 且该段被丢弃。
- * 这里对 icons/index.tsx 中所有 d 属性做严格的 SVG path 语法校验，防止残缺数据再次混入。
+ * 这里校验图标库各实现文件的静态 d 属性，防止残缺数据再次混入。
  */
 
 const ARITY: Record<string, number> = {
@@ -63,19 +63,26 @@ function validatePathData(d: string): string | null {
 	return null;
 }
 
-const source = readFileSync(fileURLToPath(new URL("./index.tsx", import.meta.url)), "utf8");
-const pathDataList = [...source.matchAll(/\bd="([^"]+)"/g)].map((m) => m[1] ?? "");
+const directory = new URL("./", import.meta.url);
+const sources = Object.fromEntries(
+	readdirSync(fileURLToPath(directory))
+		.filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))
+		.map((file) => [file, readFileSync(new URL(file, directory), "utf8")]),
+);
+const pathDataList = Object.entries(sources).flatMap(([file, source]) =>
+	Array.from(source.matchAll(/\bd="([^"]+)"/g), (match) => ({ file, d: match[1] ?? "" })),
+);
 
-describe("icons/index.tsx 内联 SVG path 数据", () => {
+describe("共享图标 SVG path 数据", () => {
 	it("至少采集到一批 path（防止正则失效后测试空转）", () => {
 		expect(pathDataList.length).toBeGreaterThan(10);
 	});
 
 	it("所有 d 属性均符合 SVG path 语法（命令参数数完整）", () => {
 		const errors = pathDataList
-			.map((d, i) => {
+			.map(({ file, d }) => {
 				const err = validatePathData(d);
-				return err ? `第 ${i + 1} 个 path: ${err}` : null;
+				return err ? `${file}：${err}` : null;
 			})
 			.filter(Boolean);
 		expect(errors).toEqual([]);
@@ -84,8 +91,8 @@ describe("icons/index.tsx 内联 SVG path 数据", () => {
 	// PanelLeftIcon 是 DiffIcon 的镜像（设计稿画板 D）：竖线 24−14.2=9.8，两侧留白对称。
 	// 两个图标各只有一条 path（竖线），直接断言数值防手改漂移
 	it("PanelLeftIcon 竖线为 DiffIcon 的镜像值（24−14.2=9.8）", () => {
-		const diffPath = source.match(/DiffIcon[\s\S]*?<path d="([^"]+)"/)?.[1];
-		const panelPath = source.match(/PanelLeftIcon[\s\S]*?<path d="([^"]+)"/)?.[1];
+		const diffPath = sources["core.tsx"]?.match(/DiffIcon[\s\S]*?<path d="([^"]+)"/)?.[1];
+		const panelPath = sources["core.tsx"]?.match(/PanelLeftIcon[\s\S]*?<path d="([^"]+)"/)?.[1];
 		expect(diffPath).toBe("M14.2 3.8v16.4");
 		expect(panelPath).toBe("M9.8 3.8v16.4");
 	});

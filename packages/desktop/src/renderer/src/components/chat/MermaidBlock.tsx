@@ -1,3 +1,4 @@
+import { CopyIcon } from "@icons";
 import { truncateDetail } from "@percho/shared";
 import {
 	MermaidBlockNode,
@@ -7,7 +8,6 @@ import {
 } from "markstream-react";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { type Language, translate, useI18nStore, useT } from "../../i18n";
-import { CopyIcon } from "../icons";
 import { ErrorCard } from "./ErrorCard";
 
 /**

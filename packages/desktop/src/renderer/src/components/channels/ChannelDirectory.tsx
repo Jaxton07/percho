@@ -1,3 +1,4 @@
+import { ArrowLeftIcon, BellIcon, ChevronRightIcon, InfoIcon, RemoteCloudIcon, WarningIcon } from "@icons";
 import { type EnvironmentRef, environmentKey, LOCAL_ENVIRONMENT, sameEnvironment } from "@percho/shared";
 import { useEffect, useState } from "react";
 import { useT } from "../../i18n";
@@ -8,12 +9,9 @@ import { useChannelNavigation } from "../../stores/channel-navigation";
 import { useRemoteConnectionStore } from "../../stores/remote-connection";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { ChevronRightIcon, InfoIcon, WarningIcon } from "../icons";
-import { RemoteCloudIcon } from "../remote/RemoteCloudIcon";
 import { SidebarStatusIndicator } from "../sidebar/SidebarStatusIndicator";
 import { SelectionMenu } from "../ui/SelectionMenu";
 import { Tooltip } from "../ui/Tooltip";
-import { ChannelBell } from "./ChannelBell";
 import { type DirectoryFilter, useChannelDirectory } from "./use-channel-directory";
 
 function activityTime(at: string): string {
@@ -94,10 +92,11 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 		<div className="flex min-h-0 flex-1 flex-col px-2.5 pt-2.5">
 			<button
 				type="button"
-				className="h-9 rounded-lg px-2 text-left text-ui-14 text-ink-2 hover:bg-hover"
+				className="flex h-9 items-center gap-1.5 rounded-lg px-2 text-left text-ui-14 text-ink-2 hover:bg-hover"
 				onClick={() => setSidebarMode("sessions")}
 			>
-				← {t("channels.back")}
+				<ArrowLeftIcon size={14} className="shrink-0" />
+				{t("channels.back")}
 			</button>
 			<div className="flex min-w-0 items-center gap-1 px-2 py-3">
 				<span className="shrink-0 text-ui-13 font-medium text-ink-2">{t("channels.title")}</span>
@@ -296,7 +295,7 @@ export function ChannelDirectory({ onAvailability }: { onAvailability: (availabl
 												}
 											>
 												<div className="flex items-center gap-2 text-ui-13 text-ink-2">
-													<ChannelBell />
+													<BellIcon className="shrink-0" />
 													<span className="min-w-0 flex-1 truncate">{entry.topic}</span>
 													{entry.lastMessageAt && (
 														<time

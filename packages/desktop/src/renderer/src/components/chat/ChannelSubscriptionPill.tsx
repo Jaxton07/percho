@@ -1,7 +1,7 @@
+import { ChannelIcon } from "@icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EMPTY_UNREAD_COUNTS, useChannelSubscriptionsStore } from "../../stores/channel-subscriptions";
 import { useSessionsStore } from "../../stores/sessions";
-import { ChannelIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 import type { ChannelPillPresence } from "./channel-pill-presence";
 

@@ -1,3 +1,4 @@
+import { ArrowUpIcon, StopIcon } from "@icons";
 import { useRef, useState } from "react";
 import {
 	EMPTY_DRAFT,
@@ -8,7 +9,6 @@ import {
 } from "../drafts";
 import { t } from "../i18n";
 import { useLanStore } from "../store";
-import { ArrowUpIcon, StopIcon } from "./icons";
 import { useComposerInputSize } from "./use-composer-input-size";
 
 function sendError(error: string) {

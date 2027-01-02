@@ -1,3 +1,4 @@
+import { CloseIcon, CoffeeIcon, PinIcon } from "@icons";
 import type { SessionMeta } from "@percho/shared";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ThinkingOrb } from "thinking-orbs";
@@ -11,7 +12,6 @@ import { resolveWorkspaceSessions, useSessionWorkspaceStore } from "../../stores
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiStore } from "../../stores/ui";
 import { useUiPreferencesStore } from "../../stores/ui-preferences";
-import { CloseIcon, CoffeeIcon, PinIcon } from "../icons";
 import {
 	type SessionStatus,
 	sessionAvatarTone,

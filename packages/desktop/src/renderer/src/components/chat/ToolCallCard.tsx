@@ -1,8 +1,8 @@
+import { AudioWaveIcon, ChevronRightIcon } from "@icons";
 import { ASK_USER_TOOL_NAME } from "@percho/shared";
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import type { UIToolCall } from "../../stores/transcript";
-import { AudioWaveIcon, ExpandArrowIcon } from "../icons";
 import { DeferredDetails, SessionViewContext } from "../ui/DeferredDetails";
 import { SelectableText } from "../ui/SelectableText";
 import { MemoryReceipt } from "./MemoryReceipt";
@@ -208,7 +208,10 @@ export const ToolCallCard = memo(function ToolCallCard({ tool }: { tool: UIToolC
 							…
 						</span>
 					)}
-					<ExpandArrowIcon className="shrink-0 text-ink-faint opacity-0 transition-[opacity,transform,color] group-hover/row:opacity-100 group-hover/row:text-ink-2 group-open/dets:rotate-90" />
+					<ChevronRightIcon
+						size={10}
+						className="shrink-0 text-ink-faint opacity-0 transition-[opacity,transform,color] group-hover/row:opacity-100 group-hover/row:text-ink-2 group-open/dets:rotate-90"
+					/>
 				</>
 			}
 			bodyClassName="flex flex-col gap-1.5 py-1 pl-4"

@@ -1,8 +1,8 @@
+import { RefreshIcon } from "@icons";
 import type { EnvironmentRef, UiError } from "@percho/shared";
 import { type MessageKey, useT } from "../../i18n";
 import { useLocalSettingsStore } from "../../stores/settings";
 import { ErrorCard } from "../chat/ErrorCard";
-import { RefreshIcon } from "../icons";
 
 /** 发送错误留在输入区，恢复动作仍由发送来源负责。 */
 export function SendErrorBar({

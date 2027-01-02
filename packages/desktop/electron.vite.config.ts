@@ -48,6 +48,7 @@ export default defineConfig({
 			alias: {
 				"@percho/shared": resolve(__dirname, "../shared/src/index.ts"),
 				"@renderer": resolve(__dirname, "src/renderer/src"),
+				"@icons": resolve(__dirname, "src/icons/index.ts"),
 			},
 		},
 		plugins: [react(), tailwindcss()],

@@ -1,6 +1,6 @@
+import { ArrowUpIcon, ComposeIcon } from "@icons";
 import type { LanNavigationProject, LanSubmissionReceipt } from "@percho/shared";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ComposeIcon } from "../../../chat-presentation/ComposeIcon";
 import {
 	EMPTY_DRAFT,
 	finishDraftSubmission,
@@ -12,7 +12,6 @@ import { t } from "../i18n";
 import { useLanProjects, useLanSessionProject, useNavigation } from "../lan-navigation";
 import { lanProjectName, navText } from "../navigation-i18n";
 import { useLanStore } from "../store";
-import { ArrowUpIcon } from "./icons";
 import { newSessionText as copy } from "./new-session-copy";
 import { useComposerInputSize } from "./use-composer-input-size";
 import "./new-session-draft.css";

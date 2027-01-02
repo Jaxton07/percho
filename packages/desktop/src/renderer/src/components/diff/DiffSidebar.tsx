@@ -1,3 +1,4 @@
+import { CloseIcon, ForkIcon } from "@icons";
 import { deriveTurnChanges, environmentEntityRef, sameEnvironment, type TurnChanges } from "@percho/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getExecutionApi } from "../../environment-api";
@@ -12,7 +13,6 @@ import { useSessionViewStore } from "../../stores/session-view";
 import { useSessionsStore } from "../../stores/sessions";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
-import { CloseIcon } from "../icons";
 import { SessionViewContext } from "../ui/DeferredDetails";
 import { DiffFileCard } from "./DiffFileCard";
 
@@ -20,7 +20,7 @@ import { DiffFileCard } from "./DiffFileCard";
 const EMPTY_TURNS: TurnChanges[] = [];
 
 /**
- * 分支行：侧栏 header 下方一条幽灵文字行（⎇ 分支名），点击下弹本地分支列表。
+ * 分支行：侧栏 header 下方一条幽灵文字行（分支图标和名称），点击下弹本地分支列表。
  * 只读不可切换（空态 ProjectBranchPicker 才是切换入口，列表无 hover/click 态避免假交互）。
  * 原先是消息区左上角悬浮胶囊，被用户判为突兀后收进侧栏——分支与变更同域（仓库状态）。
  * 有消息内容才显示（新会话与输入框下方 ProjectBranchPicker 重复）；非 git 目录不渲染。
@@ -97,7 +97,7 @@ function BranchRowForDirectory({ cwd }: { cwd: string | null }) {
 				title={current}
 				onClick={() => setOpen((v) => !v)}
 			>
-				<span aria-hidden="true">⎇</span>
+				<ForkIcon size={13} className="shrink-0" />
 				<span className="diff-branch-name">{current}</span>
 			</button>
 			{open && (

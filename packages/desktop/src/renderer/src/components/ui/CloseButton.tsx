@@ -1,6 +1,6 @@
+import { CloseIcon } from "@icons";
 import type { Ref } from "react";
 import { useT } from "../../i18n";
-import { SettingsIcon } from "../icons/SettingsIcon";
 
 export function CloseButton({
 	ref,
@@ -25,7 +25,7 @@ export function CloseButton({
 			disabled={disabled}
 			className={`flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-hover hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-ink-faint ${className ?? ""}`}
 		>
-			<SettingsIcon name="close" />
+			<CloseIcon size={12} />
 		</button>
 	);
 }

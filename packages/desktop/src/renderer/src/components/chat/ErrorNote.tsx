@@ -1,3 +1,4 @@
+import { GearIcon, RefreshIcon } from "@icons";
 import type { UiError } from "@percho/shared";
 import { getExecutionApi } from "../../environment-api";
 import { type MessageKey, useT } from "../../i18n";
@@ -6,7 +7,6 @@ import { retryFailedTurn } from "../../stores/session-retry";
 import { useSessionsStore } from "../../stores/sessions";
 import { useSettingsStore } from "../../stores/settings";
 import { useTranscriptStore } from "../../stores/transcript";
-import { GearIcon, RefreshIcon } from "../icons";
 import { ErrorCard } from "./ErrorCard";
 
 /** 模型错误的恢复动作只作用于真实来源。 */

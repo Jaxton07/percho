@@ -1,10 +1,10 @@
+import { LoginIcon, PencilIcon, TestIcon, TrashIcon } from "@icons";
 import { type ModelPrefs, type ProviderInfo, providerModelVisibility } from "@percho/shared";
 import { useState } from "react";
 import { useEnvironment } from "../../../environment-context";
 import { useT } from "../../../i18n";
 import { useProviderLoginStore } from "../../../stores/provider-login";
 import { useSettingsStore } from "../../../stores/settings";
-import { EditIcon, LoginIcon, TestIcon, TrashIcon } from "../../icons";
 import { Switch } from "../../ui/Switch";
 import { Tooltip } from "../../ui/Tooltip";
 import { BuiltinProviderEditDialog } from "./BuiltinProviderEditForm";
@@ -183,7 +183,7 @@ export function ProviderRow({ provider }: { provider: ProviderInfo }) {
 					label={fullEdit ? t("settings.providers.editCustom") : t("settings.providers.builtinEdit")}
 					onClick={() => setEditing(true)}
 				>
-					<EditIcon />
+					<PencilIcon size={13} />
 				</IconAction>
 				{provider.custom ? (
 					<IconAction label={t("common.delete")} danger onClick={() => void removeCustom(provider.id)}>

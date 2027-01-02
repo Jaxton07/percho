@@ -1,8 +1,8 @@
+import { ArrowUpIcon, ChevronRightIcon, TrashIcon, UndoIcon } from "@icons";
 import type { PendingMessage } from "@percho/shared";
 import { useState } from "react";
 import { useT } from "../../i18n";
 import { audioTime } from "../../lib/audio";
-import { ArrowUpIcon, ChevronRightIcon, TrashIcon, UndoIcon } from "../icons";
 
 /** 卡高 / 收起时每张错开 / 展开时卡间距 / 收起时逐级内缩（设计稿定的四个数） */
 const CARD_H = 36;

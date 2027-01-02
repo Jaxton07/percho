@@ -1,5 +1,5 @@
+import { QuestionIcon } from "@icons";
 import { useT } from "../../i18n";
-import { QuestionIcon } from "../icons";
 import { Tooltip } from "../ui/Tooltip";
 
 /** 标题旁的说明入口：说明文案收进问号，悬浮才显示 */

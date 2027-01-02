@@ -1,6 +1,6 @@
+import { CheckIcon } from "@icons";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CheckIcon } from "../icons";
 import { anchorOfElement, placeMenu } from "./place-menu";
 
 /** 点击式选择列表；与工作台浮层共用定位，不受设置页滚动淡出裁剪。 */

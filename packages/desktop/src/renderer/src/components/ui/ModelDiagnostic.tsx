@@ -1,5 +1,5 @@
+import { ErrorCircleIcon } from "@icons";
 import { useT } from "../../i18n";
-import { ErrorCircleIcon } from "../icons";
 
 /** An SDK warning is readable without turning it into a failed answer. */
 export function ModelDiagnostic({ message }: { message: string | null | undefined }) {

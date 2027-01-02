@@ -1,5 +1,5 @@
+import { ChevronDownIcon } from "@icons";
 import { useState } from "react";
-import { ChevronDownIcon } from "../icons";
 import { SelectionMenu } from "./SelectionMenu";
 
 const SELECT_TRIGGER_CLASS =

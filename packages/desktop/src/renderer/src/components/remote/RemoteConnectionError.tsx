@@ -1,7 +1,7 @@
+import { ChevronRightIcon } from "@icons";
 import { type RemoteConnectionStatus, RUNTIME_NODE_RANGE } from "@percho/shared";
 import { getPi } from "../../api";
 import { useT } from "../../i18n";
-import { ChevronRightIcon } from "../icons";
 
 export function RemoteConnectionError({
 	error,

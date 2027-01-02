@@ -1,3 +1,4 @@
+import { ChevronRightIcon, ClockIcon, MoreIcon } from "@icons";
 import type { TurnChanges, TurnTiming } from "@percho/shared";
 import { useEffect, useReducer, useState } from "react";
 import { useT } from "../../i18n";
@@ -5,7 +6,6 @@ import { selectActiveCwd } from "../../lib/active-cwd";
 import { turnFilesViewKey } from "../../lib/session-view-keys";
 import { useSessionsStore } from "../../stores/sessions";
 import { useUiStore } from "../../stores/ui";
-import { ClockIcon, MoreIcon } from "../icons";
 import { DeferredDetails } from "../ui/DeferredDetails";
 import { FilePathMenu } from "../ui/FilePathMenu";
 import { anchorOfElement, type MenuAnchor } from "../ui/place-menu";
@@ -139,18 +139,7 @@ export function TurnDiffChip({
 						<span className="turn-diff-stat turn-diff-added">+{changes.totalAdded}</span>
 						<span className="turn-diff-stat turn-diff-removed">−{changes.totalRemoved}</span>
 						<span className="turn-diff-chev" aria-hidden="true">
-							<svg
-								width="11"
-								height="11"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								strokeWidth="2.2"
-								strokeLinecap="round"
-								aria-hidden="true"
-							>
-								<path d="m9 6 6 6-6 6" />
-							</svg>
+							<ChevronRightIcon size={11} />
 						</span>
 					</>
 				}

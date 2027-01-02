@@ -3,7 +3,8 @@
 	"compilerOptions": {
 		"lib": ["ES2023", "DOM", "DOM.Iterable"],
 		"jsx": "react-jsx",
-		"types": ["vite/client"]
+		"types": ["vite/client"],
+		"paths": { "@icons": ["./src/icons/index.ts"] }
 	},
-	"include": ["src/renderer/src", "src/lan-web/src"]
+	"include": ["src/renderer/src", "src/lan-web/src", "src/icons"]
 }
